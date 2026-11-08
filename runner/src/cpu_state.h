@@ -219,12 +219,14 @@ void cpu_set_supplemental_policy(CpuSupplementalPolicy policy);
 void cpu_charge_work(CpuState *cpu,uint64_t clocks);
 void cpu_charge_bus(CpuState *cpu,uint8 bank,uint16 addr,uint64_t clocks);
 void cpu_supplemental_physical_access(CpuState *cpu);
+bool cpu_supplemental_aot_allowed(CpuState *cpu);
 #else
 static inline void cpu_charge_work(CpuState *cpu,uint64_t clocks) {cpu->master_cycles+=clocks;}
 static inline void cpu_charge_bus(CpuState *cpu,uint8 bank,uint16 addr,uint64_t clocks) {
     (void)bank;(void)addr;cpu->master_cycles+=clocks;
 }
 static inline void cpu_supplemental_physical_access(CpuState *cpu) {(void)cpu;}
+static inline bool cpu_supplemental_aot_allowed(CpuState *cpu) {(void)cpu;return true;}
 #endif
 static inline void cpu_charge_physical(CpuState *cpu,uint64_t clocks) {cpu->master_cycles+=clocks;}
 

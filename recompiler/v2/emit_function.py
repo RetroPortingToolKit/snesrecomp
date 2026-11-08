@@ -2280,6 +2280,14 @@ def emit_function(rom: bytes, bank: int, start: int,
             f'      return interp_bridge_lle_yield_unwind('
             f'cpu, {_transfer_target_expr(block_pc24, False)});')
         src.append('    }')
+        # This also runs after restoring a captured native caller's exact
+        # locals and resume label. Reuse the existing balanced LLE fallback
+        # at that real PC; never charge an aggregate block before its first
+        # possible physical touch during a supplemental replay.
+        src.extend(['#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING',
+                    f'    if (!cpu_supplemental_aot_allowed(cpu)) {{ RecompStackPop(); '
+                    f'return interp_tier_dispatch_balanced(cpu, {_transfer_target_expr(block_pc24, False)}, '
+                    f'0x{block_pc24:06X}u, _entry_s, _hrv, false); }}', '#endif'])
         # Once per execution of the hooked instruction: after the deadline
         # check (a yield there hands the instruction, and with it the report,
         # to the interpreter) and before the block's cycles are charged.

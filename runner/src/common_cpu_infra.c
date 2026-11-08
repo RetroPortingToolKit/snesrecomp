@@ -167,6 +167,12 @@ static bool cpu_supplemental_work(CpuState *cpu) {
   else if(!cpu->supplemental_scope){cpu->supplemental_scope=1;cpu->supplemental_blocked=0;}
   return active && !cpu->supplemental_blocked;
 }
+bool cpu_supplemental_aot_allowed(CpuState *cpu) {
+  /* Aggregate AOT charges cannot locate a later physical access within the
+   * block. LLE owns this replay until its first actual device/wait touch;
+   * subsequent work is already physical and can use ordinary AOT again. */
+  return !cpu_supplemental_work(cpu);
+}
 void cpu_supplemental_physical_access(CpuState *cpu) {
   /* Once the replay touches hardware, its remaining computations/polling
    * retain physical time until that actual native replay returns. No clock

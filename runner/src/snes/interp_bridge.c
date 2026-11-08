@@ -3037,6 +3037,7 @@ paired_call_ready:
              * coroutine switch. SNESRECOMP_LLE_BOUNCE=0 restores the
              * interpret-everything behavior (A/B differential lever). */
             const int bounce_ok = native_caller || (
+                cpu_supplemental_aot_allowed(cpu) &&
                 (!yield_pc || lle_yield_bounce_enabled()) &&
                 !lle_bounce_target_excluded(target));
             const int has_body  = native_caller?cpu_dispatch_has_variant(cpu,target,resumed_native.mx):cpu_dispatch_has_entry(cpu, target);
@@ -3964,6 +3965,12 @@ RecompReturn interp_tier_dispatch_balanced(CpuState *cpu, uint32_t target_pc24,
     if (interp_run_propagated_return(ok, &propagated))
         return propagated;
     if (ok) {
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+        /* A resumed generated block can tier down before its aggregate
+         * charge. Its real LLE return is the native caller's continuation,
+         * including hrv0 bodies whose return was not a paired host frame. */
+        if(g_interp_native_resume_running)interp_bridge_note_native_return(landing);
+#endif
         /* A shared suffix may perform a guest non-local return (for example,
          * PLA; PLA; RTS) after an AOT function tails into LLE past its static
          * ownership boundary.  The interpreter has then consumed not only

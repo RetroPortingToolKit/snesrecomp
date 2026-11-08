@@ -134,3 +134,20 @@ def test_bare_rti_software_interrupt_extra_charge_is_physical():
                         end=0x8003, brk_rti_sites={0x008000})
     assert 'cpu_charge_physical(cpu, 7 * 8);' in src
     assert src.index('cpu_supplemental_physical_access(cpu)') < src.index('cpu_charge_work(cpu,')
+
+
+def test_supplemental_device_block_tiers_down_before_aggregate_charge():
+    # A native divider sequence: an aggregate charge before4204/4206 would
+    # wrongly exempt the physical device/wait/read suffix from hardware time.
+    rom = make_lorom_bank0({0x8000: bytes.fromhex('a9 21 8d 04 42 a9 03 8d 06 42') +
+                          bytes([0xEA]) * 7 + bytes.fromhex('ad 14 42 60')})
+    src = emit_function(rom, bank=0, start=0x8000, entry_m=1, entry_x=1)
+    gate = src.index('if (!cpu_supplemental_aot_allowed(cpu))')
+    assert '#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING' in src[:gate]
+    assert gate < src.index('cpu_charge_work(cpu,')
+    assert gate < src.index('0x4204')
+    assert 'interp_tier_dispatch_balanced(cpu, ' in src[gate:gate+300]
+    # Captured callers restore their real entry-S/hrv/resume PC first; the
+    # same block gate then uses those locals without rerunning a guest call.
+    assert src.index('interp_bridge_take_native_resume(') < gate
+    assert '_entry_s, _hrv, false)' in src[gate:gate+300]
