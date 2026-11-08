@@ -180,7 +180,7 @@ typedef struct CpuState {
      * advances both counters; hardware elapsed advances only by their
      * difference. Physical bus/wait/interrupt charges advance work alone. */
     uint64_t supplemental_master_cycles;
-    uint8 supplemental_scope, supplemental_blocked;
+    uint8 supplemental_scope, supplemental_blocked, supplemental_interrupt;
 #endif
 
     /* Master-clock timestamp visible to cartridge coprocessors during the
@@ -208,7 +208,7 @@ static inline int cpu_timing_state_valid(const CpuState *cpu) {
 #ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
     return cpu->supplemental_master_cycles<=cpu->master_cycles &&
         cpu->supplemental_scope<=1 && cpu->supplemental_blocked<=cpu->supplemental_scope &&
-        cpu->coprocessor_master_cycles<=cpu_hardware_master(cpu);
+        !cpu->supplemental_interrupt && cpu->coprocessor_master_cycles<=cpu_hardware_master(cpu);
 #else
     (void)cpu;return 1;
 #endif

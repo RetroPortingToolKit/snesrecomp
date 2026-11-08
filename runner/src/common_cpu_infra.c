@@ -161,7 +161,7 @@ int cpu_interrupt_context_active(void) {
 static CpuSupplementalPolicy s_supplemental_policy;
 void cpu_set_supplemental_policy(CpuSupplementalPolicy policy) {s_supplemental_policy=policy;}
 static bool cpu_supplemental_work(CpuState *cpu) {
-  if(cpu_interrupt_context_active())return false;
+  if(cpu_interrupt_context_active() || cpu->supplemental_interrupt)return false;
   bool active=s_supplemental_policy && s_supplemental_policy(cpu);
   if(!active)cpu->supplemental_scope=cpu->supplemental_blocked=0;
   else if(!cpu->supplemental_scope){cpu->supplemental_scope=1;cpu->supplemental_blocked=0;}

@@ -3569,12 +3569,15 @@ int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
      * cannot miss a delivery the way a per-host hook would. */
     ppudma_note_interrupt(g_snes && g_snes->inNmi);
 #ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
-    cpu_interrupt_context_enter();
+    /* Timing exclusion only: retain the original interrupt-tier dispatch
+     * context. The fully returned bridge must unwind this guard before any
+     * current-build snapshot can be accepted. */
+    ++cpu->supplemental_interrupt;
 #endif
     int result=interp_bridge_run_ex2(cpu, entry_pc24, cpu->S, NULL, NULL,
                                  0, 0, 0, 0, NULL, 0, 1);
 #ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
-    cpu_interrupt_context_leave();
+    --cpu->supplemental_interrupt;
 #endif
     return result;
 }

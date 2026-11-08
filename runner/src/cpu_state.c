@@ -1407,7 +1407,7 @@ void cpu_state_init(CpuState *cpu, uint8 *ram) {
     cpu->cycles = 0;
     cpu->master_cycles = 0;
 #ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
-    cpu->supplemental_master_cycles=0;cpu->supplemental_scope=cpu->supplemental_blocked=0;
+    cpu->supplemental_master_cycles=0;cpu->supplemental_scope=cpu->supplemental_blocked=cpu->supplemental_interrupt=0;
 #endif
     cpu->coprocessor_master_cycles = 0;
     cpu->ram = ram;
