@@ -1138,7 +1138,7 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 7u
+#define RTL_RB_RESIDUE_VERSION 8u
 
 typedef struct RtlRollbackResidue {
   uint32 magic;
@@ -1363,6 +1363,17 @@ void RtlSaveExecutionState(SaveLoadInfo *sli) {
   cx4_saveload_clock(g_snes->cart->cx4, sli);
 }
 
+bool RtlExecutionStateValid(const void *data, size_t size, const uint8 *wram) {
+  uint32 length;
+  RtlRollbackResidue r;
+  if (!data || size < sizeof(length)) return false;
+  memcpy(&length, data, sizeof(length));
+  if (length != sizeof(r) || size - sizeof(length) < sizeof(r)) return false;
+  memcpy(&r, (const uint8 *)data + sizeof(length), sizeof(r));
+  return r.magic == RTL_RB_RESIDUE_MAGIC && r.version == RTL_RB_RESIDUE_VERSION &&
+      interp_bridge_rb_state_valid(r.interp, &r.cpu, wram);
+}
+
 bool RtlLoadExecutionState(SaveLoadInfo *sli) {
   uint32 size = 0;
   s_loaded_execution_valid = false;
@@ -1375,7 +1386,8 @@ bool RtlLoadExecutionState(SaveLoadInfo *sli) {
   s_loaded_execution_keeps_clock = size == v6_size;
   return s_loaded_execution_valid =
       s_loaded_execution.magic == RTL_RB_RESIDUE_MAGIC &&
-      s_loaded_execution.version == (s_loaded_execution_keeps_clock ? 6u : RTL_RB_RESIDUE_VERSION);
+      s_loaded_execution.version == (s_loaded_execution_keeps_clock ? 6u : RTL_RB_RESIDUE_VERSION) &&
+      interp_bridge_rb_state_valid(s_loaded_execution.interp, &s_loaded_execution.cpu, g_snes->ram);
 }
 
 void RtlApplyExecutionState(void) {
@@ -1479,6 +1491,12 @@ bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
   if (residue.magic != RTL_RB_RESIDUE_MAGIC ||
       residue.version != RTL_RB_RESIDUE_VERSION)
     return false;
+  if (!interp_bridge_rb_state_valid(residue.interp, &residue.cpu, NULL)) {
+    size_t wram;
+    if (!RtlSnapshotGuestLayout(NULL, &wram) || wram > guest || guest - wram < 0x20000 ||
+        !interp_bridge_rb_state_valid(residue.interp, &residue.cpu, (const uint8 *)data + wram))
+      return false;
+  }
   guest -= sizeof(exec_len);
   memcpy(&exec_len, (const uint8 *)data + guest, sizeof(exec_len));
   if (exec_len > guest)

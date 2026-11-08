@@ -208,6 +208,7 @@ void interp_bridge_set_lle_resume_pc(uint32_t pc);
  * bridge's business, and the caller only has to store and hand it back.
  */
 size_t interp_bridge_rb_state_size(void);
+bool   interp_bridge_rb_state_valid(const void *data, const CpuState *cpu, const uint8_t *wram);
 void   interp_bridge_rb_state_save(void *out);
 void   interp_bridge_rb_state_load(const void *in);
 
@@ -227,6 +228,9 @@ int interp_bridge_lle_took_quiescent(void);
  * clock reaches this value.  Event-driven game schedulers use this to prevent
  * a productive CPU/MMIO loop from running across multiple vblanks atomically. */
 void interp_bridge_set_master_deadline(uint64_t master_clock);
+/* Finite title suspension also retains a paired native call stopped before
+ * its first instruction. Ordinary frame deadlines keep their existing path. */
+void interp_bridge_set_native_suspend_deadline(uint64_t master_clock);
 void interp_bridge_reset_dynamic_cache(void);
 
 /* True only while a paired AOT bounce is executing inside an auto-quiescent

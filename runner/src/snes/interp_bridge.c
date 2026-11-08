@@ -164,9 +164,18 @@ static unsigned s_interp_bus_cycles;
 static int s_interp_bus_timing_active;
 typedef struct BridgeDynamicValue { uint32_t address; uint8_t value, valid; } BridgeDynamicValue;
 static BridgeDynamicValue s_bridge_dynamic_values[64];
+typedef struct {
+    uint32_t source_pc24, target_pc24;
+    uint16_t entry_s;
+    uint8_t opcode, frame_size, valid;
+} BridgePendingCall;
+static BridgePendingCall s_pending_native_call;
+static bool s_capture_pending_entry;
 
 void interp_bridge_reset_dynamic_cache(void) {
     memset(s_bridge_dynamic_values, 0, sizeof(s_bridge_dynamic_values));
+    memset(&s_pending_native_call, 0, sizeof(s_pending_native_call));
+    s_capture_pending_entry = false;
     s_interp_continuous_read_epoch = 0;
     s_interp_idle_live_epoch = 0;
     s_interp_dynamic_progress_epoch = 0;
@@ -902,11 +911,34 @@ typedef struct {
     int      lle_wai_yield;
     uint64_t lle_master_deadline;
     BridgeDynamicValue dynamic_values[64];
+    BridgePendingCall pending_native_call;
 } InterpBridgeRbState;
 
 #define INTERP_BRIDGE_RB_MAGIC 0x49425253u /* 'IBRS' */
 
 size_t interp_bridge_rb_state_size(void) { return sizeof(InterpBridgeRbState); }
+
+bool interp_bridge_rb_state_valid(const void *data, const CpuState *cpu, const uint8_t *wram) {
+    const InterpBridgeRbState *s = (const InterpBridgeRbState *)data;
+    if (!s || !cpu || s->magic != INTERP_BRIDGE_RB_MAGIC) return false;
+    const BridgePendingCall *p = &s->pending_native_call;
+    if (!p->valid)
+        return !p->source_pc24 && !p->target_pc24 && !p->entry_s && !p->opcode && !p->frame_size;
+    if (!(p->valid == 1 && wram && p->source_pc24 <= 0xffffffu &&
+        (p->source_pc24 & 0xffffu) >= 0x8000u &&
+        p->target_pc24 <= 0xffffffu && (p->target_pc24 & 0xffffu) >= 0x8000u &&
+        (p->opcode == 0x20 || p->opcode == 0x22 || p->opcode == 0xfc) &&
+        p->frame_size == (p->opcode == 0x22 ? 3 : 2) &&
+        p->target_pc24 == s->lle_resume_pc24 && p->entry_s == cpu->S && p->entry_s < 0x1ffcu))
+        return false;
+    const uint8_t *opcode = cart_getRomPtr(g_snes->cart,
+        (uint8_t)(p->source_pc24 >> 16), (uint16_t)p->source_pc24);
+    const uint16_t ret = (uint16_t)(p->source_pc24 + (p->opcode == 0x22 ? 3 : 2));
+    return opcode && *opcode == p->opcode &&
+        wram[p->entry_s + 1u] == (uint8_t)ret &&
+        wram[p->entry_s + 2u] == (uint8_t)(ret >> 8) &&
+        (p->opcode != 0x22 || wram[p->entry_s + 3u] == (uint8_t)(p->source_pc24 >> 16));
+}
 
 void interp_bridge_rb_state_save(void *out) {
     InterpBridgeRbState *s = (InterpBridgeRbState *)out;
@@ -925,6 +957,7 @@ void interp_bridge_rb_state_save(void *out) {
     s->lle_master_deadline    = s_lle_master_deadline;
     memcpy(s->dynamic_values, s_bridge_dynamic_values,
            sizeof(s->dynamic_values));
+    s->pending_native_call = s_pending_native_call;
 }
 
 void interp_bridge_rb_state_load(const void *in) {
@@ -948,6 +981,8 @@ void interp_bridge_rb_state_load(const void *in) {
     s_lle_master_deadline         = s->lle_master_deadline;
     memcpy(s_bridge_dynamic_values, s->dynamic_values,
            sizeof(s_bridge_dynamic_values));
+    s_pending_native_call = s->pending_native_call;
+    s_capture_pending_entry = false;
 }
 
 int interp_bridge_lle_took_wai(void) {
@@ -967,6 +1002,12 @@ int interp_bridge_lle_took_quiescent(void) {
 }
 void interp_bridge_set_master_deadline(uint64_t master_clock) {
     s_lle_master_deadline = master_clock;
+    s_capture_pending_entry = false;
+}
+
+void interp_bridge_set_native_suspend_deadline(uint64_t master_clock) {
+    interp_bridge_set_master_deadline(master_clock);
+    s_capture_pending_entry = master_clock != 0;
 }
 
 int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
@@ -1695,7 +1736,24 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         s_poll_gate = (_e && _e[0] && _e[0] != '0') ? 0 : 1;
     }
     for (; steps < step_cap; steps++) {
-        const uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
+        uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
+        uint8_t op = 0;
+        int is_call = 0, call_len = 0;
+        /* A deadline at an unexecuted compiled callee entry must retain the
+         * real paired call. Interpreting that callee instead changes its
+         * existing native block timing. Its hardware JSR/JSL frame is already
+         * present: reuse the captured call path without executing it twice. */
+        if (auto_quiescent && !steps && s_pending_native_call.valid &&
+            s_pending_native_call.target_pc24 == pc_before &&
+            s_pending_native_call.entry_s == in.sp &&
+            cpu_dispatch_has_entry(cpu, pc_before)) {
+            pc_before = s_pending_native_call.source_pc24;
+            op = s_pending_native_call.opcode;
+            is_call = 1;
+            call_len = op == 0x22 ? 4 : 3;
+            memset(&s_pending_native_call, 0, sizeof(s_pending_native_call));
+            goto paired_call_ready;
+        }
         /* Settle the DRAM refresh tax owed by clocks generated code charged
          * after its last per-block settlement: the interpreter settles after
          * each of its own opcodes, so without this the first interpreted step
@@ -2478,7 +2536,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 }
             }
         }
-        const uint8_t  op = bridge_bus_read(cpu, pc_before);
+        op = bridge_bus_read(cpu, pc_before);
 #ifdef SNESRECOMP_INTERP_PROFILE
         if ((steps & 8191u) == 0) {
             static clock_t _rl_last = 0;
@@ -2632,8 +2690,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
 
         /* Subroutine calls: JSR abs (0x20, 3B), JSL (0x22, 4B),
          * JSR (abs,X) (0xFC, 3B). RTS (0x60) / RTL (0x6B) are returns. */
-        const int is_call  = (op == 0x20 || op == 0x22 || op == 0xFC);
-        const int call_len = (op == 0x22) ? 4 : 3;
+        is_call  = (op == 0x20 || op == 0x22 || op == 0xFC);
+        call_len = (op == 0x22) ? 4 : 3;
         const int is_ret   = (op == 0x60 || op == 0x6B);
 
         const uint8_t coverage_mx = (uint8_t)((in.mf << 1) | in.xf);
@@ -2819,6 +2877,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                              TIER2_KIND_GOTO_GAP, 2);
         }
 
+paired_call_ready:
         if (is_call) {
             /* The interp just pushed the real hardware return frame (return-1)
              * and set pc to the target. If the target has a compiled body for
@@ -2888,6 +2947,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 interp_edge_note(pc_before, target, INTERP_EDGE_AOT_CALL, op,
                                  (uint16_t)_sp_pre);
                 g_interp_wlog_pc24 = 0;
+                const uint64_t native_start_master = cpu->master_cycles;
                 RecompReturn _air = cpu_dispatch_pc_paired(cpu, target, _fs);
                 s_interp_bounce_owner_depth = _saved_bounce_owner;
                 s_interp_bounce_recomp_base = _saved_bounce_base;
@@ -2905,6 +2965,19 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 if (_air != RECOMP_RETURN_NORMAL) {
                     if (s_lle_unwind_active) {
                         if (s_lle_unwind_is_deadline) {
+                            if (s_capture_pending_entry && !s_pending_native_call.valid &&
+                                s_lle_unwind_pc24 == target &&
+                                (pc_before & 0xffffu) >= 0x8000u &&
+                                (target & 0xffffu) >= 0x8000u &&
+                                in.sp == _sp_pre && _sp_pre < 0x1ffcu &&
+                                cpu->master_cycles == native_start_master) {
+                                s_pending_native_call.source_pc24 = pc_before;
+                                s_pending_native_call.target_pc24 = target;
+                                s_pending_native_call.entry_s = _sp_pre;
+                                s_pending_native_call.opcode = op;
+                                s_pending_native_call.frame_size = _fs;
+                                s_pending_native_call.valid = 1;
+                            }
                             /* A deadline returns to the scheduler host, not
                              * the immediate bounce owner. Clearing it in a
                              * nested gap lets its compiled caller continue
