@@ -1830,9 +1830,16 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             bridge_apu_flush(cpu);
             return 1;
         }
-        if (auto_quiescent && s_lle_master_deadline &&
+        if ((auto_quiescent || s_capture_pending_entry) && s_lle_master_deadline &&
             cpu->master_cycles >= s_lle_master_deadline) {
-            lle_resume_set(pc_before, INTERP_RESUME_SITE_DEADLINE, in.sp);
+            /* Explicit finite title cuts also reach a nested byte fallback.
+             * Hand its actual next instruction through the existing deadline
+             * unwind, before a later native return can finish the bound pass. */
+            if (auto_quiescent)
+                lle_resume_set(pc_before, INTERP_RESUME_SITE_DEADLINE, in.sp);
+            else
+                lle_unwind_arm(pc_before, s_interp_bridge_depth - 1, 1,
+                               INTERP_RESUME_SITE_DEADLINE, in.sp);
             sync_interp_to_cpu(&in,cpu);
             bridge_apu_flush(cpu);
             return 1;
