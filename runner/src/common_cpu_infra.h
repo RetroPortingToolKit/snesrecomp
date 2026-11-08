@@ -192,6 +192,12 @@ typedef struct RtlGameInfo {
    * frame (end of playback or invalid input). NULL preserves ordinary input. */
   bool (*frame_begin)(uint32_t *inputs);
   void (*frame_end)(void);
+  /* Optional title-owned finite execution slices. True means run_frame
+   * returned with the SAME hardware frame unfinished. A resumed call skips
+   * frame_begin/input/APU setup and all publication waits until completion.
+   * NULL input queries; non-NULL latches a new frame's inputs or restores
+   * the title's saved inputs for a pending frame. State belongs to the title. */
+  bool (*frame_pending)(uint32_t *inputs);
 } RtlGameInfo;
 
 extern const RtlGameInfo *g_rtl_game_info;

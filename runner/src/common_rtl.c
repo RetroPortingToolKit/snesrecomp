@@ -773,7 +773,10 @@ static void RtlApplyMultitapEnv(void) {
 }
 
 bool RtlRunFrame(uint32 inputs) {
-  if (g_rtl_game_info->frame_begin && !g_rtl_game_info->frame_begin(&inputs)) return false;
+  bool pending = g_rtl_game_info->frame_pending && g_rtl_game_info->frame_pending(NULL);
+  if (pending) g_rtl_game_info->frame_pending(&inputs);
+  if (!pending && g_rtl_game_info->frame_begin && !g_rtl_game_info->frame_begin(&inputs)) return false;
+  if (!pending) {
 #ifdef SNES_COSIM
   /* Co-sim (dev/diagnostics only): connect the coordinator once, before the
    * first frame executes. Boot ran deterministically already; the co-sim
@@ -811,6 +814,8 @@ bool RtlRunFrame(uint32 inputs) {
   g_apu_frame_start_master = g_cpu.master_cycles;
   g_apu_frame_time_valid = true;
   rtl_apu_clock_begin(&g_apu_frame_clock, g_cpu.master_cycles);
+  if (g_rtl_game_info->frame_pending) g_rtl_game_info->frame_pending(&inputs);
+  }
   WatchdogFrameStart();
   // Watchdog guard: WatchdogCheck() (called per-block in v2 gen) longjmps
   // here when a frame exceeds 5s, so an infinite loop in recompiled code
@@ -819,6 +824,7 @@ bool RtlRunFrame(uint32 inputs) {
   if (setjmp(g_watchdog_jmp) == 0) {
     g_rtl_game_info->run_frame();
   }
+  if (g_rtl_game_info->frame_pending && g_rtl_game_info->frame_pending(NULL)) return false;
 #ifdef SNES_COSIM
   /* DETERMINISTIC AUDIO CONSUMER (SNES_COSIM_AUDIO=1). Production is paced by the
    * guest frame (rtl_sync_apu_frame_boundary), NOT by the audio device. An
