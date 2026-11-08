@@ -2854,7 +2854,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             g_interp_bridge_pc_hook(pc_before & 0xFFFFFFu,
                                     in.mf ? 1 : 0, in.xf ? 1 : 0);
         if (s_idle_poll_count) s_idle_poll_now = bridge_is_idle_poll(pc_before);
-        if(s_idle_poll_now || op==0xcb || op==0xdb)cpu_supplemental_physical_access(cpu);
+        if(s_idle_poll_now || op==0x00 || op==0x02 || op==0xcb || op==0xdb)
+            cpu_supplemental_physical_access(cpu);
         int _cyc = interp816_runOpcode(&in);   /* executes the opcode; pushes/pops frames */
         s_idle_poll_now = 0;
         if (s_interp_pctrace && steps < 4)

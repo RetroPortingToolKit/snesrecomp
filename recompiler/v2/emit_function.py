@@ -2285,6 +2285,11 @@ def emit_function(rom: bytes, bank: int, start: int,
         # to the interpreter) and before the block's cycles are charged.
         if block_pc24 in hook_by_pc24:
             src.append(f'    {hook_by_pc24[block_pc24]}(cpu, 0x{block_pc24:06X}u);')
+        # Stop/wait and software-interrupt blocks retain physical time before
+        # their aggregate charge, including an optimized bare-RTI round trip.
+        if any(getattr(insn, 'opcode', None) in (0x00, 0x02, 0xCB, 0xDB)
+               for insn, _ in block_per_insn_ir.get(key, [])):
+            src.append('    cpu_supplemental_physical_access(cpu);')
         # Cartridge coprocessors observe CPU bus accesses no earlier than this
         # architectural block boundary. The aggregate static charge below
         # advances the frame clock to the end of the block before its emitted

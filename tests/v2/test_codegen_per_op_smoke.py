@@ -395,12 +395,14 @@ def test_pea_pushes_immediate_onto_stack():
 def test_wai_unwinds_to_owning_lle_scheduler_at_architectural_pc():
     """A bounced compiled WAI is a scheduler boundary, not a guest return."""
     s = _joined(emit_op(Stop(wait=True), source_pc24=0x808652))
+    assert s.index("cpu_supplemental_physical_access(cpu)") < s.index("interp_bridge_in_lle_scheduler()")
     assert "interp_bridge_in_lle_scheduler()" in s
     assert "interp_bridge_lle_yield_unwind(cpu, (((uint32)cpu->PB << 16) | 0x8653u))" in s
 
 
 def test_stp_does_not_arm_the_wai_scheduler_resume_contract():
     s = _joined(emit_op(Stop(wait=False), source_pc24=0x808653))
+    assert "cpu_supplemental_physical_access(cpu)" in s
     assert "interp_bridge_lle_yield_unwind" not in s
 
 

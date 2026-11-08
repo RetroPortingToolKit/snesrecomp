@@ -2629,12 +2629,13 @@ def _emit_stop(op: Stop) -> List[str]:
         # behavior: the block's no-successor epilogue returns NORMAL.
         resume = (_CURRENT_SOURCE_PC24 + 1) & 0xFFFFFF
         return [
+            "cpu_supplemental_physical_access(cpu);",
             "/* WAI: quiesce without guest-returning through live call frames */",
             "if (interp_bridge_in_lle_scheduler()) {",
             f"  return interp_bridge_lle_yield_unwind(cpu, {_transfer_target_expr(resume, False)});",
             "}",
         ]
-    return ["/* STP: halt — runtime hook */"]
+    return ["cpu_supplemental_physical_access(cpu);", "/* STP: halt — runtime hook */"]
 
 
 def _emit_break(op: Break) -> List[str]:
@@ -2649,6 +2650,7 @@ def _emit_break(op: Break) -> List[str]:
         site = op.source_pc24 & 0xFFFFFF
         ret = (site + 2) & 0xFFFF
         return [
+            "cpu_supplemental_physical_access(cpu);",
             "/* BRK to a bare RTI (brk_rti): the round trip, then on */",
             "if (cpu->emulation) {",
             f"  return interp_tier_dispatch_tail(cpu, "
@@ -2661,16 +2663,17 @@ def _emit_break(op: Break) -> List[str]:
             f"  cpu_write8(cpu, 0x00, (uint16)(_s - 2), 0x{ret & 0xFF:02x});",
             "  cpu_write8(cpu, 0x00, (uint16)(_s - 3), (uint8)cpu->P);",
             "  cpu->cycles += 7;",
-            "  cpu_charge_work(cpu, 7 * 8); }",
+            "  cpu_charge_physical(cpu, 7 * 8); }",
         ]
     if not op.tier_to_lle:
-        return ["/* COP: software interrupt */" if op.cop
+        return ["cpu_supplemental_physical_access(cpu);", "/* COP: software interrupt */" if op.cop
                 else "/* BRK: software interrupt */"]
     if op.source_pc24 is None:
-        return ["/* software interrupt: missing source PC */"]
+        return ["cpu_supplemental_physical_access(cpu);", "/* software interrupt: missing source PC */"]
     site = op.source_pc24 & 0xFFFFFF
     kind = "COP" if op.cop else "BRK"
     return [
+        "cpu_supplemental_physical_access(cpu);",
         f"/* {kind}: execute exact software interrupt in authoritative LLE */",
         f"return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(site, False)}, "
         f"0x{site:06x}u, _entry_s, _hrv);",

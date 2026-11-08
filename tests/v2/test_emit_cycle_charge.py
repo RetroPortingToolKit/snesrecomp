@@ -118,3 +118,19 @@ def test_master_cycles_region_weighted_static_charge():
     # The multiplier retains the static CPU-cycle count term by term.
     for c, m in zip(cyc, mas):
         assert int(m) == int(c)
+
+
+def test_waits_and_software_interrupts_are_physical_before_static_charge():
+    for opcode in (0x00, 0x02, 0xCB, 0xDB):
+        rom = make_lorom_bank0({0x8000: bytes([opcode, 0x00, 0x60])})
+        src = emit_function(rom, bank=0, start=0x8000, entry_m=1, entry_x=1)
+        assert src.index('cpu_supplemental_physical_access(cpu)') < src.index('cpu_charge_work(cpu,')
+
+
+def test_bare_rti_software_interrupt_extra_charge_is_physical():
+    rom = make_lorom_bank0({0x8000: bytes.fromhex('00 00 60'),
+                           0x8100: bytes([0x40]), 0xFFE6: bytes([0x00, 0x81])})
+    src = emit_function(rom, bank=0, start=0x8000, entry_m=1, entry_x=1,
+                        end=0x8003, brk_rti_sites={0x008000})
+    assert 'cpu_charge_physical(cpu, 7 * 8);' in src
+    assert src.index('cpu_supplemental_physical_access(cpu)') < src.index('cpu_charge_work(cpu,')
