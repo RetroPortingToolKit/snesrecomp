@@ -774,7 +774,15 @@ static void RtlApplyMultitapEnv(void) {
 
 bool RtlRunFrame(uint32 inputs) {
   bool pending = g_rtl_game_info->frame_pending && g_rtl_game_info->frame_pending(NULL);
-  if (pending) g_rtl_game_info->frame_pending(&inputs);
+  if (pending) {
+    g_rtl_game_info->frame_pending(&inputs);
+    /* joypad_saveload retains raw pads and shift state, but the two legacy
+     * Snes live-input aliases precede its saved tail. Restore those aliases
+     * too; a later native latch must not import inputs from the old future.
+     * This sets raw buttons only, without relatching guest controller state. */
+    RtlSetPadState(0, (uint16)(inputs & 0xfff));
+    RtlSetPadState(1, (uint16)((inputs >> 12) & 0xfff));
+  }
   if (!pending && g_rtl_game_info->frame_begin && !g_rtl_game_info->frame_begin(&inputs)) return false;
   if (!pending) {
 #ifdef SNES_COSIM
