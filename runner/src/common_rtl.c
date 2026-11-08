@@ -1325,11 +1325,24 @@ static bool s_loaded_execution_valid;
 /* A v6 savestate predates apu_frame_clock; it loads with the live clock, as
  * every savestate did before v7. */
 static bool s_loaded_execution_keeps_clock;
+/* A title may embed the execution residue in its guest chunk. Netplay hashes
+ * that chunk, so its presentation history must be canonical too. The full
+ * trailing rollback residue still restores the exact local picture. */
+static bool s_netplay_snapshot;
 
 void RtlSaveExecutionState(SaveLoadInfo *sli) {
   RtlRollbackResidue r;
   rtl_rb_residue_capture(&r);
   r.cpu.ram = NULL; /* Never persist a process address. */
+  if (s_netplay_snapshot) {
+    /* Preserve the guest-visible OAM write port. Only the documented
+     * presentation-only classifier varies with repeated scanout. */
+    r.ppu_rb.wsOamMotionLastLine = -1;
+    memset(r.ppu_rb.wsOamMotionX, 0, sizeof(r.ppu_rb.wsOamMotionX));
+    memset(r.ppu_rb.wsOamMotionSig, 0, sizeof(r.ppu_rb.wsOamMotionSig));
+    memset(r.ppu_rb.wsOamMotionSeen, 0, sizeof(r.ppu_rb.wsOamMotionSeen));
+    memset(r.ppu_rb.wsOamMotionGrace, 0, sizeof(r.ppu_rb.wsOamMotionGrace));
+  }
   uint32 size = sizeof(r);
   sli->func(sli, &size, sizeof(size));
   sli->func(sli, &r, sizeof(r));
@@ -1417,9 +1430,12 @@ static void rtl_ring_blank_end(void) {
 size_t RtlNetplaySnapshotToMemory(void *data, size_t capacity) {
   size_t n;
   if (!g_snes) return 0;
+  bool prior = s_netplay_snapshot;
+  s_netplay_snapshot = true;
   rtl_ring_blank_begin();
   n = RtlRollbackSaveToMemory(data, capacity);
   rtl_ring_blank_end();
+  s_netplay_snapshot = prior;
   return n;
 }
 

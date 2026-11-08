@@ -402,9 +402,11 @@ bool RtlIsRollbackLoad(void);
 size_t RtlRollbackSaveToMemory(void *data, size_t capacity);
 bool RtlRollbackLoadFromMemory(const void *data, size_t size);
 /* Netplay: snapshots two peers in the same guest state write byte-for-byte
- * alike (the live audio output ring is blanked while writing). The memory
+ * alike (the live audio output ring and presentation history embedded by a
+ * title's execution extension are canonicalized while writing). The memory
  * form is the rollback format -- load it with RtlRollbackLoadFromMemory,
- * which carries the timing residue and keeps the receiver's live ring. */
+ * which carries the complete local timing/presentation residue and keeps
+ * the receiver's live audio ring. Guest-visible PPU state stays intact. */
 size_t RtlNetplaySnapshotToMemory(void *data, size_t capacity);
 /* How much of such a snapshot two peers in one state agree on: all but the
  * trailing residue, whose absolute cycle counters are host bookkeeping. */
