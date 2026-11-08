@@ -755,7 +755,7 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
  * a region boundary, e.g. $00:1FFF->$00:2000). */
 uint8_t cpu_read8_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr);
-    cpu->master_cycles += _sp;
+    cpu_charge_bus(cpu,bank,addr,_sp);
     {
         static int _pl = -1;
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;
@@ -771,7 +771,9 @@ uint8_t cpu_read8_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
 uint16_t cpu_read16_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr) +
         cpu_region_speed(((uint32_t)bank << 16) | (uint16_t)(addr + 1));
-    cpu->master_cycles += _sp;
+    if(addr==0x1fff && cpu_wram_offset(bank,addr)>=0 && cpu_wram_offset(bank,(uint16_t)(addr+1))<0)
+        cpu_supplemental_physical_access(cpu);
+    cpu_charge_bus(cpu,bank,addr,_sp);
     {
         static int _pl = -1;
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;
@@ -786,7 +788,7 @@ uint16_t cpu_read16_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
 
 void cpu_write8_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t v) {
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr);
-    cpu->master_cycles += _sp;
+    cpu_charge_bus(cpu,bank,addr,_sp);
     {
         static int _pl = -1;
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;
@@ -802,7 +804,9 @@ void cpu_write8_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t v) {
 void cpu_write16_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint16_t v) {
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr) +
         cpu_region_speed(((uint32_t)bank << 16) | (uint16_t)(addr + 1));
-    cpu->master_cycles += _sp;
+    if(addr==0x1fff && cpu_wram_offset(bank,addr)>=0 && cpu_wram_offset(bank,(uint16_t)(addr+1))<0)
+        cpu_supplemental_physical_access(cpu);
+    cpu_charge_bus(cpu,bank,addr,_sp);
     {
         static int _pl = -1;
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;
@@ -1402,6 +1406,9 @@ void cpu_state_init(CpuState *cpu, uint8 *ram) {
     cpu->open_bus = 0;
     cpu->cycles = 0;
     cpu->master_cycles = 0;
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+    cpu->supplemental_master_cycles=0;cpu->supplemental_scope=cpu->supplemental_blocked=0;
+#endif
     cpu->coprocessor_master_cycles = 0;
     cpu->ram = ram;
     /* NLR pending-skip is NOT on CpuState — it's a function-local in

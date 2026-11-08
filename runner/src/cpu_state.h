@@ -175,6 +175,13 @@ typedef struct CpuState {
      * old +256-main-cycles-per-APU-touch synthetic estimate (the off-cue root).
      * Charged in the same one-add-per-block spot as `cycles` (near-free). */
     uint64_t master_cycles;
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+    /* Executed work is never rewound. Title-classified supplemental work
+     * advances both counters; hardware elapsed advances only by their
+     * difference. Physical bus/wait/interrupt charges advance work alone. */
+    uint64_t supplemental_master_cycles;
+    uint8 supplemental_scope, supplemental_blocked;
+#endif
 
     /* Master-clock timestamp visible to cartridge coprocessors during the
      * current generated basic block. Generated blocks latch this before
@@ -182,6 +189,44 @@ typedef struct CpuState {
      * the end of the block before observing a CPU bus access inside it. */
     uint64_t coprocessor_master_cycles;
 } CpuState;
+
+static inline uint64_t cpu_hardware_master(const CpuState *cpu) {
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+    return cpu->master_cycles-cpu->supplemental_master_cycles;
+#else
+    return cpu->master_cycles;
+#endif
+}
+static inline uint64_t cpu_supplemental_master(const CpuState *cpu) {
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+    return cpu->supplemental_master_cycles;
+#else
+    (void)cpu;return 0;
+#endif
+}
+static inline int cpu_timing_state_valid(const CpuState *cpu) {
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+    return cpu->supplemental_master_cycles<=cpu->master_cycles &&
+        cpu->supplemental_scope<=1 && cpu->supplemental_blocked<=cpu->supplemental_scope &&
+        cpu->coprocessor_master_cycles<=cpu_hardware_master(cpu);
+#else
+    (void)cpu;return 1;
+#endif
+}
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+typedef bool (*CpuSupplementalPolicy)(const CpuState *cpu);
+void cpu_set_supplemental_policy(CpuSupplementalPolicy policy);
+void cpu_charge_work(CpuState *cpu,uint64_t clocks);
+void cpu_charge_bus(CpuState *cpu,uint8 bank,uint16 addr,uint64_t clocks);
+void cpu_supplemental_physical_access(CpuState *cpu);
+#else
+static inline void cpu_charge_work(CpuState *cpu,uint64_t clocks) {cpu->master_cycles+=clocks;}
+static inline void cpu_charge_bus(CpuState *cpu,uint8 bank,uint16 addr,uint64_t clocks) {
+    (void)bank;(void)addr;cpu->master_cycles+=clocks;
+}
+static inline void cpu_supplemental_physical_access(CpuState *cpu) {(void)cpu;}
+#endif
+static inline void cpu_charge_physical(CpuState *cpu,uint64_t clocks) {cpu->master_cycles+=clocks;}
 
 /* NB: NLR pending-skip state is intentionally NOT a CpuState field.
  * It's declared as a function-local `RecompReturn _pending_skip` at

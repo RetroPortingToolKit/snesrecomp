@@ -103,7 +103,7 @@ static void bridge_apu_flush(CpuState *cpu) {
          * Star Ocean's name-entry music transfer writes data to $2140-$2143
          * and polls for a response; without this sync the SPC is frozen. */
         RtlApuLock();
-        g_apu_last_sync_master = cpu->master_cycles;
+        g_apu_last_sync_master = cpu_hardware_master(cpu);
         rtl_sync_apu_to_cpu_locked();
         RtlApuUnlock();
         s_apu_pending_master = 0;
@@ -111,7 +111,7 @@ static void bridge_apu_flush(CpuState *cpu) {
     }
     RtlApuLock();
     g_snes->apuCatchupCycles += (double)s_apu_pending_master * kInterpApuPerMaster;
-    g_apu_last_sync_master = cpu->master_cycles;
+    g_apu_last_sync_master = cpu_hardware_master(cpu);
     snes_catchupApu(g_snes);
     /* After the relative catch-up, resync the SPC to the absolute guest clock.
      * snes_catchupApu advances portClock proportionally to master cycles, but
@@ -219,8 +219,10 @@ static inline unsigned bridge_ctz64(uint64_t v) {
 #endif
 }
 
-static void bridge_timing_bus(uint32_t adr) {
+static void bridge_timing_bus(CpuState *cpu,uint32_t adr) {
     if (!s_interp_bus_timing_active) return;
+    if(cpu_wram_offset((uint8_t)(adr>>16),(uint16_t)adr)<0 && (uint16_t)adr<0x8000)
+        cpu_supplemental_physical_access(cpu);
     s_interp_bus_cycles++;
     s_interp_bus_master+=bridge_region_speed(adr);
 }
@@ -324,7 +326,7 @@ static int bridge_read_is_stable(uint32_t adr) {
 
 static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
     CpuState *cpu = (CpuState *)mem;
-    bridge_timing_bus(adr);
+    bridge_timing_bus(cpu,adr);
     if (!bridge_read_is_stable(adr)) s_interp_volatile_read_epoch++;
     int continuous=bridge_continuous_read(adr);
     if (continuous) {
@@ -373,6 +375,7 @@ static int bridge_yield_diag(void) {
     return v;
 }
 static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
+    CpuState *cpu = (CpuState *)mem;
     /* SNESRECOMP_REGWRITE_DIAG=1: announce every hardware-register write
      * BEFORE it is issued. For a bus access that does not return, the last
      * line printed names the register that blocked. */
@@ -382,14 +385,13 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
         if (a16 >= 0x2100 && a16 <= 0x43FF)
           fprintf(stderr, "[regwrite] -> $%04X = %02X\n", (unsigned)a16,
                   (unsigned)val); } }
-    bridge_timing_bus(adr);
+    bridge_timing_bus(cpu,adr);
     g_interp_bridge_write_epoch++;
-    CpuState *cpu = (CpuState *)mem;
     const int is_apu_port = bridge_is_apu_port(adr);
     if (is_apu_port && bridge_apu_port_diag_enabled()) {
         static unsigned reports;
         if(reports++<131072) fprintf(stderr,"[apu_port] write $%04X=%02X master=%llu\n",
-          (unsigned)(uint16_t)adr,val,(unsigned long long)cpu->master_cycles);
+          (unsigned)(uint16_t)adr,val,(unsigned long long)cpu_hardware_master(cpu));
     }
     if (is_apu_port) bridge_apu_flush(cpu);
     cpu_write8(cpu, (uint8)((adr >> 16) & 0xFF), (uint16)(adr & 0xFFFF), val);
@@ -433,12 +435,12 @@ static int bridge_hw_word(uint32_t adrl, uint32_t adrh) {
 static bool bridge_bus_read_word(void *mem, uint32_t adrl, uint32_t adrh,
                                  uint16_t *out) {
     if (!bridge_hw_word(adrl, adrh)) return false;
-    bridge_timing_bus(adrl);
-    bridge_timing_bus(adrh);
+    CpuState *cpu = (CpuState *)mem;
+    bridge_timing_bus(cpu,adrl);
+    bridge_timing_bus(cpu,adrh);
     s_interp_volatile_read_epoch++;  /* a claimed word is always MMIO */
     if (bridge_continuous_read(adrl) || bridge_continuous_read(adrh))
         s_interp_continuous_read_epoch++;
-    CpuState *cpu = (CpuState *)mem;
     const int is_apu_port = bridge_is_apu_port(adrl);
     if (is_apu_port) bridge_apu_flush(cpu);
     *out = cpu_read16(cpu, (uint8)((adrl >> 16) & 0xFF), (uint16)(adrl & 0xFFFF));
@@ -446,7 +448,7 @@ static bool bridge_bus_read_word(void *mem, uint32_t adrl, uint32_t adrh,
         static uint16_t last=0xffff; static unsigned reports;
         if (*out!=last && reports++<256) {
             fprintf(stderr,"[apu_port] read $2140=%04X pc-master=%llu pending=%llu\n",
-                    *out,(unsigned long long)cpu->master_cycles,
+                    *out,(unsigned long long)cpu_hardware_master(cpu),
                     (unsigned long long)s_apu_pending_master);
             last=*out;
         }
@@ -467,15 +469,15 @@ static bool bridge_bus_write_word(void *mem, uint32_t adrl, uint32_t adrh,
     /* reversed = RMW write-back (high byte first on hardware); keep those on
      * the faithful byte path — WriteRegWord would flip non-APU order. */
     if (reversed || !bridge_hw_word(adrl, adrh)) return false;
-    bridge_timing_bus(adrl);
-    bridge_timing_bus(adrh);
-    g_interp_bridge_write_epoch++;
     CpuState *cpu = (CpuState *)mem;
+    bridge_timing_bus(cpu,adrl);
+    bridge_timing_bus(cpu,adrh);
+    g_interp_bridge_write_epoch++;
     const int is_apu_port = bridge_is_apu_port(adrl);
     if (is_apu_port && bridge_apu_port_diag_enabled()) {
         static unsigned reports;
         if(reports++<131072) fprintf(stderr,"[apu_port] writew $%04X=%04X master=%llu\n",
-          (unsigned)(uint16_t)adrl,val,(unsigned long long)cpu->master_cycles);
+          (unsigned)(uint16_t)adrl,val,(unsigned long long)cpu_hardware_master(cpu));
     }
     if (is_apu_port) bridge_apu_flush(cpu);
     cpu_write16(cpu, (uint8)((adrl >> 16) & 0xFF), (uint16)(adrl & 0xFFFF), val);
@@ -631,6 +633,9 @@ static int      s_interp_pctrace    = 0;
 static int      s_lle_wai_yield     = 0;
 static int      s_lle_quiescent_yield = 0;
 static uint64_t s_lle_master_deadline = 0;
+static uint64_t bridge_deadline_clock(const CpuState *cpu) {
+    return g_interp_native_suspend_active?cpu->master_cycles:cpu_hardware_master(cpu);
+}
 /* Depth of nested interpreter runs and the run that owns the current paired
  * AOT bounce. A rewritten/non-local return from that AOT root must resume the
  * owning interpreter's guest call chain. */
@@ -893,7 +898,7 @@ void interp_bridge_capture_native_frame(CpuState *cpu, uint32_t entry, uint32_t 
     RecompReturn pending, uint8_t mx, uint8_t frame, uint8_t tail) {
     if (!g_interp_native_suspend_active && !g_interp_native_resume_running) return;
     if (frame ? (!s_lle_unwind_active || !s_lle_unwind_is_deadline) :
-        (!s_lle_master_deadline || cpu->master_cycles<s_lle_master_deadline)) return;
+        (!s_lle_master_deadline || bridge_deadline_clock(cpu)<s_lle_master_deadline)) return;
     if (s_native_count >= kNativeFrames || call_s >= 0x2000 || call_s < frame) {
         s_native_count = kNativeFrames + 1; return;
     }
@@ -997,7 +1002,7 @@ size_t interp_bridge_rb_state_size(void) { return sizeof(InterpBridgeRbState); }
 
 bool interp_bridge_rb_state_valid(const void *data, const CpuState *cpu, const uint8_t *wram) {
     const InterpBridgeRbState *s = (const InterpBridgeRbState *)data;
-    if (!s || !cpu || s->magic != INTERP_BRIDGE_RB_MAGIC) return false;
+    if (!s || !cpu || !cpu_timing_state_valid(cpu) || s->magic != INTERP_BRIDGE_RB_MAGIC) return false;
     CpuState probe=*cpu;probe.ram=(uint8_t *)wram;
     const BridgePendingCall *p = &s->pending_native_call;
     if (!p->valid) {
@@ -1125,7 +1130,7 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
      * the two depth guards is zero -- the guards are file-static and invisible
      * from outside. Rate-limited to a handful of lines. */
     if (cpu && s_lle_master_deadline != 0 &&
-        cpu->master_cycles >= s_lle_master_deadline &&
+        bridge_deadline_clock(cpu) >= s_lle_master_deadline &&
         !(s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0)) {
         static int diag_n = -1;
         if (diag_n < 0) diag_n = getenv("SNESRECOMP_DEADLINE_DIAG") ? 0 : 1000;
@@ -1136,14 +1141,14 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
                     "sched_depth=%d bounce_owner_depth=%d master=%llu "
                     "deadline=%llu\n",
                     s_lle_sched_depth, s_interp_bounce_owner_depth,
-                    (unsigned long long)cpu->master_cycles,
+                    (unsigned long long)bridge_deadline_clock(cpu),
                     (unsigned long long)s_lle_master_deadline);
         }
     }
     const int reached =
         cpu && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 &&
         s_lle_master_deadline != 0 &&
-        cpu->master_cycles >= s_lle_master_deadline;
+        bridge_deadline_clock(cpu) >= s_lle_master_deadline;
     if (reached) {
         s_lle_next_unwind_is_deadline = 1;
         static int fired = -1;
@@ -1153,7 +1158,7 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
             fprintf(stderr, "[deadline_diag] FIRED master=%llu deadline=%llu "
                     "sched=%d bounce=%d S=%04X X=%04X Y=%04X "
                     "DB=%02X D=%04X PB=%02X m=%u x=%u\n",
-                    (unsigned long long)cpu->master_cycles,
+                    (unsigned long long)bridge_deadline_clock(cpu),
                     (unsigned long long)s_lle_master_deadline,
                     s_lle_sched_depth, s_interp_bounce_owner_depth,
                     (unsigned)cpu->S, (unsigned)cpu->X, (unsigned)cpu->Y,
@@ -1954,7 +1959,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             return 1;
         }
         if ((auto_quiescent || g_interp_native_suspend_active) && s_lle_master_deadline &&
-            cpu->master_cycles >= s_lle_master_deadline) {
+            bridge_deadline_clock(cpu) >= s_lle_master_deadline) {
             /* Explicit finite title cuts also reach a nested byte fallback.
              * Hand its actual next instruction through the existing deadline
              * unwind, before a later native return can finish the bound pass. */
@@ -1993,7 +1998,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         return 1;
                     }
                     if (auto_quiescent && s_lle_master_deadline &&
-                        cpu->master_cycles >= s_lle_master_deadline) {
+                        bridge_deadline_clock(cpu) >= s_lle_master_deadline) {
                         lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_D9_DEADLINE, in.sp);
                         sync_interp_to_cpu(&in, cpu);
                         bridge_apu_flush(cpu);
@@ -2002,33 +2007,33 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     if (in.pc == 0x84B4u) {
                         if (in.z) {
                             cpu->cycles += 3u;
-                            cpu->master_cycles += 18u;
+                            cpu_charge_physical(cpu, 18u);
                             in.pc = 0x84B2u;
                         } else {
                             cpu->cycles += 2u;
-                            cpu->master_cycles += 12u;
+                            cpu_charge_physical(cpu, 12u);
                             in.pc = 0x84B5u;
                         }
-                        if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+                        if (g_snes) snes_sync_master_clock(g_snes, cpu_hardware_master(cpu));
                         if (g_snes && g_snes->cart)
-                            cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
-                        cpu->coprocessor_master_cycles = cpu->master_cycles;
+                            cart_sync_coprocessors(g_snes->cart, cpu_hardware_master(cpu));
+                        cpu->coprocessor_master_cycles = cpu_hardware_master(cpu);
                         if (in.pc == 0x84B5u) break;
                         continue;
                     }
 
                     cpu->cycles += 3u;
-                    cpu->master_cycles += 18u;
+                    cpu_charge_physical(cpu, 18u);
                     {
                         const uint8_t v = (uint8_t)cpu->ram[0x00D9u];
                         in.a = (uint16_t)((in.a & 0xFF00u) | v);
                         in.z = (v == 0);
                         in.n = (v & 0x80u) != 0;
                     }
-                    if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+                    if (g_snes) snes_sync_master_clock(g_snes, cpu_hardware_master(cpu));
                     if (g_snes && g_snes->cart)
-                        cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
-                    cpu->coprocessor_master_cycles = cpu->master_cycles;
+                        cart_sync_coprocessors(g_snes->cart, cpu_hardware_master(cpu));
+                    cpu->coprocessor_master_cycles = cpu_hardware_master(cpu);
                     if (auto_quiescent && !in.i && g_snes && g_snes->inIrq) {
                         lle_resume_set(0xC084B4u, INTERP_RESUME_SITE_D9_IRQ, in.sp);
                         sync_interp_to_cpu(&in, cpu);
@@ -2036,7 +2041,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         return 1;
                     }
                     if (auto_quiescent && s_lle_master_deadline &&
-                        cpu->master_cycles >= s_lle_master_deadline) {
+                        bridge_deadline_clock(cpu) >= s_lle_master_deadline) {
                         lle_resume_set(0xC084B4u, INTERP_RESUME_SITE_D9_DEADLINE, in.sp);
                         sync_interp_to_cpu(&in, cpu);
                         bridge_apu_flush(cpu);
@@ -2044,19 +2049,19 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     }
                     if (in.z) {
                         cpu->cycles += 3u;
-                        cpu->master_cycles += 18u;
-                        if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+                        cpu_charge_physical(cpu, 18u);
+                        if (g_snes) snes_sync_master_clock(g_snes, cpu_hardware_master(cpu));
                         if (g_snes && g_snes->cart)
-                            cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
-                        cpu->coprocessor_master_cycles = cpu->master_cycles;
+                            cart_sync_coprocessors(g_snes->cart, cpu_hardware_master(cpu));
+                        cpu->coprocessor_master_cycles = cpu_hardware_master(cpu);
                     } else {
                         cpu->cycles += 2u;
-                        cpu->master_cycles += 12u;
+                        cpu_charge_physical(cpu, 12u);
                         in.pc = 0x84B5u;
-                        if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+                        if (g_snes) snes_sync_master_clock(g_snes, cpu_hardware_master(cpu));
                         if (g_snes && g_snes->cart)
-                            cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
-                        cpu->coprocessor_master_cycles = cpu->master_cycles;
+                            cart_sync_coprocessors(g_snes->cart, cpu_hardware_master(cpu));
+                        cpu->coprocessor_master_cycles = cpu_hardware_master(cpu);
                         break;
                     }
                 }
@@ -2121,8 +2126,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             if (s_vff_log) {
                 fprintf(stderr, "[VFF] entry f=%d pc=%06X m=%llu intra=%llu v=%u h=%u beamML=%llu apu_pend=%llu\n",
                         snes_frame_counter, (unsigned)pc_before,
-                        (unsigned long long)cpu->master_cycles,
-                        (unsigned long long)(cpu->master_cycles % 357368u),
+                        (unsigned long long)cpu_hardware_master(cpu),
+                        (unsigned long long)(cpu_hardware_master(cpu) % 357368u),
                         g_snes->vPos, g_snes->hPos,
                         (unsigned long long)g_snes->beamMasterLast,
                         (unsigned long long)s_apu_pending_master);
@@ -2161,40 +2166,40 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                             if (!(g_snes->vIrqEnabled && g_snes->vTimer > v &&
                                   g_snes->vTimer <= 224u)) {
                                 const uint64_t d = 225u * 1364u -
-                                    (cpu->master_cycles % 357368u);
+                                    (cpu_hardware_master(cpu) % 357368u);
                                 if (d >= step)
-                                    target = cpu->master_cycles +
+                                    target = cpu_hardware_master(cpu) +
                                              step * ((d + step - 1u) / step);
                             } else {
                                 const uint64_t trig =
                                     (uint64_t)g_snes->vTimer * 1364u;
                                 const uint64_t pos =
-                                    cpu->master_cycles % 357368u;
+                                    cpu_hardware_master(cpu) % 357368u;
                                 if (trig > pos) {
                                     const uint64_t d = trig - pos;
                                     const uint64_t k = (d - 1u) / step;
                                     if (k >= 1u)
-                                        target = cpu->master_cycles + step * k;
+                                        target = cpu_hardware_master(cpu) + step * k;
                                 }
                             }
                         } else if (is_bmi && v >= 225u && v <= 261u) {
                             if (!(g_snes->vIrqEnabled && g_snes->vTimer >= v &&
                                   g_snes->vTimer <= 261u)) {
                                 const uint64_t d = 357368u -
-                                    (cpu->master_cycles % 357368u);
+                                    (cpu_hardware_master(cpu) % 357368u);
                                 if (d >= step)
-                                    target = cpu->master_cycles +
+                                    target = cpu_hardware_master(cpu) +
                                              step * (d / step);
                             }
                         }
-                        if (target > cpu->master_cycles) {
-                            const uint64_t skip = target - cpu->master_cycles;
+                        if (target > cpu_hardware_master(cpu)) {
+                            const uint64_t skip = target - cpu_hardware_master(cpu);
                             if (s_vff_log) {
                                 fprintf(stderr, "[VFF] fire f=%d pc=%06X m=%llu v=%u h=%u d=%llu target=%llu skip=%llu\n",
                                         snes_frame_counter, (unsigned)pc_before,
-                                        (unsigned long long)cpu->master_cycles,
+                                        (unsigned long long)cpu_hardware_master(cpu),
                                         g_snes->vPos, g_snes->hPos,
-                                        (unsigned long long)(target - cpu->master_cycles),
+                                        (unsigned long long)(target - cpu_hardware_master(cpu)),
                                         (unsigned long long)target,
                                         (unsigned long long)skip);
                             }
@@ -2220,7 +2225,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                 s_apu_pending_master += _rest;
                                 if (!_chunk) break;
                             }
-                            cpu->master_cycles = target;
+                            cpu_charge_physical(cpu,target-cpu_hardware_master(cpu));
                             snes_sync_master_clock(g_snes, target);
                         }
                     }
@@ -2306,18 +2311,18 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                  * each step, in its order: the step cap, then
                                  * the deadline. */
                                 if (steps + j >= step_cap) { capped = 1; break; }
-                                if (cpu->master_cycles >= s_lle_master_deadline)
+                                if (bridge_deadline_clock(cpu) >= s_lle_master_deadline)
                                     break;
                                 g_interp_bridge_steps++;
                                 cpu->cycles += idle_cost[e].cyc;
-                                cpu->master_cycles += idle_cost[e].master;
+                                cpu_charge_physical(cpu, idle_cost[e].master);
                                 snes_refresh_charge();
                                 cpu->open_bus = idle_cost[e].open_bus;
                                 if (apu_pending) {
                                     s_apu_pending_master += idle_cost[e].master;
                                     if (s_apu_pending_master >= bridge_bounce_flush_thresh()) {
-                                        cpu->coprocessor_master_cycles = cpu->master_cycles;
-                                        snes_sync_master_clock(g_snes, cpu->master_cycles);
+                                        cpu->coprocessor_master_cycles = cpu_hardware_master(cpu);
+                                        snes_sync_master_clock(g_snes, cpu_hardware_master(cpu));
                                         bridge_apu_flush(cpu);
                                     }
                                 }
@@ -2328,10 +2333,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                             in.c = at->c; in.z = at->z; in.v = at->v; in.n = at->n;
                             in.i = at->i; in.d = at->d; in.mf = at->mf;
                             in.xf = at->xf; in.e = at->e;
-                            cpu->coprocessor_master_cycles = cpu->master_cycles;
-                            snes_sync_master_clock(g_snes, cpu->master_cycles);
+                            cpu->coprocessor_master_cycles = cpu_hardware_master(cpu);
+                            snes_sync_master_clock(g_snes, cpu_hardware_master(cpu));
                             if (g_snes->cart)
-                                cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
+                                cart_sync_coprocessors(g_snes->cart, cpu_hardware_master(cpu));
                             if (capped) {
                                 steps = step_cap;
                                 goto idle_replay_step_cap;
@@ -2357,6 +2362,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                          * on every such read. */
                         lle_resume_set(pc_before,
                                        INTERP_RESUME_SITE_QUIESCENT, in.sp);
+                        cpu_supplemental_physical_access(cpu);
                         s_lle_quiescent_yield = 1;
                         /* Flush accumulated SPC time BEFORE yielding so the
                          * SPC700 processes any pending port writes (Star Ocean
@@ -2680,7 +2686,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     double _ms = 1000.0 * (double)(_now - _rl_last) / CLOCKS_PER_SEC;
                     fprintf(stderr, "[rate] step=%ld pc=$%06X m=%llu 8192 steps in %.1f ms (%.0f ns/step)\n",
                             (long)steps, (unsigned)pc_before,
-                            (unsigned long long)cpu->master_cycles, _ms,
+                            (unsigned long long)cpu_hardware_master(cpu), _ms,
                             _ms * 1e6 / 8192.0);
                 }
                 _rl_last = _now;
@@ -2840,7 +2846,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         g_interp_wlog_pc24 = pc_before & 0xFFFFFFu;
         if (wlog_state_sync)
             sync_interp_to_cpu(&in, cpu);
-        cpu->coprocessor_master_cycles = cpu->master_cycles;
+        cpu->coprocessor_master_cycles = cpu_hardware_master(cpu);
         if (s_interp_pctrace && steps < 4)
             fprintf(stderr, "[pctrace] step=%ld pre-runOpcode pc=%06X\n",
                     steps, (unsigned)pc_before);
@@ -2848,6 +2854,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             g_interp_bridge_pc_hook(pc_before & 0xFFFFFFu,
                                     in.mf ? 1 : 0, in.xf ? 1 : 0);
         if (s_idle_poll_count) s_idle_poll_now = bridge_is_idle_poll(pc_before);
+        if(s_idle_poll_now || op==0xcb || op==0xdb)cpu_supplemental_physical_access(cpu);
         int _cyc = interp816_runOpcode(&in);   /* executes the opcode; pushes/pops frames */
         s_idle_poll_now = 0;
         if (s_interp_pctrace && steps < 4)
@@ -2881,15 +2888,17 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                ? (unsigned)_cyc - s_interp_bus_cycles : 0;
             uint64_t _master = s_interp_bus_master + (uint64_t)_internal * 6u;
             g_interp_bridge_steps++;
+            const uint64_t _hardware_before=cpu_hardware_master(cpu);
             cpu->cycles        += (uint64_t)_cyc;
-            cpu->master_cycles += _master;
+            cpu_charge_work(cpu, _master);
+            const uint64_t _physical_master=cpu_hardware_master(cpu)-_hardware_before;
             /* DRAM refresh tax — shared watermark with the AOT tier's
              * WatchdogCheck charge; see common_cpu_infra.c. */
             snes_refresh_charge();
-            cpu->coprocessor_master_cycles = cpu->master_cycles;
-            if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+            cpu->coprocessor_master_cycles = cpu_hardware_master(cpu);
+            if (g_snes) snes_sync_master_clock(g_snes, cpu_hardware_master(cpu));
             if (g_snes && g_snes->cart)
-                cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
+                cart_sync_coprocessors(g_snes->cart, cpu_hardware_master(cpu));
 #ifdef SNES_COSIM
             /* Shared APU clock (common_rtl.h): the guest-time advance is a
              * per-side clock (master-cycle accounting differs between the
@@ -2906,7 +2915,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     !interp_bridge_use_absolute_apu_timeline(
                         rtl_apu_frame_timeline_active(),
                         g_snes && cart_has_sa1(g_snes->cart), false)) {
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+                    s_apu_pending_master += _physical_master;
+#else
                     s_apu_pending_master += _master;
+#endif
                     if (s_apu_pending_master >= bridge_bounce_flush_thresh()) bridge_apu_flush(cpu);
                 }
             }
@@ -3555,8 +3568,15 @@ int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
      * runs an architectural interrupt handler through, so counting here
      * cannot miss a delivery the way a per-host hook would. */
     ppudma_note_interrupt(g_snes && g_snes->inNmi);
-    return interp_bridge_run_ex2(cpu, entry_pc24, cpu->S, NULL, NULL,
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+    cpu_interrupt_context_enter();
+#endif
+    int result=interp_bridge_run_ex2(cpu, entry_pc24, cpu->S, NULL, NULL,
                                  0, 0, 0, 0, NULL, 0, 1);
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+    cpu_interrupt_context_leave();
+#endif
+    return result;
 }
 
 /* ── tier-down entry (called from generated indirect-dispatch defaults) ───── */

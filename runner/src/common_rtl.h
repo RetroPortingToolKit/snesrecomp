@@ -354,6 +354,7 @@ struct SaveLoadInfo;
 void RtlSaveExecutionState(struct SaveLoadInfo *sli);
 bool RtlLoadExecutionState(struct SaveLoadInfo *sli);
 bool RtlExecutionStateValid(const void *data, size_t size, const uint8 *wram);
+bool RtlExecutionStateClocksMatch(const void *data,size_t size,uint64_t work,uint64_t supplemental);
 /* Unread bytes in a snapshot stream, or SIZE_MAX for an unknown stream.
  * Lets game chunks distinguish historical layouts without probing past EOF. */
 size_t RtlStateBytesRemaining(struct SaveLoadInfo *sli);

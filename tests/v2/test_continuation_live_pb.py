@@ -21,7 +21,7 @@ def test_emitted_wait_and_deadline_continuations_keep_live_bank(tmp_path):
     # Execute the actual entry guards; both paths return before the body.
     entry = generated.split('  RecompReturn _pending_skip')[0] + '  assert(0); return 0;\n}\n'
     # Execute an actual generated charge, including the live FastROM condition.
-    charge = re.search(r'cpu->master_cycles \+= (\d+) \* ([^;]+);', generated)
+    charge = re.search(r'cpu_charge_work\(cpu, (\d+) \* ([^;]+)\);', generated)
     assert charge
     cycles = int(charge[1])
     source = r'''
@@ -30,6 +30,7 @@ def test_emitted_wait_and_deadline_continuations_keep_live_bank(tmp_path):
 typedef uint32_t uint32;
 typedef int RecompReturn;
 typedef struct { uint8_t PB; uint16_t S; uint64_t master_cycles; } CpuState;
+static void cpu_charge_work(CpuState *cpu,uint64_t clocks) {cpu->master_cycles+=clocks;}
 const char *g_last_recomp_func;
 static unsigned g_memsel, deadline, depth;
 static uint32 resume;

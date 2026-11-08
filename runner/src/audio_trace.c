@@ -30,9 +30,9 @@ static uint64_t wall_ns(void) { return g_ref_master_cycles * 4657ull / 100ull; }
 #include "cpu_state.h"
 extern CpuState g_cpu;
 #ifndef AUDIO_TRACE_WALL_MS_DEFINED
-static uint64_t wall_ms(void) { return g_cpu.master_cycles / 21477ull; }
+static uint64_t wall_ms(void) { return cpu_hardware_master(&g_cpu) / 21477ull; }
 #endif
-static uint64_t wall_ns(void) { return g_cpu.master_cycles * 4657ull / 100ull; }
+static uint64_t wall_ns(void) { return cpu_hardware_master(&g_cpu) * 4657ull / 100ull; }
 #endif
 #elif defined(_WIN32)
 #include <windows.h>

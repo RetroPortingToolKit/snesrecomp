@@ -63,7 +63,7 @@ const char *rtl_game_title(void) {
 
 static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
   g_cpu.master_cycles += clocks;
-  snes_sync_master_clock(snes, g_cpu.master_cycles);
+  snes_sync_master_clock(snes, cpu_hardware_master(&g_cpu));
 }
 
 void RtlRegisterGame(const RtlGameInfo *info) {
@@ -157,6 +157,34 @@ void cpu_interrupt_context_leave(void) {
 int cpu_interrupt_context_active(void) {
   return g_interrupt_context_depth != 0;
 }
+#ifdef SNESRECOMP_SUPPLEMENTAL_TIMING
+static CpuSupplementalPolicy s_supplemental_policy;
+void cpu_set_supplemental_policy(CpuSupplementalPolicy policy) {s_supplemental_policy=policy;}
+static bool cpu_supplemental_work(CpuState *cpu) {
+  if(cpu_interrupt_context_active())return false;
+  bool active=s_supplemental_policy && s_supplemental_policy(cpu);
+  if(!active)cpu->supplemental_scope=cpu->supplemental_blocked=0;
+  else if(!cpu->supplemental_scope){cpu->supplemental_scope=1;cpu->supplemental_blocked=0;}
+  return active && !cpu->supplemental_blocked;
+}
+void cpu_supplemental_physical_access(CpuState *cpu) {
+  /* Once the replay touches hardware, its remaining computations/polling
+   * retain physical time until that actual native replay returns. No clock
+   * already charged is reclassified or refunded. */
+  if(cpu_supplemental_work(cpu))cpu->supplemental_blocked=1;
+}
+void cpu_charge_work(CpuState *cpu,uint64_t clocks) {
+  bool supplemental=cpu_supplemental_work(cpu);
+  cpu->master_cycles+=clocks;
+  if(supplemental)cpu->supplemental_master_cycles+=clocks;
+}
+void cpu_charge_bus(CpuState *cpu,uint8 bank,uint16 addr,uint64_t clocks) {
+  /* The title opt-in uses ordinary LoROM/WRAM. All device, expansion and
+   * cartridge-RAM windows retain physical bus time. */
+  if(cpu_wram_offset(bank,addr)>=0 || addr>=0x8000)cpu_charge_work(cpu,clocks);
+  else {cpu_supplemental_physical_access(cpu);cpu_charge_physical(cpu,clocks);}
+}
+#endif
 
 void cpu_tailcall_inherit_return_context(uint16_t entry_s, uint8_t hrv) {
   g_tailcall_entry_s = entry_s;
@@ -892,9 +920,9 @@ void WatchdogFrameStart(void) {
  * exempted rather than charged. */
 uint64_t g_refresh_charged_upto;
 static uint64_t s_refresh_phase;
-void snes_refresh_exempt(void) { g_refresh_charged_upto = g_cpu.master_cycles; }
+void snes_refresh_exempt(void) { g_refresh_charged_upto = cpu_hardware_master(&g_cpu); }
 void snes_refresh_charge(void) {
-  uint64_t m = g_cpu.master_cycles;
+  uint64_t m = cpu_hardware_master(&g_cpu);
   if (g_refresh_charged_upto == 0 || m < g_refresh_charged_upto) {
     g_refresh_charged_upto = m;
     return;
@@ -911,7 +939,7 @@ void snes_refresh_charge(void) {
     s_refresh_phase -= lines * 1364u;
     g_cpu.master_cycles += 40u * lines;
   }
-  g_refresh_charged_upto = g_cpu.master_cycles;
+  g_refresh_charged_upto = cpu_hardware_master(&g_cpu);
 }
 
 /*
@@ -1142,7 +1170,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
      * other way into a fresh machine and has to agree with it: two entry
      * points must not disagree about what "cold boot" means. */
     rtl_reset_host_pacing();
-    g_snes->beamMasterLast = g_cpu.master_cycles;
+    g_snes->beamMasterLast = cpu_hardware_master(&g_cpu);
     SnesEnterNativeMode();
   } else {
     g_snes->cart->ramSize = 2048;
