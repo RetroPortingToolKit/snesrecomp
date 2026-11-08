@@ -402,6 +402,7 @@ int snes_rewind_overlay_image(const uint32_t **pixels, int *w, int *h) {
     /* Show a window of cells centred on the selection, newest to the right. */
     visible = (RW_STRIP_W - 24) / (RW_CELL_W + RW_CELL_GAP);
     if (visible < 1) visible = 1;
+    if (visible > s_count) visible = s_count;
     first = s_sel - visible / 2;
     if (first < 0) first = 0;
     if (first + visible > s_count) first = s_count - visible;
