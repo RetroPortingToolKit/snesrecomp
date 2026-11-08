@@ -28,6 +28,7 @@
  */
 
 #include "cpu_state.h"
+#include "snes/interp_bridge.h"
 #include "common_rtl.h"
 #include "cpu_trace.h"
 #include "snes/snes.h"
@@ -1127,10 +1128,9 @@ const char *cpu_dispatch_entry_reason(uint32_t pc24, uint8_t mx) {
     return "compiled_entry_available_check_policy";
 }
 
-static RecompReturn (*_cpu_dispatch_lookup(CpuState *cpu, uint32 pc24))(CpuState *) {
+static RecompReturn (*_cpu_dispatch_lookup_variant(CpuState *cpu, uint32 pc24, unsigned idx))(CpuState *) {
     const DispatchEntry *row = _cpu_dispatch_find(pc24);
     if (row != NULL) {
-        unsigned idx = (unsigned)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1));
         RecompReturn (*fp)(CpuState *) = row->variant[idx];
         /* A WRAM body may only run while its live bytes match the snapshot. */
         if (fp != NULL && _ram_guard_blocks(cpu, pc24)) return NULL;
@@ -1139,11 +1139,32 @@ static RecompReturn (*_cpu_dispatch_lookup(CpuState *cpu, uint32 pc24))(CpuState
     return NULL;
 }
 
+static RecompReturn (*_cpu_dispatch_lookup(CpuState *cpu, uint32 pc24))(CpuState *) {
+    return _cpu_dispatch_lookup_variant(cpu,pc24,(unsigned)(((cpu->m_flag&1)<<1)|(cpu->x_flag&1)));
+}
+
+int cpu_dispatch_has_variant(CpuState *cpu,uint32 pc24,uint8 mx) {
+    if(mx>3)return 0;
+    if(_cpu_dispatch_lookup_variant(cpu,pc24,mx))return 1;
+    return dispatch_has_rom_mirror(pc24) && _cpu_dispatch_lookup_variant(cpu,pc24^0x800000u,mx)!=NULL;
+}
+
+RecompReturn cpu_dispatch_resume_variant(CpuState *cpu,uint32 pc24,uint8 mx) {
+    if(mx>3)return RECOMP_RETURN_NORMAL;
+    RecompReturn (*fp)(CpuState *)=_cpu_dispatch_lookup_variant(cpu,pc24,mx);
+    if(!fp && dispatch_has_rom_mirror(pc24))fp=_cpu_dispatch_lookup_variant(cpu,pc24^0x800000u,mx);
+    if(!fp)return RECOMP_RETURN_NORMAL;
+    /* The generated resume entry restores its local ABI. Keep the current
+     * CPU alias left by the actual child, as the original caller did. */
+    return fp(cpu);
+}
+
 RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc24,
                                   uint16 entry_s_for_miss_restore,
                                   uint32 source_pc24) {
     pc24 &= 0xFFFFFFu;
     source_pc24 &= 0xFFFFFFu;
+    if(g_interp_native_resume_running)interp_bridge_note_native_return(pc24);
     unsigned mx_idx = (unsigned)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1));
     int via_mirror = 0;
     int known_entry = 0;

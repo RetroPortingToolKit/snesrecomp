@@ -20,6 +20,7 @@ string.
 import os
 import sys
 import pathlib
+import re
 
 _THIS_DIR = pathlib.Path(__file__).resolve().parent
 _RECOMPILER_DIR = _THIS_DIR.parent
@@ -1951,6 +1952,13 @@ def emit_function(rom: bytes, bank: int, start: int,
                         lines.append(ln)
                     block_terminated = True
                 elif isinstance(op, Call):
+                    native_call_start = len(lines)
+                    native_call_s = f"_native_call_s_{key.pc & 0xffff:04x}_{key.m}{key.x}_{ii}"
+                    native_successors = {s.pc & 0xffff for s in block.successors if s in cfg.blocks}
+                    native_continuation = (not op.terminal and not op.noreturn and len(native_successors) == 1)
+                    if native_continuation:
+                        lines.extend(["#ifdef SNESRECOMP_NATIVE_CONTINUATIONS",
+                                      f"uint16 {native_call_s} = cpu->S;", "#endif"])
                     # Dispatch-helper JSL: the decoder marked the insn
                     # with `dispatch_entries`. Two routes:
                     #   (a) JSL ExecutePtr helper — index by A, switch
@@ -1989,6 +1997,18 @@ def emit_function(rom: bytes, bank: int, start: int,
                             lines.append(ln)
                         if op.terminal:
                             block_terminated = True
+                    if native_continuation:
+                        continuation_pc = native_successors.pop()
+                        capture = (f"if (g_interp_native_suspend_active || g_interp_native_resume_running) "
+                                   f"interp_bridge_capture_native_frame(cpu, 0x{((bank << 16) | (start & 0xffff)):06x}u, "
+                                   f"(((uint32)cpu->PB << 16) | 0x{continuation_pc:04x}u), {native_call_s}, "
+                                   f"_entry_s, _hrv, _host_return_pc24, _pending_skip, {((entry_m & 1) << 1) | (entry_x & 1)}, {3 if op.long else 2}, _native_tail);")
+                        rewritten = []
+                        for call_line in lines[native_call_start:]:
+                            rewritten.append(call_line)
+                            if re.match(r'if \(_[A-Za-z0-9_]+ != RECOMP_RETURN_NORMAL\) \{', call_line.strip()):
+                                rewritten.extend(["#ifdef SNESRECOMP_NATIVE_CONTINUATIONS", capture, "#endif"])
+                        lines[native_call_start:] = rewritten
                 else:
                     # ReadReg, ALU, Read/Write, etc. — non-terminating.
                     for ln in emit_op(op, getattr(di_insn, 'addr', None)):
@@ -2100,12 +2120,16 @@ def emit_function(rom: bytes, bank: int, start: int,
     src.append(f'  cpu_dbg_funcname("{func_name}");')
     # Trace ring: function entry (carries name hash) — first entry per call.
     fn_entry_pc = (bank << 16) | (start & 0xFFFF)
+    src.extend(['#ifdef SNESRECOMP_NATIVE_CONTINUATIONS', '  if (!g_interp_native_resume_ready)', '#endif'])
     src.append(f'  cpu_trace_func_entry(cpu, 0x{fn_entry_pc:06X}, "{func_name}");')
     # A profile-promoted AOT call tree can stay native across enough guest
     # calls to cross an event-driven host's frame deadline. Yield before
     # entering the next architectural callee so the owning interpreter can
     # deliver NMI/IRQ without discarding the already-pushed guest return frame.
+    src.extend(['#ifdef SNESRECOMP_NATIVE_CONTINUATIONS', '  if (!g_interp_native_resume_ready)', '#endif'])
     src.append('  if (interp_bridge_lle_master_deadline_reached(cpu)) {')
+    src.extend(['#ifdef SNESRECOMP_NATIVE_CONTINUATIONS',
+                f'    interp_bridge_capture_native_entry(cpu, 0x{fn_entry_pc:06x}u, {_transfer_target_expr(fn_entry_pc, False)}, {entry_s_offset}, {_own_inline_skip(fn_entry_pc, inline_arg_map)}, {((entry_m & 1) << 1) | (entry_x & 1)});', '#endif'])
     src.append('    RecompStackPopYield();')
     src.append(
         f'    return interp_bridge_lle_yield_unwind(cpu, {_transfer_target_expr(fn_entry_pc, False)});'
@@ -2156,8 +2180,12 @@ def emit_function(rom: bytes, bank: int, start: int,
     # cpu->host_return_valid right before each invoke (direct call -> 1;
     # tail JMP/JML -> propagate the caller's _hrv; dispatch -> 0).
     src.append(f'  uint8 _hrv = cpu->host_return_valid;')
+    src.append(f'  uint32 _host_return_pc24 = 0xFFFFFFFFu;')
+    src.extend(['#ifdef SNESRECOMP_NATIVE_CONTINUATIONS', '  uint8 _native_tail = 0;',
+                '  if (!g_interp_native_resume_ready || interp_bridge_native_prologue_pending())', '#endif', '  {'])
     src.append(f'  if (cpu_take_tailcall_return_context(&_entry_s, &_hrv)) {{')
     src.append(f'    cpu->host_return_valid = _hrv;')
+    src.extend(['#ifdef SNESRECOMP_NATIVE_CONTINUATIONS', '    _native_tail = 1;', '#endif'])
     src.append(f'  }}')
     # Debug bisection guard (codegen-flag gated): after the prologue has
     # established the ACTUAL invocation's _entry_s/_hrv (incl. tail-call
@@ -2170,7 +2198,6 @@ def emit_function(rom: bytes, bank: int, start: int,
             f'  if (rtl_aot_node_denied(0x{fn_entry_pc:06X}u)) {{ '
             f'RecompStackPop(); return interp_tier_dispatch_balanced('
             f'cpu, {_transfer_target_expr(fn_entry_pc, False)}, 0x{fn_entry_pc:06X}u, _entry_s, _hrv, false); }}')
-    src.append(f'  uint32 _host_return_pc24 = 0xFFFFFFFFu;')
     src.append(f'  if (_hrv == 2 || _hrv == 3) {{')
     src.append(f'    uint16 _host_rpcl = cpu_read8(cpu, 0x00, (uint16)(_entry_s + 1u));')
     src.append(f'    uint16 _host_rpch = cpu_read8(cpu, 0x00, (uint16)(_entry_s + 2u));')
@@ -2193,6 +2220,7 @@ def emit_function(rom: bytes, bank: int, start: int,
     else:
         src.append(f'        (uint16)((((_host_rpch << 8) | _host_rpcl) + 1u) & 0xFFFFu);')
     src.append(f'  }}')
+    src.append('  }')
     src.append(f'  (void)_entry_s;  /* used by trampoline balance check */')
     src.append(f'  (void)_hrv;')
     src.append(f'  (void)_host_return_pc24;')
@@ -2201,6 +2229,16 @@ def emit_function(rom: bytes, bank: int, start: int,
     # resolved to a SKIP_N non-local return (cpu_resolve_ancestor_skip).
     # Index by the just-pushed g_recomp_stack_top; pop is implicit (top--).
     src.append(f'  if (g_recomp_stack_top >= 1) g_cpu_entry_s[g_recomp_stack_top - 1] = _entry_s;')
+    src.extend(['#ifdef SNESRECOMP_NATIVE_CONTINUATIONS',
+                '  if (g_interp_native_resume_ready) {',
+                f'    uint32 _native_pc = interp_bridge_take_native_resume(0x{fn_entry_pc:06x}u, {((entry_m & 1) << 1) | (entry_x & 1)}, &_entry_s, &_hrv, &_host_return_pc24, &_pending_skip, &_native_tail);',
+                '    if (g_recomp_stack_top >= 1) g_cpu_entry_s[g_recomp_stack_top - 1] = _entry_s;',
+                '    switch (((_native_pc & 0xffffu) << 2) | ((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {'])
+    for resume_key in block_order:
+        resume_index = ((resume_key.pc & 0xffff) << 2) | ((resume_key.m & 1) << 1) | (resume_key.x & 1)
+        src.append(f'      case 0x{resume_index:x}u: goto {_label_for(resume_key)};')
+    src.extend(['      default: RecompStackPopYield(); return interp_bridge_lle_yield_unwind(cpu, _native_pc);',
+                '    }', '  }', '#endif'])
     # `entry_hook`: observational host callbacks (docs/ENTRY_HOOK.md).
     for hook_name in sorted({hook_by_pc24[(bank << 16) | (key.pc & 0xFFFF)]
                              for key in block_order
@@ -2235,6 +2273,8 @@ def emit_function(rom: bytes, bank: int, start: int,
         # exact PC through the owning interpreter after host events run.
         src.append(
             f'    if (interp_bridge_lle_master_deadline_reached(cpu)) {{')
+        src.extend(['#ifdef SNESRECOMP_NATIVE_CONTINUATIONS',
+                    f'      interp_bridge_capture_native_frame(cpu, 0x{fn_entry_pc:06x}u, {_transfer_target_expr(block_pc24, False)}, cpu->S, _entry_s, _hrv, _host_return_pc24, _pending_skip, {((entry_m & 1) << 1) | (entry_x & 1)}, 0, _native_tail);', '#endif'])
         src.append('      RecompStackPopYield();')
         src.append(
             f'      return interp_bridge_lle_yield_unwind('

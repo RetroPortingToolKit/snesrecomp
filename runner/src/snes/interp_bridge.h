@@ -231,6 +231,19 @@ void interp_bridge_set_master_deadline(uint64_t master_clock);
 /* Finite title suspension also retains a paired native call stopped before
  * its first instruction. Ordinary frame deadlines keep their existing path. */
 void interp_bridge_set_native_suspend_deadline(uint64_t master_clock);
+extern bool g_interp_native_suspend_active;
+extern bool g_interp_native_resume_ready;
+extern bool g_interp_native_resume_running;
+void interp_bridge_capture_native_frame(CpuState *cpu, uint32_t entry, uint32_t resume,
+    uint16_t call_s, uint16_t entry_s, uint8_t hrv, uint32_t host_return,
+    RecompReturn pending, uint8_t mx, uint8_t frame, uint8_t tail);
+void interp_bridge_capture_native_entry(CpuState *cpu, uint32_t entry, uint32_t resume,
+    int entry_offset, unsigned inline_skip, uint8_t mx);
+uint32_t interp_bridge_take_native_resume(uint32_t entry, uint8_t mx, uint16_t *entry_s,
+    uint8_t *hrv, uint32_t *host_return, RecompReturn *pending, uint8_t *tail);
+bool interp_bridge_native_prologue_pending(void);
+void interp_bridge_note_native_return(uint32_t pc);
+void interp_bridge_finish_native_frame(void);
 void interp_bridge_reset_dynamic_cache(void);
 
 /* True only while a paired AOT bounce is executing inside an auto-quiescent

@@ -170,12 +170,25 @@ typedef struct {
     uint8_t opcode, frame_size, valid;
 } BridgePendingCall;
 static BridgePendingCall s_pending_native_call;
-static bool s_capture_pending_entry;
+bool g_interp_native_suspend_active;
+typedef struct {
+    uint32_t entry, resume, host_return;
+    uint16_t entry_s, call_s, raw_return;
+    uint8_t hrv, mx, frame, pending, return_bank, flags;
+} BridgeNativeFrame;
+_Static_assert(sizeof(BridgeNativeFrame) == 24, "native continuation tuple layout");
+enum { kNativeFrames = 16 };
+static BridgeNativeFrame s_native_frames[kNativeFrames], s_active_native_frame;
+static uint32_t s_native_count, s_native_capture_prefix, s_native_return_pc;
+bool g_interp_native_resume_ready, g_interp_native_resume_running;
 
 void interp_bridge_reset_dynamic_cache(void) {
     memset(s_bridge_dynamic_values, 0, sizeof(s_bridge_dynamic_values));
     memset(&s_pending_native_call, 0, sizeof(s_pending_native_call));
-    s_capture_pending_entry = false;
+    g_interp_native_suspend_active = false;
+    memset(s_native_frames, 0, sizeof(s_native_frames));
+    s_native_count = s_native_capture_prefix = 0;
+    g_interp_native_resume_ready = g_interp_native_resume_running = false;
     s_interp_continuous_read_epoch = 0;
     s_interp_idle_live_epoch = 0;
     s_interp_dynamic_progress_epoch = 0;
@@ -875,6 +888,67 @@ static void lle_unwind_arm(uint32_t pc24, int owner_depth, int is_deadline,
     s_lle_unwind_is_deadline = is_deadline;
 }
 
+void interp_bridge_capture_native_frame(CpuState *cpu, uint32_t entry, uint32_t resume,
+    uint16_t call_s, uint16_t entry_s, uint8_t hrv, uint32_t host_return,
+    RecompReturn pending, uint8_t mx, uint8_t frame, uint8_t tail) {
+    if (!g_interp_native_suspend_active && !g_interp_native_resume_running) return;
+    if (frame ? (!s_lle_unwind_active || !s_lle_unwind_is_deadline) :
+        (!s_lle_master_deadline || cpu->master_cycles<s_lle_master_deadline)) return;
+    if (s_native_count >= kNativeFrames || call_s >= 0x2000 || call_s < frame) {
+        s_native_count = kNativeFrames + 1; return;
+    }
+    BridgeNativeFrame f = {0};
+    f.entry=entry;f.resume=resume;f.host_return=host_return;
+    f.entry_s=entry_s;f.call_s=call_s;f.hrv=hrv;f.mx=mx;f.frame=frame;f.pending=(uint8_t)pending;f.flags=tail;
+    if(frame) {
+        unsigned s=call_s-frame;
+        f.raw_return=cpu->ram[s+1]|(uint16_t)cpu->ram[s+2]<<8;
+        if(frame==3)f.return_bank=cpu->ram[s+3];
+    }
+    memmove(s_native_frames+s_native_capture_prefix+1,s_native_frames+s_native_capture_prefix,
+        (s_native_count-s_native_capture_prefix)*sizeof(f));
+    s_native_frames[s_native_capture_prefix++]=f;++s_native_count;
+}
+
+void interp_bridge_capture_native_entry(CpuState *cpu, uint32_t entry, uint32_t resume,
+    int entry_offset, unsigned inline_skip, uint8_t mx) {
+    if(!g_interp_native_suspend_active && !g_interp_native_resume_running)return;
+    /* The entry deadline precedes the generated prologue. Read its authentic
+     * frame without executing guest bus accesses or consuming tail context. */
+    uint16_t s=(uint16_t)(cpu->S+entry_offset);uint8_t hrv=cpu->host_return_valid;
+    CpuTailcallContextSave tail;cpu_tailcall_context_save(&tail);
+    if(tail.valid){s=tail.entry_s;hrv=tail.hrv;}
+    uint32_t ret=0xffffffffu;
+    if((hrv==2 || hrv==3) && (unsigned)s+hrv<0x2000u) {
+        ret=(uint16_t)((cpu->ram[s+1]|(uint16_t)cpu->ram[s+2]<<8)+1+inline_skip);
+        ret|=(uint32_t)(hrv==3?cpu->ram[s+3]:cpu->PB)<<16;
+    }
+    uint32_t count=s_native_count;
+    interp_bridge_capture_native_frame(cpu,entry,resume,cpu->S,s,hrv,ret,RECOMP_RETURN_NORMAL,mx,0,tail.valid);
+    if(s_native_count==count+1 && s_native_count<=kNativeFrames)s_native_frames[s_native_capture_prefix-1].flags|=2;
+}
+
+uint32_t interp_bridge_take_native_resume(uint32_t entry, uint8_t mx, uint16_t *entry_s,
+    uint8_t *hrv, uint32_t *host_return, RecompReturn *pending, uint8_t *tail) {
+    if(!g_interp_native_resume_ready || s_active_native_frame.entry!=entry || s_active_native_frame.mx!=mx)return 0;
+    *entry_s=s_active_native_frame.entry_s;*hrv=s_active_native_frame.hrv;
+    *host_return=s_active_native_frame.host_return;*pending=(RecompReturn)s_active_native_frame.pending;
+    *tail=s_active_native_frame.flags&1;cpu_restore_native_return_context(*entry_s,*hrv,*tail);
+    CpuTailcallContextSave empty={0};cpu_tailcall_context_restore(&empty);
+    g_interp_native_resume_ready=false;return s_active_native_frame.resume;
+}
+
+bool interp_bridge_native_prologue_pending(void) {return (s_active_native_frame.flags&2)!=0;}
+
+void interp_bridge_note_native_return(uint32_t pc) {s_native_return_pc=pc;}
+
+void interp_bridge_finish_native_frame(void) {
+    /* Ordinary hardware-frame deadlines already discard the native host
+     * callers. Preserve that execution policy after the finite cut completes;
+     * only the unfinished hardware frame carries native continuations. */
+    if(s_native_count){memset(s_native_frames,0,sizeof(s_native_frames));s_native_count=s_native_capture_prefix=0;}
+}
+
 int interp_bridge_in_lle_scheduler(void) { return s_lle_sched_depth > 0; }
 /* A hardware wait can be reached inside an AOT body's nested fallback, not
  * just in the outer scheduler. Preserve the guest continuation and hand it
@@ -912,7 +986,10 @@ typedef struct {
     uint64_t lle_master_deadline;
     BridgeDynamicValue dynamic_values[64];
     BridgePendingCall pending_native_call;
+    uint32_t native_count;
+    BridgeNativeFrame native_frames[kNativeFrames];
 } InterpBridgeRbState;
+_Static_assert(sizeof(InterpBridgeRbState)<=1024,"native continuations fit existing execution residue");
 
 #define INTERP_BRIDGE_RB_MAGIC 0x49425253u /* 'IBRS' */
 
@@ -921,23 +998,48 @@ size_t interp_bridge_rb_state_size(void) { return sizeof(InterpBridgeRbState); }
 bool interp_bridge_rb_state_valid(const void *data, const CpuState *cpu, const uint8_t *wram) {
     const InterpBridgeRbState *s = (const InterpBridgeRbState *)data;
     if (!s || !cpu || s->magic != INTERP_BRIDGE_RB_MAGIC) return false;
+    CpuState probe=*cpu;probe.ram=(uint8_t *)wram;
     const BridgePendingCall *p = &s->pending_native_call;
-    if (!p->valid)
-        return !p->source_pc24 && !p->target_pc24 && !p->entry_s && !p->opcode && !p->frame_size;
-    if (!(p->valid == 1 && wram && p->source_pc24 <= 0xffffffu &&
+    if (!p->valid) {
+        if(p->source_pc24 || p->target_pc24 || p->entry_s || p->opcode || p->frame_size)return false;
+    } else {
+      if (!(p->valid == 1 && wram && p->source_pc24 <= 0xffffffu &&
         (p->source_pc24 & 0xffffu) >= 0x8000u &&
         p->target_pc24 <= 0xffffffu && (p->target_pc24 & 0xffffu) >= 0x8000u &&
         (p->opcode == 0x20 || p->opcode == 0x22 || p->opcode == 0xfc) &&
         p->frame_size == (p->opcode == 0x22 ? 3 : 2) &&
         p->target_pc24 == s->lle_resume_pc24 && p->entry_s == cpu->S && p->entry_s < 0x1ffcu))
         return false;
-    const uint8_t *opcode = cart_getRomPtr(g_snes->cart,
+      const uint8_t *opcode = cart_getRomPtr(g_snes->cart,
         (uint8_t)(p->source_pc24 >> 16), (uint16_t)p->source_pc24);
     const uint16_t ret = (uint16_t)(p->source_pc24 + (p->opcode == 0x22 ? 3 : 2));
-    return opcode && *opcode == p->opcode &&
+      if(!(opcode && *opcode == p->opcode &&
         wram[p->entry_s + 1u] == (uint8_t)ret &&
         wram[p->entry_s + 2u] == (uint8_t)(ret >> 8) &&
-        (p->opcode != 0x22 || wram[p->entry_s + 3u] == (uint8_t)(p->source_pc24 >> 16));
+        (p->opcode != 0x22 || wram[p->entry_s + 3u] == (uint8_t)(p->source_pc24 >> 16))))return false;
+    }
+    if(s->native_count>kNativeFrames)return false;
+    for(unsigned i=0;i<kNativeFrames;++i) {
+      const BridgeNativeFrame *f=&s->native_frames[i];
+      if(i>=s->native_count) {
+        static const BridgeNativeFrame empty;
+        if(memcmp(f,&empty,sizeof(*f)))return false;
+        continue;
+      }
+      if(!wram || f->entry>0xffffffu || f->resume>0xffffffu ||
+          !cpu_pc24_resumable(f->entry) || !cpu_pc24_resumable(f->resume) ||
+          f->entry_s>=0x2000u || f->call_s>=0x2000u || f->call_s<f->frame || f->mx>3 ||
+          (f->hrv && f->hrv!=2 && f->hrv!=3) || (f->frame && f->frame!=2 && f->frame!=3) ||
+          f->pending>RECOMP_RETURN_SKIP_3 || f->flags>3 || (f->frame && (f->flags&2)) ||
+          (f->hrv?f->host_return>0xffffffu:f->host_return!=0xffffffffu) ||
+          !cpu_dispatch_has_variant(&probe,f->entry,f->mx))return false;
+      if(f->frame) {
+        unsigned sp=f->call_s-f->frame;
+        if((wram[sp+1]|(uint16_t)wram[sp+2]<<8)!=f->raw_return ||
+            (f->frame==3?wram[sp+3]!=f->return_bank:f->return_bank!=0))return false;
+      } else if(f->raw_return || f->return_bank || i || f->call_s!=cpu->S || f->resume!=s->lle_resume_pc24)return false;
+    }
+    return true;
 }
 
 void interp_bridge_rb_state_save(void *out) {
@@ -958,6 +1060,7 @@ void interp_bridge_rb_state_save(void *out) {
     memcpy(s->dynamic_values, s_bridge_dynamic_values,
            sizeof(s->dynamic_values));
     s->pending_native_call = s_pending_native_call;
+    s->native_count=s_native_count;memcpy(s->native_frames,s_native_frames,sizeof(s_native_frames));
 }
 
 void interp_bridge_rb_state_load(const void *in) {
@@ -982,7 +1085,9 @@ void interp_bridge_rb_state_load(const void *in) {
     memcpy(s_bridge_dynamic_values, s->dynamic_values,
            sizeof(s_bridge_dynamic_values));
     s_pending_native_call = s->pending_native_call;
-    s_capture_pending_entry = false;
+    g_interp_native_suspend_active = false;
+    s_native_count=s->native_count;memcpy(s_native_frames,s->native_frames,sizeof(s_native_frames));
+    s_native_capture_prefix=0;g_interp_native_resume_ready=g_interp_native_resume_running=false;
 }
 
 int interp_bridge_lle_took_wai(void) {
@@ -1002,12 +1107,14 @@ int interp_bridge_lle_took_quiescent(void) {
 }
 void interp_bridge_set_master_deadline(uint64_t master_clock) {
     s_lle_master_deadline = master_clock;
-    s_capture_pending_entry = false;
+    g_interp_native_suspend_active = false;
+    if(!master_clock)s_native_capture_prefix=0;
 }
 
 void interp_bridge_set_native_suspend_deadline(uint64_t master_clock) {
     interp_bridge_set_master_deadline(master_clock);
-    s_capture_pending_entry = master_clock != 0;
+    g_interp_native_suspend_active = master_clock != 0;
+    s_native_capture_prefix=0;
 }
 
 int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
@@ -1739,11 +1846,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
         uint8_t op = 0;
         int is_call = 0, call_len = 0;
+        bool native_caller=false;BridgeNativeFrame resumed_native={0};
         /* A deadline at an unexecuted compiled callee entry must retain the
          * real paired call. Interpreting that callee instead changes its
          * existing native block timing. Its hardware JSR/JSL frame is already
          * present: reuse the captured call path without executing it twice. */
-        if (auto_quiescent && !steps && s_pending_native_call.valid &&
+        if (auto_quiescent && !steps && !s_native_count && s_pending_native_call.valid &&
             s_pending_native_call.target_pc24 == pc_before &&
             s_pending_native_call.entry_s == in.sp &&
             cpu_dispatch_has_entry(cpu, pc_before)) {
@@ -1809,6 +1917,21 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         debug_on_block_enter(pc_before, in.a, in.x, in.y);
         sync_cpu_to_interp(cpu, &in);
 #endif
+        /* The real callee has returned to an abandoned native caller, or a
+         * native block itself was cut. Restore that same generated body and
+         * its authentic local return ABI; do not execute its earlier blocks. */
+        if(s_native_count<=kNativeFrames)for(unsigned i=0;i<s_native_count;++i) {
+            const BridgeNativeFrame *f=&s_native_frames[i];
+            if(f->resume!=pc_before || f->call_s!=in.sp || !cpu_dispatch_has_variant(cpu,f->entry,f->mx))continue;
+            resumed_native=*f;s_active_native_frame=*f;
+            s_native_count-=i+1;
+            memmove(s_native_frames,s_native_frames+i+1,s_native_count*sizeof(*f));
+            memset(s_native_frames+s_native_count,0,(kNativeFrames-s_native_count)*sizeof(*f));
+            memset(&s_pending_native_call,0,sizeof(s_pending_native_call));
+            s_native_capture_prefix=0;g_interp_native_resume_ready=true;
+            native_caller=true;is_call=1;op=bridge_peek8(cpu,pc_before);
+            goto paired_call_ready;
+        }
         /* IRQs are sampled between instructions.  An auto-quiescent whole-
          * program run must return to its owning scheduler as soon as either
          * the CPU H/V comparator or a coprocessor asserts IRQ; otherwise a
@@ -1830,7 +1953,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             bridge_apu_flush(cpu);
             return 1;
         }
-        if ((auto_quiescent || s_capture_pending_entry) && s_lle_master_deadline &&
+        if ((auto_quiescent || g_interp_native_suspend_active) && s_lle_master_deadline &&
             cpu->master_cycles >= s_lle_master_deadline) {
             /* Explicit finite title cuts also reach a nested byte fallback.
              * Hand its actual next instruction through the existing deadline
@@ -1840,6 +1963,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             else
                 lle_unwind_arm(pc_before, s_interp_bridge_depth - 1, 1,
                                INTERP_RESUME_SITE_DEADLINE, in.sp);
+            if(auto_quiescent && !g_interp_native_suspend_active)interp_bridge_finish_native_frame();
             sync_interp_to_cpu(&in,cpu);
             bridge_apu_flush(cpu);
             return 1;
@@ -2890,7 +3014,7 @@ paired_call_ready:
              * and set pc to the target. If the target has a compiled body for
              * the current (m,x), run it compiled. */
             sync_interp_to_cpu(&in, cpu);          /* expose (m,x) + frame to AOT */
-            const uint32_t target = ((uint32_t)in.k << 16) | in.pc;
+            const uint32_t target = native_caller?resumed_native.entry:((uint32_t)in.k << 16) | in.pc;
             /* Cooperative-scheduler (yield_pc) mode bounces too (fiber-free
              * rich-LLE, docs/LLE_SCHEDULER.md): a bounced body that reaches a
              * yield primitive no longer corrupts the paired-call stack — its
@@ -2898,10 +3022,10 @@ paired_call_ready:
              * brings control back here, where we resume interpreting the real
              * coroutine switch. SNESRECOMP_LLE_BOUNCE=0 restores the
              * interpret-everything behavior (A/B differential lever). */
-            const int bounce_ok =
+            const int bounce_ok = native_caller || (
                 (!yield_pc || lle_yield_bounce_enabled()) &&
-                !lle_bounce_target_excluded(target);
-            const int has_body  = cpu_dispatch_has_entry(cpu, target);
+                !lle_bounce_target_excluded(target));
+            const int has_body  = native_caller?cpu_dispatch_has_variant(cpu,target,resumed_native.mx):cpu_dispatch_has_entry(cpu, target);
             if (bounce_ok && has_body) {
                 /* Paired-call ABI: the interp already pushed the return frame, so
                  * run the target with hrv=frame_size and let its RTS/RTL
@@ -2912,7 +3036,7 @@ paired_call_ready:
                  * itself a registered function entry (e.g. $90:EB55 sub_90EB55
                  * right after HandleChargingBeamGfxAudio's JSR), the Samus-draw
                  * +2 leak. frame: JSL(0x22)=3, JSR/JSR(abs,X)=2. */
-                const uint8_t _fs = (op == 0x22) ? 3 : 2;
+                const uint8_t _fs = native_caller?resumed_native.hrv:(op == 0x22) ? 3 : 2;
                 uint16_t _sp_pre = in.sp;
                 /* Compiled body paces its own APU (RtlApuRead/Write); un-suppress
                  * the per-touch catch-up for its duration, then restore the
@@ -2946,16 +3070,28 @@ paired_call_ready:
                 s_interp_bounce_recomp_base = g_recomp_stack_top;
                 s_interp_bounce_owner_depth = s_interp_bridge_depth;
                 g_interp_bridge_bounces++;
-                if (g_interp_bridge_bounce_hook)
+                if (!native_caller && g_interp_bridge_bounce_hook)
                     g_interp_bridge_bounce_hook(target & 0xFFFFFFu,
                                                 cpu->m_flag ? 1 : 0,
                                                 cpu->x_flag ? 1 : 0);
                 s_lle_next_unwind_is_deadline = 0;
-                interp_edge_note(pc_before, target, INTERP_EDGE_AOT_CALL, op,
+                interp_edge_note(pc_before, native_caller?pc_before:target,
+                                 native_caller?INTERP_EDGE_EXTERNAL:INTERP_EDGE_AOT_CALL, op,
                                  (uint16_t)_sp_pre);
                 g_interp_wlog_pc24 = 0;
                 const uint64_t native_start_master = cpu->master_cycles;
-                RecompReturn _air = cpu_dispatch_pc_paired(cpu, target, _fs);
+                bool saved_native_running=g_interp_native_resume_running;
+                uint32_t saved_native_return=s_native_return_pc;
+                if(native_caller){
+                    g_interp_native_resume_running=true;s_native_return_pc=0xffffffffu;
+                    CpuTailcallContextSave tail={0};
+                    if(resumed_native.flags&2){tail.valid=resumed_native.flags&1;tail.entry_s=resumed_native.entry_s;tail.hrv=resumed_native.hrv;}
+                    cpu_tailcall_context_restore(&tail);
+                }
+                RecompReturn _air = native_caller?cpu_dispatch_resume_variant(cpu,target,resumed_native.mx):cpu_dispatch_pc_paired(cpu, target, _fs);
+                uint32_t native_return=s_native_return_pc;
+                g_interp_native_resume_running=saved_native_running;s_native_return_pc=saved_native_return;
+                g_interp_native_resume_ready=false;
                 s_interp_bounce_owner_depth = _saved_bounce_owner;
                 s_interp_bounce_recomp_base = _saved_bounce_base;
                 g_interp_apu_driving = _apu_drv;
@@ -2965,14 +3101,14 @@ paired_call_ready:
                             "sp_pre=$%04X aot_ret=%d sp_post=$%04X\n",
                             op, (unsigned)pc_before, (unsigned)target,
                             (unsigned)_sp_pre, (int)_air, (unsigned)in.sp);
-                const uint32_t ret =
+                const uint32_t ret = native_caller?(resumed_native.hrv?resumed_native.host_return:native_return):
                     (pc_before + (uint32_t)call_len +
                      (uint32_t)cpu_dispatch_inline_arg_bytes(target)) & 0xFFFFFF;
                 edge_expect = ret;
                 if (_air != RECOMP_RETURN_NORMAL) {
                     if (s_lle_unwind_active) {
                         if (s_lle_unwind_is_deadline) {
-                            if (s_capture_pending_entry && !s_pending_native_call.valid &&
+                            if (!native_caller && g_interp_native_suspend_active && !s_native_count && !s_pending_native_call.valid &&
                                 s_lle_unwind_pc24 == target &&
                                 (pc_before & 0xffffu) >= 0x8000u &&
                                 (target & 0xffffu) >= 0x8000u &&
@@ -2998,6 +3134,7 @@ paired_call_ready:
                                 s_lle_unwind_active = 0;
                                 s_lle_unwind_owner_depth = 0;
                                 s_lle_unwind_is_deadline = 0;
+                                if(!g_interp_native_suspend_active)interp_bridge_finish_native_frame();
                             }
                             sync_interp_to_cpu(&in, cpu);
                             bridge_apu_flush(cpu);

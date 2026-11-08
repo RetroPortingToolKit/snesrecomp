@@ -98,6 +98,7 @@ void cpu_tailcall_inherit_return_context(uint16_t entry_s, uint8_t hrv);
 int cpu_take_tailcall_return_context(uint16_t *entry_s, uint8_t *hrv);
 void cpu_tailcall_context_save(CpuTailcallContextSave *out);
 void cpu_tailcall_context_restore(const CpuTailcallContextSave *in);
+void cpu_restore_native_return_context(uint16_t entry_s, uint8_t hrv, uint8_t tail);
 /* Architectural interrupt handlers may cross AOT/LLE boundaries before their
  * terminal RTI.  Keep that host-boundary context independent of any one
  * generated function so an LLE tail can stop on RTI instead of interpreting

@@ -833,6 +833,7 @@ bool RtlRunFrame(uint32 inputs) {
     g_rtl_game_info->run_frame();
   }
   if (g_rtl_game_info->frame_pending && g_rtl_game_info->frame_pending(NULL)) return false;
+  if (g_rtl_game_info->frame_pending) interp_bridge_finish_native_frame();
 #ifdef SNES_COSIM
   /* DETERMINISTIC AUDIO CONSUMER (SNES_COSIM_AUDIO=1). Production is paced by the
    * guest frame (rtl_sync_apu_frame_boundary), NOT by the audio device. An
@@ -1138,7 +1139,7 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 8u
+#define RTL_RB_RESIDUE_VERSION 9u
 
 typedef struct RtlRollbackResidue {
   uint32 magic;

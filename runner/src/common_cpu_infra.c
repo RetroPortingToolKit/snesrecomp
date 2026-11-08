@@ -198,6 +198,12 @@ void cpu_tailcall_context_restore(const CpuTailcallContextSave *in) {
   g_tailcall_hrv = in->hrv;
 }
 
+void cpu_restore_native_return_context(uint16_t entry_s,uint8_t hrv,uint8_t tail) {
+  if(g_recomp_stack_top<1 || g_recomp_stack_top>RECOMP_STACK_DEPTH)return;
+  int slot=g_recomp_stack_top-1;g_cpu_entry_s[slot]=entry_s;
+  g_cpu_entry_s_valid[slot]=1;g_cpu_entry_return_frame[slot]=hrv;g_cpu_entry_tailcall[slot]=tail;
+}
+
 /* ── Unresolved-site balanced abandon + ALWAYS-ON hit accounting ──────
  * Correctness layer (compiled in every configuration, unlike the
  * cpu_trace_* slot table which no-ops at SNESRECOMP_TRACE=0). Every
