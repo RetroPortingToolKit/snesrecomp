@@ -397,6 +397,20 @@ echo "=== rollback state digest ==="
     -o "$OUT/rb_state_digest_test"
 "$OUT/rb_state_digest_test"
 
+echo "=== Per-clock S-DSP voice state before key-on ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_TRACE=0 -DSNESRECOMP_DSP_NATIVE_MIX=0 \
+    -Wno-error=unknown-pragmas -Wno-error=comment \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/audio/dsp_clock_voice_test.c" \
+    "$ROOT/runner/src/snes/dsp.c" \
+    "$ROOT/runner/src/snes/dsp_clock.c" \
+    "$ROOT/runner/src/snes/dsp_shadow.c" \
+    "$ROOT/runner/src/snes/audio_shadow.c" \
+    "$ROOT/runner/src/audio_trace.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/dsp_clock_voice_test"
+"$OUT/dsp_clock_voice_test"
+
 echo "=== APU guest-time pacing ==="
 "$CC" -std=c11 -Wall -Wextra -Werror \
     -Wno-error=unknown-pragmas -Wno-error=comment \
