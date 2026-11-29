@@ -8,16 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
-#include <stdlib.h>
 #define test_abspath(p, o, n) (_fullpath((o), (p), (n)) != NULL)
 #else
-#include <limits.h>
+#include <unistd.h>
 static int test_abspath(const char *p, char *o, size_t n) {
   if (p[0] == '/') { snprintf(o, n, "%s", p); return 1; }
   char cwd[1024]; if (!getcwd(cwd, sizeof(cwd))) return 0;
   return snprintf(o, n, "%s/%s", cwd, p) < (int)n;
 }
-#include <unistd.h>
 #endif
 
 /* ── Stub runtime ───────────────────────────────────────────────────────── */
