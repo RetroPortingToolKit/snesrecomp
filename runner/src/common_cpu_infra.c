@@ -1,4 +1,5 @@
 #include "common_cpu_infra.h"
+#include "diagnostics/replay_session.h"
 #include "audio_trace.h"
 #include "framedump.h"
 #include "types.h"
@@ -1255,6 +1256,9 @@ Snes *SnesInit(const uint8 *data, int data_size) {
 
     assert(g_rtl_game_info && "RtlRegisterGame must be called before SnesInit");
 
+    /* Diagnostics identity: the headerless source image, before the title
+     * or a mod plan writes the loaded cartridge. */
+    SnesReplaySessionRomLoaded(g_rom, g_snes->cart->romImageSize);
     if (g_rtl_game_info->initialize)
       g_rtl_game_info->initialize();
     snes_reset(g_snes, true); // reset after loading

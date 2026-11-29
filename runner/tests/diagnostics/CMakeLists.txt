@@ -50,3 +50,21 @@ foreach(kind trace replay)
     add_test(NAME snes_${kind}_writer COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/run_writer_test.py $<TARGET_FILE:snes_${kind}_writer_test>)
 endforeach()
+
+# Gameplay Diagnostics session over a stub machine (runtime symbols are
+# defined by the test). Also exercises tools/replay_diagnostic.py --check.
+add_executable(snes_replay_session_test test_replay_session.c
+    ../../src/diagnostics/replay_session.c ../../src/diagnostics/replay_writer.c)
+target_include_directories(snes_replay_session_test PRIVATE ../../src)
+target_compile_features(snes_replay_session_test PRIVATE c_std_11)
+# Always exercise the mods identity path (the test stubs the effective set).
+target_compile_definitions(snes_replay_session_test PRIVATE SDL_MAIN_HANDLED SNESRECOMP_ENABLE_MODS=1)
+if(MSVC)
+    target_compile_options(snes_replay_session_test PRIVATE /UNDEBUG)
+else()
+    target_compile_options(snes_replay_session_test PRIVATE -UNDEBUG)
+endif()
+snesrecomp_target_sdl(snes_replay_session_test)
+target_link_libraries(snes_replay_session_test PRIVATE recomp-diagnostics-core::core)
+add_test(NAME snes_replay_session COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/run_session_test.py $<TARGET_FILE:snes_replay_session_test>)

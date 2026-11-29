@@ -31,6 +31,18 @@ history. These bounded asynchronous C backends are a new implementation; they
 do not copy X4's game-specific recorder. Preserve upstream attribution when
 adapting additional code.
 
+`diagnostics/replay_session.h` is the shared **Gameplay Diagnostics** session on
+top of the replay writer: rolling segments, checkpoint budget and eviction,
+build/ROM/mod-set identity, playback with per-execution checks, and the host
+duties (`--replay-diagnostic`, playback save-root isolation, the audio report,
+exit status 2 on a failed or incomplete replay). A title sets
+`SnesDesktopHostGame.replay_session` to a descriptor naming its settings, the
+four hashed regions and optional per-execution/render records, and calls
+`SnesReplaySessionBegin/End(/Rendered)` from its frame hooks. Recording is the
+title's visible, default-on Gameplay Diagnostics mod; `<PREFIX>_REPLAY_RECORD`
+overrides it. `tools/replay_diagnostic.py` validates (`--check`) and replays a
+segment for any such title. Super Metroid and Mega Man X use it.
+
 Build the standalone tests, choosing either SDL backend:
 
 ```sh
@@ -41,5 +53,7 @@ ctest --test-dir build-diagnostic-tests --output-on-failure
 
 The tests verify byte-ring wrap, ordered binary/text output, immutable frame
 hashes, complete sidecars, rotation/retention, filesystem failure and a blocked
-worker. The blocked worker cannot be released by production code: the test
+worker, plus session record/playback over a stub machine (rollback, suspended
+speculative frames, divergence, build/ROM/mod/blocker rejection, interrupted
+final input, history eviction) and the helper's `--check`. The blocked worker cannot be released by production code: the test
 asserts that producers return and stop at capacity before releasing it.
