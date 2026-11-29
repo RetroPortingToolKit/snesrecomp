@@ -84,6 +84,10 @@ with tempfile.TemporaryDirectory(prefix="snes-replay-session-", dir=Path.cwd()) 
     Path(str(damaged) + ".sav").write_bytes(data)
     out = run(work, "play", damaged, expect=2)
     assert "damaged" in out, out
+    mods = Path(str(recorded[0]) + ".mods.txt").read_text()
+    assert mods == "test.gameplay@1/feature level=2\n", mods
+    out = run(work, "play", recorded[0], env_extra={"TEST_MODS": "other@1/feature\n"}, expect=2)
+    assert "different gameplay mods" in out, out
     out = run(work, "blocked", recorded[0], expect=2)
     assert "test blocker" in out, out
 

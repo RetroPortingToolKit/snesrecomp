@@ -57,7 +57,8 @@ add_executable(snes_replay_session_test test_replay_session.c
     ../../src/diagnostics/replay_session.c ../../src/diagnostics/replay_writer.c)
 target_include_directories(snes_replay_session_test PRIVATE ../../src)
 target_compile_features(snes_replay_session_test PRIVATE c_std_11)
-target_compile_definitions(snes_replay_session_test PRIVATE SDL_MAIN_HANDLED)
+# Always exercise the mods identity path (the test stubs the effective set).
+target_compile_definitions(snes_replay_session_test PRIVATE SDL_MAIN_HANDLED SNESRECOMP_ENABLE_MODS=1)
 if(MSVC)
     target_compile_options(snes_replay_session_test PRIVATE /UNDEBUG)
 else()

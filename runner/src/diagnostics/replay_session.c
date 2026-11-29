@@ -361,8 +361,10 @@ static void playback_end(void) {
     error("checkpoint mismatch"); return;
   }
   if (game->frame_record_tag) {
-    const char *fields = read_line(line, sizeof(line)) ? record_fields(line, game->frame_record_tag, next_frame) : NULL;
-    const char *why = !fields ? "missing per-execution record" : game->check_frame_record ? game->check_frame_record(fields) : NULL;
+    bool present = read_line(line, sizeof(line));
+    const char *fields = present ? record_fields(line, game->frame_record_tag, next_frame) : NULL;
+    const char *why = !present ? "incomplete per-execution record (the original frame may have hung/crashed)" :
+        !fields ? "invalid per-execution record" : game->check_frame_record ? game->check_frame_record(fields) : NULL;
     if (why) { error(why); return; }
   }
   if (!game->render_record_tag) { ++playback_rows; return; }

@@ -55,6 +55,11 @@ int snes_netplay_active(void) { return 0; }
 void snes_netplay_note_slow_operation(const char *op, uint64_t ms) { (void)op; (void)ms; }
 int snesrecomp_abspath(const char *p, char *o, size_t n) { return test_abspath(p, o, n); }
 int snesrecomp_exe_dir_path(const char *leaf, char *o, size_t n) { return snesrecomp_abspath(leaf, o, n); }
+/* The effective gameplay mod set names the recording's MODS identity. */
+int snes_mod_runtime_effective_set_c(char *out, uint32_t cap) {
+  const char *set = getenv("TEST_MODS") ? getenv("TEST_MODS") : "test.gameplay@1/feature level=2\n";
+  return snprintf(out, cap, "%s", set);
+}
 
 /* ── Game hooks ─────────────────────────────────────────────────────────── */
 static bool enabled(void) { return true; }
@@ -122,7 +127,7 @@ int main(int argc, char **argv) {
       if (f >= 1000 && f < 1010) { speculative = f & 1; }
       else speculative = false;
       assert(step(f * 31u + 7u));
-      if (f % 64 == 63) SDL_Delay(2);   /* the disk worker keeps up at 60 Hz */
+      if (f % 8 == 7) SDL_Delay(1);   /* real titles produce 60 frames/s; never outrun the worker */
     }
     if (!strcmp(argv[1], "hang")) {
       /* Interrupted execution: input recorded, no completion. */
