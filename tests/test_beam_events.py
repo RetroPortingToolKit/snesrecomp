@@ -37,7 +37,8 @@ def test_ppu_register_fidelity(tmp_path, off):
     subprocess.run([str(exe)] + ([off] if off else []), env=env, check=True)
 
 
-def test_beam_events_and_midspan_sync(tmp_path):
+@pytest.mark.parametrize('open_bus', ['on', 'off', 'default'])
+def test_beam_events_and_midspan_sync(tmp_path, open_bus):
     cc = shutil.which('gcc') or shutil.which('cc')
     if cc is None:
         pytest.skip('C compiler unavailable')

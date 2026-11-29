@@ -1989,7 +1989,7 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
      * ArePluggedIn detection. */
     return snes_readReg(g_snes, reg);
   } else if (reg >= 0x4200 && reg < 0x4220) {
-    return recomp_read_internal_reg(reg);
+    return snes_regOpenBus(reg, recomp_read_internal_reg(reg), open_bus);
   } else if (reg >= 0x4300 && reg < 0x4380) {
     return dma_read(g_dma, reg);
   } else if (reg >= 0x4800 && reg < 0x4808 &&

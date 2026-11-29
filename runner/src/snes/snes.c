@@ -863,6 +863,22 @@ static void snes_charge_dma_slot(Snes *snes, uint32_t clocks) {
   else snes_sync_master_clock(snes, snes->beamMasterLast + clocks);
 }
 
+/* $4212 (HVBJOY) drives bits 7, 6 and 0 only; bits 1-5 are the CPU's open
+ * bus, the last value on its data bus, so `LDA $4212` reads bit 1 set from
+ * its address's high byte $42 (fullsnes: "2-5 Not used"; the SNES dev manual
+ * leaves them undefined; MesenCE reads them so). The value is only as good as
+ * the host's open bus: the default is on with the master-clock APU timeline
+ * (its compiled and interpreted code keep the CPU's open bus per access);
+ * SNESRECOMP_HVBJOY_OPEN_BUS=1 opts another host in, 0 reads them as 0. */
+uint8_t snes_regOpenBus(uint16_t adr, uint8_t driven, uint8_t open_bus) {
+  static int env = -2;
+  if (env == -2) { const char *e = getenv("SNESRECOMP_HVBJOY_OPEN_BUS"); env = e ? e[0] != '0' : -1; }
+  extern bool rtl_apu_master_clock(void);
+  const bool on = env >= 0 ? env : rtl_apu_master_clock();
+  if (adr == 0x4212 && on) return (uint8_t)((driven & ~0x3eu) | (open_bus & 0x3eu));
+  return driven;
+}
+
 uint8_t snes_readReg(Snes* snes, uint16_t adr) {
   switch(adr) {
     case 0x4210: {
