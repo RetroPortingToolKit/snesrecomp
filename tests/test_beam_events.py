@@ -22,6 +22,21 @@ def test_ppu_render_reads(tmp_path, mode):
     subprocess.run([str(exe), mode], env=env, check=True)
 
 
+@pytest.mark.parametrize('off', ['', 'cgram15'])
+def test_ppu_register_fidelity(tmp_path, off):
+    cc = shutil.which('gcc') or shutil.which('cc')
+    if cc is None:
+        pytest.skip('C compiler unavailable')
+    exe = tmp_path / 'register-fidelity.exe'
+    subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
+        '-Irunner/src', '-Irunner/src/snes', 'tests/ppu/ppu_register_fidelity_test.c',
+        'runner/src/snes/ppu.c', 'runner/src/snes/hd_jobs.c',
+        'runner/src/snes/ppu_legacy.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+    switches = {'cgram15': 'SNESRECOMP_CGRAM_15BIT'}
+    env = dict(os.environ, **{v: '0' if k == off else '1' for k, v in switches.items()})
+    subprocess.run([str(exe)] + ([off] if off else []), env=env, check=True)
+
+
 def test_beam_events_and_midspan_sync(tmp_path):
     cc = shutil.which('gcc') or shutil.which('cc')
     if cc is None:

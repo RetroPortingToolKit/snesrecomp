@@ -3592,6 +3592,17 @@ static uint8_t ppu_objTimeIndex(const Ppu *ppu, int line, int last, uint8_t held
   return t;
 }
 
+/* An accuracy switch, read once: on unless its variable starts with '0'. */
+static bool ppu_switchOn(const char *name, int *cache) {
+  if (*cache < 0) { const char *e = getenv(name); *cache = !(e && e[0] == '0'); }
+  return *cache != 0;
+}
+
+static bool ppu_cgram15On(void) {
+  static int on = -1;
+  return ppu_switchOn("SNESRECOMP_CGRAM_15BIT", &on);
+}
+
 static int ppu_renderReadsOn(void) {
   static int on = -1;
   if (on < 0) { const char *e = getenv("SNESRECOMP_PPU_RENDER_READS"); on = !(e && e[0] == '0'); }
@@ -4359,6 +4370,10 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       if(!ppu->cgramSecondWrite) {
         ppu->cgramBuffer = val;
       } else {
+        /* CGRAM is 15 bits wide (BGR555): the high byte's bit 7 is not
+         * stored (fullsnes; MesenCE does the same), so a $213B read-back
+         * gets PPU2 open bus there. SNESRECOMP_CGRAM_15BIT=0 keeps it. */
+        if (ppu_cgram15On()) val &= 0x7f;
         ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
