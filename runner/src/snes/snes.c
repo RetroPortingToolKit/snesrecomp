@@ -161,15 +161,58 @@ static void snes_beam_at(uint32_t lead, int64_t *h_out, int *v_out) {
   snes_beam_at_clock(snes, at, h_out, v_out, NULL);
 }
 
+/* A general DMA run slot by slot (the $420B write): its clock lags the bus by
+ * the wait before its start, which the CPU charges as the next instruction
+ * runs, and by the DRAM refresh stalls it crosses, charged after it. */
+static struct { bool active; uint64_t from, wait, stalls, next; } s_dma_beam;
+
 /* The beam as a PPU register access reaches it (g_ppu_beam_hook). Only with
  * the master-clock APU timeline (RtlApuUseMasterClock), whose access clocks
- * are exact: elsewhere the PPU keeps answering with the CPU's addresses. */
+ * are exact: elsewhere the PPU keeps answering with the CPU's addresses.
+ * HDMA runs inside the beam's walk, at the beam. A byte of a timed general
+ * DMA is at its slot's clock on the bus: the CPU's clock plus the wait the
+ * CPU has not charged yet, plus 40 for each DRAM refresh taken so far.
+ *
+ * Why "up to 8 clocks past": a general DMA moves one byte per 8-clock slot,
+ * and its slots start on multiples of 8 (the transfer starts on an 8-clock
+ * boundary, and setup, channel and refresh times are multiples of 8). A
+ * refresh point is 538 - (line start & 7), always 2 clocks into a slot. The
+ * bus cannot stop inside a slot, so the 40-clock refresh is taken at the
+ * boundary of the slot the point falls in, and a byte whose clock is at or
+ * past that boundary moves 40 later: point <= clock + 8 is "the slot that
+ * holds the point starts at or before the byte's clock". Slot size (8),
+ * refresh length (40) and the slot grid are hardware; that the byte at the
+ * boundary itself waits (the tie) was measured against MesenCE.
+ * SNESRECOMP_DMA_BEAM=0: every byte at the CPU's clock, as before. */
 static bool snes_ppu_beam(uint16_t adr, uint16_t *h_clock, uint16_t *v_out) {
   extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
   extern bool rtl_apu_master_clock(void);
+  extern uint64_t rtl_cpu_master_now(void);
   if (!rtl_apu_master_clock()) return false;
+  static int dma_beam = -1;
+  if (dma_beam < 0) { const char *e = getenv("SNESRECOMP_DMA_BEAM"); dma_beam = !(e && e[0] == '0'); }
   int64_t h;
   int v;
+  const Snes *snes = s_latch_snes;
+  if (dma_beam && snes->cpuClockSyncing) {
+    *h_clock = snes->hPos;
+    *v_out = snes->vPos;
+    return true;
+  }
+  if (dma_beam && s_dma_beam.active) {
+    uint64_t at = rtl_cpu_master_now() + s_dma_beam.wait + 40u * s_dma_beam.stalls;
+    if (snes_refresh_at_beam()) {
+      if (!s_dma_beam.next) s_dma_beam.next = snes_next_refresh(snes, s_dma_beam.from);
+      for (; s_dma_beam.next <= at + 8u; s_dma_beam.next = snes_next_refresh(snes, s_dma_beam.next)) {
+        s_dma_beam.stalls++;
+        at += 40u;
+      }
+    }
+    snes_beam_at_clock(snes, at, &h, &v, NULL);
+    *h_clock = (uint16_t)h;
+    *v_out = (uint16_t)v;
+    return true;
+  }
   snes_beam_at(interp_bridge_access_lead(adr, 0), &h, &v);
   *h_clock = (uint16_t)h;
   *v_out = (uint16_t)v;
@@ -1184,7 +1227,7 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
             body += 8 + (uint64_t)n * 8;
           }
         }
-        uint64_t dma_startup = 12, dma_tail = 0;
+        uint64_t dma_startup = 12, dma_tail = 0, dma_wait = 0;
         uint64_t dma_master = dma_startup + body;
         if (dma_align && !val) {
           dma_master = 0;  /* no channel: no transfer, no time */
@@ -1210,6 +1253,7 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
           /* The cycles it waits are the next instruction's own, charged as it
            * runs; only the alignment from the later start differs. */
           dma_startup = (8 - (start & 7)) + 8;
+          dma_wait = start - now;
           uint64_t t = dma_startup + body;
           if (dma_end_speed > 0) dma_tail = (uint64_t)dma_end_speed - t % (uint64_t)dma_end_speed;
           dma_master = t + dma_tail;
@@ -1228,9 +1272,15 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
            * Start once, then charge the actual unit's slots in payload order;
            * a bulk precharge puts every byte after all intervening HDMA/field
            * edges. Retain the established startup/alignment/tail convention. */
+          extern uint64_t rtl_cpu_master_now(void);
           dma_startDma(snes->dma, val, false);
+          s_dma_beam.from = rtl_cpu_master_now();
+          s_dma_beam.wait = dma_wait;
+          s_dma_beam.stalls = s_dma_beam.next = 0;
+          s_dma_beam.active = true;
           snes_charge_dma_slot(snes, (uint32_t)dma_startup);
           dma_runDmaTimed(snes->dma, snes_charge_dma_slot);
+          s_dma_beam.active = false;
           snes_charge_dma_slot(snes, (uint32_t)dma_tail);
           break;
         }

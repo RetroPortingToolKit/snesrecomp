@@ -48,7 +48,22 @@ def test_beam_events_and_midspan_sync(tmp_path, open_bus):
         '-Irunner/src/snes', '-Itests/dma', 'tests/dma/beam_events_test.c',
         'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
-    subprocess.run([str(exe)], check=True)
+    subprocess.run([str(exe), open_bus], check=True)
+
+
+@pytest.mark.parametrize('mode', ['on', 'off'])
+def test_dma_beam_refresh(tmp_path, mode):
+    cc = shutil.which('gcc') or shutil.which('cc')
+    if cc is None:
+        pytest.skip('C compiler unavailable')
+    exe = tmp_path / 'dma_beam_refresh.exe'
+    subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
+        '-ffunction-sections', '-fdata-sections', '-Irunner/src',
+        '-Irunner/src/snes', '-Itests/dma', 'tests/dma/dma_beam_refresh_test.c',
+        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+    env = dict(os.environ, SNESRECOMP_DMA_BEAM='1' if mode == 'on' else '0')
+    subprocess.run([str(exe), mode], env=env, check=True)
 
 
 def test_live_hdma_cpu_stalls(tmp_path):
