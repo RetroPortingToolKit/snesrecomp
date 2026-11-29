@@ -51,6 +51,7 @@ struct SpcPlayer;
 struct RecompLauncherCModProvider;
 struct SnesHdFrame;
 struct RecompLauncherCGameInfo;
+struct SnesReplaySessionGame;
 
 /* Per-frame numbers a game's after_run_frame hook may want. Wall-clock
  * figures are diagnostics only; nothing here samples or changes guest state. */
@@ -113,6 +114,13 @@ typedef struct SnesDesktopHostGame {
    * (SNESRECOMP_ENABLE_MODS) the framework's mod runtime provider is used
    * unless this returns one, in which case this one wins. */
   const struct RecompLauncherCModProvider *(*mods_provider)(void);
+
+  /* Gameplay Diagnostics recorder (diagnostics/replay_session.h). When set,
+   * the host registers it and owns --replay-diagnostic, playback save-root
+   * isolation, the audio report, quit/exit code 2 on a failed or incomplete
+   * replay and shutdown draining. The title still calls
+   * SnesReplaySessionBegin/End(/Rendered) from its frame hooks. */
+  const struct SnesReplaySessionGame *replay_session;
 
   /* Optional immutable jobs for a game-owned compositor. Without this hook,
    * the host lazily captures ordinary PPU frames. Native/custom output and

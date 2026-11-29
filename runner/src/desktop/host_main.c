@@ -61,6 +61,7 @@
 
 #include "types.h"
 #include "common_rtl.h"
+#include "diagnostics/replay_session.h"
 #include "cpu_state.h"
 #include "cpu_trace.h"
 #include "common_cpu_infra.h"
@@ -4042,7 +4043,28 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
 #endif
 }
 
+static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv);
+/* Shared Gameplay Diagnostics duties, then the title's own hook. */
+static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktopHostFrameStats *st) {
+  if (game->replay_session) {
+    snesrecomp_desktop_audio_diagnostics(SnesReplaySessionDiagnosticsEnabled(), st, 0);
+    if (SnesReplaySessionPlaying() && (SnesReplaySessionFinished() || SnesReplaySessionFailed())) {
+      SDL_Event quit = {0}; quit.type = SDL_QUIT; SDL_PushEvent(&quit);
+    }
+  }
+  if (game->after_run_frame) game->after_run_frame(st);
+}
+/* A requested --replay-diagnostic exits 2 unless every recorded execution
+ * matched, whichever path ended the host. */
 int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) {
+  int result = desktop_main(game, argc, argv);
+  if (game && game->replay_session) {
+    SnesReplaySessionShutdown();
+    result = SnesReplaySessionExitCode(result);
+  }
+  return result;
+}
+static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) {
   if (!game || !game->game_info || !game->display_name) {
     fprintf(stderr, "snesrecomp_desktop_main: descriptor needs display_name and game_info\n");
     return 2;
@@ -4124,6 +4146,12 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
    * launcher never appeared from its Build tab. A ROM says which ROM to use,
    * not whether a human is present. Suppression stays explicit, because
    * scripted harnesses launch as `<exe> <rom>` and expect to boot straight in. */
+  /* Gameplay Diagnostics owns --replay-diagnostic and observes --config
+   * (recorded as a sidecar) before the generic parser sees the line. */
+  if (game->replay_session) {
+    SnesReplaySessionRegister(game->replay_session);
+    if (!SnesReplaySessionParseArgs(&argc, argv)) return 2;
+  }
   SnesrecompHostArgs args;
   if (!snesrecomp_host_args_parse(&argc, &argv, &args)) return 2;
   if (args.help) { snesrecomp_host_args_usage(program_path, NULL); return 0; }
@@ -4181,6 +4209,13 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
   /* Before after_config, so a port that wants to inspect the parsed rewind
    * settings sees the same opt-in the writer will honour. */
   if (game->rewind_settings) ConfigEnableRewindKeys();
+  if (SnesReplaySessionPlaying()) {
+    /* The host writes SRAM on exit even without autosave. Playback must
+     * never overwrite the player's progress. */
+    g_config.autosave = false;
+    RtlSetSaveRoot("replay-saves");
+    RtlSetQuickSaveRoot("replay-saves");
+  }
   if (game->after_config) game->after_config();
   ApplyVolume();
   /* SNESRECOMP_KEYMAP_DUMP=1: what the system hotkeys resolved to, for a
@@ -5139,13 +5174,13 @@ error_reading:;
           ProfileEnd(kProfileGuest, profile_start);
           frameCtr++;
           g_present_frame = frameCtr;
-          if (game->after_run_frame) {
+          if (game->after_run_frame || game->replay_session) {
             profile_start = ProfileStart();
             SnesDesktopHostFrameStats st = {
               .frame = frameCtr, .run_seconds = MonotonicSeconds() - run_start,
               .audio_output_rate = audio_output_rate,
             };
-            game->after_run_frame(&st);
+            HostAfterRunFrame(game, &st);
             ProfileEnd(kProfileGameHook, profile_start);
           }
           snes_osd_note_frame();
@@ -5401,7 +5436,7 @@ error_reading:;
       RtlRenderAudio(capture_audio, n, 2);
       HeadlessCapture_Audio(capture_audio, n, frameCtr);
     }
-    if (game->after_run_frame) {
+    if (game->after_run_frame || game->replay_session) {
       profile_start = ProfileStart();
       double now = MonotonicSeconds();
       SnesDesktopHostFrameStats st = {
@@ -5410,7 +5445,7 @@ error_reading:;
         .guest_seconds = now - guest_start,
         .audio_output_rate = audio_output_rate,
       };
-      game->after_run_frame(&st);
+      HostAfterRunFrame(game, &st);
       ProfileEnd(kProfileGameHook, profile_start);
     }
 
@@ -5543,7 +5578,12 @@ error_reading:;
   if (g_blend) recomp_frame_blend_destroy(g_blend);
 #endif
 
+  /* Before audio/video teardown: the final audio report, then drain the
+   * recorder's accepted records (SDL owns its worker thread). */
+  if (game->replay_session)
+    snesrecomp_desktop_audio_diagnostics(SnesReplaySessionDiagnosticsEnabled(), NULL, 1);
   if (game->on_shutdown) game->on_shutdown();
+  if (game->replay_session) SnesReplaySessionShutdown();
   free(g_hires_preview); g_hires_preview = NULL; g_hires_preview_capacity = 0;
   g_present_horizontal_scale = 1;
 
