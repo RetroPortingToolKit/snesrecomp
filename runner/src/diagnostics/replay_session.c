@@ -89,8 +89,9 @@ bool SnesReplaySessionFailed(void) { return failed; }
 const char *SnesReplaySessionPath(void) { return path; }
 bool SnesReplaySessionDiagnosticsEnabled(void) { return !playing && !failed && requested(); }
 void SnesReplaySessionStateLoaded(void) { ++load_sequence; }
+/* Titles register before SnesInit; others never pay for the hash. */
 void SnesReplaySessionRomLoaded(const uint8_t *rom, size_t size) {
-  rom_identity = rom && size ? SnesReplayHash(rom, size) : 0;
+  rom_identity = game && rom && size ? SnesReplayHash(rom, size) : 0;
 }
 
 static void close_segment(void) {
