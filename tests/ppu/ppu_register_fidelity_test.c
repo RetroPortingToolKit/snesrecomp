@@ -25,6 +25,21 @@ int main(int argc, char **argv) {
     cgram_write(p, 3, 0x34, 0xff);
     assert(p->cgram[3] == (rule_on(argc, argv, "cgram15") ? 0x7f34 : 0xff34));
 
+    /* PPU2 open bus: the bits $213B-$213D and $213F do not drive read the last
+     * value read from PPU2. */
+    const bool bus = rule_on(argc, argv, "ppu2bus");
+    p->cgram[4] = 0x0283;
+    ppu_write(p, 0x21, 4);
+    assert(ppu_read(p, 0x3b) == 0x83);
+    assert(ppu_read(p, 0x3b) == (bus ? 0x82 : 0x02));
+    p->hCount = 0x1a5; p->hCountSecond = false;
+    assert(ppu_read(p, 0x3c) == 0xa5);
+    assert(ppu_read(p, 0x3c) == (bus ? 0xa5 : 0x01));
+    p->evenFrame = false; p->countersLatched = false;
+    assert(ppu_read(p, 0x3f) == (bus ? 0x23 : 0x03)); /* bit 5 from $A5 */
+    p->vCount = 0x100; p->vCountSecond = true;
+    assert(ppu_read(p, 0x3d) == (bus ? 0x23 : 0x01)); /* bits 1-7 from $23 */
+
     ppu_free(p);
     puts("register fidelity PASS");
     return 0;

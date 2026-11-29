@@ -202,7 +202,7 @@ void PpuResetWidescreenOamHistory(Ppu *ppu) {
 
 #define PPU_PORT_FIELDS(F) \
   F(vramPointer) F(vramReadBuffer) F(vramIncrementOnHigh) F(vramRemapMode) \
-  F(vramIncrement) F(cgramPointer) F(cgramSecondWrite) F(cgramBuffer) \
+  F(vramIncrement) F(cgramPointer) F(cgramSecondWrite) F(cgramBuffer) F(ppu2OpenBus) \
   F(scrollPrev) F(scrollPrev2) F(m7prev) F(mosaicStartLine) \
   F(m7startX) F(m7startY) F(hCount) F(vCount) F(hCountSecond) \
   F(vCountSecond) F(countersLatched) F(timeOver) F(rangeOver) F(evenFrame) \
@@ -3603,6 +3603,23 @@ static bool ppu_cgram15On(void) {
   return ppu_switchOn("SNESRECOMP_CGRAM_15BIT", &on);
 }
 
+/* PPU2 drives only some bits of $213B-$213D and $213F; the others read the
+ * last value read from PPU2, its own open bus (fullsnes "PPU2 open bus": bit
+ * 7 of CGRAM's high byte, bits 1-7 of the counters' high bytes, bit 5 of
+ * $213F; MesenCE reads them so). The latch lives in the port residue and is
+ * zeroed by ppu_init, not saved: a bus latch, refilled by the next read.
+ * SNESRECOMP_PPU2_OPEN_BUS=0 reads them as 0. */
+static bool ppu_ppu2OpenBusOn(void) {
+  static int on = -1;
+  return ppu_switchOn("SNESRECOMP_PPU2_OPEN_BUS", &on);
+}
+
+static uint8_t ppu_ppu2Read(Ppu *ppu, uint8_t driven, uint8_t mask) {
+  if (ppu_ppu2OpenBusOn()) driven = (uint8_t)((driven & mask) | (ppu->ppu2OpenBus & ~mask));
+  ppu->ppu2OpenBus = driven;
+  return driven;
+}
+
 static int ppu_renderReadsOn(void) {
   static int on = -1;
   if (on < 0) { const char *e = getenv("SNESRECOMP_PPU_RENDER_READS"); on = !(e && e[0] == '0'); }
@@ -3704,9 +3721,9 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       int render = ppu_renderCgramAddress(ppu);
       uint16_t color = ppu->cgram[render >= 0 ? render : ppu->cgramPointer];
       if(!ppu->cgramSecondWrite) {
-        ret = color & 0xff;
+        ret = ppu_ppu2Read(ppu, color & 0xff, 0xff);
       } else {
-        ret = ((color >> 8) & 0x7f);
+        ret = ppu_ppu2Read(ppu, (color >> 8) & 0x7f, 0x7f);
         ppu->cgramPointer++;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
@@ -3715,9 +3732,9 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
     case 0x3c: {
       uint8_t val = 0;
       if(ppu->hCountSecond) {
-        val = ((ppu->hCount >> 8) & 1);
+        val = ppu_ppu2Read(ppu, (ppu->hCount >> 8) & 1, 0x01);
       } else {
-        val = ppu->hCount & 0xff;
+        val = ppu_ppu2Read(ppu, ppu->hCount & 0xff, 0xff);
       }
       ppu->hCountSecond = !ppu->hCountSecond;
       return val;
@@ -3725,9 +3742,9 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
     case 0x3d: {
       uint8_t val = 0;
       if(ppu->vCountSecond) {
-        val = ((ppu->vCount >> 8) & 1);
+        val = ppu_ppu2Read(ppu, (ppu->vCount >> 8) & 1, 0x01);
       } else {
-        val = ppu->vCount & 0xff;
+        val = ppu_ppu2Read(ppu, ppu->vCount & 0xff, 0xff);
       }
       ppu->vCountSecond = !ppu->vCountSecond;
       return val;
@@ -3745,7 +3762,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       ppu->countersLatched = false; // TODO: only when ppulatch is set
       ppu->hCountSecond = false;
       ppu->vCountSecond = false;
-      return val;
+      return ppu_ppu2Read(ppu, val, 0xdf);
     }
     default: {
       assert(0);
