@@ -70,6 +70,36 @@ int main(int argc, char **argv) {
     assert(p->cgram[6] == 0x4400 && p->cgram[0] == 0x1111);
     p->screenEnabled[1] = 0;
 
+    /* VRAM writes outside vblank and forced blank are dropped; the address
+     * still advances. */
+    const bool vw = rule_on(argc, argv, "vramwrites");
+    ppu_write(p, 0x15, 0x80); /* increment after $2119 */
+    ppu_write(p, 0x16, 0x10); ppu_write(p, 0x17, 0x00);
+    p->vram[0x10] = 0x1234;
+    clock_h = 1200; clock_v = 100; /* H-blank does not help */
+    ppu_write(p, 0x18, 0xaa); ppu_write(p, 0x19, 0xbb);
+    assert(p->vram[0x10] == (vw ? 0x1234 : 0xbbaa) && p->vramPointer == 0x11);
+    clock_v = 225;
+    ppu_write(p, 0x18, 0xcc); ppu_write(p, 0x19, 0xdd);
+    assert(p->vram[0x11] == 0xddcc && p->vramPointer == 0x12);
+    clock_v = 100; ppu_write(p, 0, 0x8f);
+    ppu_write(p, 0x18, 0xee); ppu_write(p, 0x19, 0xff);
+    assert(p->vram[0x12] == 0xffee && p->vramPointer == 0x13);
+    ppu_write(p, 0, 0x0f);
+    clock_v = 0; /* line 0 is not vblank */
+    p->vram[0x13] = 0x1234;
+    ppu_write(p, 0x18, 0x11); ppu_write(p, 0x19, 0x22);
+    assert(p->vram[0x13] == (vw ? 0x1234 : 0x2211) && p->vramPointer == 0x14);
+    clock_v = 100; /* replayed raster writes keep their effect */
+    g_ppu_wlog_src = kPpuWlogReplay;
+    ppu_write(p, 0x18, 0x33); ppu_write(p, 0x19, 0x44);
+    g_ppu_wlog_src = kPpuWlogCpu;
+    assert(p->vram[0x14] == 0x4433 && p->vramPointer == 0x15);
+    g_ppu_beam_hook = NULL; /* a host without the beam hook stores as before */
+    ppu_write(p, 0x18, 0x55); ppu_write(p, 0x19, 0x66);
+    assert(p->vram[0x15] == 0x6655 && p->vramPointer == 0x16);
+    g_ppu_beam_hook = beam;
+
     ppu_free(p);
     puts("register fidelity PASS");
     return 0;

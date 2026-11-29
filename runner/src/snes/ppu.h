@@ -638,6 +638,9 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val);
  * watchpoints cannot do on the interp816 path. Unset by default. */
 typedef void (*PpuVramWriteLogHook)(uint32_t byte_addr, uint8_t value);
 void ppu_set_vram_write_log_hook(PpuVramWriteLogHook hook);
+/* Whether a write to VRAM through `adr` ($2118/$2119) lands now: only in
+ * vblank and forced blank while the beam hook answers. */
+bool ppu_vramWritable(const Ppu *ppu, uint16_t adr);
 
 /* Raster journal — per-line replay of mid-field PPU register writes for
  * frame-model hosts. See the block comment in ppu.c. The beam cuts it into

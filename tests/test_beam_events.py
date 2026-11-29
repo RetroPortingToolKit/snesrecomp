@@ -22,7 +22,7 @@ def test_ppu_render_reads(tmp_path, mode):
     subprocess.run([str(exe), mode], env=env, check=True)
 
 
-@pytest.mark.parametrize('off', ['', 'cgram15', 'ppu2bus', 'cgramwrites'])
+@pytest.mark.parametrize('off', ['', 'cgram15', 'ppu2bus', 'cgramwrites', 'vramwrites'])
 def test_ppu_register_fidelity(tmp_path, off):
     cc = shutil.which('gcc') or shutil.which('cc')
     if cc is None:
@@ -33,7 +33,8 @@ def test_ppu_register_fidelity(tmp_path, off):
         'runner/src/snes/ppu.c', 'runner/src/snes/hd_jobs.c',
         'runner/src/snes/ppu_legacy.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     switches = {'cgram15': 'SNESRECOMP_CGRAM_15BIT', 'ppu2bus': 'SNESRECOMP_PPU2_OPEN_BUS',
-                'cgramwrites': 'SNESRECOMP_PPU_RENDER_CGRAM_WRITES'}
+                'cgramwrites': 'SNESRECOMP_PPU_RENDER_CGRAM_WRITES',
+                'vramwrites': 'SNESRECOMP_PPU_RENDER_VRAM_WRITES'}
     env = dict(os.environ, **{v: '0' if k == off else '1' for k, v in switches.items()})
     subprocess.run([str(exe)] + ([off] if off else []), env=env, check=True)
 

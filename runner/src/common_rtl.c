@@ -2039,6 +2039,10 @@ uint16 ReadRegWord(uint16 reg) {
 
 static void WriteVramWord(Ppu *ppu, uint16 value) {
   uint16_t adr = ppu->vramPointer;
+  if (!ppu_vramWritable(ppu, 0x2118)) {
+    ppu->vramPointer += ppu->vramIncrement;
+    return;
+  }
   ppu->vram[adr & 0x7fff] = value;
   ppu->vramWriteCount++;
   // Atomic 16-bit STA $2118 hits both VRAM bytes at this word; record
