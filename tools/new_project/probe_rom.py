@@ -89,8 +89,13 @@ COPROCESSORS = {
 
 
 def header_base(raw: bytes, mapping: str) -> int:
-    """Byte offset of the cartridge header for a de-headered image."""
-    return 0x7FC0 if mapping == "lorom" else 0xFFC0
+    """Byte offset of the cartridge header for a de-headered image.
+
+    Only HiROM keeps it at $FFC0. SA-1 and S-DD1 cartridges are LoROM-style
+    and keep it at $7FC0 like LoROM: reading $FFC0 for them returned whatever
+    code or data sits there, so the probe reported a garbage title, region and
+    reset vector for every SA-1 game."""
+    return 0xFFC0 if mapping == "hirom" else 0x7FC0
 
 
 def read_u16(raw: bytes, offset: int) -> int:

@@ -97,6 +97,28 @@ def test_probe_reads_the_cartridge_header():
         assert len(info["sha256"]) == 64
 
 
+def test_probe_reads_an_sa1_header_at_7fc0():
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = pathlib.Path(directory)
+        rom = tmp / "fixture.sfc"
+        _fixture_rom(rom)
+        image = bytearray(rom.read_bytes())
+        image[0x7FC0 + 0x15] = 0x23            # SA-1 map mode
+        image[0x7FC0 + 0x16] = 0x35            # SA-1 + RAM + battery
+        image[0x7FC0 + 0x19] = 0x00            # Japan
+        rom.write_bytes(bytes(image))
+        out = tmp / "probe.json"
+        subprocess.run(
+            [sys.executable, str(PROBE), str(rom), "--json-out", str(out), "--quiet"],
+            check=True, cwd=REPO_ROOT)
+        info = json.loads(out.read_text())
+
+        assert info["mapping"] == "sa1", info["mapping"]
+        assert info["header_title"] == "FIXTURE QUEST", info["header_title"]
+        assert info["region"] == "JPN", info["region"]
+        assert info["reset_vector"] == "8000", info["reset_vector"]
+
+
 def test_probe_flags_an_unverifiable_header():
     """A bad checksum has to be reported, not silently accepted: it usually
     means an over-dump or a patched image, and generating from one produces
