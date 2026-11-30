@@ -2053,13 +2053,14 @@ static bool KeyIsPadControl(int key) {
 
 /* Controller gestures, from config.ini [Controller]: RewindGesture (default
  * Select+R3) and, for a host that offers the in-game launcher,
- * LauncherGesture (default Select+L3); "none" disables either. Pad buttons
- * joined with '+': the SNES names (b y select start up down left right a x l
- * r) come from seat 0's input word, and l3/r3 -- which the SNES pad has no
- * bit for -- from the gamepad's own held-button set. A gesture of fewer than
- * two buttons is refused: one ordinary button pressed in the middle of a
- * fight is not a gesture, which is how a per-game host once opened rewind on
- * a boost dash. */
+ * LauncherGesture (default Select+L3, or the title's launcher_gesture);
+ * "none" disables either. Pad buttons joined with '+': the SNES names (b y
+ * select start up down left right a x l r) come from seat 0's input word, and
+ * l3/r3/guide (alias home) -- which the SNES pad has no bit for -- from the
+ * gamepad's own held-button set. A single SNES button is refused: one
+ * ordinary button pressed in the middle of a fight is not a gesture, which is
+ * how a per-game host once opened rewind on a boost dash. A single non-SNES
+ * button (Guide, a stick click) is allowed: the game never reads it. */
 typedef struct PadGesture {
   uint16 pad;      /* SNES_PAD_* bits, all required */
   uint32 raw;      /* kGamepadBtn_* bits, all required */
@@ -2094,6 +2095,9 @@ static int PadGestureParse(const char *spec, uint16 *pad, uint32 *raw,
     if (!tok[0]) continue;
     if (!strcmp(tok, "r3")) { *raw |= 1u << kGamepadBtn_R3; held++; continue; }
     if (!strcmp(tok, "l3")) { *raw |= 1u << kGamepadBtn_L3; held++; continue; }
+    if (!strcmp(tok, "guide") || !strcmp(tok, "home")) {
+      *raw |= 1u << kGamepadBtn_Guide; held++; continue;
+    }
     int hit = 0;
     for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); ++i) {
       if (strcmp(tok, kNames[i].name)) continue;
@@ -2122,7 +2126,11 @@ static void PadGestureConfigure(PadGesture *g, const char *configured,
     fprintf(stderr, "[%s] pad gesture disabled ([Controller] %s = none)\n", tag, key);
     return;
   }
-  if (PadGestureParse(spec, &g->pad, &g->raw, tag, key) < 2) {
+  /* One button is enough when it is not a SNES button (the Home/Guide
+   * button, a stick click): the game never sees it, so it cannot be pressed
+   * by accident in the middle of play. */
+  const int held = PadGestureParse(spec, &g->pad, &g->raw, tag, key);
+  if (held < 1 || (held < 2 && g->pad)) {
     fprintf(stderr, "[%s] \"%s\" is not a usable gesture; using %s\n", tag, spec, fallback);
     char def[64];
     snprintf(def, sizeof(def), "%s", fallback);
@@ -4282,7 +4290,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
                       "rewind", "RewindGesture");
   if (game->in_game_launcher)
     PadGestureConfigure(&g_launcher_gesture, g_config.launcher_gesture,
-                        "Select+L3", "launcher", "LauncherGesture");
+                        game->launcher_gesture ? game->launcher_gesture : "Select+L3",
+                        "launcher", "LauncherGesture");
   tier2_capture_configure(args.expose_coverage_mod || g_config.expose_coverage_mod,
                           g_config.coverage_capture, args.coverage_capture);
 

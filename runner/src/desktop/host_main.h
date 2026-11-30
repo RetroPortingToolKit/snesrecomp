@@ -207,6 +207,9 @@ typedef struct SnesDesktopHostGame {
    * restarts the game through a temporary save state, so the player resumes
    * exactly where they left off. Zero keeps today's behaviour exactly. */
   int in_game_launcher;
+  /* Default controller gesture that opens it ([Controller] LauncherGesture
+   * overrides), e.g. "Guide". NULL keeps "Select+L3". */
+  const char *launcher_gesture;
 
   /* Optional title policy after the shared launcher has been seeded. */
   void (*configure_launcher)(struct RecompLauncherCGameInfo *info);

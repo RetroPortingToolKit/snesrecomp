@@ -50,7 +50,10 @@ related hooks) — see `docs/RECOMP_NET.md` → "Layering policy".
 A title on the shared desktop host (`runner/src/desktop/host_main.c`) sets
 `SnesDesktopHostGame.in_game_launcher = 1` to let the player reopen the full
 launcher mid-game: `[KeyMap] OpenLauncher` (default Ctrl+L once opted in) or
-`[Controller] LauncherGesture` (default Select+L3). The guest is frozen and
+`[Controller] LauncherGesture` (default Select+L3, or the title's
+`SnesDesktopHostGame.launcher_gesture`, e.g. `"Guide"`: a single button is
+accepted when the SNES pad has no bit for it, so the game never sees it).
+The guest is frozen and
 the game window hidden while the launcher runs in-process with
 `GameInfo.in_session = 1` (RESUME instead of PLAY, a QUIT GAME button,
 closing the window resumes).
