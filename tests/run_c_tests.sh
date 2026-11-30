@@ -424,6 +424,18 @@ echo "=== APU guest-time pacing ==="
     $GC_SECTIONS_LINKER -o "$OUT/apu_port_guest_time_test"
 "$OUT/apu_port_guest_time_test"
 
+echo "=== SPC700 / S-DSP shared RAM at the access cycle ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_DSP_NATIVE_MIX=0 \
+    -Wno-error=unknown-pragmas -Wno-error=comment \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/audio/apu_ram_dsp_timing_test.c" \
+    "$ROOT/runner/src/snes/apu.c" \
+    "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/dsp.c" \
+    "$ROOT/runner/src/snes/dsp_clock.c" \
+    -o "$OUT/apu_ram_dsp_timing_test"
+"$OUT/apu_ram_dsp_timing_test"
+
 echo "=== SPC700 DIV and ADDW ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -Wno-error=unknown-pragmas -Wno-error=comment \
