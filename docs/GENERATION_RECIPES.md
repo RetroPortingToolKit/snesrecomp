@@ -53,6 +53,16 @@ to that project root. The wrapper accepts `--cfg-dir`, `--out-dir`, and repeated
 explicit captures. `generation_cfg_dir` lets a prepare hook assemble a separate
 CFG tree without overwriting the project's source overlays.
 
+`sa1_mmc = [0x80, 0x82, 0x80, 0x81]` declares the SA-1 Super MMC registers
+$2220-$2223 (CXB, DXB, EXB, FXB) for a title that programs them once at reset
+and never changes them. Without it, analysis decodes ROM banks with the
+power-on mapping, which is wrong for such a title wherever the reset code
+remaps a window (Jikkyou Oshaberi Parodius writes 80 82 80 81: its bank $20
+code then comes from the third megabyte). Both analyzers read it through
+`SNESRECOMP_SA1_MMC` ("80,82,80,81"); an explicit environment value wins. The
+runtime mapping guard still rejects any block whose bytes differ from the
+mapping it was compiled against.
+
 An `[emitter]` table can set `max_insns`, `max_nodes`,
 `bank_shard_threshold_kib`, `bank_shard_pc_span` and `no_hle` (which controls
 automatic emitted aliases, independently of the host-native runtime profile).

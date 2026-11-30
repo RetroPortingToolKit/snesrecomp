@@ -307,6 +307,14 @@ def generate(**kwargs) -> dict:
     if "generation_cfg_dir" in recipe.data:
         cfg_dir = recipe.local(recipe.data["generation_cfg_dir"])
         options["cfg_dir"] = cfg_dir
+    # A title that programs the SA-1 Super MMC once at reset and never again
+    # declares those register values, so analysis decodes the bytes the CPU
+    # will really fetch (recompiler/snes65816.py sa1_mmc_registers). Both
+    # analyzers read SNESRECOMP_SA1_MMC; an explicit environment value wins.
+    # The recipe digest already covers the key.
+    mmc_env_before = os.environ.get("SNESRECOMP_SA1_MMC")
+    if "sa1_mmc" in recipe.data and not mmc_env_before:
+        os.environ["SNESRECOMP_SA1_MMC"] = ",".join(f"{v:02X}" for v in recipe.data["sa1_mmc"])
     recipe.run("prepare", rom=rom, cfg_dir=cfg_dir, out_dir=target, reporter=reporter)
     transaction = AtomicOutputDir(target, seed_existing=False)
     try:
@@ -325,6 +333,8 @@ def generate(**kwargs) -> dict:
                 write_if_changed(header, staged_header.read_text(encoding="utf-8"))
     finally:
         transaction.cleanup()
+        if mmc_env_before is None:
+            os.environ.pop("SNESRECOMP_SA1_MMC", None)
     result.update(out_dir=str(target), funcs_h=str(header) if header else None,
                   recipe=str(recipe.path))
     reporter.phase("done", pct=1.0, message="Generate complete")

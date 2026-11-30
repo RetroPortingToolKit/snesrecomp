@@ -103,7 +103,8 @@ def load_recipe(cfg_dir: Path) -> Recipe | None:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     allowed = {"schema", "identity_file", "cfg_roots", "no_host_root_scan", "instruction_blocks", "region_paced",
                "aot_resume", "profiles", "historical_profiles", "bind_legacy_profiles",
-               "prepare", "postprocess", "out_dir", "emitter", "project_root", "source_roots", "image_overlays", "generation_cfg_dir"}
+               "prepare", "postprocess", "out_dir", "emitter", "project_root", "source_roots", "image_overlays", "generation_cfg_dir",
+               "sa1_mmc"}
     if type(data.get("schema")) is not int or data.get("schema") != 1 or data.keys() - allowed:
         raise ValueError(f"unsupported generation recipe: {path}")
     if "project_root" in data and not isinstance(data["project_root"], str):
@@ -150,6 +151,11 @@ def load_recipe(cfg_dir: Path) -> Recipe | None:
                 "aot_resume"):
         if key in data and not isinstance(data[key], bool):
             raise ValueError(f"recipe {key} must be a boolean")
+    if "sa1_mmc" in data:
+        mmc = data["sa1_mmc"]
+        if (not isinstance(mmc, list) or len(mmc) != 4
+                or any(type(v) is not int or not 0 <= v <= 0xFF for v in mmc)):
+            raise ValueError("recipe sa1_mmc must be four bytes: $2220-$2223 (CXB, DXB, EXB, FXB)")
     for key in ("profiles", "historical_profiles"):
         value = data.get(key, [])
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):

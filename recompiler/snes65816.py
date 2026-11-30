@@ -130,6 +130,29 @@ def lorom_offset(bank: int, addr: int) -> int:
     return rom_offset(bank, addr)
 
 
+_sa1_mmc_cache = False
+
+
+def sa1_mmc_registers():
+    """The SA-1 Super MMC registers $2220-$2223 (CXB, DXB, EXB, FXB) the
+    title runs with, from SNESRECOMP_SA1_MMC="80,82,80,81" (hex), or None
+    for the power-on mapping. A title that sets its MMC once at reset and
+    never changes it (e.g. Jikkyou Oshaberi Parodius) needs this so analysis
+    decodes the bytes the CPU will really fetch; the runtime guard
+    (cpu_aot_rom_mapping_matches) still rejects any block whose bytes differ."""
+    global _sa1_mmc_cache
+    if _sa1_mmc_cache is False:
+        import os
+        v = os.environ.get("SNESRECOMP_SA1_MMC", "").strip()
+        if v:
+            regs = tuple(int(x, 16) & 0xFF for x in v.split(","))
+            assert len(regs) == 4, "SNESRECOMP_SA1_MMC needs four hex values"
+            _sa1_mmc_cache = regs
+        else:
+            _sa1_mmc_cache = None
+    return _sa1_mmc_cache
+
+
 def rom_offset(bank: int, addr: int) -> int:
     bank &= 0xFF
     addr &= 0xFFFF
@@ -139,10 +162,18 @@ def rom_offset(bank: int, addr: int) -> int:
     assert bank not in (0x7E, 0x7F), (
         f"address ${bank:02X}:{addr:04X} is WRAM, not ROM")
     if _active_rom_mapping == ROM_MAP_SA1:
+        mmc = sa1_mmc_registers()
         if bank >= 0xC0:
-            return ((bank - 0xC0) << 16) | addr
+            if mmc is None:
+                return ((bank - 0xC0) << 16) | addr
+            return ((mmc[(bank - 0xC0) >> 4] & 7) << 20) | ((bank & 0x0F) << 16) | addr
         assert bank & 0x7F < 0x40 and addr >= 0x8000, "not a SA-1 ROM window"
-        return (0x200000 if bank & 0x80 else 0) | ((bank & 0x3F) << 15) | (addr & 0x7FFF)
+        if mmc is None:
+            return (0x200000 if bank & 0x80 else 0) | ((bank & 0x3F) << 15) | (addr & 0x7FFF)
+        window = ((bank >> 7) << 1) | ((bank >> 5) & 1)   # C, D, E, F
+        reg = mmc[window]
+        block = (reg & 7) if reg & 0x80 else window
+        return (block << 20) | ((bank & 0x1F) << 15) | (addr & 0x7FFF)
     if _active_rom_mapping == ROM_MAP_SDD1_EXLOROM:
         if 0xC0 <= bank <= 0xFF:
             page = SDD1_MMC_DEFAULT_PAGES[(bank >> 4) & 3]

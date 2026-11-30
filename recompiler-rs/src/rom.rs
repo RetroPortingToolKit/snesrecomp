@@ -118,6 +118,56 @@ pub fn lorom_offset(bank: u32, addr: u32) -> usize {
     ((bank & 0x7F) as usize) * 0x8000 + (addr as usize - 0x8000)
 }
 
+/// The SA-1 Super MMC registers $2220-$2223 (CXB, DXB, EXB, FXB) the title
+/// runs with, from `SNESRECOMP_SA1_MMC="80,82,80,81"` (hex), or `None` for the
+/// power-on mapping. Mirrors `sa1_mmc_registers` in recompiler/snes65816.py.
+pub fn sa1_mmc_registers() -> Option<[u8; 4]> {
+    static MMC: std::sync::OnceLock<Option<[u8; 4]>> = std::sync::OnceLock::new();
+    *MMC.get_or_init(|| {
+        let v = std::env::var("SNESRECOMP_SA1_MMC").ok()?;
+        let v = v.trim();
+        if v.is_empty() {
+            return None;
+        }
+        let regs: Vec<u8> = v
+            .split(',')
+            .map(|x| u8::from_str_radix(x.trim(), 16).expect("SNESRECOMP_SA1_MMC: hex values"))
+            .collect();
+        assert!(regs.len() == 4, "SNESRECOMP_SA1_MMC needs four hex values");
+        Some([regs[0], regs[1], regs[2], regs[3]])
+    })
+}
+
+/// SA-1 CPU-side ROM offset for `bank:addr` under the Super MMC registers
+/// `mmc` ($2220-$2223), or the power-on mapping when `None`.
+pub fn sa1_offset(mmc: Option<[u8; 4]>, bank: u32, addr: u32) -> usize {
+    if bank >= 0xc0 {
+        return match mmc {
+            None => (((bank - 0xc0) << 16) | addr) as usize,
+            Some(r) => ((((r[((bank - 0xc0) >> 4) as usize] & 7) as u32) << 20)
+                | ((bank & 0x0f) << 16)
+                | addr) as usize,
+        };
+    }
+    assert!(
+        (bank & 0x7f) < 0x40 && addr >= 0x8000,
+        "not a SA-1 ROM window"
+    );
+    match mmc {
+        None => ((if bank & 0x80 != 0 { 0x200000 } else { 0 })
+            | ((bank & 0x3f) << 15)
+            | (addr & 0x7fff)) as usize,
+        Some(r) => {
+            // LoROM windows C ($00-$1F), D ($20-$3F), E ($80-$9F), F ($A0-$BF).
+            let window = ((bank >> 7) << 1) | ((bank >> 5) & 1);
+            let reg = r[window as usize] as u32;
+            // Bit 7 clear: the window keeps its power-on block.
+            let block = if reg & 0x80 != 0 { reg & 7 } else { window };
+            ((block << 20) | ((bank & 0x1f) << 15) | (addr & 0x7fff)) as usize
+        }
+    }
+}
+
 pub fn rom_offset(mapping: RomMapping, bank: u32, addr: u32) -> usize {
     let bank = bank & 0xFF;
     let addr = addr & 0xFFFF;
@@ -126,18 +176,7 @@ pub fn rom_offset(mapping: RomMapping, bank: u32, addr: u32) -> usize {
         "WRAM address has no ROM offset"
     );
     match mapping {
-        RomMapping::Sa1 => {
-            if bank >= 0xc0 {
-                return (((bank - 0xc0) << 16) | addr) as usize;
-            }
-            assert!(
-                (bank & 0x7f) < 0x40 && addr >= 0x8000,
-                "not a SA-1 ROM window"
-            );
-            ((if bank & 0x80 != 0 { 0x200000 } else { 0 })
-                | ((bank & 0x3f) << 15)
-                | (addr & 0x7fff)) as usize
-        }
+        RomMapping::Sa1 => sa1_offset(sa1_mmc_registers(), bank, addr),
         RomMapping::Sdd1ExLoRom if (0xC0..=0xFF).contains(&bank) => {
             let page = SDD1_MMC_DEFAULT_PAGES[((bank >> 4) & 3) as usize];
             let addr24 = ((bank as usize) << 16) | addr as usize;
@@ -303,5 +342,37 @@ mod tests {
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0xD0, 0x0000), 0x100000);
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0xFF, 0xFFFF), 0x3FFFFF);
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0x80, 0x8000), 0);
+    }
+}
+
+#[cfg(test)]
+mod sa1_mmc_tests {
+    use super::sa1_offset;
+
+    #[test]
+    fn power_on_mapping_is_unchanged() {
+        assert_eq!(sa1_offset(None, 0x00, 0x8000), 0x000000);
+        assert_eq!(sa1_offset(None, 0x20, 0x8000), 0x100000);
+        assert_eq!(sa1_offset(None, 0x80, 0x8000), 0x200000);
+        assert_eq!(sa1_offset(None, 0xa0, 0x8000), 0x300000);
+        assert_eq!(sa1_offset(None, 0xd0, 0x1234), 0x101234);
+    }
+
+    #[test]
+    fn super_mmc_registers_remap_every_window() {
+        // Jikkyou Oshaberi Parodius: $2220-$2223 = 80 82 80 81 at reset.
+        let mmc = Some([0x80, 0x82, 0x80, 0x81]);
+        assert_eq!(sa1_offset(mmc, 0x00, 0x8000), 0x000000);
+        assert_eq!(sa1_offset(mmc, 0x20, 0x8000), 0x200000);
+        assert_eq!(sa1_offset(mmc, 0x80, 0x8000), 0x000000);
+        assert_eq!(sa1_offset(mmc, 0xa0, 0x8000), 0x100000);
+        assert_eq!(sa1_offset(mmc, 0xd0, 0x1234), 0x201234);
+        assert_eq!(sa1_offset(mmc, 0xf0, 0x0000), 0x100000);
+    }
+
+    #[test]
+    fn a_register_without_bit_7_keeps_the_power_on_block() {
+        let mmc = Some([0x00, 0x05, 0x00, 0x00]);
+        assert_eq!(sa1_offset(mmc, 0x20, 0x8000), 0x100000);
     }
 }

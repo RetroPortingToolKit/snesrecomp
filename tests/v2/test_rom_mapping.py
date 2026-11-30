@@ -62,3 +62,37 @@ def test_sa1_emission_checks_each_fetch_after_a_possible_mapper_write():
             assert f"cpu_aot_rom_mapping_matches(0x00{pc:04X}u, 0x{offset:X}u, {size}u)" in source
     finally:
         set_rom_mapping(previous)
+
+
+def test_sa1_super_mmc_registers_remap_lorom_and_hirom_windows(monkeypatch):
+    import snes65816
+    from snes65816 import ROM_MAP_SA1
+    previous = get_rom_mapping()
+    monkeypatch.setattr(snes65816, "_sa1_mmc_cache", False)
+    monkeypatch.setenv("SNESRECOMP_SA1_MMC", "80,82,80,81")
+    set_rom_mapping(ROM_MAP_SA1)
+    try:
+        # CXB=$80: bank $00 is block 0 (unchanged).
+        assert rom_offset(0x00, 0x8000) == 0x000000
+        # DXB=$82: bank $20 maps block 2 instead of the power-on block 1.
+        assert rom_offset(0x20, 0x8000) == 0x200000
+        # EXB=$80: bank $80 maps block 0 instead of the power-on block 2.
+        assert rom_offset(0x80, 0x8000) == 0x000000
+        # FXB=$81: bank $A0 maps block 1.
+        assert rom_offset(0xA0, 0x8000) == 0x100000
+        # HiROM banks $C0-$FF follow the registers' low 3 bits too.
+        assert rom_offset(0xD0, 0x1234) == 0x201234
+        assert rom_offset(0xF0, 0x0000) == 0x100000
+    finally:
+        set_rom_mapping(previous)
+        monkeypatch.setattr(snes65816, "_sa1_mmc_cache", False)
+
+
+def test_recipe_rejects_a_malformed_sa1_mmc(tmp_path):
+    import pytest
+    from tools.generation_recipe import load_recipe
+    cfg = tmp_path / "recomp"
+    cfg.mkdir()
+    (cfg / "generate.toml").write_text("schema = 1\nsa1_mmc = [0x80, 0x82]\n")
+    with pytest.raises(ValueError, match="sa1_mmc"):
+        load_recipe(cfg)
