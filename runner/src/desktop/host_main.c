@@ -1568,6 +1568,15 @@ static void HdOsdRect(const uint32_t *src, int sw, int sh, int dx, int dy,
     *d = result;
   }
 }
+/* The game's caption (subtitles), in field pixels. Part of the picture, so
+ * unlike the OSD it is drawn into captures too. */
+static void ComposeCaption(uint8 *dst, int pitch, int dst_w, int dst_h) {
+  const uint32_t *px; int w, h, x, y;
+  if (!snes_osd_caption(&px, &w, &h, &x, &y)) return;
+  const int sx = g_present_horizontal_scale;
+  snes_ovl_blit_panel_rect(dst, pitch, dst_w, dst_h, px, w, h, x * sx, y, w * sx, h);
+  HdOsdRect(px, w, h, x * sx, y, w * sx, h, dst_w, dst_h);
+}
 static void ComposeOsd(uint8 *dst, int pitch, int dst_w, int dst_h, int scale_div) {
   const int sx = g_present_horizontal_scale;
   const uint32_t *px = NULL;
@@ -1744,6 +1753,8 @@ static void DrawPpuFrameWithPerf(void) {
   }
   if (g_hd_osd_active) for (unsigned y = 0; y < hd_view.height; ++y)
     memcpy(g_hd_osd + y * hd_view.width, hd_view.lines[y].overlay, hd_view.width * 4);
+  ComposeCaption(pixel_buffer, pitch, present_width * render_scale,
+                 g_snes_height * render_scale);
   if (!HeadlessCapture_Enabled())   /* OSD/toasts stay out of captured footage */
     ComposeOsd(pixel_buffer, pitch, present_width * render_scale,
                g_snes_height * render_scale, 2);

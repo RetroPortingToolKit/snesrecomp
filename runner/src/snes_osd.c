@@ -472,6 +472,20 @@ int snes_osd_image(const uint32_t **pixels, int *w, int *h) {
 
 void snes_osd_present_done(void) { s_needs_clear = 0; }
 
+static const uint32_t *s_cap_px;
+static int s_cap_w, s_cap_h, s_cap_x, s_cap_y;
+
+void snes_osd_set_caption(const uint32_t *argb, int w, int h, int x, int y) {
+    if (!argb || w <= 0 || h <= 0) { s_cap_px = NULL; s_cap_w = s_cap_h = 0; return; }
+    s_cap_px = argb; s_cap_w = w; s_cap_h = h; s_cap_x = x; s_cap_y = y;
+}
+
+int snes_osd_caption(const uint32_t **argb, int *w, int *h, int *x, int *y) {
+    if (!s_cap_px) return 0;
+    *argb = s_cap_px; *w = s_cap_w; *h = s_cap_h; *x = s_cap_x; *y = s_cap_y;
+    return 1;
+}
+
 void snes_osd_draw_sdl(struct SDL_Renderer *renderer_in) {
     SDL_Renderer *renderer = (SDL_Renderer *)renderer_in;
     if (!renderer) return;

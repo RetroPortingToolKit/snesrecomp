@@ -93,6 +93,24 @@ int main(void) {
     snes_osd_present_done();
     check(!snes_osd_needs_present(), "which present_done() then satisfies");
 
+    /* The game's caption: separate from the OSD, borrowed pixels, cleared by
+     * NULL. It must never make the OSD itself claim something is visible. */
+    {
+        static const uint32_t caption[2 * 3] = { 0xFFFFFFFFu };
+        const uint32_t *cp = NULL;
+        int cw = 0, ch = 0, cx = -1, cy = -1;
+        check(!snes_osd_caption(&cp, &cw, &ch, &cx, &cy), "no caption at first");
+        snes_osd_set_caption(caption, 2, 3, 40, 200);
+        check(snes_osd_caption(&cp, &cw, &ch, &cx, &cy) && cp == caption &&
+              cw == 2 && ch == 3 && cx == 40 && cy == 200,
+              "a set caption reports its pixels, size and position");
+        check(!snes_osd_needs_present(), "and does not turn the OSD on");
+        snes_osd_set_caption(NULL, 0, 0, 0, 0);
+        check(!snes_osd_caption(&cp, &cw, &ch, &cx, &cy), "NULL clears the caption");
+        snes_osd_set_caption(caption, 0, 3, 0, 0);
+        check(!snes_osd_caption(&cp, &cw, &ch, &cx, &cy), "and so does an empty size");
+    }
+
     printf(failures ? "FAILED\n" : "PASSED\n");
     return failures;
 }

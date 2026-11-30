@@ -110,6 +110,19 @@ void snes_osd_note_volume(int percent);
 int  snes_osd_volume_image(const uint32_t **pixels, int *w, int *h);
 void snes_osd_present_done(void);
 
+/* ---- game caption (subtitles) ------------------------------------------ */
+
+/*
+ * A picture the GAME asks the host to draw over the field, e.g. subtitles.
+ * ARGB8888 with straight alpha, in SNES pixels, top-left at (x, y) of the
+ * field. Unlike the OSD it is part of the presented picture: headless
+ * captures and the HD presenter include it. Like the OSD it never touches
+ * guest state. The pixels are borrowed: keep them alive and unchanged until
+ * the next set call. NULL (or w/h <= 0) clears it.
+ */
+void snes_osd_set_caption(const uint32_t *argb, int w, int h, int x, int y);
+int  snes_osd_caption(const uint32_t **argb, int *w, int *h, int *x, int *y);
+
 /* SDL_Renderer path: draw the overlay over the current backbuffer. */
 struct SDL_Renderer;
 void snes_osd_draw_sdl(struct SDL_Renderer *renderer);
