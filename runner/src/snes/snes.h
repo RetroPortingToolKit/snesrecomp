@@ -61,6 +61,13 @@ struct Snes {
   // Host timing anchor; excluded from savestates and reconciled after load.
   uint64_t beamMasterLast;
 
+  // Master clock of the $4200 write that last turned the automatic joypad
+  // read on (0: on since before any field). A field's read runs only if it
+  // was on at the read's decision point (snes.c). Not serialized: reset and
+  // every load or rollback zero it (snes_rebase_master_clock), so after one
+  // the read counts as on since long ago.
+  uint64_t autoJoyEnableClock;
+
   // --- saveload blob starts here (hPos .. divideResult) ---
   uint16_t hPos;
   uint16_t vPos;
@@ -155,6 +162,10 @@ void snes_saveload_set_version(uint32_t version);
 uint32_t snes_saveload_get_version(void);
 void snes_saveload(Snes *snes, SaveLoadInfo *sli);
 void snes_catchupApu(Snes *snes);
+/* The host's timing anchors after a reset, savestate load or rollback: the
+ * beam's clock becomes `master_clock`, and the automatic joypad read counts as
+ * on since long ago (autoJoyEnableClock, which a load does not restore). */
+void snes_rebase_master_clock(Snes *snes, uint64_t master_clock);
 void snes_advance_master_cycles(Snes *snes, uint32_t clocks);
 /* CPU execution observer: live beam-owned HDMA charges the installed host
  * clock hook and walks its additional elapsed time. The raw advance above

@@ -431,6 +431,7 @@ void snes_reset(Snes* snes, bool hard) {
   snes->inVblank = false;
   snes->autoJoyRead = false;
   snes->autoJoyTimer = 0;
+  snes->autoJoyEnableClock = 0;
   snes->joypadStrobe = false;
   snes->joypad1Index = snes->joypad2Index = 0;
   snes->joypad1Latched = snes->joypad2Latched = 0;
@@ -577,6 +578,29 @@ uint16_t SwapInputBits(uint16_t x) {
   return joypad_auto_read_word(x);
 }
 
+/* SNESRECOMP_HVBJOY_EXACT (default: on with the master-clock APU timeline,
+ * whose access clocks are exact): $4212 bits 7 and 0 at the read's own clock,
+ * and the automatic joypad read decided and latched at its own clock. 0: the
+ * beam's last sync, with the read latched as line 225 begins. */
+static bool snes_hvbjoy_exact(void) {
+  static int env = -2;
+  if (env == -2) { const char *e = getenv("SNESRECOMP_HVBJOY_EXACT"); env = e ? e[0] != '0' : -1; }
+  extern bool rtl_apu_master_clock(void);
+  return env >= 0 ? env : rtl_apu_master_clock();
+}
+
+/* Clocks from the start of line 225 (master clock `line`) to the point where
+ * that field's automatic joypad read is decided. The read starts at the first
+ * clock that is 128 past a multiple of 256 and at least 3 after the line
+ * began, and lasts 4352 clocks (17 x 256); whether it runs at all is fixed 128
+ * clocks after its start: $4200 bit 0 must be on by then. The result lies in
+ * 131..386, inside line 225's active part. */
+static uint32_t snes_auto_joy_decision_h(uint64_t line) {
+  const uint64_t from = line + 3u;
+  const uint64_t start = from + (128u - from % 256u + 256u) % 256u;
+  return (uint32_t)(start + 128u - line);
+}
+
 /* Returns the master clocks actually consumed. Normally == clocks; less when
  * the walk LATCHES an IRQ, where it stops one clock past the comparator match
  * and leaves the remainder pending. An IRQ pre-empts: beam time between the
@@ -612,6 +636,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
   bool parity = snes->fieldParity;
   uint32_t len = snes_line_clocks(snes, v, parity);
   uint32_t consumed = 0;
+  const bool joy_exact = snes_hvbjoy_exact();
   while (clocks) {
     uint32_t span = len - h;
     if (span > clocks) span = clocks;
@@ -638,7 +663,24 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
        * multitap that is load-bearing: it leaves the selected bank's shift
        * counter on the 17th (connection) bit, which is where the documented
        * five-player sequence reads it from. */
-      joypad_auto_read(snes);
+      if (!joy_exact) joypad_auto_read(snes);
+    }
+    /* SNESRECOMP_HVBJOY_EXACT: the read is decided at its own clock on line
+     * 225 (snes_auto_joy_decision_h), and runs only if $4200 bit 0 was on by
+     * then. One decision for both halves: the read (latch, serial shift
+     * counters, the words a multitap answers $4218-$421F from) happens here,
+     * and $4212 bit 0 shows it busy only in a field whose read ran; a read
+     * turned on later gets neither. Two plain pads keep answering $4218-$421F
+     * from the live pad state (joypad.c). */
+    if (joy_exact && v == 225u) {
+      const uint64_t line = snes->beamMasterLast + consumed - h;
+      const uint32_t decide = snes_auto_joy_decision_h(line);
+      if (h == decide) {
+        if (snes->autoJoyRead && snes->autoJoyEnableClock < line + decide)
+          joypad_auto_read(snes);
+      } else if (h < decide && span > decide - h) {
+        span = decide - h;
+      }
     }
     uint16_t joy_timer_before = snes->autoJoyTimer;
     if (snes->autoJoyTimer)
@@ -768,6 +810,11 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
   snes->fieldParity = parity;
   snes->inVblank = v >= 225u;
   return consumed;
+}
+
+void snes_rebase_master_clock(Snes *snes, uint64_t master_clock) {
+  snes->beamMasterLast = master_clock;
+  snes->autoJoyEnableClock = 0;
 }
 
 void snes_advance_master_cycles(Snes *snes, uint32_t clocks) {
@@ -985,9 +1032,7 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
        * from the first master clock that is 128 past a multiple of 256 and
        * at least 3 after line 225 began, for 4352 clocks (17 x 256; MesenCE
        * InternalRegisters::autoReadClockStart). */
-      static int vj_env = -2;
-      if (vj_env == -2) { const char *e = getenv("SNESRECOMP_HVBJOY_EXACT"); vj_env = e ? e[0] != '0' : -1; }
-      const bool vj_exact = vj_env >= 0 ? vj_env : rtl_apu_master_clock();
+      const bool vj_exact = snes_hvbjoy_exact();
       if (hb_exact || vj_exact) {
         extern uint64_t rtl_cpu_master_now(void);
         extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
@@ -1000,9 +1045,13 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
         if (vj_exact) {
           bool busy = false;
           if (snes->autoJoyRead && v >= 225 && v <= 230) {
-            const uint64_t from = at - (uint64_t)h - (uint64_t)(v - 225) * 1364u + 3u;
-            const uint64_t start = from + (128u - from % 256u + 256u) % 256u;
-            busy = at >= start && at < start + 4352u;
+            const uint64_t line = at - (uint64_t)h - (uint64_t)(v - 225) * 1364u;
+            const uint64_t decided = line + snes_auto_joy_decision_h(line);
+            /* Busy from its start, 128 clocks before the decision point, and
+             * only in a field whose read the decision let run (the same rule
+             * the beam walk latches $4218-$421F by). */
+            busy = at + 128u >= decided && at + 128u < decided + 4352u &&
+                   snes->autoJoyEnableClock < decided;
           }
           val = (uint8_t)((val & ~1u) | busy | (v >= 225) << 7);
           return val;
@@ -1068,6 +1117,16 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
       joypad_write_strobe(snes, val);
       break;
     case 0x4200: {
+      if ((val & 0x1) && !snes->autoJoyRead) {
+        /* When the automatic read was turned on: a field's read decided
+         * before it does not run (snes_auto_joy_decision_h). The write's
+         * clock is its bus cycle's, as the CPU core reports it
+         * (interp_bridge_access_lead); a host that reports none uses the
+         * same 20-clock fallback as the $4212 read. */
+        extern uint64_t rtl_cpu_master_now(void);
+        extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+        snes->autoJoyEnableClock = rtl_cpu_master_now() + interp_bridge_access_lead(0x4200, 20);
+      }
       snes->autoJoyRead = val & 0x1;
       if(!snes->autoJoyRead) snes->autoJoyTimer = 0;
       snes->hIrqEnabled = val & 0x10;
