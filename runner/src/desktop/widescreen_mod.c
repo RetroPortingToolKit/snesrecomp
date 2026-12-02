@@ -45,6 +45,7 @@ static int package_get(void *ctx, int index, RecompLauncherCModPackage *out) {
   memset(out, 0, sizeof(*out));
   COPY(out->id, mod->package_id); COPY(out->name, "Widescreen"); COPY(out->version, "2");
   COPY(out->author, "SNESRecomp contributors"); COPY(out->source_name, "Built-in presentation");
+  COPY(out->source_url, "https://github.com/RetroPortingToolKit/snesrecomp");
   COPY(out->description, "Show a wider view. Off restores the native picture.");
   out->enabled = settings(ctx).enabled;
   return 1;
@@ -56,6 +57,8 @@ static int feature_get(void *ctx, int index, RecompLauncherCModFeature *out) {
   COPY(out->id, mod->feature_id); COPY(out->package_id, mod->package_id);
   COPY(out->package_name, "Widescreen"); COPY(out->package_version, "2");
   COPY(out->name, "Widescreen"); COPY(out->group, "Presentation");
+  COPY(out->author, "SNESRecomp contributors"); COPY(out->source_name, "Built-in presentation");
+  COPY(out->source_url, "https://github.com/RetroPortingToolKit/snesrecomp");
   COPY(out->description, "Show a wider view. Off restores the native picture.");
   out->enabled = settings(ctx).enabled; out->option_count = 1 + (mod->hud_option != 0);
   COPY(out->status, out->enabled ? "Enabled" : "Disabled");
@@ -69,6 +72,8 @@ static int option_get(void *ctx, const char *package, const char *feature,
   memset(out, 0, sizeof(*out)); out->type = RECOMP_MOD_OPTION_CHOICE; out->step = 1;
   COPY(out->id, index ? "hud" : "aspect");
   COPY(out->label, index ? "HUD anchoring" : "Aspect ratio");
+  COPY(out->description, index ? "Place the HUD at the screen edges or in the center."
+      : "Fit to screen follows the window between 4:3 and 32:9.");
   COPY(out->value, index ? (current.hud_anchored ? "Edges" : "Center") : aspects[current.aspect]);
   COPY(out->default_value, index ? "Edges" : "Fit");
   out->choice_count = index ? 2 : 4;
