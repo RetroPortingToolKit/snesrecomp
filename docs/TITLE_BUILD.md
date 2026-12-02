@@ -21,6 +21,9 @@ Windows uses MinGW GCC/G++; CMake and Ninja must be on PATH. Windows build
 and cache directories must be outside C:. The driver redirects temporary
 files into the cache. Run substantial work through the host's shared build
 queue when that host requires it; the driver does not create another queue.
+Title-specific Python dependencies are pinned in `build-requirements.txt`.
+The same command installs them into a locked environment within the shared
+cache, without changing the machine's Python installation.
 
 `quick` is the default engine profile, with `-O1`. The driver selects Debug
 for local/review builds. `release` uses `-O3` and Release. Debug histories

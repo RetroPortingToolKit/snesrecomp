@@ -32,6 +32,9 @@ def tracked_inputs(root, paths):
 def generation_key(title, rom, metadata):
     digest = hashlib.sha256()
     digest.update(json.dumps(metadata, sort_keys=True).encode())
+    requirements = title / "build-requirements.txt"
+    if requirements.is_file():
+        digest.update(requirements.read_bytes())
     with rom.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(block)
@@ -41,11 +44,28 @@ def generation_key(title, rom, metadata):
             # Tracked generated declarations from older checkouts are not
             # inputs; the cfg and symbols reproduce them.
             if path.name == "funcs.h" or not path.is_file() or (
-                    root == ENGINE and path.name in ("build_game.py", "package_game.py")):
+                    root == ENGINE and path.name in
+                    ("build_game.py", "package_game.py", "build_requirements.cmake")):
                 continue
             digest.update(path.relative_to(root).as_posix().encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def build_python(title, cache, cmake, env):
+    requirements = title / "build-requirements.txt"
+    if not requirements.is_file():
+        return Path(sys.executable)
+    identity = (sys.platform + sys.version + str(Path(sys.executable).resolve())).encode()
+    key = hashlib.sha256(identity + requirements.read_bytes()).hexdigest()[:20]
+    directory = cache / "python" / key
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    python = directory / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    run([cmake, f"-DBASE_PYTHON={sys.executable}", f"-DVENV_DIR={directory}",
+         f"-DVENV_PYTHON={python}", f"-DREQUIREMENTS={requirements}",
+         f"-DPIP_CACHE={cache / 'pip'}", "-P", ENGINE / "tools/build_requirements.cmake"],
+        cwd=title, env=env)
+    return python
 
 
 def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
@@ -65,11 +85,12 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                CARGO_TARGET_DIR=str(cache / "recompiler-target"),
                CARGO_BUILD_JOBS=str(jobs), CCACHE_DIR=str(cache / "ccache"),
                CCACHE_BASEDIR=str(title.parent), PYTHONDONTWRITEBYTECODE="1")
+    python = build_python(title, cache, cmake, env)
     generated = build_dir / "generated"
     receipt = build_dir / "generation-input.sha256"
     key = generation_key(title, rom, metadata)
     if not receipt.is_file() or receipt.read_text().strip() != key or not (generated / "dispatch_v2.c").is_file():
-        run([sys.executable, ENGINE / "tools/regen_project.py", "--project-root", title,
+        run([python, "-B", ENGINE / "tools/regen_project.py", "--project-root", title,
              "--rom", rom, "--cfg-dir", metadata.get("cfg_dir", "recomp"),
              "--out-dir", generated, "--funcs-h", generated / "funcs.h", "--no-tests"],
             cwd=title, env=env)
@@ -83,7 +104,7 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                  f"-DSNESRECOMP_GENERATED_DIR={generated.as_posix()}",
                  f"-DFETCHCONTENT_BASE_DIR={(build_dir / '_deps').as_posix()}",
                  f"-DSNESRECOMP_DEPENDENCY_SOURCE_CACHE={(cache / 'downloads').as_posix()}",
-                 f"-DPython3_EXECUTABLE={Path(sys.executable).as_posix()}"]
+                 f"-DPython3_EXECUTABLE={python.as_posix()}"]
     ninja = shutil.which("ninja")
     if ninja:
         configure.append(f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}")
