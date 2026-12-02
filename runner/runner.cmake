@@ -1,3 +1,21 @@
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildProfile.cmake)
+snesrecomp_configure_build_profile()
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildPaths.cmake)
+get_filename_component(_snes_engine_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+get_filename_component(_snes_toolchain_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+get_filename_component(_snes_toolchain_root "${_snes_toolchain_bin}/.." ABSOLUTE)
+snesrecomp_map_build_paths(
+    "${CMAKE_SOURCE_DIR}" "." "${CMAKE_BINARY_DIR}" "build"
+    "${_snes_engine_root}" "snesrecomp" "${_snes_toolchain_root}" "toolchain")
+if(RECOMP_UI_ROOT)
+    snesrecomp_map_build_paths("${RECOMP_UI_ROOT}" "recomp-ui")
+endif()
+if(SNESRECOMP_DEPENDENCY_SOURCE_CACHE)
+    snesrecomp_map_build_paths("${SNESRECOMP_DEPENDENCY_SOURCE_CACHE}" "dependencies")
+elseif(FETCHCONTENT_BASE_DIR)
+    snesrecomp_map_build_paths("${FETCHCONTENT_BASE_DIR}" "dependencies")
+endif()
+
 # Native HLE is the default on every host. An explicit reference selection
 # remains available for accuracy work; never choose it just from the host ABI.
 set(_SNESRECOMP_FRAME_DEFAULT "HLE")
@@ -14,11 +32,7 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/desktop/host_main.c"
 message(STATUS "SNES desktop frame composition: ${SNESRECOMP_FRAME_IMPL}")
 # Portable native audio is independent of the host-specific CRC choice.
 set(_SNESRECOMP_APU_DEFAULT "NATIVE")
-set(_SNESRECOMP_CRC_DEFAULT "BYTE")
-if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
-   _SNESRECOMP_FRAME_PROCESSOR MATCHES "^(amd64|x86_64|x64)$")
-    set(_SNESRECOMP_CRC_DEFAULT "SLICE8")
-endif()
+set(_SNESRECOMP_CRC_DEFAULT "SLICE8")
 set(SNESRECOMP_APU_TIME_IMPL "${_SNESRECOMP_APU_DEFAULT}" CACHE STRING
     "Audio time advancement (LLE or NATIVE)")
 set_property(CACHE SNESRECOMP_APU_TIME_IMPL PROPERTY STRINGS LLE NATIVE)
@@ -38,7 +52,7 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/dsp.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_DSP_NATIVE_MIX=$<STREQUAL:${SNESRECOMP_DSP_MIX_IMPL},NATIVE>)
 message(STATUS "SNES DSP voice mixing: ${SNESRECOMP_DSP_MIX_IMPL}")
-set(SNESRECOMP_INTERP_READ_IMPL "REFERENCE" CACHE STRING
+set(SNESRECOMP_INTERP_READ_IMPL "FUSED" CACHE STRING
     "Interpreter ROM read decoding (REFERENCE or FUSED)")
 set_property(CACHE SNESRECOMP_INTERP_READ_IMPL PROPERTY STRINGS REFERENCE FUSED)
 if(NOT SNESRECOMP_INTERP_READ_IMPL MATCHES "^(REFERENCE|FUSED)$")
@@ -48,7 +62,7 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_INTERP_FUSED_ROM_READ=$<STREQUAL:${SNESRECOMP_INTERP_READ_IMPL},FUSED>)
 message(STATUS "SNES interpreter ROM read decoding: ${SNESRECOMP_INTERP_READ_IMPL}")
-set(SNESRECOMP_LEGACY_MODE7_IMPL "REFERENCE" CACHE STRING
+set(SNESRECOMP_LEGACY_MODE7_IMPL "NATIVE" CACHE STRING
     "Legacy Mode 7 line image service (REFERENCE or NATIVE)")
 set_property(CACHE SNESRECOMP_LEGACY_MODE7_IMPL PROPERTY STRINGS REFERENCE NATIVE)
 if(NOT SNESRECOMP_LEGACY_MODE7_IMPL MATCHES "^(REFERENCE|NATIVE)$")
@@ -58,7 +72,7 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/ppu_legacy.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_LEGACY_MODE7_NATIVE=$<STREQUAL:${SNESRECOMP_LEGACY_MODE7_IMPL},NATIVE>)
 message(STATUS "SNES legacy Mode 7 line image: ${SNESRECOMP_LEGACY_MODE7_IMPL}")
-set(SNESRECOMP_SA1_TIMER_IMPL "REFERENCE" CACHE STRING
+set(SNESRECOMP_SA1_TIMER_IMPL "NATIVE" CACHE STRING
     "SA-1 timer advancement (REFERENCE or NATIVE event spans)")
 set_property(CACHE SNESRECOMP_SA1_TIMER_IMPL PROPERTY STRINGS REFERENCE NATIVE)
 if(NOT SNESRECOMP_SA1_TIMER_IMPL MATCHES "^(REFERENCE|NATIVE)$")
@@ -68,7 +82,7 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/sa1.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_SA1_TIMER_NATIVE=$<STREQUAL:${SNESRECOMP_SA1_TIMER_IMPL},NATIVE>)
 message(STATUS "SA-1 timer advancement: ${SNESRECOMP_SA1_TIMER_IMPL}")
-set(SNESRECOMP_SUPERFX_IDLE_IMPL "LLE" CACHE STRING
+set(SNESRECOMP_SUPERFX_IDLE_IMPL "NATIVE" CACHE STRING
     "Super FX halted clock advancement (LLE or NATIVE)")
 set_property(CACHE SNESRECOMP_SUPERFX_IDLE_IMPL PROPERTY STRINGS LLE NATIVE)
 if(NOT SNESRECOMP_SUPERFX_IDLE_IMPL MATCHES "^(LLE|NATIVE)$")
@@ -390,90 +404,19 @@ if(WIN32)
     endif()
 endif()
 
-# Execution policy DEFAULT for optimized (HLE) replacements over the faithful
-# LLE floor. This chooses the default only â€” the policy itself is resolved at
-# runtime by snesrecomp_execution_mode() and can always be overridden with
-# SNESRECOMP_EXECUTION_MODE, or forced back to the floor with
-# SNESRECOMP_FORCE_FLOOR=1.
-#
-# It is deliberately NOT a compile-time split of which paths get built.
-# PRINCIPLES.md requires the faithful mode to stay "buildable, forceable, and
-# authoritative" in the shipped product; a release binary with the floor
-# compiled out has nothing to fall back to on a miss and nothing to force when
-# reproducing a player's bug report.
-#
-# Vocabulary is recomp-ai-rules/OPTIMIZATION.md Â§2: off|on|force|verify|auto.
-# Development and release builds use native HLE by default. Required
-# provider gaps must be reported and fixed, not hidden by an old default.
-set(SNESRECOMP_EXECUTION_DEFAULT "on" CACHE STRING
-    "Default execution policy: off|on|force|verify|auto (runtime-overridable)")
-set_property(CACHE SNESRECOMP_EXECUTION_DEFAULT PROPERTY STRINGS
-    off on force verify auto)
-string(TOLOWER "${SNESRECOMP_EXECUTION_DEFAULT}" _SNESRECOMP_EXEC_DEFAULT)
-if(_SNESRECOMP_EXEC_DEFAULT STREQUAL "lle")
-    set(_SNESRECOMP_EXEC_DEFAULT "off")
-elseif(_SNESRECOMP_EXEC_DEFAULT STREQUAL "hle")
-    set(_SNESRECOMP_EXEC_DEFAULT "on")
-endif()
-if(NOT _SNESRECOMP_EXEC_DEFAULT MATCHES "^(off|on|force|verify|auto)$")
-    message(FATAL_ERROR
-        "SNESRECOMP_EXECUTION_DEFAULT='${SNESRECOMP_EXECUTION_DEFAULT}' is not "
-        "one of off|on|force|verify|auto (lle|hle accepted as legacy spellings).")
-endif()
-if(_SNESRECOMP_EXEC_DEFAULT STREQUAL "force")
-    # FORCE makes a fallback fatal. That is a gate-run policy; shipping it
-    # turns any unsupported input into a hard failure for the player.
-    message(WARNING
-        "SNESRECOMP_EXECUTION_DEFAULT=force builds a binary whose default "
-        "policy treats a fallback to the floor as a failure. Use it for gate "
-        "runs, not for a release build.")
-endif()
-string(TOUPPER "${_SNESRECOMP_EXEC_DEFAULT}" _SNESRECOMP_EXEC_DEFAULT_ENUM)
+# The named engine path fixes execution policy; the interpreter remains linked
+# in every player build and handles counted misses. qa-stop is a separate build.
+string(TOUPPER "${SNESRECOMP_EXECUTION_DEFAULT}" _SNESRECOMP_EXEC_DEFAULT_ENUM)
 add_compile_definitions(
     SNESRECOMP_EXECUTION_DEFAULT_MODE=SNESRECOMP_EXECUTION_MODE_${_SNESRECOMP_EXEC_DEFAULT_ENUM})
-message(STATUS
-    "snesrecomp: execution policy default = ${_SNESRECOMP_EXEC_DEFAULT} "
-    "(runtime override: SNESRECOMP_EXECUTION_MODE / SNESRECOMP_FORCE_FLOOR)")
-
-# The TCP debug server + emulator-oracle command handlers are a developer-only
-# feature. debug_server.h provides static-inline no-op stubs when SNESRECOMP_TRACE
-# is 0 (the default), so debug_server.c must only be compiled when tracing is on â€”
-# otherwise the real definitions collide with the header stubs. Off by default for
-# a normal playable build; opt in with -DSNESRECOMP_ENABLE_TRACE=ON.
-option(SNESRECOMP_ENABLE_TRACE "Build the TCP debug server / observability rings" OFF)
-if(SNESRECOMP_ENABLE_TRACE)
-    add_compile_definitions(SNESRECOMP_TRACE=1)
-    # Compiling debug_server.c is only half of turning tracing on. The header
-    # keys off SNESRECOMP_TRACE, not off the option, and defaults it to 0 â€” so
-    # without this define every translation unit (debug_server.c included) sees
-    # the no-op stubs, and debug_server.c's real definitions collide with the
-    # stubs it just pulled in from its own header. The option was inert before
-    # this: -DSNESRECOMP_ENABLE_TRACE=ON did not build, it only failed.
-    add_compile_definitions(SNESRECOMP_TRACE=1)
-    list(APPEND SNESRECOMP_RUNNER_SOURCES
-        ${SNESRECOMP_RUNNER_ROOT}/src/debug_server.c
-        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/post_mortem.c
-        # debug_server.c's on-demand dump calls recomp_post_mortem_dump(), and
-        # this is the only translation unit that defines it. It is not in the
-        # base source list, so a trace build does not link without it.
-        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/post_mortem.c
-    )
-    if(EXISTS ${SNESRECOMP_RUNNER_ROOT}/src/emu_oracle_cmds.c)
-        list(APPEND SNESRECOMP_RUNNER_SOURCES
-            ${SNESRECOMP_RUNNER_ROOT}/src/emu_oracle_cmds.c
-        )
-    endif()
-endif()
-
-# Schema-driven mod packages and trusted static plugins. This is deliberately
-# opt-in: ordinary games do not compile the loader, expose a Mods navigation
-# item, create a mods directory, or change any runtime behavior. A game that
-# opts in owns its recomp-ui pin, package catalog, and statically linked plugin
-# implementations.
+message(STATUS "snesrecomp: execution path ${SNESRECOMP_ENGINE_PATH}; counted interpreter fallback linked")
+# Every title gets the package runtime and Mods page. Gameplay hooks and
+# guarded memory writes are independent of developer diagnostics.
 option(SNESRECOMP_ENABLE_MODS
     "Build the SNES mod package loader and trusted-plugin runtime"
-    OFF)
+    ON)
 if(SNESRECOMP_ENABLE_MODS)
+    enable_language(CXX)
     list(APPEND SNESRECOMP_RUNNER_SOURCES
         ${SNESRECOMP_RUNNER_ROOT}/src/mod_runtime.cpp
         ${SNESRECOMP_RUNNER_ROOT}/src/snes_text_xlate.cpp
@@ -481,8 +424,7 @@ if(SNESRECOMP_ENABLE_MODS)
     set(CMAKE_CXX_STANDARD 17)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     add_compile_definitions(SNESRECOMP_ENABLE_MODS=1)
-    # recomp-ui still requires a non-null provider at runtime. This enables
-    # only the UI half of that double gate for the explicitly opting-in game.
+    # The standard host composes the package provider with title hooks.
     set(RECOMP_UI_ENABLE_MODS ON CACHE BOOL
         "Enable recomp-ui Mods view for this SNES mod-enabled game" FORCE)
     message(STATUS
@@ -499,9 +441,7 @@ if(NOT WIN32)
     # cx4.c synthesizes its internal data ROM with libm.
     list(APPEND SNESRECOMP_RUNNER_LIBRARIES m)
 endif()
-if(SNESRECOMP_ENABLE_TRACE AND WIN32)
-    list(APPEND SNESRECOMP_RUNNER_LIBRARIES ws2_32 dbghelp)
-endif()
+
 
 # Differential co-simulation (docs/COSIM.md): full-state first-divergence oracle.
 # DEV/DIAGNOSTICS ONLY â€” must NEVER be enabled in a shipping Production config.
@@ -521,198 +461,7 @@ if(SNES_COSIM)
     message(STATUS "SNES_COSIM enabled â€” DEV co-simulation build (not for release)")
 endif()
 
-# Full-WRAM frame fingerprints are a forensic determinism aid, not emulated
-# hardware. A trace build keeps the historical behavior by default, while a
-# normal production build avoids hashing all 128 KiB of WRAM every frame and
-# does not reserve the ring. Co-simulation always requires the fingerprints,
-# regardless of an explicitly disabled cache option.
-option(SNESRECOMP_ENABLE_FRAME_FINGERPRINTS
-    "Hash full WRAM each frame for diagnostic determinism history"
-    ${SNESRECOMP_ENABLE_TRACE})
-if(SNES_COSIM OR SNESRECOMP_ENABLE_FRAME_FINGERPRINTS)
-    set(_SNESRECOMP_FRAME_FINGERPRINTS 1)
-    message(STATUS "SNES frame fingerprints: enabled")
-else()
-    set(_SNESRECOMP_FRAME_FINGERPRINTS 0)
-    message(STATUS "SNES frame fingerprints: disabled (production)")
-endif()
-set_property(SOURCE
-    ${SNESRECOMP_RUNNER_ROOT}/src/common_rtl.c
-    ${SNESRECOMP_RUNNER_ROOT}/src/debug_server.c
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_FRAME_FINGERPRINTS=${_SNESRECOMP_FRAME_FINGERPRINTS})
-unset(_SNESRECOMP_FRAME_FINGERPRINTS)
-
-# PPU/DMA history is another forensic facility rather than emulated hardware.
-# Its per-frame snapshot counts non-zero entries across all CGRAM and VRAM, so
-# trace-off production must not pay that scan or reserve the event rings.
-option(SNESRECOMP_ENABLE_PPU_DMA_HISTORY
-    "Capture diagnostic PPU snapshots and DMA event history"
-    ${SNESRECOMP_ENABLE_TRACE})
-if(SNES_COSIM OR SNESRECOMP_ENABLE_PPU_DMA_HISTORY)
-    set(_SNESRECOMP_PPU_DMA_HISTORY 1)
-    message(STATUS "SNES PPU/DMA history: enabled")
-else()
-    set(_SNESRECOMP_PPU_DMA_HISTORY 0)
-    message(STATUS "SNES PPU/DMA history: disabled (production)")
-endif()
-set_property(SOURCE
-    ${SNESRECOMP_RUNNER_ROOT}/src/ppu_dma_trace.c
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_PPU_DMA_HISTORY=${_SNESRECOMP_PPU_DMA_HISTORY})
-unset(_SNESRECOMP_PPU_DMA_HISTORY)
-
-# Runtime dispatch hit/miss totals are cheap production health counters. The
-# individual event ring is forensic history and writes several fields on every
-# indirect AOT/interpreter dispatch, so keep it only in diagnostic builds.
-option(SNESRECOMP_ENABLE_DISPATCH_HISTORY
-    "Capture diagnostic indirect-dispatch event history"
-    ${SNESRECOMP_ENABLE_TRACE})
-if(SNES_COSIM OR SNESRECOMP_ENABLE_DISPATCH_HISTORY)
-    set(_SNESRECOMP_DISPATCH_HISTORY 1)
-    message(STATUS "SNES dispatch history: enabled")
-else()
-    set(_SNESRECOMP_DISPATCH_HISTORY 0)
-    message(STATUS "SNES dispatch history: disabled (production)")
-endif()
-set_property(SOURCE
-    ${SNESRECOMP_RUNNER_ROOT}/src/cpu_state.c
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_DISPATCH_HISTORY=${_SNESRECOMP_DISPATCH_HISTORY})
-unset(_SNESRECOMP_DISPATCH_HISTORY)
-
-# Runtime CPU/APU diagnostic helpers are useful for trace and co-sim, but are
-# not part of emulated hardware. Keep their storage and hot-path updates out of
-# production unless a build opts in explicitly.
-option(SNESRECOMP_ENABLE_FUNC_SNAPSHOT
-    "Capture function-boundary WRAM snapshots for debug-server bisection"
-    ${SNESRECOMP_ENABLE_TRACE})
-option(SNESRECOMP_ENABLE_STACK_BALANCE_DIAGNOSTICS
-    "Collect per-function stack-balance diagnostics"
-    ${SNESRECOMP_ENABLE_TRACE})
-option(SNESRECOMP_ENABLE_BOOT_WATCHDOG_DIAGNOSTICS
-    "Sample recomp stack during frame-0 boot stalls"
-    ${SNESRECOMP_ENABLE_TRACE})
-option(SNESRECOMP_ENABLE_CPU_HW_DIAGNOSTICS
-    "Collect CPU hardware-register touch diagnostics"
-    ${SNESRECOMP_ENABLE_TRACE})
-option(SNESRECOMP_ENABLE_SPC_DIAGNOSTICS
-    "Collect SPC PC histogram and port-write diagnostics"
-    ${SNESRECOMP_ENABLE_TRACE})
-if(SNES_COSIM OR SNESRECOMP_ENABLE_TRACE)
-    set(_SNESRECOMP_FUNC_SNAPSHOT 1)
-    set(_SNESRECOMP_STACK_BALANCE_DIAGNOSTICS 1)
-    set(_SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS 1)
-    set(_SNESRECOMP_CPU_HW_DIAGNOSTICS 1)
-    set(_SNESRECOMP_SPC_DIAGNOSTICS 1)
-else()
-    set(_SNESRECOMP_FUNC_SNAPSHOT ${SNESRECOMP_ENABLE_FUNC_SNAPSHOT})
-    set(_SNESRECOMP_STACK_BALANCE_DIAGNOSTICS
-        ${SNESRECOMP_ENABLE_STACK_BALANCE_DIAGNOSTICS})
-    set(_SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS
-        ${SNESRECOMP_ENABLE_BOOT_WATCHDOG_DIAGNOSTICS})
-    set(_SNESRECOMP_CPU_HW_DIAGNOSTICS
-        ${SNESRECOMP_ENABLE_CPU_HW_DIAGNOSTICS})
-    set(_SNESRECOMP_SPC_DIAGNOSTICS ${SNESRECOMP_ENABLE_SPC_DIAGNOSTICS})
-endif()
-if(_SNESRECOMP_FUNC_SNAPSHOT)
-    set(_SNESRECOMP_FUNC_SNAPSHOT 1)
-else()
-    set(_SNESRECOMP_FUNC_SNAPSHOT 0)
-endif()
-if(_SNESRECOMP_STACK_BALANCE_DIAGNOSTICS)
-    set(_SNESRECOMP_STACK_BALANCE_DIAGNOSTICS 1)
-else()
-    set(_SNESRECOMP_STACK_BALANCE_DIAGNOSTICS 0)
-endif()
-if(_SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS)
-    set(_SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS 1)
-else()
-    set(_SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS 0)
-endif()
-if(_SNESRECOMP_CPU_HW_DIAGNOSTICS)
-    set(_SNESRECOMP_CPU_HW_DIAGNOSTICS 1)
-else()
-    set(_SNESRECOMP_CPU_HW_DIAGNOSTICS 0)
-endif()
-if(_SNESRECOMP_SPC_DIAGNOSTICS)
-    set(_SNESRECOMP_SPC_DIAGNOSTICS 1)
-else()
-    set(_SNESRECOMP_SPC_DIAGNOSTICS 0)
-endif()
-message(STATUS
-    "SNES runtime diagnostics: func_snapshot=${_SNESRECOMP_FUNC_SNAPSHOT}; "
-    "stack_balance=${_SNESRECOMP_STACK_BALANCE_DIAGNOSTICS}; "
-    "boot_watchdog=${_SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS}; "
-    "cpu_hw=${_SNESRECOMP_CPU_HW_DIAGNOSTICS}; "
-    "spc=${_SNESRECOMP_SPC_DIAGNOSTICS}")
-set_property(SOURCE
-    ${SNESRECOMP_RUNNER_ROOT}/src/common_cpu_infra.c
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_FUNC_SNAPSHOT=${_SNESRECOMP_FUNC_SNAPSHOT}
-    SNESRECOMP_STACK_BALANCE_DIAGNOSTICS=${_SNESRECOMP_STACK_BALANCE_DIAGNOSTICS}
-    SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS=${_SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS})
-set_property(SOURCE
-    ${SNESRECOMP_RUNNER_ROOT}/src/cpu_state.c
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_CPU_HW_DIAGNOSTICS=${_SNESRECOMP_CPU_HW_DIAGNOSTICS})
-set_property(SOURCE
-    ${SNESRECOMP_RUNNER_ROOT}/src/snes/apu.c
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_SPC_DIAGNOSTICS=${_SNESRECOMP_SPC_DIAGNOSTICS})
-unset(_SNESRECOMP_FUNC_SNAPSHOT)
-unset(_SNESRECOMP_STACK_BALANCE_DIAGNOSTICS)
-unset(_SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS)
-unset(_SNESRECOMP_CPU_HW_DIAGNOSTICS)
-unset(_SNESRECOMP_SPC_DIAGNOSTICS)
-
-# Audio counters are functional production telemetry used by the runtime and
-# reports. The large PCM/event/snapshot histories are forensic diagnostics:
-# useful in trace builds, expensive in the sample/DSP hot path, and large in
-# static storage. Co-simulation and trace builds force the historical full
-# rings. Production defaults to SMALL after serialized title A/B acceptance,
-# and can still be tested with:
-#
-#   -DSNESRECOMP_AUDIO_TRACE_HISTORY=COUNTERS
-#   -DSNESRECOMP_AUDIO_TRACE_HISTORY=SMALL
-#   -DSNESRECOMP_AUDIO_TRACE_HISTORY=FULL
-#   -DSNESRECOMP_AUDIO_TRACE_HISTORY=RESERVED
-#
-# SMALL retains about 2 s of native PCM, 16K events, and 512 one-second
-# snapshots (~8.5 min). FULL retains about 131 s of PCM, 512K events, and
-# 4096 snapshots (~68 min). SMALL drop-run fragmentation follows actual event
-# retention; that is debug telemetry fidelity, not emulated audio behavior.
-# RESERVED keeps full storage allocated but skips hot-path history writes,
-# which isolates layout/footprint effects from write bandwidth.
-set(SNESRECOMP_AUDIO_TRACE_HISTORY "SMALL" CACHE STRING
-    "Audio trace history retention (COUNTERS, SMALL, FULL, RESERVED)")
-set_property(CACHE SNESRECOMP_AUDIO_TRACE_HISTORY PROPERTY STRINGS
-    COUNTERS SMALL FULL RESERVED)
-string(TOUPPER "${SNESRECOMP_AUDIO_TRACE_HISTORY}" _SNESRECOMP_AUDIO_HISTORY)
-if(SNES_COSIM OR SNESRECOMP_ENABLE_TRACE)
-    set(_SNESRECOMP_AUDIO_HISTORY "FULL")
-endif()
-if(_SNESRECOMP_AUDIO_HISTORY STREQUAL "COUNTERS")
-    set(_SNESRECOMP_AUDIO_HISTORY_VALUE 0)
-elseif(_SNESRECOMP_AUDIO_HISTORY STREQUAL "SMALL")
-    set(_SNESRECOMP_AUDIO_HISTORY_VALUE 1)
-elseif(_SNESRECOMP_AUDIO_HISTORY STREQUAL "FULL")
-    set(_SNESRECOMP_AUDIO_HISTORY_VALUE 2)
-elseif(_SNESRECOMP_AUDIO_HISTORY STREQUAL "RESERVED")
-    set(_SNESRECOMP_AUDIO_HISTORY_VALUE 3)
-else()
-    message(FATAL_ERROR
-        "SNESRECOMP_AUDIO_TRACE_HISTORY must be COUNTERS, SMALL, FULL, "
-        "or RESERVED (got '${SNESRECOMP_AUDIO_TRACE_HISTORY}')")
-endif()
-message(STATUS
-    "SNES audio trace history: ${_SNESRECOMP_AUDIO_HISTORY}")
-set_property(SOURCE
-    ${SNESRECOMP_RUNNER_ROOT}/src/audio_trace.c
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_AUDIO_TRACE_HISTORY=${_SNESRECOMP_AUDIO_HISTORY_VALUE})
-unset(_SNESRECOMP_AUDIO_HISTORY)
-unset(_SNESRECOMP_AUDIO_HISTORY_VALUE)
+include(${SNESRECOMP_FRAMEWORK_ROOT}/cmake/SnesDiagnostics.cmake)
 
 set(SNESRECOMP_RUNNER_INCLUDE_DIRS
     ${SNESRECOMP_RUNNER_ROOT}/src
@@ -1369,6 +1118,8 @@ function(snesrecomp_target_desktop_host target)
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_clock.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_relaunch.c)
+    target_sources(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/widescreen_mod.c)
     target_include_directories(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop)
     snesrecomp_target_mmx_config(${target})

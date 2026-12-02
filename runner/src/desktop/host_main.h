@@ -41,6 +41,7 @@
 #include "local_views.h"
 #include "rom_identity.h"
 #include "hires_present.h"
+struct SnesWidescreenMod;
 
 #ifdef __cplusplus
 extern "C" {
@@ -91,7 +92,8 @@ typedef struct SnesDesktopHostGame {
   const struct RtlGameInfo *game_info;  /* required */
   int num_players;               /* 1..8; 0 = 1 */
   int debug_port;                /* TCP debug server; 0 = 4377 */
-  int widescreen_supported;      /* launcher: show the Widescreen controls */
+  int widescreen_supported;      /* legacy launcher controls */
+  const struct SnesWidescreenMod *(*widescreen_mod)(void); /* declared Widescreen mod */
   int msu1_supported;            /* launcher: show the MSU-1 panel */
   double simulation_hz;          /* 0 = NTSC (60.0988 Hz) */
   /* Guest-side polling that decides the default frame width. Left at 0 the

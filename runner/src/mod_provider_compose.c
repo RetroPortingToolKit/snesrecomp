@@ -7,14 +7,19 @@
 #if defined(RECOMP_LAUNCHER)
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "recomp_launcher.h"
 
 typedef const RecompLauncherCModProvider Provider;
 
-static Provider *g_first, *g_second;
-static Provider *g_failed;   /* provider whose mutation/commit failed last */
-static RecompLauncherCModProvider g_composed;
+typedef struct Composition {
+  Provider *first, *second, *failed;
+  RecompLauncherCModProvider provider;
+} Composition;
+static Composition s_chain[16];
+static unsigned s_chain_count;
 
 static int PackageCount(Provider *p) {
   return p && p->package_count ? p->package_count(p->ctx) : 0;
@@ -44,112 +49,114 @@ static int Lists(Provider *p, const char *package_id) {
   return 0;
 }
 
-static Provider *Owner(const char *package_id) {
-  if (Lists(g_first, package_id)) return g_first;
-  if (Lists(g_second, package_id)) return g_second;
+static Provider *Owner(void *ctx, const char *package_id) {
+  Composition *pair = ctx;
+  if (Lists(pair->first, package_id)) return pair->first;
+  if (Lists(pair->second, package_id)) return pair->second;
   return NULL;
 }
 
-static int Track(Provider *p, int ok) {
-  if (!ok) g_failed = p;
+static int Track(void *ctx, Provider *p, int ok) {
+  Composition *pair = ctx;
+  if (!ok) pair->failed = p;
   return ok;
 }
 
 /* ── package surface ─────────────────────────────────────────────────── */
 
 static int CPackageCount(void *ctx) {
-  (void)ctx;
-  return PackageCount(g_first) + PackageCount(g_second);
+  Composition *pair = ctx;
+  return PackageCount(pair->first) + PackageCount(pair->second);
 }
 static int CPackageGet(void *ctx, int index, RecompLauncherCModPackage *out) {
-  (void)ctx;
-  int n = PackageCount(g_first);
+  Composition *pair = ctx;
+  int n = PackageCount(pair->first);
   if (index < 0) return 0;
-  if (index < n) return g_first->package_get(g_first->ctx, index, out);
-  if (index - n < PackageCount(g_second))
-    return g_second->package_get(g_second->ctx, index - n, out);
+  if (index < n) return pair->first->package_get(pair->first->ctx, index, out);
+  if (index - n < PackageCount(pair->second))
+    return pair->second->package_get(pair->second->ctx, index - n, out);
   return 0;
 }
 static int COptionGet(void *ctx, const char *package_id, int index,
                       RecompLauncherCModOption *out) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->option_get ? p->option_get(p->ctx, package_id, index, out) : 0;
 }
 static int CChoiceGet(void *ctx, const char *package_id, const char *option_id,
                       int index, RecompLauncherCModChoice *out) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->choice_get ? p->choice_get(p->ctx, package_id, option_id, index, out) : 0;
 }
 static int CVersionCount(void *ctx, const char *package_id) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->version_count ? p->version_count(p->ctx, package_id) : 0;
 }
 static int CVersionGet(void *ctx, const char *package_id, int index,
                        RecompLauncherCModVersion *out) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->version_get ? p->version_get(p->ctx, package_id, index, out) : 0;
 }
 static int CInstallArchive(void *ctx, const char *archive_path) {
-  (void)ctx;
-  Provider *p = g_second && g_second->install_archive ? g_second : g_first;
+  Composition *pair = ctx;
+  Provider *p = pair->second && pair->second->install_archive ? pair->second : pair->first;
   if (!p || !p->install_archive) return 0;
-  return Track(p, p->install_archive(p->ctx, archive_path));
+  return Track(ctx, p, p->install_archive(p->ctx, archive_path));
 }
 static int CRemovePackage(void *ctx, const char *package_id, const char *version) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   if (!p || !p->remove_package) return 0;
-  return Track(p, p->remove_package(p->ctx, package_id, version));
+  return Track(ctx, p, p->remove_package(p->ctx, package_id, version));
 }
 static int CSetEnabled(void *ctx, const char *package_id, int enabled) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   if (!p || !p->set_enabled) return 0;
-  return Track(p, p->set_enabled(p->ctx, package_id, enabled));
+  return Track(ctx, p, p->set_enabled(p->ctx, package_id, enabled));
 }
 static int CSelectVersion(void *ctx, const char *package_id, const char *version) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   if (!p || !p->select_version) return 0;
-  return Track(p, p->select_version(p->ctx, package_id, version));
+  return Track(ctx, p, p->select_version(p->ctx, package_id, version));
 }
 static int CSetOption(void *ctx, const char *package_id, const char *option_id,
                       const char *value) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   if (!p || !p->set_option) return 0;
-  return Track(p, p->set_option(p->ctx, package_id, option_id, value));
+  return Track(ctx, p, p->set_option(p->ctx, package_id, option_id, value));
 }
 
 /* Both always run: a failure in one must not leave the other's staged
  * selection unpersisted. */
 static int CCommit(void *ctx, const char *image_path) {
-  (void)ctx;
+  Composition *pair = ctx;
   int ok = 1;
-  if (g_first && g_first->commit && !Track(g_first, g_first->commit(g_first->ctx, image_path)))
+  if (pair->first && pair->first->commit && !Track(ctx, pair->first, pair->first->commit(pair->first->ctx, image_path)))
     ok = 0;
-  if (g_second && g_second->commit && !Track(g_second, g_second->commit(g_second->ctx, image_path)))
+  if (pair->second && pair->second->commit && !Track(ctx, pair->second, pair->second->commit(pair->second->ctx, image_path)))
     ok = 0;
   return ok;
 }
 static int CCommitNetplay(void *ctx, const char *image_path) {
-  (void)ctx;
+  Composition *pair = ctx;
   int ok = 1;
-  if (g_first && g_first->commit_netplay &&
-      !Track(g_first, g_first->commit_netplay(g_first->ctx, image_path)))
+  if (pair->first && pair->first->commit_netplay &&
+      !Track(ctx, pair->first, pair->first->commit_netplay(pair->first->ctx, image_path)))
     ok = 0;
-  if (g_second && g_second->commit_netplay &&
-      !Track(g_second, g_second->commit_netplay(g_second->ctx, image_path)))
+  if (pair->second && pair->second->commit_netplay &&
+      !Track(ctx, pair->second, pair->second->commit_netplay(pair->second->ctx, image_path)))
     ok = 0;
   return ok;
 }
 static const char *CLastError(void *ctx) {
-  (void)ctx;
-  Provider *p = g_failed;
+  Composition *pair = ctx;
+  Provider *p = pair->failed;
   const char *error = p && p->last_error ? p->last_error(p->ctx) : NULL;
   return error ? error : "";
 }
@@ -157,90 +164,90 @@ static const char *CLastError(void *ctx) {
 /* ── feature surface ─────────────────────────────────────────────────── */
 
 static int CFeatureCount(void *ctx) {
-  (void)ctx;
-  return FeatureCount(g_first) + FeatureCount(g_second);
+  Composition *pair = ctx;
+  return FeatureCount(pair->first) + FeatureCount(pair->second);
 }
 static int CFeatureGet(void *ctx, int index, RecompLauncherCModFeature *out) {
-  (void)ctx;
-  int n = FeatureCount(g_first);
+  Composition *pair = ctx;
+  int n = FeatureCount(pair->first);
   if (index < 0) return 0;
-  if (index < n) return g_first->feature_get(g_first->ctx, index, out);
-  if (index - n < FeatureCount(g_second))
-    return g_second->feature_get(g_second->ctx, index - n, out);
+  if (index < n) return pair->first->feature_get(pair->first->ctx, index, out);
+  if (index - n < FeatureCount(pair->second))
+    return pair->second->feature_get(pair->second->ctx, index - n, out);
   return 0;
 }
 static int CFeatureOptionGet(void *ctx, const char *package_id, const char *feature_id,
                              int index, RecompLauncherCModOption *out) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->feature_option_get
       ? p->feature_option_get(p->ctx, package_id, feature_id, index, out) : 0;
 }
 static int CFeatureChoiceGet(void *ctx, const char *package_id, const char *feature_id,
                              const char *option_id, int index, RecompLauncherCModChoice *out) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->feature_choice_get
       ? p->feature_choice_get(p->ctx, package_id, feature_id, option_id, index, out) : 0;
 }
 static int CFeatureEnable(void *ctx, const char *package_id, const char *feature_id,
                           int enabled) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   if (!p || !p->feature_enable) return 0;
-  return Track(p, p->feature_enable(p->ctx, package_id, feature_id, enabled));
+  return Track(ctx, p, p->feature_enable(p->ctx, package_id, feature_id, enabled));
 }
 static int CFeatureSetOption(void *ctx, const char *package_id, const char *feature_id,
                              const char *option_id, const char *value) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   if (!p || !p->feature_set_option) return 0;
-  return Track(p, p->feature_set_option(p->ctx, package_id, feature_id, option_id, value));
+  return Track(ctx, p, p->feature_set_option(p->ctx, package_id, feature_id, option_id, value));
 }
 static int CDiagnosticCount(void *ctx, const char *package_id, const char *feature_id) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->diagnostic_count ? p->diagnostic_count(p->ctx, package_id, feature_id) : 0;
 }
 static int CDiagnosticGet(void *ctx, const char *package_id, const char *feature_id,
                           int index, RecompLauncherCModDiagnostic *out) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->diagnostic_get
       ? p->diagnostic_get(p->ctx, package_id, feature_id, index, out) : 0;
 }
 static int CResourceCount(void *ctx, const char *package_id, const char *feature_id) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->feature_resource_count
       ? p->feature_resource_count(p->ctx, package_id, feature_id) : 0;
 }
 static int CResourceGet(void *ctx, const char *package_id, const char *feature_id,
                         int index, RecompLauncherCModResource *out) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   return p && p->feature_resource_get
       ? p->feature_resource_get(p->ctx, package_id, feature_id, index, out) : 0;
 }
 static int CResourceSetPath(void *ctx, const char *package_id, const char *feature_id,
                             const char *resource_id, const char *path) {
   (void)ctx;
-  Provider *p = Owner(package_id);
+  Provider *p = Owner(ctx, package_id);
   if (!p || !p->feature_resource_set_path) return 0;
-  return Track(p, p->feature_resource_set_path(p->ctx, package_id, feature_id,
+  return Track(ctx, p, p->feature_resource_set_path(p->ctx, package_id, feature_id,
                                                resource_id, path));
 }
 static int CCatalogDiagnosticCount(void *ctx) {
-  (void)ctx;
-  return CatalogDiagnosticCount(g_first) + CatalogDiagnosticCount(g_second);
+  Composition *pair = ctx;
+  return CatalogDiagnosticCount(pair->first) + CatalogDiagnosticCount(pair->second);
 }
 static int CCatalogDiagnosticGet(void *ctx, int index, RecompLauncherCModDiagnostic *out) {
-  (void)ctx;
-  int n = CatalogDiagnosticCount(g_first);
+  Composition *pair = ctx;
+  int n = CatalogDiagnosticCount(pair->first);
   if (index < 0) return 0;
-  if (index < n) return g_first->catalog_diagnostic_get(g_first->ctx, index, out);
-  if (index - n < CatalogDiagnosticCount(g_second))
-    return g_second->catalog_diagnostic_get(g_second->ctx, index - n, out);
+  if (index < n) return pair->first->catalog_diagnostic_get(pair->first->ctx, index, out);
+  if (index - n < CatalogDiagnosticCount(pair->second))
+    return pair->second->catalog_diagnostic_get(pair->second->ctx, index - n, out);
   return 0;
 }
 
@@ -248,45 +255,57 @@ const RecompLauncherCModProvider *snes_mod_provider_compose(Provider *first,
                                                             Provider *second) {
   if (!first) return second;
   if (!second) return first;
-  g_first = first;
-  g_second = second;
-  g_failed = NULL;
-  memset(&g_composed, 0, sizeof(g_composed));
-  g_composed.package_count = CPackageCount;
-  g_composed.package_get = CPackageGet;
-  g_composed.option_get = COptionGet;
-  g_composed.choice_get = CChoiceGet;
-  g_composed.version_count = CVersionCount;
-  g_composed.version_get = CVersionGet;
-  g_composed.install_archive = CInstallArchive;
-  g_composed.remove_package = CRemovePackage;
-  g_composed.set_enabled = CSetEnabled;
-  g_composed.select_version = CSelectVersion;
-  g_composed.set_option = CSetOption;
-  g_composed.commit = CCommit;
-  g_composed.last_error = CLastError;
-  g_composed.feature_count = CFeatureCount;
-  g_composed.feature_get = CFeatureGet;
-  g_composed.feature_option_get = CFeatureOptionGet;
-  g_composed.feature_choice_get = CFeatureChoiceGet;
-  g_composed.feature_enable = CFeatureEnable;
-  g_composed.feature_set_option = CFeatureSetOption;
-  g_composed.diagnostic_count = CDiagnosticCount;
-  g_composed.diagnostic_get = CDiagnosticGet;
-  g_composed.archive_extension =
+  /* Starting a new page discards the preceding chain. Appending a provider
+   * keeps each earlier adapter and its callback context intact. */
+  int continues = 0;
+  for (unsigned i = 0; i < s_chain_count; ++i)
+    if (first == &s_chain[i].provider || second == &s_chain[i].provider)
+      continues = 1;
+  if (!continues) s_chain_count = 0;
+  if (s_chain_count == sizeof(s_chain) / sizeof(s_chain[0])) {
+    fputs("Too many composed Mods providers\n", stderr);
+    abort();
+  }
+  Composition *pair = &s_chain[s_chain_count++];
+  memset(pair, 0, sizeof(*pair));
+  pair->first = first;
+  pair->second = second;
+  pair->provider.ctx = pair;
+  pair->provider.package_count = CPackageCount;
+  pair->provider.package_get = CPackageGet;
+  pair->provider.option_get = COptionGet;
+  pair->provider.choice_get = CChoiceGet;
+  pair->provider.version_count = CVersionCount;
+  pair->provider.version_get = CVersionGet;
+  pair->provider.install_archive = CInstallArchive;
+  pair->provider.remove_package = CRemovePackage;
+  pair->provider.set_enabled = CSetEnabled;
+  pair->provider.select_version = CSelectVersion;
+  pair->provider.set_option = CSetOption;
+  pair->provider.commit = CCommit;
+  pair->provider.last_error = CLastError;
+  pair->provider.feature_count = CFeatureCount;
+  pair->provider.feature_get = CFeatureGet;
+  pair->provider.feature_option_get = CFeatureOptionGet;
+  pair->provider.feature_choice_get = CFeatureChoiceGet;
+  pair->provider.feature_enable = CFeatureEnable;
+  pair->provider.feature_set_option = CFeatureSetOption;
+  pair->provider.diagnostic_count = CDiagnosticCount;
+  pair->provider.diagnostic_get = CDiagnosticGet;
+  pair->provider.archive_extension =
       second->archive_extension ? second->archive_extension : first->archive_extension;
-  g_composed.archive_description =
+  pair->provider.archive_description =
       second->archive_description ? second->archive_description : first->archive_description;
   /* NULL means "skip commit for a netplay launch"; keep that when neither
    * provider has one. */
   if (first->commit_netplay || second->commit_netplay)
-    g_composed.commit_netplay = CCommitNetplay;
-  g_composed.feature_resource_count = CResourceCount;
-  g_composed.feature_resource_get = CResourceGet;
-  g_composed.feature_resource_set_path = CResourceSetPath;
-  g_composed.catalog_diagnostic_count = CCatalogDiagnosticCount;
-  g_composed.catalog_diagnostic_get = CCatalogDiagnosticGet;
-  return &g_composed;
+    pair->provider.commit_netplay = CCommitNetplay;
+  pair->provider.feature_resource_count = CResourceCount;
+  pair->provider.feature_resource_get = CResourceGet;
+  pair->provider.feature_resource_set_path = CResourceSetPath;
+  pair->provider.catalog_diagnostic_count = CCatalogDiagnosticCount;
+  pair->provider.catalog_diagnostic_get = CCatalogDiagnosticGet;
+  return &pair->provider;
 }
 
 #endif  /* RECOMP_LAUNCHER */

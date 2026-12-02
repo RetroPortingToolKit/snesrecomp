@@ -3919,6 +3919,11 @@ void interp_tier2_stats(int *sites, unsigned long long *clean,
 static void interp_tier_note(uint32_t target_pc24) {
     (void)target_pc24;
     ++s_tier_hits;
+#if SNESRECOMP_QA_STOP_ON_MISS
+    fprintf(stderr, "[execution_mode] qa-stop: uncompiled target $%06X\n",
+            (unsigned)target_pc24);
+    exit(2);
+#endif
 }
 
 /* Optional bounded coverage observations. Completion is evidence about this

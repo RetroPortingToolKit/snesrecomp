@@ -1,6 +1,6 @@
 # DSP-1 implementation is fixed in the binary. Firmware is an LLE input,
 # never an implementation selector. Keep separate build directories per choice.
-set(SNESRECOMP_DSP1_IMPL "LLE" CACHE STRING "DSP-1 implementation (LLE or HLE)")
+set(SNESRECOMP_DSP1_IMPL "HLE" CACHE STRING "DSP-1 implementation (LLE or HLE)")
 set_property(CACHE SNESRECOMP_DSP1_IMPL PROPERTY STRINGS LLE HLE)
 if(NOT SNESRECOMP_DSP1_IMPL STREQUAL "LLE" AND
    NOT SNESRECOMP_DSP1_IMPL STREQUAL "HLE")

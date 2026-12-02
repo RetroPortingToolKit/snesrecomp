@@ -95,6 +95,7 @@
 #if SNESRECOMP_ENABLE_MODS
 #include "mod_runtime.h"
 #include "mod_provider_compose.h"
+#include "widescreen_mod.h"
 #endif
 
 #if defined(RECOMP_LAUNCHER)
@@ -3637,7 +3638,11 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   /* In session the running game holds SRAM in memory and writes it at exit,
    * so the SAVES panel's import/delete would be silently overwritten. */
   gi->sram_path = in_session ? NULL : game->sram_path;
+#ifdef SNESRECOMP_TITLE_PLAYERS
+  gi->num_players = SNESRECOMP_TITLE_PLAYERS;
+#else
   gi->num_players = game->num_players > 0 ? game->num_players : 1;
+#endif
   gi->expected_crc = g_rom_crc32;
   gi->has_expected_crc = g_rom_identity_ok;
   gi->known_sha256 = g_rom_identity_ok
@@ -3685,6 +3690,11 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   gi->mods = NULL;
   if (game->mods_provider)
     gi->mods = (const RecompLauncherCModProvider *)game->mods_provider();
+#if !defined(SNESRECOMP_TITLE_WIDESCREEN) || SNESRECOMP_TITLE_WIDESCREEN
+  if (game->widescreen_mod)
+    gi->mods = snes_mod_provider_compose(gi->mods,
+        SnesWidescreenModProvider(game->widescreen_mod()));
+#endif
 #if SNESRECOMP_ENABLE_MODS
   if (g_mods_ready)
     gi->mods = snes_mod_provider_compose(gi->mods, snes_mod_runtime_launcher_provider_c());
