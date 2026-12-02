@@ -10,7 +10,9 @@ snesrecomp_map_build_paths(
 if(RECOMP_UI_ROOT)
     snesrecomp_map_build_paths("${RECOMP_UI_ROOT}" "recomp-ui")
 endif()
-if(FETCHCONTENT_BASE_DIR)
+if(SNESRECOMP_DEPENDENCY_SOURCE_CACHE)
+    snesrecomp_map_build_paths("${SNESRECOMP_DEPENDENCY_SOURCE_CACHE}" "dependencies")
+elseif(FETCHCONTENT_BASE_DIR)
     snesrecomp_map_build_paths("${FETCHCONTENT_BASE_DIR}" "dependencies")
 endif()
 

@@ -12,8 +12,10 @@ python snesrecomp/tools/build_game.py --title . --rom /path/to/original.sfc \
   --build-dir /work/build/game-quick --cache /work/cache/snesrecomp
 ```
 
-Use the same cache directory for every title. It holds compiler objects,
-Cargo build/dependency data and downloaded dependencies. Pass an absolute
+Use the same cache directory for every title. It holds compiler objects and
+Cargo build/dependency data. CMake dependencies have build directories within
+each title's build tree so simultaneous builds cannot reconfigure one another.
+Pass an absolute
 native CMake path through `--cmake` when several toolchains are installed.
 Windows uses MinGW GCC/G++; CMake and Ninja must be on PATH. Windows build
 and cache directories must be outside C:. The driver redirects temporary

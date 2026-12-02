@@ -40,7 +40,8 @@ def generation_key(title, rom, metadata):
         for path in tracked_inputs(root, paths):
             # Tracked generated declarations from older checkouts are not
             # inputs; the cfg and symbols reproduce them.
-            if path.name == "funcs.h" or not path.is_file():
+            if path.name == "funcs.h" or not path.is_file() or (
+                    root == ENGINE and path.name in ("build_game.py", "package_game.py")):
                 continue
             digest.update(path.relative_to(root).as_posix().encode())
             digest.update(path.read_bytes())
@@ -80,7 +81,8 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                  f"-DSNESRECOMP_BUILD_PROFILE={profile}",
                  f"-DSNESRECOMP_ENGINE_PATH={engine_path}",
                  f"-DSNESRECOMP_GENERATED_DIR={generated.as_posix()}",
-                 f"-DFETCHCONTENT_BASE_DIR={(cache / 'downloads').as_posix()}",
+                 f"-DFETCHCONTENT_BASE_DIR={(build_dir / '_deps').as_posix()}",
+                 f"-DSNESRECOMP_DEPENDENCY_SOURCE_CACHE={(cache / 'downloads').as_posix()}",
                  f"-DPython3_EXECUTABLE={Path(sys.executable).as_posix()}"]
     ninja = shutil.which("ninja")
     if ninja:
