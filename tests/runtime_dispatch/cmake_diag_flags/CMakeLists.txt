@@ -45,23 +45,12 @@ if(_apu_diag_defs)
         PROPERTIES COMPILE_DEFINITIONS "${_apu_diag_defs}")
 endif()
 
-if(SNESRECOMP_ENABLE_FUNC_SNAPSHOT OR SNESRECOMP_ENABLE_TRACE OR SNES_COSIM)
-    set_property(SOURCE
-        "${SNESRECOMP_ROOT}/tests/runtime_dispatch/diagnostic_gates_test.c"
-        APPEND PROPERTY COMPILE_DEFINITIONS
-        EXPECT_FUNC_SNAPSHOT_ON=1)
-endif()
-if(SNESRECOMP_ENABLE_STACK_BALANCE_DIAGNOSTICS OR
-   SNESRECOMP_ENABLE_TRACE OR
-   SNES_COSIM)
-    set_property(SOURCE
-        "${SNESRECOMP_ROOT}/tests/runtime_dispatch/diagnostic_gates_test.c"
-        APPEND PROPERTY COMPILE_DEFINITIONS
-        EXPECT_STACK_BALANCE_DIAGNOSTICS_ON=1)
-endif()
-if(SNESRECOMP_ENABLE_SPC_DIAGNOSTICS OR SNESRECOMP_ENABLE_TRACE OR SNES_COSIM)
-    set_property(SOURCE
-        "${SNESRECOMP_ROOT}/tests/runtime_dispatch/apu_port_guest_time_test.c"
-        APPEND PROPERTY COMPILE_DEFINITIONS
-        EXPECT_SPC_DIAGNOSTICS_ON=1)
-endif()
+set_property(SOURCE
+    "${SNESRECOMP_ROOT}/tests/runtime_dispatch/diagnostic_gates_test.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    "$<${SNESRECOMP_DEBUG_RINGS}:EXPECT_FUNC_SNAPSHOT_ON=1>"
+    "$<${SNESRECOMP_DEBUG_RINGS}:EXPECT_STACK_BALANCE_DIAGNOSTICS_ON=1>")
+set_property(SOURCE
+    "${SNESRECOMP_ROOT}/tests/runtime_dispatch/apu_port_guest_time_test.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    "$<${SNESRECOMP_DEBUG_RINGS}:EXPECT_SPC_DIAGNOSTICS_ON=1>")

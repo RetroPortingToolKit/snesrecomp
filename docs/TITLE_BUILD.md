@@ -62,6 +62,18 @@ compatibility macro consumed by those game hooks.
 `IDENTITY_SOURCES` names the hook files needing the common build and snapshot
 identity; titles do not duplicate revision and build-settings hashing.
 
+Diagnostic target wiring uses `SNESRECOMP_DEBUG_RINGS`, a generator expression
+that follows the actual configuration: Debug, cosim and qa-stop have histories;
+player Release builds do not. Use it in target/source generator expressions,
+never in a configure-time `if()`. `SNESRECOMP_ENABLE_TRACE` is only a deprecated
+boolean for single-config compatibility (ON for Debug/cosim/qa-stop). It is OFF
+for mixed multi-config projects unless cosim/qa-stop applies to every config.
+Migrations must remove private trace defines, source lists and old per-history
+switches; the shared entry supplies all of them. In older engine revisions the
+legacy variable held an expression string and was always true in `if()`.
+An explicit `SNESRECOMP_ENABLE_MODS=OFF` or `RECOMP_UI_ENABLE_MODS=OFF` request
+is an error; Mods and the Mods page are required for every title.
+
 Minimal `title.json`:
 
 ```json
@@ -88,9 +100,11 @@ HUD anchoring. The engine presents Widescreen in Mods, with Fit to screen,
 
 Packaging builds the optimized profile itself in a separate release tree:
 
-Before compiling, it refuses uncommitted or untracked changes in the title,
-engine or recomp-ui checkout, including dirty submodules. Commit the source
-and use the intended default-branch pins before preparing a release.
+Before and after compiling, it refuses uncommitted or untracked changes in the
+title, engine or recomp-ui checkout, including dirty submodules. A reused tree
+must name this engine and the title's actual recomp-ui submodule in its CMake
+cache; a different source root is refused. Commit the source and use the
+intended default-branch pins before preparing a release.
 
 ```sh
 python snesrecomp/tools/package_game.py --title . --rom /path/to/original.sfc \
@@ -112,8 +126,12 @@ archive back and compares every member's hash. It never publishes a release.
 Dependency notices come from the engine, recomp-ui, ImGui and the dependency
 source directories recorded by that build's CMake cache, under `licenses/`.
 Title-specific extra data is a `payload` array of objects with `source`
-(`title` or `build`), `path` and optional `destination`. Paths are relative,
-with no parent traversal. Extra `forbid` glob patterns and `forbid_magic`
+(`title` only), `path` and optional `destination`. Build-tree payloads are
+refused. Files and directories must match tracked title files exactly, with
+no ignored extras or symlinks. Paths are relative, with no parent traversal.
+The built and packaged `mods/preloaded` trees must each match the tracked
+title catalog exactly, including the file list and bytes; local `state.toml`
+selections cannot ship. Extra `forbid` glob patterns and `forbid_magic`
 (hex signature to description) are title data. Owner saves, ROM hints and
 local mod selections are never standard release payload.
 
@@ -122,3 +140,9 @@ sources and the declared title cover. Extra title art uses an `assets` array
 with a title-source `path` and asset-relative `destination`. Each permitted
 file must match the build's staged bytes. Other files under build/assets are
 not copied, regardless of extension.
+
+The shared startup logger retains closed session logs for seven days, skips
+live processes and leaves replay histories alone. Windows command-line paths
+are decoded from the Unicode command line to UTF-8. The replay reproduction
+tool has a 600-second default `--timeout`; expiry returns 124 and retains its
+log and reproduction metadata.
