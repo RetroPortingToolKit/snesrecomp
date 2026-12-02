@@ -20,10 +20,10 @@ echo ""
 for fused in 0 1; do
     echo "=== Phase 1: interp_bridge contract (fused ROM reads $fused) ==="
     gcc $CFLAGS -DSNESRECOMP_TIER2_TEST=1 \
-        -DSNESRECOMP_INTERP_FUSED_ROM_READ=$fused -I runner/src -I runner/src/snes \
+        -DSNESRECOMP_INTERP_FUSED_ROM_READ=$fused -I runner/src -I runner/src/snes -I external/shared-cores/recomp-mod-core/include \
         tests/interp816/bridge_test.c \
         runner/src/snes/interp816.c runner/src/snes/interp_bridge.c \
-        runner/src/snes/tier2_capture.c runner/src/sha256.c \
+        runner/src/snes/tier2_capture.c runner/src/sha256.c external/shared-cores/recomp-mod-core/src/rmod_sha256.c \
         runner/src/snes/cx4.c -lm -o build/bridge_test_$fused
     ./build/bridge_test_$fused
     ./build/bridge_test_$fused --native-yield-budget
