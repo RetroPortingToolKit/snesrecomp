@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Build a title from its recursive source checkout and an original ROM.
+
+The cache is shared by titles: compiler objects, Cargo, downloads and temporary
+files all live there. Generated program code belongs only to the build tree.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ENGINE = Path(__file__).resolve().parents[1]
+
+
+def run(argv, *, cwd, env):
+    print("+ " + subprocess.list2cmdline([str(v) for v in argv]), flush=True)
+    subprocess.run([str(v) for v in argv], cwd=cwd, env=env, check=True)
+
+
+def tracked_inputs(root, paths):
+    result = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", *paths], cwd=root)
+    return [root / os.fsdecode(p) for p in result.split(b"\0") if p]
+
+
+def generation_key(title, rom, metadata):
+    digest = hashlib.sha256()
+    digest.update(json.dumps(metadata, sort_keys=True).encode())
+    with rom.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    for root, paths in ((ENGINE, ("tools", "recompiler", "recompiler-rs/src")),
+                        (title, (metadata.get("cfg_dir", "recomp"), "profiles", "tools", "rom_identity.txt"))):
+        for path in tracked_inputs(root, paths):
+            # Tracked generated declarations from older checkouts are not
+            # inputs; the cfg and symbols reproduce them.
+            if path.name == "funcs.h" or not path.is_file():
+                continue
+            digest.update(path.relative_to(root).as_posix().encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
+          jobs=2, cmake="cmake", definitions=()):
+    title, rom, build_dir, cache = (Path(p).expanduser().resolve()
+                                   for p in (title, rom, build_dir, cache))
+    if os.name == "nt" and any(p.drive.lower() == "c:" for p in (build_dir, cache)):
+        raise ValueError("Choose build and cache directories outside C:")
+    metadata = json.loads((title / "title.json").read_text(encoding="utf-8"))
+    if not rom.is_file():
+        raise ValueError(f"Original ROM not found: {rom}")
+    for directory in (build_dir, cache, cache / "tmp", cache / "cargo", cache / "ccache", cache / "downloads"):
+        directory.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, TEMP=str(cache / "tmp"), TMP=str(cache / "tmp"),
+               TMPDIR=str(cache / "tmp"), XDG_CACHE_HOME=str(cache),
+               CARGO_HOME=str(cache / "cargo"),
+               CARGO_TARGET_DIR=str(cache / "recompiler-target"),
+               CARGO_BUILD_JOBS=str(jobs), CCACHE_DIR=str(cache / "ccache"),
+               CCACHE_BASEDIR=str(title.parent), PYTHONDONTWRITEBYTECODE="1")
+    generated = build_dir / "generated"
+    receipt = build_dir / "generation-input.sha256"
+    key = generation_key(title, rom, metadata)
+    if not receipt.is_file() or receipt.read_text().strip() != key or not (generated / "dispatch_v2.c").is_file():
+        run([sys.executable, ENGINE / "tools/regen_project.py", "--project-root", title,
+             "--rom", rom, "--cfg-dir", metadata.get("cfg_dir", "recomp"),
+             "--out-dir", generated, "--funcs-h", generated / "funcs.h", "--no-tests"],
+            cwd=title, env=env)
+        receipt.write_text(key + "\n", encoding="ascii")
+    configuration = "Debug" if profile == "quick" else "Release"
+    configure = [cmake, "-S", title, "-B", build_dir, "-G", "Ninja",
+                 f"-DCMAKE_BUILD_TYPE={configuration}", "-DBUILD_TESTING=OFF",
+                 f"-DSNESRECOMP_ROOT={ENGINE.as_posix()}",
+                 f"-DSNESRECOMP_BUILD_PROFILE={profile}",
+                 f"-DSNESRECOMP_ENGINE_PATH={engine_path}",
+                 f"-DSNESRECOMP_GENERATED_DIR={generated.as_posix()}",
+                 f"-DFETCHCONTENT_BASE_DIR={(cache / 'downloads').as_posix()}",
+                 f"-DPython3_EXECUTABLE={Path(sys.executable).as_posix()}"]
+    ninja = shutil.which("ninja")
+    if ninja:
+        configure.append(f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}")
+    ccache = shutil.which("ccache")
+    if ccache:
+        configure += [f"-DCMAKE_{lang}_COMPILER_LAUNCHER={Path(ccache).as_posix()}" for lang in ("C", "CXX")]
+    if os.name == "nt":
+        for language, compiler in (("C", "gcc"), ("CXX", "g++")):
+            path = shutil.which(compiler)
+            if not path:
+                raise ValueError("MinGW GCC and G++ must be on PATH")
+            configure.append(f"-DCMAKE_{language}_COMPILER={Path(path).as_posix()}")
+    for definition in definitions:
+        if not definition.startswith("-D") or any(
+                definition.startswith(f"-D{key}=") for key in
+                ("SNESRECOMP_BUILD_PROFILE", "SNESRECOMP_ENGINE_PATH", "CMAKE_BUILD_TYPE")):
+            raise ValueError(f"Use the named profile/path arguments: {definition}")
+        configure.append(definition)
+    run(configure, cwd=title, env=env)
+    run([cmake, "--build", build_dir, "--config", configuration, "--target",
+         metadata["executable"], "--parallel", jobs], cwd=title, env=env)
+    # Local build convenience only. A release packager never stages this file.
+    hint = build_dir / "rom.cfg"
+    if not hint.exists():
+        hint.write_text(str(rom) + "\n", encoding="utf-8")
+    return metadata
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--title", type=Path, default=Path.cwd())
+    parser.add_argument("--rom", type=Path, required=True)
+    parser.add_argument("--build-dir", type=Path, required=True)
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--profile", choices=("quick", "release"), default="quick")
+    parser.add_argument("--engine-path", choices=("hle", "lle", "qa-stop"), default="hle")
+    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
+    parser.add_argument("--define", action="append", default=[])
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    build(args.title, args.rom, args.build_dir, args.cache, profile=args.profile,
+          engine_path=args.engine_path, jobs=args.jobs, cmake=args.cmake, definitions=args.define)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        print(f"build_game: {exc}", file=sys.stderr)
+        raise SystemExit(1)

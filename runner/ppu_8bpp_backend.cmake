@@ -1,5 +1,5 @@
-# The scalar renderer remains the default/reference implementation.
-set(SNESRECOMP_PPU_8BPP_IMPL "LLE" CACHE STRING "8bpp tiled renderer (LLE or HLE)")
+# The tiled span service is the default; LLE is selected by the named reference build.
+set(SNESRECOMP_PPU_8BPP_IMPL "HLE" CACHE STRING "8bpp tiled renderer (LLE or HLE)")
 set_property(CACHE SNESRECOMP_PPU_8BPP_IMPL PROPERTY STRINGS LLE HLE)
 string(TOUPPER "${SNESRECOMP_PPU_8BPP_IMPL}" _ppu_8bpp_impl)
 if(_ppu_8bpp_impl STREQUAL "HLE")

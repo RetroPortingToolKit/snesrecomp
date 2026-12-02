@@ -828,6 +828,9 @@ uint32 interp_bridge_lle_resume_pc(void);
 void interp_bridge_set_lle_bounce_exclusions(const uint32 *targets,
                                               size_t count);
 
+/* Always-on aggregate counters, independent of the diagnostic event ring. */
+void cpu_dispatch_found_totals(uint64_t *found1, uint64_t *found0);
+
 /* Focused OAM-overflow observability recorders (debug_server.c).
  * dbg_rts_trace is emitted by the RTS/RTL lowering; dbg_oam_block_trace
  * is called from cpu_trace_block. Both are PC-range-filtered and frozen

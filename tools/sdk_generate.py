@@ -82,8 +82,7 @@ def _generate(
     """Verify a ROM, emit C into ``out_dir``, optionally sync ``funcs.h``.
 
     ``funcs.h`` is written from the cfg BEFORE the emit, into a pending file.
-    When it is the funcs.h beside the cfg files -- the one the emitter reads
-    host aliases from -- the emitter reads the pending file instead, so a
+    The emitter reads the pending file for host aliases, so a
     fresh checkout's first regeneration equals every later one rather than
     differing by whatever an earlier run left on disk.
     ``_funcs_h_destination`` names where a staged ``funcs_h`` is published.
@@ -196,9 +195,9 @@ def _generate(
             )
             if sync_code != 0:
                 raise RuntimeError(f"funcs.h sync failed (exit {sync_code})")
-            destination = pathlib.Path(_funcs_h_destination or funcs_h).resolve()
-            if destination == (cfg_dir / "funcs.h").resolve():
-                emit_args.extend(["--host-alias-header", str(pending_header)])
+            # Alias emission follows these declarations even when the header
+            # lives in the build tree instead of the title's cfg directory.
+            emit_args.extend(["--host-alias-header", str(pending_header)])
 
         reporter.phase(
             "emit",

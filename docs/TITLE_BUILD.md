@@ -1,0 +1,96 @@
+# Building and packaging a title
+
+The title owns `title.json`, its original-ROM identity, cfg/symbol files,
+source hooks, version and artwork. The engine owns the build and packager.
+Generated C and `funcs.h` stay in the build directory. The original ROM is
+opened read-only; a copier header is removed in memory when present.
+
+From a recursive title checkout, using its pinned engine:
+
+```sh
+python snesrecomp/tools/build_game.py --title . --rom /path/to/original.sfc \
+  --build-dir /work/build/game-quick --cache /work/cache/snesrecomp
+```
+
+Use the same cache directory for every title. It holds compiler objects,
+Cargo build/dependency data and downloaded dependencies. Pass an absolute
+native CMake path through `--cmake` when several toolchains are installed.
+Windows uses MinGW GCC/G++; CMake and Ninja must be on PATH. Windows build
+and cache directories must be outside C:. The driver redirects temporary
+files into the cache. Run substantial work through the host's shared build
+queue when that host requires it; the driver does not create another queue.
+
+`quick` is the default engine profile, with `-O1`. The driver selects Debug
+for local/review builds. `release` uses `-O3` and Release. Debug histories
+follow the actual configuration: on in Debug/development and qa-stop, off
+in player Release builds. Functional counters, mods and input recording
+remain available independently. Do not set engine profiles in a title.
+
+The native HLE path is the default. Every build links the counted fallback
+interpreter. `--engine-path lle` selects the reference build;
+`--engine-path qa-stop` deliberately stops on unsupported native operations.
+Old execution-mode and force-floor environment overrides fail loudly rather
+than silently changing which code a built program executes. Startup and
+normal exit identify the selected path and report execution counters.
+
+A title's CMake project includes `cmake/SnesGame.cmake` and calls:
+
+```cmake
+snesrecomp_add_game(MyGame TIER2 SOURCES ${GAME_SOURCES})
+```
+
+`GAME_SOURCES` contains the descriptor shim and game hooks. The entry owns
+SDL, the desktop host, fibers, generated code, shared libraries, the launcher,
+cover discovery, config seeds, ROM identity and Mods staging. Netplay is
+linked only when the title declares it. Variant titles can supply METADATA,
+GENERATED_DIR and CFG_DIR. Extra game definitions/includes/libraries are
+data passed to the same call, not another platform pipeline.
+
+Minimal `title.json`:
+
+```json
+{
+  "executable": "MyGame",
+  "name": "My Game",
+  "players": 1,
+  "identity": "rom_identity.txt",
+  "mods": "mods/preloaded",
+  "widescreen": true,
+  "netplay": false,
+  "cfg_dir": "recomp"
+}
+```
+
+`mods` may be `NONE`. Cover discovery tries `recomp/launcher/boxart.tga`,
+`assets/cover.tga` and `cover.tga`; an explicit relative `cover` overrides it.
+Widescreen is a supported capability, not a forced saved setting. The
+descriptor's `widescreen_mod` hook supplies a `SnesWidescreenMod` declaration:
+game settings/application callbacks, package/feature identity and optional
+HUD anchoring. The engine presents Widescreen in Mods, with Fit to screen,
+16:9, 21:9 and 32:9. Off returns the native picture. Fresh settings use
+`SNES_WIDESCREEN_DEFAULTS`; updates preserve explicit player choices.
+
+Packaging builds the optimized profile itself in a separate release tree:
+
+```sh
+python snesrecomp/tools/package_game.py --title . --rom /path/to/original.sfc \
+  --build-dir /work/build/game-release --cache /work/cache/snesrecomp \
+  --stage /work/stage/game-version --output /work/releases/game-version.zip
+```
+
+On Linux the output is a `.tar.gz`, containing the executable, its non-system
+libraries and `Run.sh`. Native graphics/audio drivers and the C runtime stay
+on the player's system. Windows packages the verified PE dependency closure;
+`--runtime-dir` can name an explicit MinGW runtime directory. No toolchain or
+emulator is packaged. New stages/archives use new paths; existing files are
+never removed by the packager.
+
+The packager refuses quick, debug, LLE or mismatched-version output. It checks
+the staged catalog against the declared source, rejects forbidden content,
+checks the executable's version and local source/build paths, then reads the
+archive back and compares every member's hash. It never publishes a release.
+Title-specific extra data is a `payload` array of objects with `source`
+(`title` or `build`), `path` and optional `destination`. Paths are relative,
+with no parent traversal. Extra `forbid` glob patterns and `forbid_magic`
+(hex signature to description) are title data. Owner saves, ROM hints and
+local mod selections are never standard release payload.

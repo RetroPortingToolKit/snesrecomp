@@ -22,6 +22,8 @@ def main(argv=None):
     parser.add_argument("--cfg-dir", type=Path, default=Path("recomp"))
     parser.add_argument("--rom", type=Path)
     parser.add_argument("--out-dir", type=Path)
+    parser.add_argument("--funcs-h", type=Path,
+                        help="generated declarations (default: alongside generated C)")
     parser.add_argument("--analysis-backend", choices=("native", "auto"), default="native")
     for option in ("max-insns", "max-nodes", "bank-shard-threshold-kib", "bank-shard-pc-span"):
         aliases = ["--" + option]
@@ -56,8 +58,11 @@ def main(argv=None):
     out_dir = args.out_dir or Path(recipe.data.get("out_dir", "src/gen") if recipe else "src/gen")
     if not out_dir.is_absolute():
         out_dir = project / out_dir
+    funcs_h = args.funcs_h or out_dir / "funcs.h"
+    if not funcs_h.is_absolute():
+        funcs_h = project / funcs_h
     options = dict(rom=rom.resolve(), cfg_dir=cfg, out_dir=out_dir,
-                   funcs_h=cfg / "funcs.h", cfg_roots=args.cfg_roots,
+                   funcs_h=funcs_h, cfg_roots=args.cfg_roots,
                    analysis_backend=args.analysis_backend,
                    emitter_options={key: getattr(args, key) for key in
                                     ("max_insns", "max_nodes", "bank_shard_threshold_kib", "bank_shard_pc_span")

@@ -16,6 +16,7 @@
 #include "cpu_trace.h"
 #include "debug_server.h"
 #include "cpu_state.h"
+#include "execution_mode.h"
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -67,8 +68,35 @@ static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
   snes_sync_master_clock(snes, g_cpu.master_cycles);
 }
 
+/* Every host registers its game here, including custom presentation loops.
+ * Use the existing functional counters; no trace history or listener is needed. */
+static void rtl_report_execution_at_exit(void) {
+  InterpExecutionShare share;
+  uint64_t native_dispatches, misses;
+  InterpExecutionShareGet(&share);
+  cpu_dispatch_found_totals(&native_dispatches, &misses);
+  uint64_t native_cycles = share.cpu_cycles > share.interp_cycles
+      ? share.cpu_cycles - share.interp_cycles : 0;
+  fprintf(stderr, "{\"snesrecomp_execution\":{\"event\":\"exit\","
+      "\"frame\":%d,\"native_dispatches\":%llu,\"dispatch_misses\":%llu,"
+      "\"native_bus_cycles\":%llu,\"interpreted_bus_cycles\":%llu,"
+      "\"interpreted_instructions\":%llu,\"tier_downs\":%ld,"
+      "\"native_service_fallbacks\":%u}}\n",
+      share.frame, (unsigned long long)native_dispatches,
+      (unsigned long long)misses, (unsigned long long)native_cycles,
+      (unsigned long long)share.interp_cycles,
+      (unsigned long long)share.interp_insns, interp_tier_hit_count(),
+      snesrecomp_execution_fallback_count());
+}
+
 void RtlRegisterGame(const RtlGameInfo *info) {
   g_rtl_game_info = info;
+  (void)snesrecomp_execution_policy();
+  static int execution_exit_registered;
+  if (!execution_exit_registered) {
+    atexit(rtl_report_execution_at_exit);
+    execution_exit_registered = 1;
+  }
   RtlSetStateExtraBound(NULL);
   tier2_capture_set_default_enabled(info && info->tier2_capture);
   /* Arm MSU-1 from the environment for every game, with no per-game

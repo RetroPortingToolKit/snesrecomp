@@ -49,13 +49,20 @@ def compute_rom_identity(rom_path: pathlib.Path) -> dict:
             details={"path": str(path), "size": size},
         )
 
-    crc32 = f"{zlib.crc32(raw) & 0xFFFFFFFF:08x}"
-    sha256 = hashlib.sha256(raw).hexdigest()
+    # The runtime and recompiler load the original file and remove a copier
+    # header in memory. Verify that same cartridge payload, without producing
+    # a second, modified ROM on disk.
+    has_header = (size % 1024) == 512
+    payload = raw[512:] if has_header else raw
+    crc32 = f"{zlib.crc32(payload) & 0xFFFFFFFF:08x}"
+    sha256 = hashlib.sha256(payload).hexdigest()
     return {
         "path": str(path),
         "name": path.name,
         "size": size,
-        "has_copier_header": (size % 1024) == 512,
+        "has_copier_header": has_header,
+        "payload_size": len(payload),
+        "file_sha256": hashlib.sha256(raw).hexdigest(),
         "crc32": crc32,
         "sha256": sha256,
     }
