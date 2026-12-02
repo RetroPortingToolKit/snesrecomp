@@ -137,6 +137,14 @@ static void run_interrupt(uint32_t vector, uint64_t deadline) {
    * and turns each compiled body into an immediate yield. */
   interp_bridge_set_master_deadline(0);
   update_resume_pc();
+  /* A handler can WAI for the next interrupt and finish only after it:
+   * Final Fantasy Mystic Quest's raster handlers save X, CLI/WAI for the
+   * same line's H-IRQ (which runs nested and loads X), then restore X and
+   * RTI. Resuming the handler's tail at once ran that tail before the nested
+   * IRQ, so the nested one then fired over the main thread and clobbered its
+   * X. Halt until the line asserts, as the main-thread WAI path does. */
+  if (interp_bridge_lle_took_wai())
+    s_wai_halted = true;
 }
 
 /* ── MesenCE's interrupt and field rules (beam_frame_driver.h) ───────────── */
@@ -248,6 +256,10 @@ static void take_interrupt(uint32_t vector, uint64_t frame_end, bool nmi) {
   set_slice_deadline(0, 0);
   snes_refresh_charge();
   update_resume_pc();
+  /* The handler stopped at a WAI (see run_interrupt): halt until the next
+   * interrupt line asserts instead of running the handler's tail now. */
+  if (interp_bridge_lle_took_wai())
+    s_wai_halted = true;
 }
 
 static void take_nmi(uint64_t frame_end) {

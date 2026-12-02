@@ -2224,7 +2224,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * the CPU H/V comparator or a coprocessor asserts IRQ; otherwise a
          * perfectly live hardware-poll loop can monopolize the bridge and
          * starve the handler forever. */
-        if (auto_quiescent && steps && !in.i && g_snes &&
+        if ((auto_quiescent || (stop_on_rti && s_lle_master_deadline)) && steps && !in.i && g_snes &&
             (g_snes->inIrq ||
              (g_snes->cart && g_snes->cart->superfx &&
               g_snes->cart->superfx->irq_pending) ||
@@ -2240,7 +2240,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             bridge_apu_flush(cpu);
             return 1;
         }
-        if (auto_quiescent && s_lle_master_deadline &&
+        if ((auto_quiescent || stop_on_rti) && s_lle_master_deadline &&
             cpu->master_cycles >= s_lle_master_deadline) {
             lle_resume_set(pc_before, INTERP_RESUME_SITE_DEADLINE, in.sp);
             sync_interp_to_cpu(&in,cpu);
@@ -3303,7 +3303,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * interrupt handler (stop_on_rti), where nested delivery isn't set up. */
         if (in.waiting) {
             in.waiting = false;
-            if (auto_quiescent || yield_pc) {
+            if (auto_quiescent || yield_pc || (stop_on_rti && s_lle_master_deadline)) {
                 lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_WAI, in.sp);
                 s_lle_wai_yield = 1;
                 sync_interp_to_cpu(&in, cpu);
@@ -3319,6 +3319,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * P/PC/PB here; host control flow deliberately discards guest PC/PB.
          * Do not continue interpreting at the placeholder return address. */
         if (stop_on_rti && op == 0x40) {
+            lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_EXTERNAL, in.sp);
             sync_interp_to_cpu(&in, cpu);
             bridge_apu_flush(cpu);
             return 1;
