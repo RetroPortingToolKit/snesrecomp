@@ -51,6 +51,9 @@ typedef struct SnesReplaySessionGame {
 
   /* The visible Gameplay Diagnostics choice. NULL: only <PREFIX>_REPLAY_RECORD=1. */
   bool (*recording_enabled)(void);
+  /* Optional catalog feature id. With no predicate, the shared recorder
+   * follows this visible mod's saved activation instead of a title plugin. */
+  const char *recording_feature_id;
   /* Optional: a reason this frame cannot be captured or replayed faithfully
    * (unsupported execution mode); NULL when it can. */
   const char *(*blocker)(void);

@@ -41,6 +41,7 @@
 #endif
 
 #include "host_main.h"
+#include "startup.h"
 #include "host_clock.h"
 #include "host_pad_binding.h"
 #ifdef __ANDROID__
@@ -3690,7 +3691,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   gi->mods = NULL;
   if (game->mods_provider)
     gi->mods = (const RecompLauncherCModProvider *)game->mods_provider();
-#if !defined(SNESRECOMP_TITLE_WIDESCREEN) || SNESRECOMP_TITLE_WIDESCREEN
+#if SNESRECOMP_ENABLE_MODS && (!defined(SNESRECOMP_TITLE_WIDESCREEN) || SNESRECOMP_TITLE_WIDESCREEN)
   if (game->widescreen_mod)
     gi->mods = snes_mod_provider_compose(gi->mods,
         SnesWidescreenModProvider(game->widescreen_mod()));
@@ -4067,6 +4068,10 @@ static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktop
 /* A requested --replay-diagnostic exits 2 unless every recorded execution
  * matched, whichever path ended the host. */
 int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) {
+#ifndef SNESRECOMP_APPLICATION_ID
+#define SNESRECOMP_APPLICATION_ID "snesrecomp"
+#endif
+  SnesDesktopStartupLogging(SNESRECOMP_APPLICATION_ID, game ? game->env_prefix : NULL);
   int result = desktop_main(game, argc, argv);
   if (game && game->replay_session) {
     SnesReplaySessionShutdown();

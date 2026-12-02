@@ -21,6 +21,9 @@ each game keeps its own release and validation status.
 porting guide, with no AI required. **[Choose a game](#games)** to play an
 existing port with your own ROM.
 
+Windows source builds use MinGW GCC/G++; MSVC is rejected at configure time.
+Titles use the engine's [shared build and packaging commands](docs/TITLE_BUILD.md).
+
 ## Showcase
 
 ### Mega Man X: X and Zero, together

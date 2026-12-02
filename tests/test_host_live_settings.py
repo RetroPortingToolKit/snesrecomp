@@ -122,7 +122,7 @@ int main(void) {
 
 def test_new_commands_preserve_existing_defaults_and_can_be_named(tmp_path):
     config = (DESKTOP / 'config.h').read_text(encoding='utf-8')
-    source = (DESKTOP / 'mmx_config.c').read_text(encoding='utf-8')
+    source = (DESKTOP / 'config.c').read_text(encoding='utf-8')
     keys = re.search(r'enum \{[\s\S]*?\n\};', config).group()
     array = re.search(r'static uint16 kDefaultKbdControls\[kKeys_Total\] = \{[\s\S]*?\n\};', source).group()
     keydefs = '\n'.join(f'#define {key} {index}' for index, key in enumerate(

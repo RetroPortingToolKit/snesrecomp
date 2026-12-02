@@ -24,6 +24,10 @@ queue when that host requires it; the driver does not create another queue.
 Title-specific Python dependencies are pinned in `build-requirements.txt`.
 The same command installs them into a locked environment within the shared
 cache, without changing the machine's Python installation.
+Variants use `--metadata variants/<name>/title.json` with the variant's
+original ROM and a separate build directory. Metadata declares `cfg_dir`,
+`executable` and optionally `generated_dir`; the same build and packager
+commands handle them.
 
 `quick` is the default engine profile, with `-O1`. The driver selects Debug
 for local/review builds. `release` uses `-O3` and Release. Debug histories
@@ -55,6 +59,8 @@ Titles with a custom renderer declare `NATIVE_RENDERER` and
 between them; a title does not expose another independent renderer build
 selection. `RENDERER_DEFINE` and `RENDERER_DEFINITION_SOURCES` supply any
 compatibility macro consumed by those game hooks.
+`IDENTITY_SOURCES` names the hook files needing the common build and snapshot
+identity; titles do not duplicate revision and build-settings hashing.
 
 Minimal `title.json`:
 
@@ -82,6 +88,10 @@ HUD anchoring. The engine presents Widescreen in Mods, with Fit to screen,
 
 Packaging builds the optimized profile itself in a separate release tree:
 
+Before compiling, it refuses uncommitted or untracked changes in the title,
+engine or recomp-ui checkout, including dirty submodules. Commit the source
+and use the intended default-branch pins before preparing a release.
+
 ```sh
 python snesrecomp/tools/package_game.py --title . --rom /path/to/original.sfc \
   --build-dir /work/build/game-release --cache /work/cache/snesrecomp \
@@ -106,3 +116,9 @@ Title-specific extra data is a `payload` array of objects with `source`
 with no parent traversal. Extra `forbid` glob patterns and `forbid_magic`
 (hex signature to description) are title data. Owner saves, ROM hints and
 local mod selections are never standard release payload.
+
+Launcher assets and shaders are staged only from their committed UI/engine
+sources and the declared title cover. Extra title art uses an `assets` array
+with a title-source `path` and asset-relative `destination`. Each permitted
+file must match the build's staged bytes. Other files under build/assets are
+not copied, regardless of extension.

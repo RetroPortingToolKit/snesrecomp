@@ -271,7 +271,7 @@ int main(void) {
                            '-I' + str(ROOT / 'runner/src'),
                            '-I' + str(ROOT / 'runner/src/desktop'),
                            '-I' + str(ROOT / 'external/shared-cores/recomp-input-core/include'),
-                           str(cfile), str(ROOT / 'runner/src/desktop/mmx_config.c'),
+                           str(cfile), str(ROOT / 'runner/src/desktop/config.c'),
                            str(ROOT / 'external/shared-cores/recomp-input-core/src/recomp_input.c'),
                            str(ROOT / 'runner/src/util.c'), *sdl_flags, '-o', str(exe)],
                            capture_output=True, text=True)

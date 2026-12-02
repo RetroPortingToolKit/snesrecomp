@@ -412,9 +412,8 @@ add_compile_definitions(
 message(STATUS "snesrecomp: execution path ${SNESRECOMP_ENGINE_PATH}; counted interpreter fallback linked")
 # Every title gets the package runtime and Mods page. Gameplay hooks and
 # guarded memory writes are independent of developer diagnostics.
-option(SNESRECOMP_ENABLE_MODS
-    "Build the SNES mod package loader and trusted-plugin runtime"
-    ON)
+set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
+    "Shared mod package loader and trusted-plugin runtime (required)" FORCE)
 if(SNESRECOMP_ENABLE_MODS)
     enable_language(CXX)
     list(APPEND SNESRECOMP_RUNNER_SOURCES
@@ -935,14 +934,17 @@ function(snesrecomp_target_opengl target)
     target_link_libraries(${target} PRIVATE OpenGL::GL)
 endfunction()
 
-# Shared configuration/keybinding implementation used by the Mega Man X
-# trilogy hosts. Kept opt-in because its Config structure and INI grammar are
-# intentionally game-facing rather than part of the core runner ABI.
-function(snesrecomp_target_mmx_config target)
+# Shared desktop configuration/keybinding implementation.
+function(snesrecomp_target_desktop_config target)
     target_sources(${target} PRIVATE
-        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/mmx_config.c)
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/config.c)
     target_include_directories(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop)
+endfunction()
+
+# Source compatibility for older consumers; new titles use the shared entry.
+function(snesrecomp_target_mmx_config target)
+    snesrecomp_target_desktop_config(${target})
 endfunction()
 
 # Shared crash/exit report serializer. Games with interpreter fallback coverage
@@ -1117,12 +1119,14 @@ function(snesrecomp_target_desktop_host target)
     target_sources(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_clock.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/startup.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_relaunch.c)
     target_sources(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/widescreen_mod.c)
+    target_sources(${target} PRIVATE ${SNESRECOMP_RUNNER_ROOT}/src/desktop/settings_mod.c)
     target_include_directories(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop)
-    snesrecomp_target_mmx_config(${target})
+    snesrecomp_target_desktop_config(${target})
     if(DH_TIER2)
         snesrecomp_target_post_mortem(${target} TIER2)
     else()

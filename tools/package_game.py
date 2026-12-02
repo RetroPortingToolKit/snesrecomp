@@ -25,6 +25,30 @@ FORBIDDEN = ("*.sfc", "*.smc", "*.rom", "*.bin", "*.iso", "*.chd", "*.cue",
              "rom.cfg", "*.srm", "*.state", "*.sav", "*toolchain*", "*emulator*.exe")
 
 
+def assert_release_sources(title):
+    """Refuse changed source before starting an optimized release build."""
+    engine = Path(__file__).resolve().parents[1]
+    for root in (Path(title).resolve(), engine, Path(title).resolve() / "recomp-ui"):
+        top = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                                      text=True).strip()
+        if Path(top).resolve() != root.resolve():
+            raise ValueError(f"Release source is not an initialized checkout: {root}")
+        changes = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain",
+                                           "--untracked-files=normal", "--ignore-submodules=none"],
+                                          text=True)
+        if changes:
+            raise ValueError(f"Release source has uncommitted changes: {root}\n{changes.rstrip()}")
+
+
+def cmake_cache(build_dir):
+    result = {}
+    for line in (build_dir / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
+        match = re.match(r"([^#/:][^:]*):[^=]+=(.*)", line)
+        if match:
+            result[match[1]] = match[2]
+    return result
+
+
 def safe_relative(value):
     path = PurePosixPath(value)
     if path.is_absolute() or ".." in path.parts or "\\" in value or ":" in value:
@@ -43,6 +67,27 @@ def copy_payload(source, destination):
         shutil.copy2(source, destination)
     else:
         raise ValueError(f"Required payload missing: {source}")
+
+
+def stage_assets(title, build_dir, stage, metadata):
+    """Stage committed launcher/shader sources and explicitly declared art.
+
+    Unlisted or ROM-derived files elsewhere in build/assets are never copied,
+    regardless of extension. Check the permitted build files against source.
+    """
+    declarations = json.loads((build_dir / f"{metadata['executable']}-assets.json").read_text())
+    for item in declarations:
+        source = Path(item["source"])
+        relative = safe_relative(item["destination"])
+        if source.is_symlink():
+            raise ValueError(f"Asset source must not be a symlink: {source}")
+        subprocess.run(["git", "--literal-pathspecs", "-C", str(source.parent), "ls-files",
+                        "--error-unmatch", "--", source.name],
+                       check=True, stdout=subprocess.DEVNULL)
+        built = build_dir / "assets" / relative
+        if not built.is_file() or built.read_bytes() != source.read_bytes():
+            raise ValueError(f"Staged asset differs from its declared source: {relative}")
+        copy_payload(built, stage / "assets" / relative)
 
 
 def assert_catalog(title, metadata, stage):
@@ -91,11 +136,7 @@ def assert_no_build_paths(executable, paths):
 def bundle_notices(build_dir, stage):
     """Carry the notices from the dependencies used by this CMake build."""
     engine = Path(__file__).resolve().parents[1]
-    cache = {}
-    for line in (build_dir / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
-        match = re.match(r"([^#/:][^:]*):[^=]+=(.*)", line)
-        if match:
-            cache[match[1]] = match[2]
+    cache = cmake_cache(build_dir)
     roots = {"snesrecomp": engine}
     ui = Path(cache.get("RECOMP_UI_ROOT", ""))
     if not ui.is_dir() or not (ui / "LICENSE").is_file():
@@ -168,7 +209,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs):
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     copy_payload(executable, stage / executable.name)
-    copy_payload(build_dir / "assets", stage / "assets")
+    stage_assets(title, build_dir, stage, metadata)
     if metadata["mods"] != "NONE":
         copy_payload(build_dir / "mods/preloaded", stage / "mods/preloaded")
     for name in ("config.ini", "logging.ini", "keybinds.ini", "README.md", "LICENSE", "LICENSE.md", "COPYING"):
@@ -219,6 +260,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title", type=Path, default=Path.cwd())
     parser.add_argument("--rom", type=Path, required=True)
+    parser.add_argument("--metadata", help="title-relative variant metadata (default: title.json)")
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--stage", type=Path, required=True)
@@ -227,11 +269,13 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     args = parser.parse_args()
+    assert_release_sources(args.title)
     for stamp in args.build_dir.glob("snesrecomp-profile-*.json"):
         if json.loads(stamp.read_text())["profile"] != "release":
             raise ValueError("This is a quick build tree; choose a separate release build directory")
     metadata = build(args.title, args.rom, args.build_dir, args.cache,
-                     profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake)
+                     profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake,
+                     metadata_file=args.metadata)
     runtime_dirs = args.runtime_dir
     if os.name == "nt" and not runtime_dirs:
         compiler = shutil.which("gcc")
