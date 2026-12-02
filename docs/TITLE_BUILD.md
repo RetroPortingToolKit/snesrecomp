@@ -50,6 +50,11 @@ cover discovery, config seeds, ROM identity and Mods staging. Netplay is
 linked only when the title declares it. Variant titles can supply METADATA,
 GENERATED_DIR and CFG_DIR. Extra game definitions/includes/libraries are
 data passed to the same call, not another platform pipeline.
+Titles with a custom renderer declare `NATIVE_RENDERER` and
+`REFERENCE_RENDERER` hook sources. The engine's named HLE/LLE path selects
+between them; a title does not expose another independent renderer build
+selection. `RENDERER_DEFINE` and `RENDERER_DEFINITION_SOURCES` supply any
+compatibility macro consumed by those game hooks.
 
 Minimal `title.json`:
 

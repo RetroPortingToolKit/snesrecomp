@@ -4,8 +4,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/../runner/runner.cmake")
 # Titles supply data and hook bodies. Platform, launcher, generated-program,
 # config and package wiring belong here, including when a title has variants.
 function(snesrecomp_add_game target)
-    cmake_parse_arguments(GAME "TIER2" "METADATA;GENERATED_DIR;CFG_DIR"
-        "SOURCES;INCLUDE_DIRECTORIES;DEFINITIONS;LIBRARIES" ${ARGN})
+    cmake_parse_arguments(GAME "TIER2"
+        "METADATA;GENERATED_DIR;CFG_DIR;NATIVE_RENDERER;REFERENCE_RENDERER;RENDERER_DEFINE"
+        "SOURCES;INCLUDE_DIRECTORIES;DEFINITIONS;LIBRARIES;RENDERER_DEFINITION_SOURCES" ${ARGN})
     if(GAME_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "snesrecomp_add_game: unknown arguments: ${GAME_UNPARSED_ARGUMENTS}")
     endif()
@@ -46,6 +47,25 @@ function(snesrecomp_add_game target)
         endif()
     endif()
     target_sources(${target} PRIVATE ${SNESRECOMP_RUNNER_SOURCES})
+    if(GAME_NATIVE_RENDERER OR GAME_REFERENCE_RENDERER)
+        if(NOT GAME_NATIVE_RENDERER OR NOT GAME_REFERENCE_RENDERER)
+            message(FATAL_ERROR "${target}: declare both native and reference renderer hook bodies")
+        endif()
+        if(SNESRECOMP_ENGINE_PATH STREQUAL "lle")
+            target_sources(${target} PRIVATE "${GAME_REFERENCE_RENDERER}")
+            set(_native_renderer 0)
+        else()
+            target_sources(${target} PRIVATE "${GAME_NATIVE_RENDERER}")
+            set(_native_renderer 1)
+        endif()
+        if(GAME_RENDERER_DEFINE)
+            if(NOT GAME_RENDERER_DEFINITION_SOURCES)
+                message(FATAL_ERROR "${target}: name the hook sources using RENDERER_DEFINE")
+            endif()
+            set_property(SOURCE ${GAME_RENDERER_DEFINITION_SOURCES} APPEND PROPERTY
+                COMPILE_DEFINITIONS "${GAME_RENDERER_DEFINE}=${_native_renderer}")
+        endif()
+    endif()
     target_include_directories(${target} PRIVATE "${GAME_GENERATED_DIR}"
         "${GAME_CFG_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${CMAKE_CURRENT_BINARY_DIR}" ${SNESRECOMP_RUNNER_INCLUDE_DIRS}
