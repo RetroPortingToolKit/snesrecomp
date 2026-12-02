@@ -88,6 +88,36 @@ def assert_no_build_paths(executable, paths):
                 raise ValueError(f"Executable contains a build-machine path: {form}")
 
 
+def bundle_notices(build_dir, stage):
+    """Carry the notices from the dependencies used by this CMake build."""
+    engine = Path(__file__).resolve().parents[1]
+    cache = {}
+    for line in (build_dir / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
+        match = re.match(r"([^#/:][^:]*):[^=]+=(.*)", line)
+        if match:
+            cache[match[1]] = match[2]
+    roots = {"snesrecomp": engine}
+    ui = Path(cache.get("RECOMP_UI_ROOT", ""))
+    if not ui.is_dir() or not (ui / "LICENSE").is_file():
+        raise ValueError("Built recomp-ui source and LICENSE are required for packaging")
+    roots["recomp-ui"] = ui
+    for key, value in cache.items():
+        if key.endswith("_SOURCE_DIR") and Path(value).is_dir():
+            roots.setdefault(key[:-11], Path(value))
+    seen = set()
+    for name, root in roots.items():
+        root = root.resolve()
+        if root in seen:
+            continue
+        seen.add(root)
+        for source in root.iterdir():
+            if source.is_file() and re.match(r"^(LICEN[CS]E|COPYING|NOTICE|OFL|THIRD.PARTY)", source.name, re.I):
+                copy_payload(source, stage / "licenses" / name / source.name)
+    imgui = ui / "src/third_party/imgui/LICENSE.txt"
+    if imgui.is_file():
+        copy_payload(imgui, stage / "licenses/imgui/LICENSE.txt")
+
+
 def bundle_linux_runtime(executable, stage):
     # Keep the system's C runtime and graphics/audio drivers. Bundle the rest
     # of the ELF dependency closure resolved for this build, including SDL.
@@ -156,6 +186,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs):
         bundle_linux_runtime(stage / executable.name, stage)
     else:
         raise ValueError("Release packaging is currently supported on Windows and Linux")
+    bundle_notices(build_dir, stage)
     assert_catalog(title, metadata, stage)
     assert_clean(stage, metadata)
     hashes = {p.relative_to(stage).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()

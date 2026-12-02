@@ -99,6 +99,8 @@ The packager refuses quick, debug, LLE or mismatched-version output. It checks
 the staged catalog against the declared source, rejects forbidden content,
 checks the executable's version and local source/build paths, then reads the
 archive back and compares every member's hash. It never publishes a release.
+Dependency notices come from the engine, recomp-ui, ImGui and the dependency
+source directories recorded by that build's CMake cache, under `licenses/`.
 Title-specific extra data is a `payload` array of objects with `source`
 (`title` or `build`), `path` and optional `destination`. Paths are relative,
 with no parent traversal. Extra `forbid` glob patterns and `forbid_magic`
