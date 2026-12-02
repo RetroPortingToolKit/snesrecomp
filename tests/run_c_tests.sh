@@ -26,7 +26,7 @@ echo "=== bounded audio report windows ==="
 
 echo "=== launcher ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" \
+    -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/tests/launcher/launcher_test.c" \
     "$ROOT/runner/src/launcher.c" \
     "$ROOT/runner/src/launcher_cache.c" \
@@ -36,19 +36,19 @@ echo "=== launcher ==="
     "$ROOT/runner/src/host_paths.c" \
     "$ROOT/runner/src/crc32.c" \
     "$ROOT/runner/src/sha1.c" \
-    "$ROOT/runner/src/sha256.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
     $LAUNCHER_LIBS \
     -o "$OUT/launcher_test"
 "$OUT/launcher_test"
 
 echo "=== ROM identity (wrong revision / unknown dump / archive messages) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/tests/launcher/rom_identity_test.c" \
     "$ROOT/runner/src/rom_identity.c" \
     "$ROOT/runner/src/crc32.c" \
     "$ROOT/runner/src/sha1.c" \
-    "$ROOT/runner/src/sha256.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
     -o "$OUT/rom_identity_test"
 (cd "$OUT" && ./rom_identity_test)
 
@@ -223,9 +223,9 @@ echo "=== fiber snapshot (rewindable execution position) ==="
 
 echo "=== interpreter and bridge ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src/snes" \
+    -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src/snes" -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/tests/interp816/tier2_capture_test.c" \
-    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     -o "$OUT/tier2_capture_test"
 (cd "$OUT" && ./tier2_capture_test disabled)
 (cd "$OUT" && ./tier2_capture_test lifecycle)
@@ -240,10 +240,10 @@ echo "=== interpreter and bridge ==="
 
 "$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
     -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/interp816/bridge_test.c" \
     "$ROOT/runner/src/snes/interp816.c" \
-    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp_bridge.c" \
     "$ROOT/runner/src/snes/cx4.c" \
     -lm -o "$OUT/bridge_test"
@@ -251,9 +251,9 @@ echo "=== interpreter and bridge ==="
 
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/runtime_dispatch/rom_image_identity_test.c" \
-    "$ROOT/runner/src/snes/snes_other.c" "$ROOT/runner/src/sha256.c" \
+    "$ROOT/runner/src/snes/snes_other.c" "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
     -o "$OUT/rom_image_identity_test"
 "$OUT/rom_image_identity_test"
 
@@ -308,28 +308,28 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
 "$OUT/sa1_header_test"
 
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_test.c" \
     "$ROOT/runner/src/snes/sa1.c" \
-    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
     -o "$OUT/sa1_test"
 "$OUT/sa1_test"
 
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -DSNESRECOMP_SA1_TIMER_NATIVE=1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_test.c" \
     "$ROOT/runner/src/snes/sa1.c" \
-    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
     -o "$OUT/sa1_test_native"
 "$OUT/sa1_test_native"
 
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/timer_span_test.c" \
-    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
     -o "$OUT/sa1_timer_span_test"
 "$OUT/sa1_timer_span_test"
@@ -360,7 +360,7 @@ echo "=== Super Multitap protocol ==="
 
 echo "=== runtime dispatch ==="
 "$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/runtime_dispatch/known_lle_entry_test.c" \
     "$ROOT/runner/src/cpu_state.c" \
     "$ROOT/runner/src/snes/cart.c" \
@@ -369,7 +369,7 @@ echo "=== runtime dispatch ==="
     "$ROOT/runner/src/snes/dsp1.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" \
     "$ROOT/runner/src/snes/sa1.c" \
-    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
     $GC_SECTIONS_LINKER -lm -o "$OUT/known_lle_entry_test"
 "$OUT/known_lle_entry_test"
@@ -765,10 +765,10 @@ echo "=== Super FX state and presentation isolation ==="
 
 echo "=== program module registry ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/program_module/program_module_test.c" \
     "$ROOT/runner/src/program_module.c" \
-    "$ROOT/runner/src/sha256.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
     -o "$OUT/program_module_test"
 "$OUT/program_module_test"
 
@@ -783,7 +783,7 @@ echo "=== ROM patch (IPS/BPS) ==="
 
 echo "=== content variants + selector ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/third_party" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" -I "$ROOT/third_party" \
     -DSNESRECOMP_ENABLE_MODS=0 \
     "$ROOT/tests/content_variant/content_variant_test.c" \
     "$ROOT/runner/src/content_variant.c" \
@@ -791,7 +791,7 @@ echo "=== content variants + selector ==="
     "$ROOT/runner/src/program_module.c" \
     "$ROOT/runner/src/rom_patch.c" \
     "$ROOT/runner/src/crc32.c" \
-    "$ROOT/runner/src/sha256.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
     "$ROOT/runner/src/snes_overlay_draw.c" \
     -o "$OUT/content_variant_test"
 (cd "$OUT" && "$OUT/content_variant_test")
