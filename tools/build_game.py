@@ -31,7 +31,9 @@ def tracked_inputs(root, paths):
 
 def generation_key(title, rom, metadata):
     digest = hashlib.sha256()
-    digest.update(json.dumps(metadata, sort_keys=True).encode())
+    # Only metadata consumed by generation participates; a cover, catalog or
+    # package payload edit must not regenerate the ROM program.
+    digest.update(json.dumps({"cfg_dir": metadata.get("cfg_dir", "recomp")}, sort_keys=True).encode())
     requirements = title / "build-requirements.txt"
     if requirements.is_file():
         digest.update(requirements.read_bytes())
