@@ -548,7 +548,7 @@ if [ -n "$KB_SDL_LIBS" ]; then
         "$ROOT/tests/host/config_roundtrip_test.c" \
         -I "$ROOT/external/shared-cores/recomp-input-core/include" \
         "$ROOT/external/shared-cores/recomp-input-core/src/recomp_input.c" \
-        "$ROOT/runner/src/desktop/mmx_config.c" \
+        "$ROOT/runner/src/desktop/config.c" \
         "$ROOT/runner/src/util.c" \
         $KB_SDL_LIBS -o "$OUT/config_roundtrip_test"
     ( cd "$OUT" && ./config_roundtrip_test )

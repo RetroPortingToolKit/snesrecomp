@@ -168,7 +168,6 @@ def main():
     parser.add_argument("--headless", action="store_true", help="full-speed SDL dummy video and audio")
     parser.add_argument("--mute", action="store_true", help="mute a visible reproduction")
     parser.add_argument("--until", type=int, help="stop after N completed executions")
-    parser.add_argument("--timeout", type=float, default=600, help="maximum seconds (default 600)")
     args = parser.parse_args()
     source = args.replay.resolve(strict=True)
     lines, prefix, tags, extra = inspect(source)
@@ -176,8 +175,6 @@ def main():
         return 0
     if not args.exe or not args.rom:
         parser.error("playback requires --exe and --rom")
-    if args.timeout <= 0:
-        parser.error("--timeout must be positive")
     exe, rom = args.exe.resolve(strict=True), args.rom.resolve(strict=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     work = (args.work_dir or source.parent / "reproductions" / f"{prefix.lower()}-{stamp}").resolve()
@@ -239,8 +236,8 @@ def main():
            if not key.startswith((prefix + "_", "SNESRECOMP_", "SNES_NET"))}
     env.update({f"{prefix}_REPLAY_RECORD": "0", f"{prefix}_REPLAY_DIR": str(work),
                 "SNESRECOMP_RUNAHEAD": "0", "SNESRECOMP_DEBUG_PORT": "0"})
-    if "MODE" in extra:
-        env["SNESRECOMP_EXECUTION_MODE"] = extra["MODE"]
+    # The execution path belongs to the exact recorded build. Old MODE
+    # metadata must not become a retired runtime execution override.
     if args.headless or args.mute:
         env["SDL_AUDIODRIVER"] = env["SDL_AUDIO_DRIVER"] = "dummy"
     if args.headless:
@@ -250,12 +247,8 @@ def main():
     command = [str(exe), "--rom", str(rom), "--config", str(work / "config.ini"),
                "--no-launcher", "--replay-diagnostic", str(replay)]
     with (work / "replay.log").open("wb") as log:
-        try:
-            code = subprocess.run(command, cwd=work, env=env, stdout=log,
-                                  stderr=subprocess.STDOUT, timeout=args.timeout).returncode
-        except subprocess.TimeoutExpired:
-            code = 124
-            print("Replay timed out; the original hang may have reproduced. See replay.log.", flush=True)
+        code = subprocess.run(command, cwd=work, env=env, stdout=log,
+                              stderr=subprocess.STDOUT).returncode
     (work / "reproduction.json").write_text(
         json.dumps(dict(source=str(source), command=command, returncode=code), indent=2))
     print((work / "replay.log").read_text(encoding="utf-8", errors="replace"))

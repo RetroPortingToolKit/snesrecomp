@@ -74,14 +74,31 @@ static int env_choice(void) {
   }
   return env_record;
 }
+static bool feature_recording = true;
+static void recording_reset(void) { feature_recording = false; }
+static void recording_activate(void) { feature_recording = true; }
 static bool requested(void) {
   if (!game) return false;
   int choice = env_choice();
   if (choice != 2) return choice == 1;
-  return game->recording_enabled && game->recording_enabled();
+  return game->recording_enabled ? game->recording_enabled()
+      : game->recording_feature_id && feature_recording;
 }
 
-void SnesReplaySessionRegister(const SnesReplaySessionGame *g) { game = g; env_record = -1; }
+void SnesReplaySessionRegister(const SnesReplaySessionGame *g) {
+  game = g; env_record = -1;
+#if SNESRECOMP_ENABLE_MODS
+  static const char *registered_feature;
+  if (g && g->recording_feature_id &&
+      (!registered_feature || strcmp(registered_feature, g->recording_feature_id))) {
+    if (!snes_mod_register_reset_callback(recording_reset) ||
+        !snes_mod_register_presentation_plugin(g->recording_feature_id, recording_activate)) {
+      fprintf(stderr, "[replay] unable to register Gameplay Diagnostics feature\n");
+      feature_recording = false;
+    } else registered_feature = g->recording_feature_id;
+  }
+#endif
+}
 const SnesReplaySessionGame *SnesReplaySessionRegistered(void) { return game; }
 bool SnesReplaySessionPlaying(void) { return playing; }
 bool SnesReplaySessionFinished(void) { return finished; }

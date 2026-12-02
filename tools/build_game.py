@@ -81,12 +81,15 @@ def build_python(title, cache, cmake, env):
 
 
 def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
-          jobs=2, cmake="cmake", definitions=()):
+          jobs=2, cmake="cmake", definitions=(), metadata_file=None):
     title, rom, build_dir, cache = (Path(p).expanduser().resolve()
                                    for p in (title, rom, build_dir, cache))
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (build_dir, cache)):
         raise ValueError("Choose build and cache directories outside C:")
-    metadata = json.loads((title / "title.json").read_text(encoding="utf-8"))
+    metadata_path = (title / (metadata_file or "title.json")).resolve()
+    if not metadata_path.is_relative_to(title):
+        raise ValueError("Title metadata must stay inside its checkout")
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     if not rom.is_file():
         raise ValueError(f"Original ROM not found: {rom}")
     for directory in (build_dir, cache, cache / "tmp", cache / "cargo", cache / "ccache", cache / "downloads"):
@@ -98,7 +101,9 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                CARGO_BUILD_JOBS=str(jobs), CCACHE_DIR=str(cache / "ccache"),
                CCACHE_BASEDIR=str(title.parent), PYTHONDONTWRITEBYTECODE="1")
     python = build_python(title, cache, cmake, env)
-    generated = build_dir / "generated"
+    generated = (build_dir / metadata.get("generated_dir", "generated")).resolve()
+    if not generated.is_relative_to(build_dir):
+        raise ValueError("Generated output must stay inside the build directory")
     receipt = build_dir / "generation-input.sha256"
     key = generation_key(title, rom, metadata)
     if not receipt.is_file() or receipt.read_text().strip() != key or not (generated / "dispatch_v2.c").is_file():
@@ -114,6 +119,7 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                  f"-DSNESRECOMP_BUILD_PROFILE={profile}",
                  f"-DSNESRECOMP_ENGINE_PATH={engine_path}",
                  f"-DSNESRECOMP_GENERATED_DIR={generated.as_posix()}",
+                 f"-DSNESRECOMP_SELECTED_EXECUTABLE={metadata['executable']}",
                  f"-DFETCHCONTENT_BASE_DIR={(build_dir / '_deps').as_posix()}",
                  f"-DSNESRECOMP_DEPENDENCY_SOURCE_CACHE={(cache / 'downloads').as_posix()}",
                  f"-DPython3_EXECUTABLE={python.as_posix()}"]
@@ -149,6 +155,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title", type=Path, default=Path.cwd())
     parser.add_argument("--rom", type=Path, required=True)
+    parser.add_argument("--metadata", help="title-relative variant metadata (default: title.json)")
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--profile", choices=("quick", "release"), default="quick")
@@ -160,7 +167,8 @@ def main():
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     build(args.title, args.rom, args.build_dir, args.cache, profile=args.profile,
-          engine_path=args.engine_path, jobs=args.jobs, cmake=args.cmake, definitions=args.define)
+          engine_path=args.engine_path, jobs=args.jobs, cmake=args.cmake, definitions=args.define,
+          metadata_file=args.metadata)
 
 
 if __name__ == "__main__":

@@ -54,6 +54,15 @@ class Recipe:
         return [(self.path.parent / value).resolve()
                 for value in self.data.get(key, [])]
 
+    def script(self, hook: dict) -> Path:
+        if "engine_script" not in hook:
+            return self.local(hook["script"])
+        engine = Path(__file__).resolve().parents[1]
+        path = (engine / hook["engine_script"]).resolve()
+        if not path.is_relative_to(engine / "tools"):
+            raise ValueError("shared recipe tool must be inside the engine's tools directory")
+        return path
+
     def identity(self) -> dict:
         from tools.rom_identity import parse
         value = self.data.get("identity_file")
@@ -63,8 +72,8 @@ class Recipe:
         inputs = {"recipe": self.path.read_bytes().hex()}
         for phase in ("prepare", "postprocess"):
             for hook in self.data.get(phase, []):
-                script = self.local(hook["script"])
-                inputs[hook["script"]] = hashlib.sha256(script.read_bytes()).hexdigest()
+                script = self.script(hook)
+                inputs[hook.get("script", hook.get("engine_script"))] = hashlib.sha256(script.read_bytes()).hexdigest()
         return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
     def run(self, phase: str, *, rom: Path, cfg_dir: Path,
@@ -72,11 +81,11 @@ class Recipe:
         values = dict(rom=str(rom), cfg_dir=str(cfg_dir),
                       out_dir=str(out_dir), project_root=str(self.root))
         for hook in self.data.get(phase, []):
-            script = self.local(hook["script"])
+            script = self.script(hook)
             argv = [hook_python(), str(script),
                     *[arg.format_map(values) for arg in hook.get("args", [])]]
             reporter.phase(phase, pct=.85 if phase == "postprocess" else .1,
-                           message=f"{phase}: {hook['script']}")
+                           message=f"{phase}: {script.name}")
             result = subprocess.run(
                 argv, cwd=self.root, text=True, encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -84,7 +93,7 @@ class Recipe:
             for line in result.stdout.splitlines():
                 reporter.log(line)
             if result.returncode:
-                raise RuntimeError(f"{phase} hook {hook['script']} failed "
+                raise RuntimeError(f"{phase} hook {script.name} failed "
                                    f"(exit {result.returncode})")
 
 
@@ -162,13 +171,14 @@ def load_recipe(cfg_dir: Path) -> Recipe | None:
         if not isinstance(hooks, list):
             raise ValueError(f"recipe {phase} must be a list of hook tables")
         for hook in hooks:
-            if (not isinstance(hook, dict) or set(hook) - {"script", "args"}
-                    or not isinstance(hook.get("script"), str)
+            if (not isinstance(hook, dict) or set(hook) - {"script", "engine_script", "args"}
+                    or ("script" in hook) == ("engine_script" in hook)
+                    or not isinstance(hook.get("script", hook.get("engine_script")), str)
                     or not isinstance(hook.get("args", []), list)
                     or not all(isinstance(a, str) for a in hook.get("args", []))):
                 raise ValueError(f"invalid recipe {phase} hook")
-            if not recipe.local(hook["script"]).is_file():
-                raise ValueError(f"missing recipe hook: {hook['script']}")
+            if not recipe.script(hook).is_file():
+                raise ValueError(f"missing recipe hook: {recipe.script(hook)}")
             for argument in hook.get("args", []):
                 for _literal, field, _spec, _conversion in string.Formatter().parse(argument):
                     if field is not None and field not in {"rom", "out_dir", "cfg_dir", "project_root"}:

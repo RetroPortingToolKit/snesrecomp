@@ -1,12 +1,27 @@
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../runner/runner.cmake")
 
+function(_snesrecomp_release_asset target source destination)
+    if(IS_ABSOLUTE "${destination}" OR destination MATCHES "(^|/)\\.\\.(/|$)" OR destination MATCHES "[\\\\:]")
+        message(FATAL_ERROR "${target}: asset destination must stay inside assets/: ${destination}")
+    endif()
+    get_filename_component(_source "${source}" ABSOLUTE)
+    if(NOT EXISTS "${_source}" OR IS_DIRECTORY "${_source}")
+        message(FATAL_ERROR "${target}: asset source is missing: ${_source}")
+    endif()
+    string(REPLACE "\\" "\\\\" _json_source "${_source}")
+    string(REPLACE "\"" "\\\"" _json_source "${_json_source}")
+    string(REPLACE "\"" "\\\"" _json_destination "${destination}")
+    set_property(TARGET ${target} APPEND PROPERTY SNESRECOMP_RELEASE_ASSETS
+        "{\"source\":\"${_json_source}\",\"destination\":\"${_json_destination}\"}")
+endfunction()
+
 # Titles supply data and hook bodies. Platform, launcher, generated-program,
 # config and package wiring belong here, including when a title has variants.
 function(snesrecomp_add_game target)
     cmake_parse_arguments(GAME "TIER2"
         "METADATA;GENERATED_DIR;CFG_DIR;NATIVE_RENDERER;REFERENCE_RENDERER;RENDERER_DEFINE"
-        "SOURCES;INCLUDE_DIRECTORIES;DEFINITIONS;LIBRARIES;RENDERER_DEFINITION_SOURCES" ${ARGN})
+        "SOURCES;INCLUDE_DIRECTORIES;DEFINITIONS;LIBRARIES;RENDERER_DEFINITION_SOURCES;IDENTITY_SOURCES" ${ARGN})
     if(GAME_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "snesrecomp_add_game: unknown arguments: ${GAME_UNPARSED_ARGUMENTS}")
     endif()
@@ -44,6 +59,7 @@ function(snesrecomp_add_game target)
         add_executable(${target} ${GAME_SOURCES})
         if(WIN32)
             set_target_properties(${target} PROPERTIES WIN32_EXECUTABLE TRUE)
+            target_sources(${target} PRIVATE "${SNESRECOMP_RUNNER_ROOT}/src/desktop/winmain.c")
         endif()
     endif()
     target_sources(${target} PRIVATE ${SNESRECOMP_RUNNER_SOURCES})
@@ -71,7 +87,9 @@ function(snesrecomp_add_game target)
         "${CMAKE_CURRENT_BINARY_DIR}" ${SNESRECOMP_RUNNER_INCLUDE_DIRS}
         ${GAME_INCLUDE_DIRECTORIES})
     target_compile_features(${target} PRIVATE c_std_11 cxx_std_17)
-    target_compile_definitions(${target} PRIVATE SMW_DISABLE_LM=1
+    target_compile_definitions(${target} PRIVATE
+        SNESRECOMP_APPLICATION_ID="${target}"
+        SNESRECOMP_GAME_NAME="${_name}"
         SYSTEM_VOLUME_MIXER_AVAILABLE=0 SNESRECOMP_REVERSE_DEBUG=0
         SNESRECOMP_TITLE_PLAYERS=${_players}
         SNESRECOMP_TITLE_WIDESCREEN=$<BOOL:${_widescreen}>
@@ -123,6 +141,47 @@ function(snesrecomp_add_game target)
         endif()
         recomp_target_launcher_ui(${target} CONSOLE snes
             BOXART "${CMAKE_CURRENT_SOURCE_DIR}/${_cover}")
+        _recomp_ui_resolve_console_assets(_console_assets snes)
+        foreach(_source IN LISTS _RUI_COMMON_FONT_ASSETS)
+            get_filename_component(_name "${_source}" NAME)
+            _snesrecomp_release_asset(${target} "${_source}" "fonts/${_name}")
+        endforeach()
+        foreach(_source IN LISTS _RUI_COMMON_IMG_ASSETS _console_assets)
+            get_filename_component(_name "${_source}" NAME)
+            _snesrecomp_release_asset(${target} "${_source}" "img/${_name}")
+        endforeach()
+        _snesrecomp_release_asset(${target} "${CMAKE_CURRENT_SOURCE_DIR}/${_cover}" "img/boxart.tga")
+        if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders")
+            set(_shader_root "${CMAKE_CURRENT_SOURCE_DIR}/assets/shaders")
+        else()
+            set(_shader_root "${SNESRECOMP_RUNNER_ROOT}/assets/shaders")
+        endif()
+        file(GLOB_RECURSE _shader_files LIST_DIRECTORIES FALSE CONFIGURE_DEPENDS "${_shader_root}/*")
+        foreach(_source IN LISTS _shader_files)
+            file(RELATIVE_PATH _relative "${_shader_root}" "${_source}")
+            _snesrecomp_release_asset(${target} "${_source}" "shaders/${_relative}")
+        endforeach()
+        string(JSON _asset_count ERROR_VARIABLE _no_assets LENGTH "${_metadata}" assets)
+        if(NOT _no_assets AND _asset_count GREATER 0)
+            math(EXPR _last_asset "${_asset_count} - 1")
+            foreach(_index RANGE 0 ${_last_asset})
+                string(JSON _path GET "${_metadata}" assets ${_index} path)
+                string(JSON _destination GET "${_metadata}" assets ${_index} destination)
+                if(IS_ABSOLUTE "${_path}" OR _path MATCHES "(^|/)\\.\\.(/|$)" OR _path MATCHES "[\\\\:]")
+                    message(FATAL_ERROR "${target}: asset source must be relative to the title: ${_path}")
+                endif()
+                _snesrecomp_release_asset(${target} "${CMAKE_CURRENT_SOURCE_DIR}/${_path}" "${_destination}")
+                get_filename_component(_directory "${_destination}" DIRECTORY)
+                add_custom_command(TARGET ${target} POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/assets/${_directory}"
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/${_path}"
+                        "$<TARGET_FILE_DIR:${target}>/assets/${_destination}" VERBATIM)
+            endforeach()
+        endif()
+        get_property(_release_assets TARGET ${target} PROPERTY SNESRECOMP_RELEASE_ASSETS)
+        list(JOIN _release_assets ",\n" _release_asset_json)
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}-assets.json"
+            CONTENT "[\n${_release_asset_json}\n]\n")
         if(_netplay)
             snesrecomp_enable_recomp_net(${target})
         endif()
@@ -130,6 +189,34 @@ function(snesrecomp_add_game target)
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _version)
     string(STRIP "${_version}" _version)
     target_compile_definitions(${target} PRIVATE SNESRECOMP_BUILD_VERSION="${_version}")
+    if(GAME_IDENTITY_SOURCES)
+        find_package(Git REQUIRED)
+        foreach(_kind game engine)
+            if(_kind STREQUAL game)
+                set(_root "${CMAKE_CURRENT_SOURCE_DIR}")
+            else()
+                set(_root "${SNESRECOMP_FRAMEWORK_ROOT}")
+            endif()
+            execute_process(COMMAND "${GIT_EXECUTABLE}" describe --always --dirty --abbrev=12
+                WORKING_DIRECTORY "${_root}" OUTPUT_VARIABLE _${_kind}_revision
+                OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+            execute_process(COMMAND "${GIT_EXECUTABLE}" diff --binary HEAD
+                WORKING_DIRECTORY "${_root}" OUTPUT_VARIABLE _${_kind}_changes
+                COMMAND_ERROR_IS_FATAL ANY)
+        endforeach()
+        set(_build_id "${_version} ${_game_revision} ${_engine_revision} ${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_C_COMPILER_ID}-${CMAKE_C_COMPILER_VERSION}-${CMAKE_BUILD_TYPE}-${SNESRECOMP_BUILD_PROFILE}-${SNESRECOMP_ENGINE_PATH}")
+        set(_identity_inputs "${_build_id};${target};${_game_changes};${_engine_changes}")
+        get_cmake_property(_cache_variables CACHE_VARIABLES)
+        list(SORT _cache_variables)
+        foreach(_key IN LISTS _cache_variables)
+            string(APPEND _identity_inputs ";${_key}=${${_key}}")
+        endforeach()
+        string(SHA256 _snapshot_id "${_identity_inputs}")
+        string(SUBSTRING "${_snapshot_id}" 0 24 _snapshot_id)
+        set_property(SOURCE ${GAME_IDENTITY_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+            SNESRECOMP_GAME_BUILD_ID="${_build_id} ${_snapshot_id}"
+            SNESRECOMP_SNAPSHOT_ID="${_snapshot_id}")
+    endif()
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}-package-$<CONFIG>.json"
         CONTENT "{\n  \"executable\": \"$<TARGET_FILE_NAME:${target}>\",\n  \"version\": \"${_version}\",\n  \"profile\": \"${SNESRECOMP_BUILD_PROFILE}\",\n  \"engine_path\": \"${SNESRECOMP_ENGINE_PATH}\",\n  \"debug_rings\": $<IF:${SNESRECOMP_DEBUG_RINGS},true,false>\n}\n")
 endfunction()

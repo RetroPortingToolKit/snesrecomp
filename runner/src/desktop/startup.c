@@ -1,0 +1,156 @@
+#include "startup.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int console_override(const char *prefix, int fallback) {
+  const char *value = getenv("SNESRECOMP_LOG_CONSOLE");
+  char key[128];
+  if (prefix && *prefix && snprintf(key, sizeof(key), "%s_LOG_CONSOLE", prefix) < (int)sizeof(key)) {
+    const char *legacy = getenv(key);
+    if (legacy && *legacy) value = legacy;
+  }
+  return value && *value ? *value != '0' : fallback;
+}
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <wchar.h>
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+static int redirected(FILE *stream, DWORD id) {
+  DWORD type = GetFileType(GetStdHandle(id));
+  return _fileno(stream) >= 0 && (type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE);
+}
+static int open_log(const wchar_t *root) {
+  wchar_t folder[32768], path[32768];
+  int n = swprintf(folder, 32768, L"%ls\\logs", root);
+  if (n < 0 || n >= 32768 ||
+      (!CreateDirectoryW(folder, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)) return -1;
+  SYSTEMTIME now; GetLocalTime(&now);
+  n = swprintf(path, 32768, L"%ls\\session-%04u%02u%02u-%02u%02u%02u-%lu.log", folder,
+      now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+      (unsigned long)GetCurrentProcessId());
+  if (n < 0 || n >= 32768) return -1;
+  return _wopen(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+}
+void SnesDesktopStartupLogging(const char *application_id, const char *env_prefix) {
+  wchar_t root[32768], config[32768];
+  DWORD n = GetModuleFileNameW(NULL, root, 32768);
+  if (!n || n >= 32768) return;
+  wchar_t *slash = wcsrchr(root, L'\\');
+  if (!slash) return;
+  *slash = 0;
+  int count = swprintf(config, 32768, L"%ls\\logging.ini", root);
+  if (count < 0 || count >= 32768) return;
+  int console = console_override(env_prefix,
+      GetPrivateProfileIntW(L"Logging", L"Console", 0, config) != 0);
+  int out = redirected(stdout, STD_OUTPUT_HANDLE), err = redirected(stderr, STD_ERROR_HANDLE);
+  if (console && (GetConsoleWindow() || AttachConsole(ATTACH_PARENT_PROCESS) || AllocConsole())) {
+    if (!out) freopen("CONOUT$", "w", stdout);
+    if (!err) freopen("CONOUT$", "w", stderr);
+    freopen("CONIN$", "r", stdin);
+  } else if (!out || !err) {
+    int fd = open_log(root);
+    if (fd < 0) {
+      wchar_t id[256];
+      DWORD size = GetTempPathW(32768, root);
+      int length = MultiByteToWideChar(CP_UTF8, 0, application_id, -1, id, 256);
+      if (size && size < 32768 && length > 0 && size + length < 32768) {
+        wcscat(root, id);
+        if (CreateDirectoryW(root, NULL) || GetLastError() == ERROR_ALREADY_EXISTS) fd = open_log(root);
+      }
+    }
+    if (fd >= 0) {
+      if (!out) { freopen("NUL", "w", stdout); _dup2(fd, _fileno(stdout)); }
+      if (!err) { freopen("NUL", "w", stderr); _dup2(fd, _fileno(stderr)); }
+      _close(fd);
+    }
+  }
+  setvbuf(stdout, NULL, _IONBF, 0); setvbuf(stderr, NULL, _IONBF, 0);
+  fprintf(stderr, "[%s] session pid=%lu; console=%s\n", application_id,
+      (unsigned long)GetCurrentProcessId(), console ? "enabled" : "off");
+}
+#else
+#include "host_paths.h"
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static int redirected(int fd) {
+  struct stat st;
+  return fstat(fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode));
+}
+static int console_requested(const char *prefix) {
+  char ini[1024], line[256];
+  int result = 0;
+  if (snesrecomp_exe_dir_path("logging.ini", ini, sizeof(ini))) {
+    FILE *f = fopen(ini, "r");
+    while (f && fgets(line, sizeof(line), f)) {
+      char *p = line;
+      while (isspace((unsigned char)*p)) ++p;
+      if (strncmp(p, "Console", 7)) continue;
+      p += 7; while (isspace((unsigned char)*p)) ++p;
+      if (*p++ != '=') continue;
+      while (isspace((unsigned char)*p)) ++p;
+      result = *p && *p != '0';
+    }
+    if (f) fclose(f);
+  }
+  return console_override(prefix, result);
+}
+static int make_dirs(char *path) {
+  for (char *p = path + 1; *p; ++p) {
+    if (*p != '/') continue;
+    *p = 0;
+    int bad = mkdir(path, 0755) != 0 && errno != EEXIST;
+    *p = '/';
+    if (bad) return -1;
+  }
+  return mkdir(path, 0755) != 0 && errno != EEXIST ? -1 : 0;
+}
+static int open_log(const char *folder, char *path, size_t capacity) {
+  char directory[1200], stamp[32] = "unknown-time";
+  if (snprintf(directory, sizeof(directory), "%s", folder) >= (int)sizeof(directory) || make_dirs(directory)) return -1;
+  time_t now = time(NULL); struct tm *t = localtime(&now);
+  if (t) strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", t);
+  if (snprintf(path, capacity, "%s/session-%s-%ld.log", folder, stamp, (long)getpid()) >= (int)capacity) return -1;
+  return open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+}
+void SnesDesktopStartupLogging(const char *application_id, const char *env_prefix) {
+  int console = console_requested(env_prefix);
+  int out = redirected(STDOUT_FILENO), err = redirected(STDERR_FILENO);
+  if (!console && (!out || !err)) {
+    char folder[1200], path[1400];
+    int fd = -1;
+    if (snesrecomp_exe_dir_path("logs", folder, sizeof(folder))) fd = open_log(folder, path, sizeof(path));
+    if (fd < 0) {
+      const char *state = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+      int n = state && *state ? snprintf(folder, sizeof(folder), "%s/%s/logs", state, application_id)
+          : home && *home ? snprintf(folder, sizeof(folder), "%s/.local/state/%s/logs", home, application_id) : -1;
+      if (n >= 0 && n < (int)sizeof(folder)) fd = open_log(folder, path, sizeof(path));
+    }
+    if (fd < 0) {
+      const char *temp = getenv("TMPDIR");
+      if (!temp || !*temp) temp = "/tmp";
+      int n = snprintf(folder, sizeof(folder), "%s/%s", temp, application_id);
+      if (n >= 0 && n < (int)sizeof(folder)) fd = open_log(folder, path, sizeof(path));
+    }
+    if (fd >= 0) {
+      if (!err && isatty(STDERR_FILENO)) fprintf(stderr, "[%s] logging to %s\n", application_id, path);
+      fflush(stdout); fflush(stderr);
+      if (!out) dup2(fd, STDOUT_FILENO);
+      if (!err) dup2(fd, STDERR_FILENO);
+      close(fd);
+    }
+  }
+  setvbuf(stdout, NULL, _IONBF, 0); setvbuf(stderr, NULL, _IONBF, 0);
+  fprintf(stderr, "[%s] session pid=%ld; console=%s\n", application_id, (long)getpid(), console ? "enabled" : "off");
+}
+#endif
