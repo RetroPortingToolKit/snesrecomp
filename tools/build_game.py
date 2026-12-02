@@ -40,8 +40,18 @@ def generation_key(title, rom, metadata):
     with rom.open("rb") as source:
         for block in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(block)
+    cfg_dir = metadata.get("cfg_dir", "recomp")
+    title_paths = [cfg_dir, "profiles", "tools", "rom_identity.txt"]
+    # Host entry discovery reads the recipe's source roots as well as cfgs.
+    # Ignored generated output is excluded by git ls-files.
+    sys.path.insert(0, str(ENGINE))
+    from tools.generation_recipe import load_recipe
+    recipe = load_recipe(title / cfg_dir)
+    if recipe:
+        for root in recipe.data.get("source_roots", []):
+            title_paths.append(recipe.local(root).relative_to(title).as_posix())
     for root, paths in ((ENGINE, ("tools", "recompiler", "recompiler-rs/src")),
-                        (title, (metadata.get("cfg_dir", "recomp"), "profiles", "tools", "rom_identity.txt"))):
+                        (title, tuple(title_paths))):
         for path in tracked_inputs(root, paths):
             # Tracked generated declarations from older checkouts are not
             # inputs; the cfg and symbols reproduce them.
