@@ -1,5 +1,5 @@
 /* See snes_netplay_identity.h. Small, dependency-light INI surgery: the
- * shared config writer (mmx_config.c) owns the whole file and is only called
+ * shared config writer (config.c) owns the whole file and is only called
  * by hosts that use the framework Config, while hosts that parse config.ini
  * themselves still need the name to survive a launch. */
 #include "snes_netplay_identity.h"

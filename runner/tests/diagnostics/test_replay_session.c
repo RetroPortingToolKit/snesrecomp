@@ -58,6 +58,11 @@ int snes_mod_runtime_effective_set_c(char *out, uint32_t cap) {
   const char *set = getenv("TEST_MODS") ? getenv("TEST_MODS") : "test.gameplay@1/feature level=2\n";
   return snprintf(out, cap, "%s", set);
 }
+/* The session registers its Gameplay Diagnostics feature with the mod runtime. */
+int snes_mod_register_reset_callback(void (*callback)(void)) { (void)callback; return 1; }
+int snes_mod_register_presentation_plugin(const char *id, void (*callback)(void)) {
+  (void)id; (void)callback; return 1;
+}
 
 /* ── Game hooks ─────────────────────────────────────────────────────────── */
 static bool enabled(void) { return true; }

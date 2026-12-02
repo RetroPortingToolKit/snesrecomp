@@ -74,7 +74,9 @@ static int env_choice(void) {
   }
   return env_record;
 }
-static bool feature_recording = true;
+/* Off until the mod runtime activates the feature: a runtime that fails to
+ * start must not leave recording on. */
+static bool feature_recording = false;
 static void recording_reset(void) { feature_recording = false; }
 static void recording_activate(void) { feature_recording = true; }
 static bool requested(void) {
