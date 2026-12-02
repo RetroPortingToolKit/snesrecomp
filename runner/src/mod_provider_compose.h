@@ -21,8 +21,9 @@ extern "C" {
 
 struct RecompLauncherCModProvider;
 
-/* Returns a provider valid until the next call. Either argument may be NULL,
- * in which case the other is returned unchanged. */
+/* Returns a provider valid until a new independent chain is started. Pass the
+ * previous result as an argument to append another provider (up to 16 links).
+ * Either argument may be NULL, returning the other unchanged. */
 const struct RecompLauncherCModProvider *snes_mod_provider_compose(
     const struct RecompLauncherCModProvider *first,
     const struct RecompLauncherCModProvider *second);
