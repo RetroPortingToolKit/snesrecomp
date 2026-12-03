@@ -198,12 +198,46 @@ no-ops in player builds. Save states and rewind are separate controls.
 
 Declared `content_helpers` entries in `title.json` name a Python content extractor
 (`name`, `entry`, optional `exclude` and `notices` arrays). The shared build freezes
-it with the build environment?s PyInstaller; the shared packager verifies its
+it with the build environment's PyInstaller; the shared packager verifies its
 source digest, binary hash and redistribution notices before staging it. Players
 need no Python installation. Extractors consume the original player-selected
 image at runtime; this declaration never admits arbitrary build-tree payloads.
 Only extractor sources and the helper declaration trigger rebuilding the helper.
 
 A title with native foreign character controllers declares `foreign_controllers: true`
-to use the engine?s registry, trace and serialization in `foreign_controller.h`.
+to use the engine's registry, trace and serialization in `foreign_controller.h`.
 Controller bodies and their game interactions remain in the title.
+
+The desktop descriptor may prepare an in-memory cartridge (`prepare_rom`) after
+observing the original image, then select its matching game hook table. It may
+bind its existing content/music preferences with `configure_launcher_settings`,
+and declare a simulation profile through `configure_netplay` after the shared
+launch decoder runs. These hooks own title data and rules; the host owns file
+resolution, transport, frame admission and application lifecycle. Lobby options
+may adjust the common host hooks before initialization. An `hd_frame` also applies
+to a custom `present_frame` surface when their dimensions match; the shared
+presenter retains foregrounds and OSD without another title-owned GL pipeline.
+
+`native_modules` declares additional namespaced programs: `id`, C `prefix`,
+`cfg_dir`, optional availability `define`, root-scan flags and SHA-256-pinned
+`image_overlays`. The engine generates them from the original input into
+`build/native-modules/<id>` and links their descriptors. `native_helpers` names
+title-owned CMake content-codec targets; the shared build records their hashes
+and the packager stages their verified outputs. A Python `content_helpers`
+entry may declare committed `data` files with `source: title|engine`, `path`
+and relative `destination`. Undeclared build output remains forbidden.
+
+An alternate metadata file uses the same entry with `--metadata <file>` and
+a separate build directory. A recipe may set `generation_cfg_dir =
+"{out_dir}.cfg"` to assemble its CFG beside generated output. Hooks receive
+that resolved directory; source inputs stay clean. Runtime patches use
+`snesrecomp_target_content_packs`, never a private IPS/BPS implementation.
+
+`launcher_closed` drains title content workers before launcher settings expire.
+`render_hd_surface` composes title camera layouts with the engine sampler;
+context, filtering, OSD and swap remain shared. `hd_presented` reports actual
+GPU engagement. A custom compositor that has no speculative/blended surfaces
+declares `run_ahead_unsupported` or `frame_blend_unsupported`; the host hides
+those controls and applies the capability without overwriting saved choices.
+Foreign-controller trace storage follows `SNESRECOMP_DEBUG_RINGS` and is absent
+from release player builds.

@@ -272,14 +272,26 @@ int snes_host_lobby_init(const SnesHostLobbyIdentity *id,
 #if SNESRECOMP_ENABLE_MODS
   h.mods = &g_snes_mods;
 #endif
+  if (g_opts.configure_hooks) g_opts.configure_hooks(&h);
   return recomp_netplay_host_init(&h);
 }
 
 void snes_host_lobby_shutdown(void) { recomp_netplay_host_shutdown(); }
 
+static int snes_lobby_unavailable(void *ctx) { (void)ctx; return 0; }
 const RecompLauncherCNetplayCallbacks *snes_host_lobby_callbacks(void)
 {
-  return recomp_netplay_host_callbacks();
+  const RecompLauncherCNetplayCallbacks *base = recomp_netplay_host_callbacks();
+  if (!base || (!g_opts.no_spectators && !g_opts.no_automatch)) return base;
+  static RecompLauncherCNetplayCallbacks callbacks;
+  callbacks = *base;
+  if (g_opts.no_spectators) {
+    callbacks.host_can_spectate = snes_lobby_unavailable;
+    callbacks.allow_spectators_get = NULL;
+    callbacks.allow_spectators_set = NULL;
+  }
+  if (g_opts.no_automatch) callbacks.automatch_available = snes_lobby_unavailable;
+  return &callbacks;
 }
 
 void snes_host_lobby_prepare_rematch(void)

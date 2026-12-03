@@ -55,6 +55,10 @@ struct SnesHdFrame;
 struct RecompLauncherCGameInfo;
 struct SnesReplaySessionGame;
 struct SnesHostLobbyOpts;
+struct SnesNetplayConfig;
+struct RecompLauncherCSettings;
+struct SnesHdGpu;
+struct SnesHdGpuImage;
 struct SDL_Window;
 union SDL_Event;
 
@@ -274,6 +278,30 @@ typedef struct SnesDesktopHostGame {
   /* After registration, machine creation and mod activation, before frame 1. */
   void (*on_machine_ready)(void);
   SnesSecondaryViewCallback *secondary_view;
+  /* Prepare a writable in-memory cartridge after observing the original input.
+   * The title may replace its allocation; the on-disk image remains read-only. */
+  int (*prepare_rom)(uint8_t **rom, size_t *size, const char *path);
+  const struct RtlGameInfo *(*select_game_info)(void);
+  /* Bind existing title content/music preferences to the shared launcher. */
+  void (*configure_launcher_settings)(struct RecompLauncherCGameInfo *info,
+                                      struct RecompLauncherCSettings *settings);
+  /* Drain title content workers while the launcher's settings still exist,
+   * before the shared host persists the final choices. */
+  void (*launcher_closed)(struct RecompLauncherCSettings *settings);
+  /* Declare a title simulation profile after the common launch is decoded.
+   * Transport creation, admission, replay and shutdown stay in the engine. */
+  int (*configure_netplay)(struct SnesNetplayConfig *config, int from_lobby,
+                           int session_variant, char *reason, size_t reason_cap);
+  /* A title-owned camera layout over the shared immutable HD jobs. The common
+   * presenter owns context, sampler, filters, OSD and swap. Zero uses its normal
+   * single-frame/portable path. */
+  int (*render_hd_surface)(struct SnesHdGpu *gpu, unsigned scale,
+      unsigned width, unsigned height, int visible_samples, struct SnesHdGpuImage *out);
+  void (*hd_presented)(unsigned requested_scale, unsigned effective_gpu_scale);
+  /* Custom compositors may not implement speculative or blended surfaces.
+   * These capability declarations hide controls and leave saved choices intact. */
+  int run_ahead_unsupported;
+  int frame_blend_unsupported;
 } SnesDesktopHostGame;
 
 /* The whole program. Returns the process exit code. */

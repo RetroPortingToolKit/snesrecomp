@@ -299,6 +299,18 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs):
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     copy_payload(executable, stage / executable.name)
+    native_helpers = metadata.get('native_helpers', [])
+    if native_helpers:
+        recorded = json.loads((build_dir / 'native-helpers.json').read_text())
+        for name in native_helpers:
+            if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
+                raise ValueError('Invalid native helper target')
+            leaf = name + ('.exe' if os.name == 'nt' else '')
+            source = build_dir / leaf
+            if source.is_symlink() or hashlib.sha256(source.read_bytes()).hexdigest() != recorded.get(leaf):
+                raise ValueError(f'Native helper differs from its source build: {leaf}')
+            assert_no_build_paths(source, (title, build_dir, Path(__file__).resolve().parents[1]))
+            copy_payload(source, stage / leaf)
     for source, relative in built_helpers(title, build_dir, metadata):
         if len(relative.parts) == 1:
             assert_no_build_paths(source, (title, build_dir, Path(__file__).resolve().parents[1]))
@@ -317,6 +329,8 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs):
         bundle_windows_runtime(stage, [build_dir, *runtime_dirs])
     elif sys.platform.startswith("linux"):
         bundle_linux_runtime(stage / executable.name, stage)
+        for name in native_helpers:
+            bundle_linux_runtime(stage / name, stage)
     else:
         raise ValueError("Release packaging is currently supported on Windows and Linux")
     bundle_notices(build_dir, stage)

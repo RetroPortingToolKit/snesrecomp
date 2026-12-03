@@ -23,6 +23,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+struct RecompNetplayHostHooks;
 
 typedef struct SnesHostLobbyIdentity {
   const char *game_name;         /* e.g. "Metal Warriors" */
@@ -89,6 +90,11 @@ typedef struct SnesHostLobbyOpts {
   const char *cosmetic_allow;
   /* 0 preserves the SNES maximum; titles may cap their online seat count. */
   int max_players;
+  /* Existing title room rules; common account/room/transport lifecycle remains
+   * here. Zero leaves every shared default in place. */
+  void (*configure_hooks)(struct RecompNetplayHostHooks *hooks);
+  int no_spectators;
+  int no_automatch;
 } SnesHostLobbyOpts;
 
 /* Init once before first launcher open. Returns 0 on success. */

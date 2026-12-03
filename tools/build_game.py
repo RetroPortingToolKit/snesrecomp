@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -33,7 +34,8 @@ def generation_key(title, rom, metadata):
     digest = hashlib.sha256()
     # Only metadata consumed by generation participates; a cover, catalog or
     # package payload edit must not regenerate the ROM program.
-    digest.update(json.dumps({"cfg_dir": metadata.get("cfg_dir", "recomp")}, sort_keys=True).encode())
+    digest.update(json.dumps({"cfg_dir": metadata.get("cfg_dir", "recomp"),
+        "native_modules": metadata.get("native_modules", [])}, sort_keys=True).encode())
     requirements = title / "build-requirements.txt"
     if requirements.is_file():
         digest.update(requirements.read_bytes())
@@ -46,6 +48,10 @@ def generation_key(title, rom, metadata):
     # Ignored generated output is excluded by git ls-files.
     sys.path.insert(0, str(ENGINE))
     from tools.generation_recipe import load_recipe
+    from tools.native_modules import declarations
+    for module in declarations(title, metadata):
+        title_paths.append(module.get('cfg_dir', cfg_dir))
+        title_paths.extend(p['file'] for p in module.get('image_overlays', []))
     recipe = load_recipe(title / cfg_dir)
     if recipe:
         for root in recipe.data.get("source_roots", []):
@@ -90,6 +96,11 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
     if not metadata_path.is_relative_to(title):
         raise ValueError("Title metadata must stay inside its checkout")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    native_helpers = metadata.get('native_helpers', [])
+    if (not isinstance(native_helpers, list) or any(not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', name)
+                for name in native_helpers) or
+            len(native_helpers) != len(set(native_helpers))):
+        raise ValueError('Invalid declared native helper targets')
     if not rom.is_file():
         raise ValueError(f"Original ROM not found: {rom}")
     for directory in (build_dir, cache, cache / "tmp", cache / "cargo", cache / "ccache", cache / "downloads"):
@@ -112,6 +123,33 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
              "--out-dir", generated, "--funcs-h", generated / "funcs.h", "--no-tests"],
             cwd=title, env=env)
         receipt.write_text(key + "\n", encoding="ascii")
+    from tools.native_modules import declarations
+    from tools.rom_identity import parse
+    modules = declarations(title, metadata)
+    original_identity = parse(title / metadata['identity']) if modules else {}
+    for module in modules:
+        output = build_dir / 'native-modules' / module['id']
+        module_receipt = output / 'generation-input.sha256'
+        if (module_receipt.is_file() and module_receipt.read_text().strip() == key
+                and (output / 'module_namespace.h').is_file()
+                and (output / 'module_v2.c').is_file()):
+            continue
+        argv = [python, '-B', ENGINE / 'tools/v2_emit.py', '--rom', rom,
+            '--cfg-dir', title / module.get('cfg_dir', metadata.get('cfg_dir', 'recomp')),
+            '--out-dir', output,
+            '--analysis-backend', 'native', '--module-id', module['id'],
+            '--module-prefix', module['prefix']]
+        for name in ('cfg_roots', 'no_host_root_scan'):
+            if module.get(name, False):
+                argv.append('--' + name.replace('_', '-'))
+        overlays = module.get('image_overlays', [])
+        if overlays:
+            argv += ['--image-original-sha256', original_identity['expected_sha256']]
+        for overlay in overlays:
+            argv += ['--image-overlay', title / overlay['file'],
+                     '--image-overlay-sha256', overlay['sha256']]
+        run(argv, cwd=title, env=env)
+        module_receipt.write_text(key + '\n', encoding='ascii')
     configuration = "Debug" if profile == "quick" else "Release"
     configure = [cmake, "-S", title, "-B", build_dir, "-G", "Ninja",
                  f"-DCMAKE_BUILD_TYPE={configuration}", "-DBUILD_TESTING=OFF",
@@ -143,7 +181,13 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
         configure.append(definition)
     run(configure, cwd=title, env=env)
     run([cmake, "--build", build_dir, "--config", configuration, "--target",
-         metadata["executable"], "--parallel", jobs], cwd=title, env=env)
+         metadata["executable"], *native_helpers, "--parallel", jobs], cwd=title, env=env)
+    helpers = {}
+    for name in native_helpers:
+        binary = build_dir / (name + ('.exe' if os.name == 'nt' else ''))
+        helpers[binary.name] = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if helpers:
+        (build_dir / 'native-helpers.json').write_text(json.dumps(helpers, sort_keys=True), encoding='utf-8')
     # Local build convenience only. A release packager never stages this file.
     hint = build_dir / "rom.cfg"
     if not hint.exists():

@@ -304,7 +304,9 @@ def generate(**kwargs) -> dict:
     target = pathlib.Path(options["out_dir"]).resolve()
     header = pathlib.Path(options["funcs_h"]).resolve() if options.get("funcs_h") else None
     if "generation_cfg_dir" in recipe.data:
-        cfg_dir = recipe.local(recipe.data["generation_cfg_dir"])
+        value = recipe.data["generation_cfg_dir"]
+        cfg_dir = (pathlib.Path(str(target) + ".cfg") if value == "{out_dir}.cfg"
+                   else recipe.local(value))
         options["cfg_dir"] = cfg_dir
     recipe.run("prepare", rom=rom, cfg_dir=cfg_dir, out_dir=target, reporter=reporter)
     transaction = AtomicOutputDir(target, seed_existing=False)

@@ -26,6 +26,11 @@ void snesrecomp_opengl_set_viewport(void (*compute)(int, int, int, int,
 /* Physical hi-res dots are half a logical column wide. This affects display
  * geometry only, including custom viewport callbacks, never texture data. */
 void snesrecomp_opengl_set_horizontal_scale(int scale);
+struct SnesHdGpu;
+struct SnesHdGpuImage;
+void snesrecomp_opengl_set_hd_surface(int (*compose)(struct SnesHdGpu *,
+    unsigned, unsigned, unsigned, int, struct SnesHdGpuImage *));
+void snesrecomp_opengl_set_hd_observer(void (*observe)(unsigned, unsigned));
 
 /* Capture the next fully composited OpenGL frame to screenshots/*.bmp. */
 void OpenGLRenderer_RequestScreenshot(void);

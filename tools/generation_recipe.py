@@ -125,7 +125,11 @@ def load_recipe(cfg_dir: Path) -> Recipe | None:
     if "generation_cfg_dir" in data:
         if not isinstance(data["generation_cfg_dir"], str):
             raise ValueError("recipe generation_cfg_dir must be a path")
-        recipe.local(data["generation_cfg_dir"])
+        value = data["generation_cfg_dir"]
+        if "{out_dir}" not in value:
+            recipe.local(value)
+        elif value != "{out_dir}.cfg":
+            raise ValueError("build-local CFG directory must be {out_dir}.cfg")
     emitter = data.get("emitter", {})
     numeric = {"max_insns", "max_nodes", "bank_shard_threshold_kib", "bank_shard_pc_span"}
     if (not isinstance(emitter, dict) or emitter.keys() - (numeric | {"no_hle"})

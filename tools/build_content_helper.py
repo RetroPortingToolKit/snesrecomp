@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from content_helpers import declarations, source_digest
+from content_helpers import declarations, source_digest, helper_data
 
 
 def main():
@@ -28,6 +28,8 @@ def main():
         '--workpath', str(work / 'build'), '--specpath', str(work)]
     for module in item.get('exclude', []):
         command += ['--exclude-module', module]
+    for source, destination in helper_data(title, item):
+        command += ['--add-data', str(source) + os.pathsep + destination.parent.as_posix()]
     command.append(str(title / item['entry']))
     subprocess.run(command, cwd=title, check=True)
     notice_names = []

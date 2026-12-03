@@ -7,6 +7,22 @@ import re
 import subprocess
 
 
+def helper_data(title, item):
+    roots = {'title': Path(title).resolve(), 'engine': Path(__file__).resolve().parents[1]}
+    for data in item.get('data', []):
+        root = roots[data.get('source', 'title')]
+        path, destination = Path(data['path']), Path(data.get('destination', data['path']))
+        source = root / path
+        if (path.is_absolute() or '..' in path.parts or destination.is_absolute() or
+                '..' in destination.parts or source.is_symlink() or
+                not source.resolve().is_relative_to(root) or not source.is_file() or
+                destination.name != source.name):
+            raise ValueError('Helper data must name a committed source file and relative destination')
+        subprocess.run(['git', '-C', str(root), 'ls-files', '--error-unmatch', '--', path.as_posix()],
+                       check=True, stdout=subprocess.DEVNULL)
+        yield source, destination
+
+
 def declarations(title, metadata):
     title = Path(title).resolve()
     result, names = [], set()
@@ -45,6 +61,8 @@ def source_digest(title, item):
         raise ValueError('Content helper entry must be committed')
     for name in ('build_content_helper.py', 'content_helpers.py'):
         inputs['engine/' + name] = hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+    for source, destination in helper_data(title, item):
+        inputs['data/' + destination.as_posix()] = hashlib.sha256(source.read_bytes()).hexdigest()
     blob = json.dumps([item, inputs], sort_keys=True).encode()
     return hashlib.sha256(blob).hexdigest()
 

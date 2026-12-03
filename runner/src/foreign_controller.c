@@ -17,9 +17,11 @@ static int s_controller_count;
 static const ForeignController *s_active;
 static ForeignState s_state;
 static ForeignOwnership s_ownership = FOREIGN_OWNERSHIP_NATIVE;
+#if SNESRECOMP_DEBUG_RINGS
 static ForeignTraceEntry s_ftring[FTRING_N];
 static uint32_t s_ftring_head;
 static const char *s_ftring_dump_path;
+#endif
 
 static uint64_t double_bits(double value) {
     uint64_t bits;
@@ -100,8 +102,10 @@ static int controller_has_valid_save_callbacks(const ForeignController *controll
 }
 
 static void ftring_clear(void) {
+#if SNESRECOMP_DEBUG_RINGS
     memset(s_ftring, 0, sizeof(s_ftring));
     s_ftring_head = 0;
+#endif
 }
 
 int snes_foreign_register(const ForeignController *controller) {
@@ -277,6 +281,7 @@ void snes_foreign_sweep(double x, double y, double dx, double dy,
     out->grounded = out->hit_floor;
 }
 
+#if SNESRECOMP_DEBUG_RINGS
 void snes_foreign_trace_push(const ForeignTraceEntry *entry) {
     if (!entry) return;
     s_ftring[s_ftring_head++ & (FTRING_N - 1)] = *entry;
@@ -356,6 +361,18 @@ void snes_foreign_trace_init_dump(void) {
     if (s_ftring_dump_path && s_ftring_dump_path[0])
         atexit(ftring_dump_atexit);
 }
+
+#else
+void snes_foreign_trace_push(const ForeignTraceEntry *entry) { (void)entry; }
+static ForeignTraceEntry *latest_trace(void) { return NULL; }
+void snes_foreign_trace_note_native(int32_t x,int32_t y) { (void)x;(void)y; }
+void snes_foreign_trace_note_reseed(void) {}
+void snes_foreign_trace_note_flags(uint32_t flags) { (void)flags; }
+int snes_foreign_trace_last(int n,ForeignTraceEntry *dst) { (void)n;(void)dst;return 0; }
+int snes_foreign_trace_count(void) { return 0; }
+int snes_foreign_trace_write_csv(const char *path) { (void)path;return 0; }
+void snes_foreign_trace_init_dump(void) {}
+#endif
 
 int snes_foreign_tick(uint64_t frame, const ForeignInput *input,
                       ForeignMoveResult *out) {
