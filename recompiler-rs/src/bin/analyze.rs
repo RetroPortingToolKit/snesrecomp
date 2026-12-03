@@ -1978,8 +1978,14 @@ fn main() {
     // project overlay can supply its loaded view without a patched disk file.
     let mut rom = if has_arg(&args, "--rom-stdin") {
         let mut image = Vec::new();
-        std::io::stdin().take(16 * 1024 * 1024 + 1).read_to_end(&mut image).expect("read image view");
-        assert!((32768..=16 * 1024 * 1024).contains(&image.len()), "invalid image view size");
+        std::io::stdin()
+            .take(16 * 1024 * 1024 + 1)
+            .read_to_end(&mut image)
+            .expect("read image view");
+        assert!(
+            (32768..=16 * 1024 * 1024).contains(&image.len()),
+            "invalid image view size"
+        );
         image
     } else {
         load_rom(&rom_path).expect("load rom")
