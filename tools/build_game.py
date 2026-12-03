@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 ENGINE = Path(__file__).resolve().parents[1]
+NATIVE_MODULE_EMITTER = ('--instruction-blocks', '--region-paced', '--aot-resume')
 
 
 def run(argv, *, cwd, env):
@@ -35,7 +36,8 @@ def generation_key(title, rom, metadata):
     # Only metadata consumed by generation participates; a cover, catalog or
     # package payload edit must not regenerate the ROM program.
     digest.update(json.dumps({"cfg_dir": metadata.get("cfg_dir", "recomp"),
-        "native_modules": metadata.get("native_modules", [])}, sort_keys=True).encode())
+        "native_modules": metadata.get("native_modules", []),
+        "native_module_emitter": NATIVE_MODULE_EMITTER if metadata.get("native_modules") else []}, sort_keys=True).encode())
     requirements = title / "build-requirements.txt"
     if requirements.is_file():
         digest.update(requirements.read_bytes())
@@ -151,7 +153,7 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
         argv = [python, '-B', ENGINE / 'tools/v2_emit.py', '--rom', rom,
             '--cfg-dir', module_cfg,
             '--out-dir', output,
-            '--analysis-backend', 'native', '--instruction-blocks', '--region-paced', '--aot-resume',
+            '--analysis-backend', 'native', *NATIVE_MODULE_EMITTER,
             '--module-id', module['id'],
             '--module-prefix', module['prefix']]
         for name in ('cfg_roots', 'no_host_root_scan'):
