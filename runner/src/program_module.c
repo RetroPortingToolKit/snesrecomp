@@ -61,6 +61,7 @@ void snes_program_module_select(const SnesProgramModule *module) {
     }
     cpu_select_program(module->dispatch, module->dispatch_count,
                        module->guards, module->guard_count);
+    cpu_select_program_resumes(module->resumes,module->resume_count);
 }
 
 const SnesProgramModule *snes_program_module_active(void) { return s_active; }

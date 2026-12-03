@@ -151,7 +151,8 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
         argv = [python, '-B', ENGINE / 'tools/v2_emit.py', '--rom', rom,
             '--cfg-dir', module_cfg,
             '--out-dir', output,
-            '--analysis-backend', 'native', '--module-id', module['id'],
+            '--analysis-backend', 'native', '--instruction-blocks', '--region-paced', '--aot-resume',
+            '--module-id', module['id'],
             '--module-prefix', module['prefix']]
         for name in ('cfg_roots', 'no_host_root_scan'):
             if module.get(name, False):
