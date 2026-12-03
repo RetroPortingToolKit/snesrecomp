@@ -41,6 +41,34 @@ Emission additionally rejects a target that a body compiling the hook does not
 compile at the hook's M/X widths, and a target at a different stack depth
 than the hook.
 
+## Pinning the bytes a hook relies on
+
+A hook is written against particular instructions. If those instructions
+change, the hook silently lands on the wrong code. That can happen when a cfg
+is edited, an address is mistyped, or the routine is shifted in another
+revision or a hacked image. `expect_bytes` states which ROM bytes the hook
+expects:
+
+```
+# bank90.cfg
+mod_hook      A3F2 SmQolRespin
+expect_bytes  A3F2 A5 9E D0 05      # LDA $9E ; BNE +5
+```
+
+The PC is a 16-bit address in the cfg's bank, followed by 1 to 64 hex bytes.
+At generation `v2_emit` reads those bytes through the cartridge mapping. If any
+differ, it stops with every mismatch listed, for example:
+
+```
+bank90.cfg: expect_bytes $90:A3F2 expects A5 9E D0 05, the ROM has 08 0B F4 00
+```
+
+The directive isn't tied to `mod_hook`: use it beside an `entry_hook`, an
+`hle_func`, a `mod_operand`, or any patch that assumes particular code. Ports
+already refuse a ROM whose SHA-256 differs from the one they were built for.
+`expect_bytes` guards the other direction: a cfg that no longer matches the
+code it was written for.
+
 ## The callback
 
 ```c

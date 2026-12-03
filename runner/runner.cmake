@@ -489,6 +489,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/fixed_content.c
     ${SNESRECOMP_RUNNER_ROOT}/src/generic_frame_driver.c
     ${SNESRECOMP_RUNNER_ROOT}/src/beam_frame_driver.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/aot_oracle.c
     ${SNESRECOMP_RUNNER_ROOT}/src/beam_frame_driver_state.c
     ${SNESRECOMP_RUNNER_ROOT}/src/native_pace_mod.c
     ${SNESRECOMP_RUNNER_ROOT}/src/content_variant.c
