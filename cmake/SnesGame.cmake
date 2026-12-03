@@ -219,7 +219,9 @@ function(snesrecomp_add_game target)
         endforeach()
         string(SHA256 _snapshot_id "${_identity_inputs}")
         string(SUBSTRING "${_snapshot_id}" 0 24 _snapshot_id)
+        string(SHA256 _source_id "${_version};${_game_revision};${_engine_revision};${_game_changes};${_engine_changes}")
         set_property(SOURCE ${GAME_IDENTITY_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+            SNESRECOMP_SOURCE_BUILD_ID="${_version} ${_game_revision} ${_engine_revision} ${_source_id}"
             SNESRECOMP_GAME_BUILD_ID="${_build_id} ${_snapshot_id}"
             SNESRECOMP_SNAPSHOT_ID="${_snapshot_id}")
     endif()

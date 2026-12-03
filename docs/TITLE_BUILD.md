@@ -172,6 +172,12 @@ catalog is initialized, so the title can resolve approved package digests.
 This preserves title rules without
 another launcher or lobby lifecycle in the title.
 
+Sources listed in `IDENTITY_SOURCES` receive `SNESRECOMP_SOURCE_BUILD_ID` for
+existing source-based peer checks. It includes game/engine revisions and
+tracked edits, independent of the build host. `SNESRECOMP_GAME_BUILD_ID` and
+`SNESRECOMP_SNAPSHOT_ID` retain their platform/configuration identity for local
+snapshots; the source identifier alone does not qualify simulation compatibility.
+
 The descriptor can attach title event/pause policy and an external completed
 surface; SDL/OpenGL presentation, auxiliary windows and surface composition
 remain in the engine. A title supplies view rectangles through `secondary_view`
