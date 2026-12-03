@@ -368,8 +368,12 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     assert_clean(stage, metadata, licensed_media)
     hashes = {p.relative_to(stage).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted(stage.rglob("*")) if p.is_file()}
+    if os.name != "nt":
+        for relative in hashes:
+            if Path(relative).suffix in (".command", ".sh"):
+                (stage / relative).chmod(0o755)
     output.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "nt":
+    if os.name == "nt" or sys.platform == "darwin":
         with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             for relative in hashes:
                 archive.write(stage / relative, relative)
