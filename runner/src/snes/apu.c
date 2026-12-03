@@ -516,7 +516,9 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
       apu_portLog(apu, 'R', v, adr - 0xf4u);
       audio_trace_on_spc_port_read((uint8_t)(adr - 0xf4), v);
 #if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
-      if (getenv("SNESRECOMP_SPC_PORT_TRACE")) {
+      static int s_port_trace = -1;   /* read once: every SPC port read passes here */
+      if (s_port_trace < 0) s_port_trace = getenv("SNESRECOMP_SPC_PORT_TRACE") != NULL;
+      if (s_port_trace) {
         static unsigned long n;
         if (n++ < 2000000)
           fprintf(stderr, "[spcport] pc=%04X port=%d val=%02X clock=%llu q=%u\n",
@@ -645,7 +647,9 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
   }
 #if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
   if ((adr >= 0x0200 && adr < 0x02c0) || (adr >= 0x3900 && adr < 0x3c00)) {
-    if (getenv("SNESRECOMP_RAMWRITE_TRACE")) {
+    static int s_ramwrite_trace = -1;   /* read once: SPC RAM writes in range pass here */
+    if (s_ramwrite_trace < 0) s_ramwrite_trace = getenv("SNESRECOMP_RAMWRITE_TRACE") != NULL;
+    if (s_ramwrite_trace) {
       static unsigned long n;
       if (n++ < 4000000)
         fprintf(stderr, "[ramw] pc=%04X adr=%04X val=%02X\n", apu->spc->pc, adr, val);

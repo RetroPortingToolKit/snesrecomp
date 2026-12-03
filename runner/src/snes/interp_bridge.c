@@ -2970,7 +2970,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     in.brkHookEnabled = true;
     g_snes_dma_edge_hook = bridge_dma_edge;
     g_snes_hdma_edge_hook = bridge_hdma_edge;
-    const int wlog_state_sync = getenv("SNESRECOMP_WLOG_STATE") != NULL;
+    /* Read once: this runs on every bridge entry, and a getenv per entry
+     * (ucrt's is slow) took half of Final Fantasy Mystic Quest's frame time. */
+    static int s_wlog_state_sync = -1;
+    if (s_wlog_state_sync < 0) s_wlog_state_sync = getenv("SNESRECOMP_WLOG_STATE") != NULL;
+    const int wlog_state_sync = s_wlog_state_sync;
 
     sync_cpu_to_interp(cpu, &in);
     in.k  = (uint8)((entry_pc24 >> 16) & 0xFF);
@@ -4576,7 +4580,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                             return 1;
                         }
                         if (s_lle_unwind_owner_depth == s_interp_bridge_depth) {
-                            if (getenv("SNESRECOMP_YIELD_STACK_DIAG") &&
+                            static int s_yield_stack_diag = -1;   /* read once: every yield unwind passes here */
+                            if (s_yield_stack_diag < 0)
+                                s_yield_stack_diag = getenv("SNESRECOMP_YIELD_STACK_DIAG") != NULL;
+                            if (s_yield_stack_diag &&
                                 snes_frame_counter >= 5390) {
                                 fprintf(stderr,
                                         "[yield_stack] frame=%d bounce=$%06X "
