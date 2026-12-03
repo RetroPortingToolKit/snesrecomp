@@ -89,6 +89,10 @@ class BankCfg:
     # rely on behavior (for example return-stack rewriting) that the native
     # callable ABI cannot represent.
     force_lle: set = field(default_factory=set)
+    # `expect_bytes <pc16> <byte>...`: ROM bytes a hook, patch or mod relies
+    # on at that address of this bank. Generation stops if the ROM differs
+    # (verify_expected_bytes), so they cannot land on a shifted routine.
+    expect_bytes: List[Tuple[int, bytes]] = field(default_factory=list)
     exclude_ranges: List[Tuple[int, int]] = field(default_factory=list)
     authority_insns: dict[int, bytes] = field(default_factory=dict)
     authority_data: List[Tuple[int, int]] = field(default_factory=list)
@@ -329,6 +333,41 @@ def _validate_mod_hooks(cfg: 'BankCfg', path) -> None:
                         f"{path}: {what} ${pc16:04X} lies in the routine at "
                         f"${start:04X} replaced by {directive}; no compiled "
                         "instruction runs there (change the helper instead)")
+
+
+def verify_expected_bytes(parsed, rom: bytes) -> None:
+    """Check every `expect_bytes` against the ROM image.
+
+    ``parsed`` is the list of (bank, path, BankCfg) the generator loaded; the
+    active cartridge mapping must already be set (snes65816.load_rom). Raises
+    ValueError naming every mismatch, so a hook, patch or mod written for
+    another revision, or for a routine that moved, never attaches silently.
+    """
+    from snes65816 import rom_offset
+
+    problems = []
+    seen = set()
+    for bank, path, cfg in parsed:
+        for pc16, data in getattr(cfg, "expect_bytes", ()):
+            key = (bank, pc16, data)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                offset = rom_offset(bank, pc16)
+            except AssertionError as e:
+                problems.append(f"{path}: expect_bytes ${bank:02X}:{pc16:04X} "
+                                f"is not a ROM address ({e})")
+                continue
+            found = rom[offset:offset + len(data)]
+            if found != data:
+                want = " ".join(f"{b:02X}" for b in data)
+                have = " ".join(f"{b:02X}" for b in found) or "(past the end of the ROM)"
+                problems.append(f"{path}: expect_bytes ${bank:02X}:{pc16:04X} "
+                                f"expects {want}, the ROM has {have}")
+    if problems:
+        raise ValueError("ROM bytes differ from what the cfg relies on:\n  "
+                         + "\n  ".join(problems))
 
 
 def load_bank_cfg(path: str) -> BankCfg:
@@ -684,6 +723,36 @@ def load_bank_cfg(path: str) -> BankCfg:
                         f"{path}: mod_hook duplicate pc ${pc16:04X} "
                         f"({cfg.mod_hook[pc16]} and {c_name})")
                 cfg.mod_hook[pc16] = c_name
+                continue
+
+            # expect_bytes <pc16> <byte> [<byte> ...] — ROM bytes relied on.
+            if head == 'expect_bytes':
+                if len(tokens) < 3 or len(tokens) > 66:
+                    raise ValueError(
+                        f"{path}: expect_bytes needs <pc16> and 1-64 hex "
+                        f"bytes, got: {stripped!r}")
+                try:
+                    pc16 = _parse_hex(tokens[1])
+                except ValueError as e:
+                    raise ValueError(
+                        f"{path}: expect_bytes bad pc {tokens[1]!r}: {e}")
+                if not 0 <= pc16 <= 0xFFFF:
+                    raise ValueError(
+                        f"{path}: expect_bytes needs a 16-bit PC in this "
+                        f"cfg's bank, got {tokens[1]!r}")
+                data = bytearray()
+                for token in tokens[2:]:
+                    text = token[1:] if token.startswith('$') else token
+                    if len(text) != 2 or any(c not in '0123456789abcdefABCDEF' for c in text):
+                        raise ValueError(
+                            f"{path}: expect_bytes byte must be two hex "
+                            f"digits, got {token!r}")
+                    data.append(int(text, 16))
+                if pc16 + len(data) > 0x10000:
+                    raise ValueError(
+                        f"{path}: expect_bytes at ${pc16:04X} runs past the "
+                        f"end of the bank")
+                cfg.expect_bytes.append((pc16, bytes(data)))
                 continue
 
             # mod_hook_target <hook_pc16> <target_pc16> — a redirect target.
