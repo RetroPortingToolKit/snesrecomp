@@ -4,6 +4,7 @@
 #pragma once
 /* Shared Mega Man X trilogy desktop configuration contract. */
 #include "types.h"
+#include <stddef.h>
 #include "sdl_compat.h"
 #include "display_aspect.h"
 #include "snes/hd_jobs.h"
@@ -68,6 +69,9 @@ enum {
   kKeys_ToggleVSync,
   kKeys_ToggleFrameBlend,
   kKeys_ToggleRunAhead,
+  kKeys_PresentationDebug,
+  kKeys_PresentationStepForward,
+  kKeys_PresentationStepBack,
   kKeys_Total,
 };
 
@@ -235,6 +239,7 @@ extern Config g_config;
 extern bool g_config_dirty;
 
 void ConfigUseStateMenuDefaults(void);
+void ConfigUsePresentationDebugDefaults(void);
 /* Opt in before parsing: binds [KeyMap] OpenLauncher to Ctrl+L by default. */
 void ConfigUseInGameLauncherDefaults(void);
 void ParseConfigFile(const char *filename);
@@ -303,5 +308,23 @@ void ConfigEnableInputActions(int count);
 // with a surgical, comment-preserving in-place update. Called after the GUI
 // launcher returns PLAY.
 void WriteConfigFile(const char *filename);
+
+/* Extra title settings use the shared parser/writer. Bindings and their data
+ * remain alive for the process. A legacy codec for a core key must update its
+ * core storage too; the writer retains the core key's canonical format.
+ * Defaults and special enum meanings belong in the title, not this parser. */
+typedef enum SnesConfigBindingType {
+  SNES_CONFIG_BOOL, SNES_CONFIG_U8, SNES_CONFIG_U16, SNES_CONFIG_INT,
+  SNES_CONFIG_FLOAT, SNES_CONFIG_DOUBLE, SNES_CONFIG_STRING
+} SnesConfigBindingType;
+typedef struct SnesConfigBinding {
+  const char *section, *key;
+  SnesConfigBindingType type;
+  void *data;
+  size_t capacity; /* string buffer capacity */
+  int (*parse)(void *data, const char *value);
+  int (*format)(const void *data, char *out, size_t capacity);
+} SnesConfigBinding;
+void ConfigSetBindings(const SnesConfigBinding *bindings, int count);
 int FindCmdForSdlKey(SDL_Keycode code, SDL_Keymod mod);
 int FindCmdForGamepadButton(int button, uint32 modifiers);

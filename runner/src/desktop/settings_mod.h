@@ -29,6 +29,9 @@ typedef struct SnesSettingsMod {
   int (*save)(void *);
   const char *(*error)(void *);
 #ifdef RECOMP_LAUNCHER
+  int (*resource_count)(void *, int feature);
+  int (*resource_get)(void *, int feature, int index, RecompLauncherCModResource *out);
+  int (*resource_set_path)(void *, int feature, const char *resource_id, const char *path);
   RecompLauncherCModProvider provider;
 #endif
 } SnesSettingsMod;

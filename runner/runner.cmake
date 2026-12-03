@@ -16,20 +16,24 @@ elseif(FETCHCONTENT_BASE_DIR)
     snesrecomp_map_build_paths("${FETCHCONTENT_BASE_DIR}" "dependencies")
 endif()
 
-# Native HLE is the default on every host. An explicit reference selection
-# remains available for accuracy work; never choose it just from the host ABI.
-set(_SNESRECOMP_FRAME_DEFAULT "HLE")
+# AUTO selects a declared game compositor with counted PPU work where needed.
+# A staging copy is not a native PPU implementation. The named reference build
+# selects the software reference throughout, independently of the host ABI.
+set(_SNESRECOMP_FRAME_DEFAULT "AUTO")
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _SNESRECOMP_FRAME_PROCESSOR)
 set(SNESRECOMP_FRAME_IMPL "${_SNESRECOMP_FRAME_DEFAULT}" CACHE STRING
-    "Desktop frame composition (LLE or HLE; defaults to HLE)")
-set_property(CACHE SNESRECOMP_FRAME_IMPL PROPERTY STRINGS LLE HLE)
-if(NOT SNESRECOMP_FRAME_IMPL MATCHES "^(LLE|HLE)$")
-    message(FATAL_ERROR "SNESRECOMP_FRAME_IMPL must be LLE or HLE")
+    "Frame provider routing (AUTO or REFERENCE)")
+set_property(CACHE SNESRECOMP_FRAME_IMPL PROPERTY STRINGS REFERENCE AUTO)
+if(NOT SNESRECOMP_FRAME_IMPL MATCHES "^(REFERENCE|AUTO)$")
+    message(FATAL_ERROR "SNESRECOMP_FRAME_IMPL must be AUTO or REFERENCE")
 endif()
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/desktop/host_main.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_FRAME_STAGING_HLE=$<STREQUAL:${SNESRECOMP_FRAME_IMPL},HLE>)
-message(STATUS "SNES desktop frame composition: ${SNESRECOMP_FRAME_IMPL}")
+    SNESRECOMP_FRAME_STAGING=$<STREQUAL:${SNESRECOMP_FRAME_IMPL},AUTO>)
+message(STATUS "SNES frame provider routing: ${SNESRECOMP_FRAME_IMPL}")
+set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/ppu.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SNESRECOMP_PPU_SPAN_RENDERER=$<STREQUAL:${SNESRECOMP_FRAME_IMPL},AUTO>)
 # Portable native audio is independent of the host-specific CRC choice.
 set(_SNESRECOMP_APU_DEFAULT "NATIVE")
 set(_SNESRECOMP_CRC_DEFAULT "SLICE8")
@@ -49,6 +53,7 @@ if(NOT SNESRECOMP_DSP_MIX_IMPL MATCHES "^(LLE|NATIVE)$")
     message(FATAL_ERROR "SNESRECOMP_DSP_MIX_IMPL must be LLE or NATIVE")
 endif()
 set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/dsp.c"
+    "${CMAKE_CURRENT_LIST_DIR}/src/snes/dsp_clock.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_DSP_NATIVE_MIX=$<STREQUAL:${SNESRECOMP_DSP_MIX_IMPL},NATIVE>)
 message(STATUS "SNES DSP voice mixing: ${SNESRECOMP_DSP_MIX_IMPL}")
@@ -378,7 +383,7 @@ set(SNESRECOMP_RUNNER_SOURCES
 #
 list(APPEND SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/cx4.c
-    ${SNESRECOMP_RUNNER_ROOT}/src/snes/mmx23_background.c)
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/metatile_background.c)
 message(STATUS "Cx4: instruction-level HG51B S169 core (ares, ISC)")
 
 # â”€â”€ Windows: UTF-8 process code page â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -1110,6 +1115,10 @@ function(snesrecomp_target_desktop_host target)
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_clock.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/startup.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/coverage_bundle.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/frame_views.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/secondary_views.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/presentation_history.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_relaunch.c)
     target_sources(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/widescreen_mod.c)

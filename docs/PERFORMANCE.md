@@ -1,3 +1,6 @@
+<!-- Current provider terminology is documented in HLE_DEFAULTS.md and DSP_MIX.md.
+The dated results below retain their original selectors and qualified binaries;
+they are historical evidence, not current default or native-coverage claims. -->
 # SNES performance burn-down
 
 For the shared Windows startup stall and optional in-memory presentation

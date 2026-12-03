@@ -498,6 +498,8 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
     SnesBeamRasterObserver *observer, void *context) {
   int line;
 
+  if (!PpuPixelsRequested()) return;
+
   if (!ppu_rasterReplayReady()) {
     fprintf(stderr, "[snes] incomplete beam picture history; refusing a stale field\n");
     g_fail = true;
@@ -520,6 +522,24 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
 void snes_beam_frame_driver_reset(void) {
   s_resume_pc = 0;
   s_wai_halted = false;
+}
+
+const RtlGameInfo *snes_beam_frame_driver_game_info(
+    const char *title, const char *save_name_prefix) {
+  static RtlGameInfo info;
+  info = (RtlGameInfo){
+      .title = title, .save_name_prefix = save_name_prefix,
+      .initialize = snes_beam_frame_driver_reset,
+      .session_reset = snes_beam_frame_driver_reset,
+      .run_frame = snes_beam_frame_driver_run_frame,
+      .draw_ppu_frame = snes_beam_frame_driver_draw_ppu_frame,
+      .state_save_extra = snes_beam_frame_driver_state_save,
+      .state_load_extra = snes_beam_frame_driver_state_load,
+      .on_state_loaded = snes_beam_frame_driver_state_loaded,
+      .snapshot_guard_identity = snes_beam_frame_driver_state_identity,
+      .snapshot_preflight = snes_beam_frame_driver_state_preflight,
+  };
+  return &info;
 }
 
 void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai) {

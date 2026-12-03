@@ -22,6 +22,31 @@ void ppu_setGuestScope(bool active) {s_guest_scope=active;}
 #include "snes_regs.h"
 #include "ws_shadow.h"
 
+#ifndef SNESRECOMP_PPU_SPAN_RENDERER
+#define SNESRECOMP_PPU_SPAN_RENDERER 1
+#endif
+#ifdef _MSC_VER
+static __declspec(thread) bool s_pixels_requested = true;
+#else
+static _Thread_local bool s_pixels_requested = true;
+#endif
+static uint64_t s_span_lines, s_reference_lines, s_state_lines;
+static uint32_t s_reported_reference_modes;
+bool PpuSetPixelsRequested(bool requested) {
+  bool previous = s_pixels_requested;
+  s_pixels_requested = requested;
+  return previous;
+}
+bool PpuPixelsRequested(void) { return s_pixels_requested; }
+bool PpuSpanRendererEnabled(void) { return SNESRECOMP_PPU_SPAN_RENDERER != 0; }
+void PpuReportFrameServices(FILE *stream) {
+  fprintf(stream, "{\"snesrecomp_frame_services\":{\"provider\":\"%s\","
+      "\"span_lines\":%llu,\"reference_lines\":%llu,\"state_only_lines\":%llu}}\n",
+      SNESRECOMP_PPU_SPAN_RENDERER ? "span-ppu" : "reference",
+      (unsigned long long)s_span_lines, (unsigned long long)s_reference_lines,
+      (unsigned long long)s_state_lines);
+}
+
 /* SLHV's beam position at the latching access's own clock (snes.c installs
  * it); without it the latch takes the beam as it stands. */
 void (*g_ppu_latch_position_hook)(uint16_t *h_dot, uint16_t *v);
@@ -975,14 +1000,18 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
            sizeof(ppu->overlayBuffers[kPpuOverlaySource_Obj]));
   ppu->lineHasSprites = !PPU_forcedBlank(ppu) && ppu_evaluateSprites(ppu, line - 1);
 
-  if (!pixels) return;
+  if (!pixels || !s_pixels_requested) {
+    if (!s_detached_line_depth) s_state_lines++;
+    return;
+  }
 
   /* With a hi-res surface bound, pseudo hi-res lines take the compatibility
    * renderer too: it computes both dots of each column. */
-  if ((ppu->renderFlags & kPpuRenderFlags_NewRenderer) &&
+  if (SNESRECOMP_PPU_SPAN_RENDERER &&
       !(PPU_mode(ppu) == 7 && (PPU_m7extBg(ppu) || PPU_directColor(ppu))) &&
       PpuOptimizedRendererHandlesMode(PPU_mode(ppu)) &&
       !(ppu->hiresBuffer && PPU_pseudoHires(ppu))) {
+    if (!s_detached_line_depth) s_span_lines++;
     if (live)
       debug_server_on_ppu_line_drawn(line, 1, ppu->bgmode);
     PPU_T0; PpuDrawWholeLine(ppu, line); PPU_ACC(g_ppu_sec_line_ms);
@@ -990,6 +1019,18 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
     if (!s_detached_line_depth) g_ppu_sec_line_n++;
 #endif
   } else {
+    if (!s_detached_line_depth) {
+      s_reference_lines++;
+      unsigned reason = PPU_mode(ppu) +
+          (PPU_mode(ppu) == 7 && (PPU_m7extBg(ppu) || PPU_directColor(ppu)) ? 8 : 0) +
+          (ppu->hiresBuffer && PPU_pseudoHires(ppu) ? 16 : 0);
+      uint32_t mask = UINT32_C(1) << reason;
+      if (SNESRECOMP_PPU_SPAN_RENDERER && !(s_reported_reference_modes & mask)) {
+        s_reported_reference_modes |= mask;
+        fprintf(stderr, "[frame] counted reference fallback: mode=%u extbg=%u pseudo_hires=%u\n",
+            PPU_mode(ppu), !!PPU_m7extBg(ppu), !!PPU_pseudoHires(ppu));
+      }
+    }
     if (live)
       debug_server_on_ppu_line_drawn(line, 0, ppu->bgmode);
     ppu_draw_whole_line_legacy(ppu, line);
@@ -1002,6 +1043,7 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
 }
 
 void PpuDrawDetachedLine(Ppu *ppu, int line) {
+  if (!s_pixels_requested) return;
   if (!ppu || (g_snes && ppu == g_snes->ppu) || line < 0 || line > 240)
     return;
   if (line == 0) {
@@ -1091,6 +1133,8 @@ void ppu_runLineState(Ppu* ppu, int line) {
 
 void ppu_renderRasterLine(Ppu *ppu, int line) {
   if (!ppu || line < 1 || line > 240) return;
+  /* The beam already ran status/OAM work; a discarded picture needs no replay. */
+  if (!s_pixels_requested) return;
   PpuDrawVisibleLine(ppu, line, true, false);
   if (ppu->hdCapture && !s_guest_scope)
     SnesHdCaptureLine(ppu->hdCapture, ppu, (unsigned)line);

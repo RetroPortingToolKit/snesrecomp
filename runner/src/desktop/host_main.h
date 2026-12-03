@@ -41,6 +41,7 @@
 #include "local_views.h"
 #include "rom_identity.h"
 #include "hires_present.h"
+#include "frame_views.h"
 struct SnesWidescreenMod;
 
 #ifdef __cplusplus
@@ -53,6 +54,9 @@ struct RecompLauncherCModProvider;
 struct SnesHdFrame;
 struct RecompLauncherCGameInfo;
 struct SnesReplaySessionGame;
+struct SDL_Window;
+union SDL_Event;
+
 
 /* Per-frame numbers a game's after_run_frame hook may want. Wall-clock
  * figures are diagnostics only; nothing here samples or changes guest state. */
@@ -257,10 +261,22 @@ typedef struct SnesDesktopHostGame {
    * The title consumes them after recording, before guest controller reads. */
   const char *const *input_action_labels;
   int input_action_count;
+  /* An existing visible title mod may request the common coverage bundle. */
+  int (*coverage_bundle_enabled)(void);
+  void (*attach_window)(struct SDL_Window *window);
+  int (*handle_event)(const union SDL_Event *event);
+  int (*poll_pause)(int paused);
+  int (*present_frame)(const uint8_t *field, int field_width, int field_height,
+      int drawable_width, int drawable_height, SnesDesktopPresentSurface *out);
+  /* After registration, machine creation and mod activation, before frame 1. */
+  void (*on_machine_ready)(void);
+  SnesSecondaryViewCallback *secondary_view;
 } SnesDesktopHostGame;
 
 /* The whole program. Returns the process exit code. */
 int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **argv);
+/* For title setting save hooks; respects an explicitly selected config file. */
+const char *snesrecomp_desktop_config_path(void);
 
 /* The last simulated frame's width, as decided by prepare_frame (256 by
  * default). For per-title code that composes against the current frame. */

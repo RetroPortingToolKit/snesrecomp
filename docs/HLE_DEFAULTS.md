@@ -1,40 +1,45 @@
-# HLE defaults and the LLE reference
+# Native execution and frame services
 
-The shared desktop runner defaults to `SNESRECOMP_FRAME_IMPL=HLE` on Windows
-x64. Other platforms retain `LLE` until measured there. This applies to games
-using `runner/runner.cmake` and the shared desktop frame service; games with
-their own presentation loop are outside this qualification.
+Every supported host defaults to the named `hle` build. Use the shared
+`build_game.py --engine-path lle` command for the deliberate reference build.
+The selection is fixed in the executable; player builds retain the counted
+interpreter floor. A missing compiled guest body continues through that floor
+and appears in the normal exit report. `qa-stop` is a separate diagnostic build.
 
-LLE remains the functioning reference for correctness investigations. HLE
-keeps the same caller interface and output behavior while changing how the
-work is done. Qualified, materially faster replacements should become the
-normal build after focused correctness checks and owner play validation.
-Unqualified experiments remain opt-in; this default does not enable them.
+`SNESRECOMP_FRAME_IMPL=AUTO` routes completed frame services and uses cached
+host staging. It selects the existing span PPU where supported. `REFERENCE`
+selects the per-pixel reference; the named `lle` build chooses it automatically.
+The old FRAME_IMPL HLE/LLE values described buffer staging, not native pixels,
+and are no longer accepted. Titles use the named engine path rather than
+independent provider switches.
 
-To opt out, add this option to the game's usual CMake configuration and rebuild:
+The span PPU is software PPU rendering, not a native game renderer. Unsupported
+span modes run the reference renderer and are counted, with a bounded reason
+message. The normal PPU report distinguishes span lines, reference lines and
+state-only lines. These counts do not establish native game-renderer coverage.
 
-```powershell
-cmake -S . -B build-lle -DSNESRECOMP_FRAME_IMPL=LLE
-cmake --build build-lle --config Release
-```
+Titles can supply a native image through `enhanced_render_frame` or the shared
+capture/composition hooks. The host executes the guest raster once, produces
+the enhanced image from that boundary, and keeps the completed pixels for extra
+presentations. It never executes guest raster IRQ/HDMA work merely to present
+another image. Native-image production, cached enhanced compositions, title
+compositions, software PPU compositions, external views and hi-res compositions
+have separate normal-exit counts.
 
-Keep the game's other required configuration arguments. The selection is fixed
-in the executable. LLE may use more CPU and achieve lower uncapped FPS, but is
-available to check a suspected HLE correctness problem. Use
-`-DSNESRECOMP_FRAME_IMPL=HLE` to explicitly select the normal Windows x64 path.
-An existing cache preserves its previous selection; remove just that cache
-entry or set HLE explicitly when upgrading an old LLE build. CMake reports the
-selection, and the runtime's frame-service summary identifies what ran.
+Discarded rollback and intermediate run-ahead fields retain CPU, beam,
+sprite-status, IRQ and HDMA effects. Pixel generation and native publication
+are suppressed. The final speculative picture is captured before restoring
+the real machine. Reset/state jumps invalidate completed native images.
 
-## Qualified implementation
+DSP scheduling and voice mixing use the same build selection; see
+[DSP_MIX.md](DSP_MIX.md). SPC700 execution remains a counted coverage gap;
+a native DSP mixer does not imply a native SPC700 program.
 
-HLE composes each supported frame in cached host memory, then uploads it with
-one write-only row copy. This avoids expensive reads from mapped streaming
-texture memory. Drawing, optional blending, frozen-menu snapshots, overlays,
-frame delivery, audio, and guest execution retain their existing contract.
-The maintained LLE path composes directly into the presenter buffer except
-when blending already requires staging. No game-specific guest routine is
-replaced by this change.
+## Historical buffer-staging qualification
+
+The following measurements describe the 2026-10-07 cached-buffer staging
+change. Their HLE/LLE labels identify the historical staging choices. They
+do not qualify a native PPU or the current DSP scheduler.
 
 One matched uncapped Windows x64 SDL/audio pair per game produced:
 

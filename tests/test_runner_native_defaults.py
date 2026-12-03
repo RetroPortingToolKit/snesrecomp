@@ -43,14 +43,14 @@ class NativeDefaultsTest(unittest.TestCase):
             with self.subTest(windows=windows, processor=processor):
                 run, selected = self.configure(windows, processor, pointer)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertEqual(selected, ['HLE', 'NATIVE', 'NATIVE', 'on', crc])
+                self.assertEqual(selected, ['AUTO', 'NATIVE', 'NATIVE', 'on', crc])
 
     def test_explicit_reference_selections_are_preserved(self):
-        run, selected = self.configure(options=('-DSNESRECOMP_FRAME_IMPL=LLE',
+        run, selected = self.configure(options=('-DSNESRECOMP_FRAME_IMPL=REFERENCE',
             '-DSNESRECOMP_APU_TIME_IMPL=LLE', '-DSNESRECOMP_DSP_MIX_IMPL=LLE',
             '-DSNESRECOMP_EXECUTION_DEFAULT=off'))
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(selected, ['LLE', 'LLE', 'LLE', 'off', 'BYTE'])
+        self.assertEqual(selected, ['REFERENCE', 'LLE', 'LLE', 'off', 'BYTE'])
 
     def test_invalid_backend_is_rejected(self):
         run, selected = self.configure(options=('-DSNESRECOMP_DSP_MIX_IMPL=unknown',))

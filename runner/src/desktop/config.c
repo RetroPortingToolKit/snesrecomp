@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <limits.h>
 #include <errno.h>
+#include <stdlib.h>
 #include "host_pad_binding.h"
 #include <stdio.h>
 #include <string.h>
@@ -101,6 +102,13 @@ void ConfigUseStateMenuDefaults(void) {
 void ConfigUseInGameLauncherDefaults(void) {
   kDefaultKbdControls[kKeys_OpenLauncher] = C(SDLK_l);
 }
+void ConfigUsePresentationDebugDefaults(void) {
+#if SNESRECOMP_DEBUG_RINGS
+  kDefaultKbdControls[kKeys_PresentationDebug] = C(SDLK_F5);
+  kDefaultKbdControls[kKeys_PresentationStepForward] = C(SDLK_F6);
+  kDefaultKbdControls[kKeys_PresentationStepBack] = C(SDLK_F7);
+#endif
+}
 #undef _
 #undef A
 #undef C
@@ -123,6 +131,7 @@ static const KeyNameId kKeyNameId[] = {
   S(Pause), S(PauseDimmed), S(Turbo), S(WindowBigger), S(WindowSmaller), S(VolumeUp), S(VolumeDown), S(DisplayPerf), S(ToggleRenderer), S(ToggleWidescreen),
   S(SaveStateMenu), S(Rewind), S(Screenshot), S(OpenLauncher),
   S(ToggleVSync), S(ToggleFrameBlend), S(ToggleRunAhead),
+  S(PresentationDebug), S(PresentationStepForward), S(PresentationStepBack),
 };
 #undef S
 #undef M
@@ -674,20 +683,80 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
   return false;
 }
 
+enum { kConfigExtraBindings = 64 };
+static const SnesConfigBinding *s_bindings;
+static int s_binding_count;
+void ConfigSetBindings(const SnesConfigBinding *bindings, int count) {
+  if (count < 0 || count > kConfigExtraBindings || (count && !bindings))
+    Die("Invalid extra configuration bindings");
+  s_bindings = bindings; s_binding_count = count;
+}
+static int ExtraSection(const char *section) {
+  for (int i=0;i<s_binding_count;++i)
+    if (StringEqualsNoCase(section,s_bindings[i].section)) return 1;
+  return 0;
+}
+static int ParseExtraConfig(const char *section,const char *key,const char *value) {
+  for (int i=0;i<s_binding_count;++i) {
+    const SnesConfigBinding *b=&s_bindings[i];
+    if (!StringEqualsNoCase(section,b->section) || !StringEqualsNoCase(key,b->key)) continue;
+    if (b->parse) return b->parse(b->data,value) != 0;
+    if (b->type==SNES_CONFIG_BOOL) return ParseBool(value,(bool *)b->data);
+    if (b->type==SNES_CONFIG_STRING) {
+      if (!b->capacity || strlen(value)>=b->capacity) return 0;
+      memcpy(b->data,value,strlen(value)+1); return 1;
+    }
+    char *end;
+    errno=0;
+    if (b->type==SNES_CONFIG_FLOAT || b->type==SNES_CONFIG_DOUBLE) {
+      double v=strtod(value,&end);
+      if (errno || end==value || *end) return 0;
+      if (b->type==SNES_CONFIG_FLOAT) *(float *)b->data=(float)v;
+      else *(double *)b->data=v;
+    } else {
+      long v=strtol(value,&end,0);
+      if (errno || end==value || *end) return 0;
+      if (b->type==SNES_CONFIG_U8) { if (v<0 || v>255) return 0; *(uint8 *)b->data=(uint8)v; }
+      else if (b->type==SNES_CONFIG_U16) { if (v<0 || v>65535) return 0; *(uint16 *)b->data=(uint16)v; }
+      else { if (v<INT_MIN || v>INT_MAX) return 0; *(int *)b->data=(int)v; }
+    }
+    return 1;
+  }
+  return -1;
+}
+static int FormatExtraConfig(const SnesConfigBinding *b,char *out,size_t capacity) {
+  if (b->format) return b->format(b->data,out,capacity);
+  int n;
+  switch (b->type) {
+    case SNES_CONFIG_BOOL: n=snprintf(out,capacity,"%d",*(const bool *)b->data); break;
+    case SNES_CONFIG_U8: n=snprintf(out,capacity,"%u",*(const uint8 *)b->data); break;
+    case SNES_CONFIG_U16: n=snprintf(out,capacity,"%u",*(const uint16 *)b->data); break;
+    case SNES_CONFIG_INT: n=snprintf(out,capacity,"%d",*(const int *)b->data); break;
+    case SNES_CONFIG_FLOAT: n=snprintf(out,capacity,"%.9g",*(const float *)b->data); break;
+    case SNES_CONFIG_DOUBLE: n=snprintf(out,capacity,"%.17g",*(const double *)b->data); break;
+    case SNES_CONFIG_STRING: n=snprintf(out,capacity,"%s",(const char *)b->data); break;
+    default: return 0;
+  }
+  return n>=0 && (size_t)n<capacity;
+}
+
 static bool ParseOneConfigFile(const char *filename, int depth) {
   char *filedata = (char*)ReadWholeFile(filename, NULL), *p;
   if (!filedata)
     return false;
 
   int section = -2;
+  char section_name[64] = "";
   g_config.memory_buffer = filedata;
 
   for (int lineno = 1; (p = NextLineStripComments(&filedata)) != NULL; lineno++) {
     if (*p == 0)
       continue; // empty line
     if (*p == '[') {
+      snprintf(section_name,sizeof(section_name),"%s",p+1);
+      char *end=strchr(section_name,']'); if (end) *end=0;
       section = GetIniSection(p);
-      if (section < 0)
+      if (section < 0 && !ExtraSection(section_name))
         fprintf(stderr, "%s:%d: Invalid .ini section %s\n", filename, lineno, p);
     } else if (*p == '!' && SkipPrefix(p + 1, "include ")) {
       char *tt = p + 8;
@@ -703,7 +772,8 @@ static bool ParseOneConfigFile(const char *filename, int depth) {
         fprintf(stderr, "%s:%d: Expecting 'key=value'\n", filename, lineno);
         continue;
       }
-      if (section >= 0 && !HandleIniConfig(section, p, v))
+      int extra=ParseExtraConfig(section_name,p,v);
+      if (extra==0 || (extra<0 && section>=0 && !HandleIniConfig(section,p,v)))
         fprintf(stderr, "%s:%d: Can't parse '%s'\n", filename, lineno, p);
     }
   }
@@ -866,7 +936,7 @@ void ConfigReloadGamepadMap(const char *filename) {
 
 typedef struct CfgKV {
   const char *section, *key;
-  char        val[600];
+  char        val[1024];
   int         done;
 } CfgKV;
 
@@ -943,7 +1013,7 @@ void WriteConfigFile(const char *filename) {
   if (filename == NULL)
     filename = "config.ini";
 
-  CfgKV kvs[] = {
+  static const CfgKV core_kvs[] = {
     { "Graphics", "Mode7Enabled" },
     { "Graphics", "Mode7Scale" },
     { "Graphics", "Mode7Supersample" },
@@ -990,7 +1060,21 @@ void WriteConfigFile(const char *filename) {
     { "KeyMap",     "VolumeUp" },
     { "KeyMap",     "VolumeDown" },
   };
-  const int N = (int)countof(kvs);
+  CfgKV kvs[countof(core_kvs)+kConfigExtraBindings];
+  memset(kvs,0,sizeof(kvs));
+  memcpy(kvs,core_kvs,sizeof(core_kvs));
+  int N = (int)countof(core_kvs);
+  for (int i=0;i<s_binding_count;++i) {
+    int core=0;
+    for (unsigned j=0;j<countof(core_kvs);++j)
+      if (StringEqualsNoCase(core_kvs[j].section,s_bindings[i].section) &&
+          StringEqualsNoCase(core_kvs[j].key,s_bindings[i].key)) { core=1; break; }
+    if (core) continue;
+    CfgKV *kv=&kvs[N++];
+    kv->section=s_bindings[i].section; kv->key=s_bindings[i].key;
+    if (!FormatExtraConfig(&s_bindings[i],kv->val,sizeof(kv->val)))
+      Die("Unable to save an extra configuration setting");
+  }
   CfgSet(kvs, N, "Graphics", "Mode7Enabled", "%d", g_config.mode7.enabled);
   CfgSet(kvs, N, "Graphics", "Mode7Scale", "%u", g_config.mode7.scale);
   CfgSet(kvs, N, "Graphics", "Mode7Supersample", "%u", g_config.mode7.supersample);

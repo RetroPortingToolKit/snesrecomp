@@ -600,6 +600,13 @@ void ppu_runLine(Ppu* ppu, int line);
 /* Native image producers still need the live PPU's line/status work. Omit
  * color rasterization only when the caller owns that line's final pixels. */
 void ppu_runLineState(Ppu* ppu, int line);
+/* Host output intent, not guest state. Scope across BOTH CPU/beam execution
+ * and the frame-model raster callback. State-only still evaluates sprites,
+ * HDMA and IRQ effects; it never publishes a discarded image. */
+bool PpuSetPixelsRequested(bool requested);
+bool PpuPixelsRequested(void);
+bool PpuSpanRendererEnabled(void);
+void PpuReportFrameServices(FILE *stream);
 /* BFD picture replay: guest line/status work already ran on the beam.
  * Draw and publish this captured line without a second hardware-line event. */
 void ppu_renderRasterLine(Ppu *ppu, int line);

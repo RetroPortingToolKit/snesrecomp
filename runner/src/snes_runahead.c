@@ -7,6 +7,7 @@
 
 #include "common_rtl.h"
 #include "snes/snes.h"
+#include "snes/ppu.h"
 #include "common_cpu_infra.h"   /* g_snes, g_rtl_game_info */
 #include "netplay/snes_netplay.h"
 
@@ -155,10 +156,12 @@ int snes_runahead_run_frame(uint32_t inputs)
 
     len = RtlRollbackSaveToMemory(s_blob, s_cap);
     if (!len) {
-        /* Advanced correctly, just without speculation. Not an error worth
-         * spamming: a snapshot can fail transiently while the machine settles.
-         * The picture is still this frame's, so it still has to be captured. */
-        s_capture(s_capture_ctx, 1);
+        /* The real raster has already executed its guest IRQ/HDMA effects.
+         * Replaying it to get pixels would execute those effects twice.
+         * Keep the preceding completed picture for this one present; the
+         * next ordinary frame supplies a fresh image. */
+        fprintf(stderr, "[runahead] snapshot failed; disabling speculation\n");
+        s_frames = 0;
         return 1;
     }
 
@@ -168,12 +171,17 @@ int snes_runahead_run_frame(uint32_t inputs)
     audio_cursor  = RtlAudioProducerCursor();
 
     RtlSetSpeculativeFrame(true);
+    bool saved_pixels = PpuPixelsRequested();
     for (i = 1; i <= s_frames; i++) {
         /* Only the last speculative frame is rasterised -- it is the one the
          * player sees. The others exist solely to carry the guest forward. */
         g_snes->disableRender = (i < s_frames);
+        PpuSetPixelsRequested(saved_pixels && i == s_frames);
         RtlRunFrame(inputs);
+        /* Intermediate rasters still carry guest IRQ/HDMA effects forward. */
+        if (i < s_frames) s_capture(s_capture_ctx, 0);
     }
+    PpuSetPixelsRequested(saved_pixels);
     /* HERE, before the rewind: the speculated frame is the picture. A host
      * that draws after the guest step would otherwise draw the rewound one.
      * Still inside the speculative window, so a per-frame mod hook does not

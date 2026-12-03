@@ -7,6 +7,8 @@
 #include "recomp_hw.h"
 #include "snes/cpu.h"
 #include "snes/snes.h"
+#include "snes/ppu.h"
+#include "snes/dsp.h"
 #include "snes/msu1.h"
 #include "snes/interp_bridge.h"
 #include "snes/tier2_capture.h"
@@ -71,6 +73,8 @@ static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
 /* Every host registers its game here, including custom presentation loops.
  * Use the existing functional counters; no trace history or listener is needed. */
 static void rtl_report_execution_at_exit(void) {
+  PpuReportFrameServices(stderr);
+  dsp_reportServices(stderr, dsp_referenceClocks());
   InterpExecutionShare share;
   uint64_t native_dispatches, misses;
   InterpExecutionShareGet(&share);

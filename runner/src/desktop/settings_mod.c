@@ -98,6 +98,24 @@ static const char *error(void *ctx) {
   SnesSettingsMod *mod = ctx;
   return mod->error ? mod->error(mod->context) : "Unable to save the setting";
 }
+static int resource_count(void *ctx,const char *package,const char *id) {
+  SnesSettingsMod *mod=ctx;
+  int kind=identity(mod,package,id);
+  return kind>=0 && mod->resource_count ? mod->resource_count(mod->context,kind) : 0;
+}
+static int resource_get(void *ctx,const char *package,const char *id,int index,
+    RecompLauncherCModResource *out) {
+  SnesSettingsMod *mod=ctx;
+  int kind=identity(mod,package,id);
+  return kind>=0 && mod->resource_get ? mod->resource_get(mod->context,kind,index,out) : 0;
+}
+static int resource_set(void *ctx,const char *package,const char *id,
+    const char *resource,const char *path) {
+  SnesSettingsMod *mod=ctx;
+  int kind=identity(mod,package,id);
+  return kind>=0 && mod->resource_set_path ?
+      mod->resource_set_path(mod->context,kind,resource,path) : 0;
+}
 struct RecompLauncherCModProvider *SnesSettingsModProvider(SnesSettingsMod *mod) {
   if (!mod || !mod->features || mod->feature_count < 1 || !mod->enabled || !mod->enable) return NULL;
   RecompLauncherCModProvider *p = &mod->provider;
@@ -107,6 +125,9 @@ struct RecompLauncherCModProvider *SnesSettingsModProvider(SnesSettingsMod *mod)
   p->feature_option_get = option_get; p->feature_choice_get = choice_get;
   p->feature_enable = enable; p->feature_set_option = write_option;
   p->commit = commit; p->last_error = error;
+  p->feature_resource_count = resource_count;
+  p->feature_resource_get = resource_get;
+  p->feature_resource_set_path = resource_set;
   p->archive_extension = ".snesmod"; p->archive_description = "SNESRecomp mod package (.snesmod)";
   return p;
 }
