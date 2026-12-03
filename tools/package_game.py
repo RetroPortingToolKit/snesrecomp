@@ -358,6 +358,7 @@ def main():
     args = parser.parse_args()
     args.title = args.title.resolve()
     assert_release_sources(args.title, args.build_dir)
+    tracked_tree(args.title, args.metadata or "title.json")
     metadata_path = (args.title / (args.metadata or "title.json")).resolve()
     if not metadata_path.is_relative_to(args.title):
         raise ValueError("Title metadata must stay inside its checkout")

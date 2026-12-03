@@ -73,6 +73,11 @@ switches; the shared entry supplies all of them. In older engine revisions the
 legacy variable held an expression string and was always true in `if()`.
 An explicit `SNESRECOMP_ENABLE_MODS=OFF` or `RECOMP_UI_ENABLE_MODS=OFF` request
 is an error; Mods and the Mods page are required for every title.
+Include `SnesGame.cmake` before `recomp_ui.cmake`; the shared entry initializes
+the required Mods setting before the UI declares its generic OFF default.
+Titles using only `snesrecomp_add_game` need no separate UI include. An old
+cache created in the reverse order must explicitly enable the required Mods
+setting when reconfigured; the engine will not silently override OFF.
 
 Minimal `title.json`:
 
@@ -134,6 +139,8 @@ title catalog exactly, including the file list and bytes; local `state.toml`
 selections cannot ship. Extra `forbid` glob patterns and `forbid_magic`
 (hex signature to description) are title data. Owner saves, ROM hints and
 local mod selections are never standard release payload.
+The selected metadata JSON must itself be tracked; ignored local variants
+cannot define release policy.
 
 Launcher assets and shaders are staged only from their committed UI/engine
 sources and the declared title cover. Extra title art uses an `assets` array
@@ -146,3 +153,10 @@ live processes and leaves replay histories alone. Windows command-line paths
 are decoded from the Unicode command line to UTF-8. The replay reproduction
 tool has a 600-second default `--timeout`; expiry returns 124 and retains its
 log and reproduction metadata.
+
+Generation prepares disassembly metadata with `--check`, using the committed
+symbol facts and CFG overlay. A stale import fails before compilation. To
+refresh facts deliberately, run the engine's `diz_annotations.py` with the
+title root and original ROM, inspect and commit the resulting source changes,
+then build. `--annotate-generated` writes comments only into generated C in
+the build tree. Normal builds never refresh tracked `symbols/` files.
