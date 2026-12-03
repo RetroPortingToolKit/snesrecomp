@@ -42,6 +42,8 @@ void snes_runahead_configure(void);
 
 /* 0 disables. Values outside 0..SNES_RUNAHEAD_MAX are clamped. */
 void snes_runahead_set_frames(int frames);
+/* Applies to every setter, including diagnostic environment overrides. */
+void snes_runahead_set_supported(int supported);
 int  snes_runahead_frames(void);
 
 /* True when run-ahead is on AND currently usable (offline, machine ready). */

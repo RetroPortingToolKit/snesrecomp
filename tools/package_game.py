@@ -190,7 +190,7 @@ def assert_catalog(title, metadata, stage):
                   "Packaged mod catalog")
 
 
-def assert_clean(stage, metadata):
+def assert_clean(stage, metadata, licensed_media=()):
     forbidden = (*FORBIDDEN, *metadata.get("forbid", []))
     magic = {b"fLaC": "extracted audio", b"MSU1": "MSU image", b"NES\x1a": "NES image"}
     for signature, description in metadata.get("forbid_magic", {}).items():
@@ -207,7 +207,7 @@ def assert_clean(stage, metadata):
         with source.open("rb") as stream:
             header = stream.read(512)
         for signature, description in magic.items():
-            if header.startswith(signature):
+            if header.startswith(signature) and not (signature == b"MSU1" and relative in licensed_media):
                 raise ValueError(f"Forbidden {description}: {relative}")
 
 
@@ -273,7 +273,7 @@ def bundle_linux_runtime(executable, stage):
     launcher.chmod(0o755)
 
 
-def package(title, build_dir, stage, output, metadata, runtime_dirs):
+def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False):
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
     assert_release_sources(title, build_dir)
     payloads = title_payloads(title, metadata)
@@ -290,6 +290,8 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs):
     if receipt["version"] != version:
         raise ValueError("Build version differs from VERSION")
     executable = build_dir / receipt["executable"]
+    from build_identity import sources,verify
+    verify(build_dir,sources(title,Path(__file__).resolve().parents[1],title/'recomp-ui'),executable)
     if version.encode() not in executable.read_bytes():
         raise ValueError("Executable does not contain the required version stamp")
     assert_no_build_paths(executable, (title, build_dir, Path(__file__).resolve().parents[1]))
@@ -325,17 +327,45 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs):
     for files, destination in payloads:
         for relative, source in files.items():
             copy_payload(source, stage.joinpath(*destination.parts) / relative)
+    from generated_content import stage as stage_content
+    generated=stage_content(content,stage)
+    media=metadata.get('generated_content',{}).get('licensed_media',[])
+    licensed_media={name for name in generated if any(fnmatch.fnmatchcase(name,p) for p in media)}
     if os.name == "nt":
         bundle_windows_runtime(stage, [build_dir, *runtime_dirs])
     elif sys.platform.startswith("linux"):
         bundle_linux_runtime(stage / executable.name, stage)
         for name in native_helpers:
             bundle_linux_runtime(stage / name, stage)
+    elif sys.platform == "darwin":
+        argv=[sys.executable,str(Path(__file__).parent/'release/bundle_macos_runtime.py'),str(stage),
+              '--build',str(build_dir),'--notices',str(stage/'licenses'),'--executable',executable.name]
+        for helper in metadata.get('content_helpers',[]):argv+=['--skip',helper['name']]
+        subprocess.run(argv,check=True)
+        launcher=stage/(metadata['name']+'.command')
+        launcher.write_text('#!/bin/sh\ncd -- "$(dirname -- "$0")"\nexec "./'+executable.name+'" "$@"\n',encoding='utf-8')
+        launcher.chmod(0o755)
     else:
-        raise ValueError("Release packaging is currently supported on Windows and Linux")
+        raise ValueError("Unsupported release platform")
     bundle_notices(build_dir, stage)
+    if appimage:
+        if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
+        image=stage/(metadata['name']+'.AppImage')
+        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),
+            SNES_RELEASE_COVER=str(title/metadata['cover']),
+            SNES_RELEASE_NATIVE_HELPERS=' '.join(native_helpers),
+            SNES_RELEASE_FROZEN_HELPERS=' '.join(item['name'] for item in metadata.get('content_helpers',[])))
+        subprocess.run(['bash',str(Path(__file__).parent/'release/package_appimage.sh'),
+            '--build',str(build_dir),'--assets',str(stage/'assets'),'--notices',str(stage/'licenses'),
+            '--output',str(image),'--exe',executable.name],env=env,check=True)
+        executable_in_stage=stage/executable.name
+        executable_in_stage.unlink()
+        for name in native_helpers:
+            (stage/name).unlink()
+        for item in metadata.get('content_helpers',[]):(stage/item['name']).unlink()
+        (stage/'Run.sh').unlink(missing_ok=True)
     assert_catalog(title, metadata, stage)
-    assert_clean(stage, metadata)
+    assert_clean(stage, metadata, licensed_media)
     hashes = {p.relative_to(stage).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted(stage.rglob("*")) if p.is_file()}
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -371,6 +401,10 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--content-input",action="append",default=[],help="Declared original content input ID=PATH")
+    parser.add_argument("--content-variant",help="Declared content edition; defaults to the release edition")
+    parser.add_argument("--appimage",action="store_true",help="Preserve the existing Linux AppImage format")
+    parser.add_argument("--package-only",action="store_true",help="Package an existing source-matched release build")
     parser.add_argument("--runtime-dir", type=Path, action="append", default=[])
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
@@ -385,15 +419,20 @@ def main():
     for stamp in args.build_dir.glob("snesrecomp-profile-*.json"):
         if json.loads(stamp.read_text())["profile"] != "release":
             raise ValueError("This is a quick build tree; choose a separate release build directory")
-    metadata = build(args.title, args.rom, args.build_dir, args.cache,
-                     profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake,
-                     metadata_file=args.metadata)
+    metadata=json.loads(metadata_path.read_text(encoding="utf-8"))
+    variant=args.content_variant or metadata.get('generated_content',{}).get('release_default')
+    if not args.package_only:
+        metadata = build(args.title, args.rom, args.build_dir, args.cache,
+                         profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake,
+                         metadata_file=args.metadata, content_inputs=args.content_input, content_variant=variant)
+    from generated_content import prepare
+    content=prepare(args.title,args.build_dir,args.rom,metadata,variant=variant,inputs=args.content_input)
     assert_release_sources(args.title, args.build_dir)
     runtime_dirs = args.runtime_dir
     if os.name == "nt" and not runtime_dirs:
         compiler = shutil.which("gcc")
         runtime_dirs = [Path(compiler).parent] if compiler else []
-    package(args.title, args.build_dir, args.stage, args.output, metadata, runtime_dirs)
+    package(args.title, args.build_dir, args.stage, args.output, metadata, runtime_dirs, content, args.appimage)
 
 
 if __name__ == "__main__":

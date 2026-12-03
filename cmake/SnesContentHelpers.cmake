@@ -41,6 +41,7 @@ function(snesrecomp_target_content_helpers target metadata)
             "${CMAKE_CURRENT_BINARY_DIR}/content-helpers/${_name}.json"
             COMMAND "${Python3_EXECUTABLE}" "${SNESRECOMP_FRAMEWORK_ROOT}/tools/build_content_helper.py"
                 --title "${CMAKE_CURRENT_SOURCE_DIR}" --build-dir "${CMAKE_CURRENT_BINARY_DIR}" --name "${_name}"
+                --declaration "${_declaration_file}"
             DEPENDS ${_inputs} "${_declaration_file}"
                 "${SNESRECOMP_FRAMEWORK_ROOT}/tools/build_content_helper.py"
                 "${SNESRECOMP_FRAMEWORK_ROOT}/tools/content_helpers.py" VERBATIM)

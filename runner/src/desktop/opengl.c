@@ -65,12 +65,27 @@ void snesrecomp_opengl_set_horizontal_scale(int scale) {
 static unsigned int g_program, g_flash_program, g_VAO;
 static GlTextureWithSize g_texture;
 static GlslShader *g_glsl_shader;
+int snesrecomp_opengl_shader_loaded(void) {return g_glsl_shader!=NULL;}
 static SnesHdGpu *g_hd_gpu;
 static bool g_hd_tried;
 static uint g_hd_surface_osd;
 static int (*g_hd_surface)(SnesHdGpu *, unsigned, unsigned, unsigned, int, SnesHdGpuImage *);
 static void (*g_hd_observer)(unsigned, unsigned);
 void snesrecomp_opengl_set_hd_observer(void (*observe)(unsigned,unsigned)) {g_hd_observer=observe;}
+void snesrecomp_opengl_video_info(const char **gpu,const char **vendor,
+    const char **driver,int *vsync) {
+  *gpu=(const char *)glGetString(GL_RENDERER);
+  *vendor=(const char *)glGetString(GL_VENDOR);
+  *driver=(const char *)glGetString(GL_VERSION);
+#if SNESRECOMP_SDL3
+  SDL_GL_GetSwapInterval(vsync);
+#else
+  *vsync=SDL_GL_GetSwapInterval();
+#endif
+}
+int snesrecomp_opengl_hd_stats(SnesHdGpuStats *stats) {
+  return g_hd_gpu && SnesHdGpuReadStats(g_hd_gpu,false,stats);
+}
 void snesrecomp_opengl_set_hd_surface(int (*compose)(SnesHdGpu *,
     unsigned, unsigned, unsigned, int, SnesHdGpuImage *)) { g_hd_surface = compose; }
 static const SnesHdFrame *g_hd_frame;

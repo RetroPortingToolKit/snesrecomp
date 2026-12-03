@@ -78,7 +78,10 @@ function(snesrecomp_add_game target)
             if(NOT _id MATCHES "^[A-Za-z0-9_-]+$")
                 message(FATAL_ERROR "Invalid native module id")
             endif()
-            set(_module_dir "${CMAKE_CURRENT_BINARY_DIR}/native-modules/${_id}")
+            if(NOT SNESRECOMP_NATIVE_MODULES_DIR)
+                set(SNESRECOMP_NATIVE_MODULES_DIR "${CMAKE_CURRENT_BINARY_DIR}/native-modules")
+            endif()
+            set(_module_dir "${SNESRECOMP_NATIVE_MODULES_DIR}/${_id}")
             file(GLOB _module_sources CONFIGURE_DEPENDS "${_module_dir}/*.c")
             if(NOT _module_sources OR NOT EXISTS "${_module_dir}/module_namespace.h")
                 message(FATAL_ERROR "Generate declared modules with the engine's tools/build_game.py")
@@ -130,6 +133,13 @@ function(snesrecomp_add_game target)
             $<$<COMPILE_LANGUAGE:C>:-Wno-implicit-function-declaration>)
     endif()
     target_link_libraries(${target} PRIVATE ${SNESRECOMP_RUNNER_LIBRARIES} ${GAME_LIBRARIES})
+    string(JSON _program_name ERROR_VARIABLE _no_program GET "${_metadata}" program_name)
+    if(NOT _no_program)
+        if(_program_name MATCHES "[/\\:]" OR _program_name STREQUAL "")
+            message(FATAL_ERROR "Invalid program display filename")
+        endif()
+        set_target_properties(${target} PROPERTIES OUTPUT_NAME "${_program_name}")
+    endif()
     snesrecomp_target_sdl(${target})
     snesrecomp_target_fiber_compat(${target})
     if(GAME_TIER2)
@@ -218,9 +228,12 @@ function(snesrecomp_add_game target)
         list(JOIN _release_assets ",\n" _release_asset_json)
         file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}-assets.json"
             CONTENT "[\n${_release_asset_json}\n]\n")
-        if(_netplay)
-            snesrecomp_enable_recomp_net(${target})
-        endif()
+    endif()
+    if(_netplay)
+        # A title declaring netplay uses the same internet transport on every
+        # platform. No title carries a private ICE policy switch.
+        set(SNESRECOMP_NET_ICE ON CACHE BOOL "Internet transport for netplay titles" FORCE)
+        snesrecomp_enable_recomp_net(${target})
     endif()
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _version)
     string(STRIP "${_version}" _version)
@@ -250,9 +263,16 @@ function(snesrecomp_add_game target)
         string(SHA256 _snapshot_id "${_identity_inputs}")
         string(SUBSTRING "${_snapshot_id}" 0 24 _snapshot_id)
         string(SHA256 _source_id "${_version};${_game_revision};${_engine_revision};${_game_changes};${_engine_changes}")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD:recomp-ui
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE _ui_revision
+            OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+        string(SHA256 _compatibility_id "${_identity_inputs};ui=${_ui_revision}")
         set_property(SOURCE ${GAME_IDENTITY_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
             SNESRECOMP_SOURCE_BUILD_ID="${_version} ${_game_revision} ${_engine_revision} ${_source_id}"
             SNESRECOMP_SOURCE_DIGEST="${_source_id}"
+            SNESRECOMP_COMPATIBILITY_DIGEST="${_compatibility_id}"
+            SNESRECOMP_UI_REVISION="${_ui_revision}"
+            SNESRECOMP_ENGINE_REVISION="${_engine_revision}"
             SNESRECOMP_GAME_BUILD_ID="${_build_id} ${_snapshot_id}"
             SNESRECOMP_SNAPSHOT_ID="${_snapshot_id}")
     endif()

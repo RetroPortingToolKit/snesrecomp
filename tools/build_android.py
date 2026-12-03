@@ -1,0 +1,98 @@
+"""Shared Android entry for an existing declared Gradle/NDK title."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+import zipfile
+from build_game import build, ENGINE
+
+
+def fetch(lock, destination):
+    for name,spec in json.loads(lock.read_text(encoding='utf-8')).items():
+        if not name.replace('-','').isalnum():raise ValueError('Invalid dependency name')
+        target=destination/name;stamp=target/'.verified'
+        if stamp.is_file() and stamp.read_text()==spec['sha256']:continue
+        archive=destination/(name+'.archive');destination.mkdir(parents=True,exist_ok=True)
+        if not archive.exists():
+            with urllib.request.urlopen(spec['url']) as src,archive.open('wb') as out:shutil.copyfileobj(src,out)
+        with archive.open('rb') as src:
+            if hashlib.file_digest(src,'sha256').hexdigest()!=spec['sha256']:raise ValueError('Dependency hash mismatch: '+name)
+        if target.exists():raise ValueError('Unverified dependency directory: '+str(target))
+        target.mkdir()
+        with tarfile.open(archive) as source:
+            for entry in source.getmembers():
+                parts=Path(entry.name).parts[1:]
+                if not parts:continue
+                # The retired Ant project contains unused aliases.
+                if entry.issym() and '/android-project-ant/' in entry.name:continue
+                entry.name='/'.join(parts)
+                if not(entry.isfile() or entry.isdir()) or not(target/entry.name).resolve().is_relative_to(target.resolve()):
+                    raise ValueError('Unsafe dependency member')
+                source.extract(entry,target,filter='data')
+        stamp.write_text(spec['sha256'])
+        print(name,'verified',flush=True)
+    # Existing SDL2 Android-13 receiver compatibility fix. Downloaded sources
+    # are isolated in the build cache; no submodule working tree is modified.
+    receiver=destination/'SDL/android-project/app/src/main/java/org/libsdl/app/HIDDeviceManager.java'
+    if receiver.is_file():
+        text=receiver.read_text()
+        for name in ('mUsbBroadcast','mBluetoothBroadcast'):
+            line=f'        mContext.registerReceiver({name}, filter);'
+            replacement=f'''        if (Build.VERSION.SDK_INT >= 33) {{
+            mContext.registerReceiver({name}, filter, Context.RECEIVER_NOT_EXPORTED);
+        }} else {{
+        //noinspection UnspecifiedRegisterReceiverFlag
+{line}
+        }}'''
+            if replacement not in text:
+                if text.count(line)!=1:raise ValueError('Review SDL receiver compatibility fix')
+                text=text.replace(line,replacement)
+        receiver.write_text(text,encoding='utf-8',newline='\n')
+
+
+def content(archive,output,expected):
+    with archive.open('rb') as stream:
+        if hashlib.file_digest(stream,'sha256').hexdigest()!=expected:raise ValueError('Desktop content package hash mismatch')
+    output.parent.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(archive) as source,zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED) as dest:
+        for item in source.infolist():
+            parts=item.filename.split('/')
+            if item.is_dir() or not parts or parts[0] not in ('mods','assets','licenses'):continue
+            if '..' in parts or '\\' in item.filename:raise ValueError('Unsafe content member')
+            if item.filename.startswith('assets/shaders/') or item.filename.endswith(('.exe','.dll','.cmd','.ps1','.sh','.pcm','.msu')):continue
+            dest.writestr(item.filename,source.read(item))
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for name in ('title','rom','build-dir','cache','desktop-package'):
+        p.add_argument('--'+name,type=Path,required=True)
+    p.add_argument('--desktop-package-sha256',required=True)
+    p.add_argument('--signing',type=Path)
+    p.add_argument('--debug',action='store_true');p.add_argument('--abis',default='arm64-v8a,x86_64')
+    a=p.parse_args();a.title=a.title.resolve();a.build_dir=a.build_dir.resolve();a.cache=a.cache.resolve()
+    metadata=json.loads((a.title/'title.json').read_text());android=metadata['android']
+    build(a.title,a.rom,a.build_dir,a.cache,profile='release',generate_only=True)
+    dependencies=a.cache/'android-dependencies';fetch(a.title/android['sources'],dependencies)
+    project=a.title/android['project']
+    content(a.desktop_package,project/'app/src/main/assets/content.zip',a.desktop_package_sha256)
+    env=dict(os.environ,SNESRECOMP_ROOT=str(ENGINE),SNESRECOMP_GENERATED_DIR=str(a.build_dir/'generated'),
+        SNESRECOMP_NATIVE_MODULES_DIR=str(a.build_dir/'native-modules'),SNESRECOMP_ANDROID_DEPENDENCIES=str(dependencies),
+        Python3_EXECUTABLE=sys.executable,GRADLE_USER_HOME=str(a.cache/'gradle'),TEMP=str(a.cache/'tmp'),TMP=str(a.cache/'tmp'))
+    if not a.debug:
+        if not a.signing:p.error('Release APKs require the existing private --signing JSON')
+        secrets=json.loads(a.signing.read_text());prefix=android['signing_prefix']
+        for suffix,key in [('KEYSTORE','keystore'),('KEY_ALIAS','alias'),('STORE_PASSWORD','store_password'),('KEY_PASSWORD','key_password')]:
+            env[prefix+'_'+suffix]=secrets[key]
+    wrapper=project/('gradlew.bat' if os.name=='nt' else 'gradlew')
+    tasks=['assembleDebug'] if a.debug else ['assembleRelease','lintRelease']
+    subprocess.run([str(wrapper),'-p',str(project),*tasks,'-Pabis='+a.abis,'--max-workers=2','--console=plain'],env=env,check=True)
+
+
+if __name__=='__main__':main()

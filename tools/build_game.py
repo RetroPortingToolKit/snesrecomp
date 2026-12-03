@@ -54,6 +54,7 @@ def generation_key(title, rom, metadata):
         title_paths.extend(p['file'] for p in module.get('image_overlays', []))
     recipe = load_recipe(title / cfg_dir)
     if recipe:
+        title_paths.extend(recipe.data.get("inputs", []))
         for root in recipe.data.get("source_roots", []):
             title_paths.append(recipe.local(root).relative_to(title).as_posix())
     for root, paths in ((ENGINE, ("tools", "recompiler", "recompiler-rs/src")),
@@ -87,7 +88,7 @@ def build_python(title, cache, cmake, env):
 
 
 def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
-          jobs=2, cmake="cmake", definitions=(), metadata_file=None):
+          jobs=2, cmake="cmake", definitions=(), metadata_file=None, generate_only=False, content_inputs=(), content_variant=None):
     title, rom, build_dir, cache = (Path(p).expanduser().resolve()
                                    for p in (title, rom, build_dir, cache))
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (build_dir, cache)):
@@ -150,6 +151,8 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                      '--image-overlay-sha256', overlay['sha256']]
         run(argv, cwd=title, env=env)
         module_receipt.write_text(key + '\n', encoding='ascii')
+    if generate_only:
+        return metadata
     configuration = "Debug" if profile == "quick" else "Release"
     configure = [cmake, "-S", title, "-B", build_dir, "-G", "Ninja",
                  f"-DCMAKE_BUILD_TYPE={configuration}", "-DBUILD_TESTING=OFF",
@@ -179,9 +182,18 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                 ("SNESRECOMP_BUILD_PROFILE", "SNESRECOMP_ENGINE_PATH", "CMAKE_BUILD_TYPE")):
             raise ValueError(f"Use the named profile/path arguments: {definition}")
         configure.append(definition)
+    from build_identity import sources,save
+    ui=title/'recomp-ui'
+    for definition in definitions:
+        if definition.startswith('-DRECOMP_UI_ROOT='):ui=Path(definition.split('=',1)[1]).resolve()
+    source_identity=sources(title,ENGINE,ui)
     run(configure, cwd=title, env=env)
     run([cmake, "--build", build_dir, "--config", configuration, "--target",
          metadata["executable"], *native_helpers, "--parallel", jobs], cwd=title, env=env)
+    if sources(title,ENGINE,ui)!=source_identity:
+        raise ValueError('Sources changed while the candidate was compiling')
+    executable=build_dir/(metadata.get('program_name',metadata['executable'])+('.exe' if os.name=='nt' else ''))
+    save(build_dir,source_identity,executable)
     helpers = {}
     for name in native_helpers:
         binary = build_dir / (name + ('.exe' if os.name == 'nt' else ''))
@@ -189,6 +201,10 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
     if helpers:
         (build_dir / 'native-helpers.json').write_text(json.dumps(helpers, sort_keys=True), encoding='utf-8')
     # Local build convenience only. A release packager never stages this file.
+    from generated_content import prepare
+    content=prepare(title,build_dir,rom,metadata,variant=content_variant,inputs=content_inputs)
+    if content:
+        (build_dir/'generated-content-current.json').write_text(json.dumps({'root':str(content)}),encoding='utf-8')
     hint = build_dir / "rom.cfg"
     if not hint.exists():
         hint.write_text(str(rom) + "\n", encoding="utf-8")
@@ -204,6 +220,9 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--profile", choices=("quick", "release"), default="quick")
     parser.add_argument("--engine-path", choices=("hle", "lle", "qa-stop"), default="hle")
+    parser.add_argument("--content-input",action="append",default=[],help="Declared original content input ID=PATH")
+    parser.add_argument("--content-variant",help="Declared content edition")
+    parser.add_argument("--generate-only", action="store_true", help="Prepare stock and declared native modules without compiling")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     parser.add_argument("--define", action="append", default=[])
@@ -212,7 +231,8 @@ def main():
         parser.error("--jobs must be positive")
     build(args.title, args.rom, args.build_dir, args.cache, profile=args.profile,
           engine_path=args.engine_path, jobs=args.jobs, cmake=args.cmake, definitions=args.define,
-          metadata_file=args.metadata)
+          metadata_file=args.metadata, generate_only=args.generate_only,
+          content_inputs=args.content_input, content_variant=args.content_variant)
 
 
 if __name__ == "__main__":
