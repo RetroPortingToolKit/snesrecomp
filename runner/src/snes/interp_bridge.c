@@ -791,12 +791,13 @@ static void bridge_aot_boundary_hook(CpuState *cpu) {
          * stall used to land at the next sync -- often the IRQ dispatch
          * itself -- and the poll in between ran 18-60+ clocks early. Sync
          * once per crossed HDMA point; the walk charges the stall. */
-        static uint64_t s_hdma_next;
-        if (s_hdma_next > cpu->master_cycles + 64u * 1364u)
-            s_hdma_next = 0;     /* the clock moved back: a load or a bridge install */
+        static uint64_t s_hdma_next, s_hdma_from;
+        if (cpu->master_cycles < s_hdma_from)
+            s_hdma_next = 0;     /* the clock moved back: a load, a bridge install, an oracle rerun */
         if (g_snes && cpu->master_cycles >= s_hdma_next) {
             if (s_hdma_next)
                 snes_sync_master_clock(g_snes, cpu->master_cycles);
+            s_hdma_from = cpu->master_cycles;
             s_hdma_next = snes_next_hdma_master(g_snes, cpu->master_cycles);
         }
     }
@@ -806,6 +807,19 @@ static void bridge_aot_boundary_hook(CpuState *cpu) {
         s_aot_boundary_marked = 1;
     }
 }
+/* SNESRECOMP_ORACLE / SNESRECOMP_ORACLE_FRAMES (snes/aot_oracle.c): the
+ * bridge side. While interp_only is set no call bounces into compiled code
+ * and no paused compiled body is resumed; a nonzero exclude keeps that one
+ * variant interpreted. The hooks are NULL unless the oracle is on. */
+static int s_oracle_interp_only;
+static uint32_t s_oracle_exclude;
+void (*g_interp_bridge_oracle_call)(CpuState *cpu, uint32_t target, uint8_t frame_size) = 0;
+void (*g_interp_bridge_oracle_collect)(uint32_t key) = 0;
+uint32_t interp_bridge_oracle_key(const CpuState *cpu, uint32_t target) {
+    return ((target & 0xFFFFFFu) << 3) | ((cpu->emulation ? 1u : 0u) << 2) |
+           ((cpu->m_flag ? 1u : 0u) << 1) | (cpu->x_flag ? 1u : 0u);
+}
+
 /* Count of AOT bodies entered through the paired ABI. Exposed so a host
  * can tell a genuinely-compiled run from one that quietly interpreted
  * everything -- without it, a wall-clock tier comparison is unreadable. */
@@ -3172,7 +3186,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         RecompReturn (*resume_fn)(CpuState *) = NULL;
         uint16_t resume_entry_s = 0;
         uint8_t resume_hrv = 0;
-        if (compiled_resume) {
+        if (compiled_resume && !s_oracle_interp_only) {
             /* Compiled code just handed this instruction back (a region-paced
              * fallback: unmodeled, MMIO, a pointer it cannot preview). Run it here
              * once; resuming at it again would hand it back again, forever. */
@@ -3398,7 +3412,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
              * interpret-everything behavior (A/B differential lever). */
             const int bounce_ok =
                 (!yield_pc || lle_yield_bounce_enabled()) &&
-                !lle_bounce_target_excluded(target);
+                !lle_bounce_target_excluded(target) && !s_oracle_interp_only &&
+                !(s_oracle_exclude && s_oracle_exclude == interp_bridge_oracle_key(cpu, target));
             const int has_body  = cpu_dispatch_has_entry(cpu, target);
             if (bounce_ok && has_body) {
                 /* Paired-call ABI: the interp already pushed the return frame, so
@@ -3454,6 +3469,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 interp_edge_note(pc_before, target, INTERP_EDGE_AOT_CALL, op,
                                  (uint16_t)_sp_pre);
                 g_interp_wlog_pc24 = 0;
+                if (g_interp_bridge_oracle_collect)
+                    g_interp_bridge_oracle_collect(interp_bridge_oracle_key(cpu, target));
+                if (!resume_fn && g_interp_bridge_oracle_call)
+                    g_interp_bridge_oracle_call(cpu, target, _fs);
                 RecompReturn _air = resume_fn
                     ? cpu_dispatch_resume_paired(cpu, target, resume_entry_s, _fs, resume_fn)
                     : cpu_dispatch_pc_paired(cpu, target, _fs);
@@ -4706,4 +4725,76 @@ void Tier2CoverageWriteDefaultManifest(const char *rom_title) {
     Tier2CoverageWriteManifest(path, rom_title);
     if (tier2_verbose())
         fprintf(stderr, "[tier2] per-run coverage manifest: %s\n", path);
+}
+
+
+/* ── Oracle support: bridge state and one speculative call ────────────────
+ * The oracle (snes/aot_oracle.c) keeps the machine with RtlOracleSave; this
+ * keeps the bridge's own control state, which the rollback residue does not
+ * carry: compiled-resume records, unwind requests, deadlines, the IRQ latch
+ * source and pre-opcode redirects. */
+void interp_bridge_oracle_interp_only(int on) { s_oracle_interp_only = on; }
+void interp_bridge_oracle_exclude(uint32_t key) { s_oracle_exclude = key; }
+int interp_bridge_oracle_paused(void) { return s_aot_resume_n; }
+
+typedef struct OracleBridgeKeep {
+    AotResumeRec resumes[AOT_RESUME_RECS];
+    int resume_n, captured, unwind_active, unwind_owner, unwind_is_deadline, next_is_deadline;
+    int redirect_valid, redirect_return, apu_driving;
+    uint32_t resume_skip, unwind_pc, redirect_pc, wlog_pc;
+    uint64_t deadline;
+    uint64_t (*latch)(void);
+} OracleBridgeKeep;
+
+void *interp_bridge_oracle_keep(void) {
+    OracleBridgeKeep *k = malloc(sizeof *k);
+    if (!k) return NULL;
+    memcpy(k->resumes, s_aot_resume, sizeof k->resumes);
+    k->resume_n = s_aot_resume_n; k->resume_skip = s_aot_resume_skip; k->captured = s_aot_captured;
+    k->unwind_active = s_lle_unwind_active; k->unwind_owner = s_lle_unwind_owner_depth;
+    k->unwind_is_deadline = s_lle_unwind_is_deadline; k->next_is_deadline = s_lle_next_unwind_is_deadline;
+    k->unwind_pc = s_lle_unwind_pc24;
+    k->redirect_valid = s_pre_opcode_redirect_valid; k->redirect_return = s_pre_opcode_redirect_is_return;
+    k->redirect_pc = s_pre_opcode_redirect_pc24; k->wlog_pc = g_interp_wlog_pc24;
+    k->apu_driving = g_interp_apu_driving;
+    k->deadline = s_lle_master_deadline; k->latch = s_irq_next_latch;
+    return k;
+}
+
+void interp_bridge_oracle_restore(const void *keep) {
+    const OracleBridgeKeep *k = keep;
+    if (!k) return;
+    memcpy(s_aot_resume, k->resumes, sizeof k->resumes);
+    s_aot_resume_n = k->resume_n; s_aot_resume_skip = k->resume_skip; s_aot_captured = k->captured;
+    s_lle_unwind_active = k->unwind_active; s_lle_unwind_owner_depth = k->unwind_owner;
+    s_lle_unwind_is_deadline = k->unwind_is_deadline; s_lle_next_unwind_is_deadline = k->next_is_deadline;
+    s_lle_unwind_pc24 = k->unwind_pc;
+    s_pre_opcode_redirect_valid = k->redirect_valid; s_pre_opcode_redirect_is_return = k->redirect_return;
+    s_pre_opcode_redirect_pc24 = k->redirect_pc; g_interp_wlog_pc24 = k->wlog_pc;
+    g_interp_apu_driving = k->apu_driving;
+    s_lle_master_deadline = k->deadline; s_irq_next_latch = k->latch;
+}
+
+/* Run one call to its return, interpreted alone or through its compiled
+ * body, with no H/V IRQ unwind. The compiled run gets `budget` master clocks
+ * as its deadline, so a call that waits for an interrupt cannot run forever;
+ * the interpreted run is bounded by the step cap. The caller keeps and
+ * restores the machine and this bridge state around it. Returns 1 when the
+ * call returned normally. */
+int interp_bridge_oracle_run_call(CpuState *cpu, uint32_t target, uint8_t frame_size,
+                                  int interpreted, uint64_t budget) {
+    s_lle_master_deadline = interpreted ? 0 : cpu->master_cycles + budget;
+    s_irq_next_latch = 0;
+    if (interpreted) {
+        s_oracle_interp_only = 1;
+        const int ok = interp_bridge_run(cpu, target);
+        s_oracle_interp_only = 0;
+        return ok;
+    }
+    const RecompReturn air = cpu_dispatch_pc_paired(cpu, target, frame_size);
+    if (s_apu_pending_master) {
+        snes_refresh_charge();
+        cpu_aot_instruction_boundary(cpu);
+    }
+    return air == RECOMP_RETURN_NORMAL && !s_lle_unwind_active;
 }

@@ -7,6 +7,8 @@
  * (tools/mesen_scene, irq_log=1): 2-4 IRQs per field at those lines. Each
  * rule below is a way the scaffold's earlier driver broke that chain. */
 #include "beam_frame_driver.h"
+#include <string.h>
+#include <stddef.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,6 +20,7 @@
 #include "snes/cart.h"
 #include "snes/cx4.h"
 #include "snes/dma.h"
+#include "snes/aot_oracle.h"
 #include "snes/interp_bridge.h"
 #include "snes/last_cycle.h"
 #include "snes/ppu.h"
@@ -383,7 +386,38 @@ static void run_frame_exact(void) {
   }
 }
 
+/* The compiled-code oracle (snes/aot_oracle.c) can run each frame twice from
+ * one machine; it keeps this driver's own state between the runs. */
+typedef struct {
+  uint32_t resume_pc;      /* the frame's result: where the CPU resumes, */
+  uint32_t wai_halted;     /* and whether it is halted on WAI */
+  uint32_t last_pc;        /* bookkeeping from here on */
+  uint64_t deadline, hard_deadline, last_dma;
+} DriverKeep;
+static void driver_keep_save(void *out) {
+  DriverKeep k;
+  memset(&k, 0, sizeof k);
+  k.resume_pc = s_resume_pc; k.wai_halted = s_wai_halted; k.last_pc = s_last_pc;
+  k.deadline = s_deadline; k.hard_deadline = s_hard_deadline; k.last_dma = s_last_dma;
+  memcpy(out, &k, sizeof k);
+}
+static void driver_keep_restore(const void *in) {
+  DriverKeep k;
+  memcpy(&k, in, sizeof k);
+  s_resume_pc = k.resume_pc; s_last_pc = k.last_pc; s_wai_halted = k.wai_halted;
+  s_deadline = k.deadline; s_hard_deadline = k.hard_deadline; s_last_dma = k.last_dma;
+}
+static void run_frame_body(void);
+
 void snes_beam_frame_driver_run_frame(void) {
+  static const AotOracleFrameOps ops = {run_frame_body, driver_keep_save, driver_keep_restore, sizeof(DriverKeep),
+                                         offsetof(DriverKeep, last_pc)};
+  if (aot_oracle_frame(&ops))
+    return;
+  run_frame_body();
+}
+
+static void run_frame_body(void) {
   if (snes_beam_frame_driver_exact()) {
     run_frame_exact();
     return;

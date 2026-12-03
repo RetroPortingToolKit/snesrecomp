@@ -1438,6 +1438,12 @@ int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24) {
     return 0;
 }
 
+/* The compiled entries, for coverage reports (SNESRECOMP_ORACLE's UNCOVERED). */
+unsigned cpu_dispatch_entry_count(void) { return (unsigned)ACTIVE_DISPATCH_COUNT; }
+uint32 cpu_dispatch_entry_pc(unsigned index) {
+    return index < (unsigned)ACTIVE_DISPATCH_COUNT ? ACTIVE_DISPATCH[index].pc24 : 0;
+}
+
 uint8 cpu_dispatch_inline_arg_bytes(uint32 pc24) {
     pc24 &= 0xFFFFFFu;
     for (int pass = 0; pass < 2; pass++) {

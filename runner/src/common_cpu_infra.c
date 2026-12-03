@@ -1063,6 +1063,9 @@ void snes_refresh_state_set(uint64_t phase, uint64_t charged_upto) {
   g_refresh_charged_upto = charged_upto;
 }
 
+/* Called once just before the watchdog's longjmp (SNESRECOMP_ORACLE_FRAMES). */
+void (*g_watchdog_pre_jump_hook)(void) = NULL;
+
 // Called at loop headers in generated code — detect infinite loops
 void WatchdogCheck(void) {
   RtlGuestScopeCheckpoint();
@@ -1186,6 +1189,7 @@ void WatchdogCheck(void) {
     g_watchdog_tripped = 1;
     { extern int snes_frame_counter;
       debug_server_profile_latch(snes_frame_counter); }
+    if (g_watchdog_pre_jump_hook) g_watchdog_pre_jump_hook();
     longjmp(g_watchdog_jmp, 1);
   }
 }

@@ -15,6 +15,8 @@
 #include "../dma/hdma_timing_test.c"
 #undef main
 #include "../../runner/src/beam_frame_driver.c"
+/* The compiled-code oracle (snes/aot_oracle.c) is not linked here: off. */
+bool aot_oracle_frame(const AotOracleFrameOps *ops) { (void)ops; return false; }
 #include <assert.h>
 #include <stdlib.h>
 

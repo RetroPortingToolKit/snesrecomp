@@ -97,6 +97,8 @@ everything interpreted, so it is not compiled-code timing.
 
 ### Comparing clocks across tiers
 
+To check results rather than clocks, see [ORACLE.md](ORACLE.md).
+
 `SNESRECOMP_AOTBLK=lo-hi` (a trace build, `-DSNESRECOMP_ENABLE_TRACE=ON`)
 writes one line per instruction in that frame window:
 `[aotblk] f=FRAME pc=$PC24 master=CLOCK`. The clock is the one at the

@@ -694,6 +694,8 @@ void cpu_aot_resume_miss(CpuState *cpu, uint32 key);
 /* Read-only exact-AOT probe used by interpreter bounce and RTS rewriting.
  * A known LLE-only row intentionally returns false. */
 int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24);
+unsigned cpu_dispatch_entry_count(void);
+uint32 cpu_dispatch_entry_pc(unsigned index);
 /* Exact PC identity, or the same alternate bank admitted by ROM dispatch.
  * Never equate WRAM, I/O or cartridge banks just by dropping bank bit 7. */
 int cpu_dispatch_pc_matches(uint32 a, uint32 b);

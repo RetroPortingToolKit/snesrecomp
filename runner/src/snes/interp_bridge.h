@@ -198,6 +198,18 @@ void interp_bridge_clear_idle_polls(void);
  */
 int interp_bridge_run(CpuState *cpu, uint32_t entry_pc24);
 
+/* Compiled-code oracle support (snes/aot_oracle.c, docs/ORACLE.md). */
+extern void (*g_interp_bridge_oracle_call)(CpuState *cpu, uint32_t target, uint8_t frame_size);
+extern void (*g_interp_bridge_oracle_collect)(uint32_t key);
+uint32_t interp_bridge_oracle_key(const CpuState *cpu, uint32_t target);  /* pc24 << 3 | E M X */
+void interp_bridge_oracle_interp_only(int on);
+void interp_bridge_oracle_exclude(uint32_t key);
+int interp_bridge_oracle_paused(void);           /* compiled bodies paused for resume */
+void *interp_bridge_oracle_keep(void);           /* malloc'd; free() it */
+void interp_bridge_oracle_restore(const void *keep);
+int interp_bridge_oracle_run_call(CpuState *cpu, uint32_t target, uint8_t frame_size,
+                                  int interpreted, uint64_t budget);
+
 /* Only for a main-thread isolated scope entered outside all guest calls.
  * Discards host call-control left behind by a bounded scope's longjmp.
  * Simulation residue must separately be restored by the scope owner. */
