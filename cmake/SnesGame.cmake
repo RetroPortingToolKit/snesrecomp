@@ -1,5 +1,6 @@
 include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../runner/runner.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../runner/render_workers.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/SnesContentHelpers.cmake")
 
 function(_snesrecomp_release_asset target source destination)
