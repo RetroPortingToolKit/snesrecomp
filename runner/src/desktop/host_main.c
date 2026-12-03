@@ -3316,6 +3316,10 @@ static void host_lobby_ensure_init(void) {
   memset(&opts, 0, sizeof(opts));
   opts.rematch_set_ready = 1;
   opts.max_players = g_game->num_players;
+  if (g_game->lobby_options) {
+    opts = *g_game->lobby_options;
+    if (!opts.max_players) opts.max_players = g_game->num_players;
+  }
   if (snes_host_lobby_init(&id, &opts) != 0)
     fprintf(stderr, "netplay: snes_host_lobby_init failed\n");
 }

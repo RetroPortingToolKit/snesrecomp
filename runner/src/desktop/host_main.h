@@ -54,6 +54,7 @@ struct RecompLauncherCModProvider;
 struct SnesHdFrame;
 struct RecompLauncherCGameInfo;
 struct SnesReplaySessionGame;
+struct SnesHostLobbyOpts;
 struct SDL_Window;
 union SDL_Event;
 
@@ -216,6 +217,8 @@ typedef struct SnesDesktopHostGame {
 
   /* Optional title policy after the shared launcher has been seeded. */
   void (*configure_launcher)(struct RecompLauncherCGameInfo *info);
+  /* Title match rules and cosmetic policy; lobby lifecycle stays in the host. */
+  const struct SnesHostLobbyOpts *lobby_options;
   /* Before a netplay launch commits mods. from_lobby distinguishes an
    * agreed room plan from direct/environment launch. Return 0 to refuse. */
   int (*prepare_netplay)(int from_lobby, char *reason, size_t reason_cap);
