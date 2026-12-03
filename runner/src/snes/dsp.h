@@ -159,9 +159,10 @@ Dsp *dsp_init(uint8_t *ram);
 void dsp_free(Dsp* dsp);
 void dsp_reset(Dsp* dsp);
 void dsp_cycle(Dsp* dsp);
-/* The per-clock S-DSP (dsp_clock.c): on unless SNESRECOMP_DSP_PER_CLOCK=0; then apu_cycle runs dsp_clock every
- * SPC cycle instead of dsp_cycle every 32nd. */
+/* Build-selected: native sample service, or the named LLE per-clock DSP. */
 bool dsp_perClock(void);
+void dsp_reportServices(FILE *stream, uint64_t reference_clocks);
+uint64_t dsp_referenceClocks(void);
 void dsp_clock(Dsp* dsp);
 void dsp_clockReset(Dsp* dsp);
 void dsp_clockWrite(Dsp* dsp, uint8_t adr, uint8_t val);

@@ -160,3 +160,23 @@ refresh facts deliberately, run the engine's `diz_annotations.py` with the
 title root and original ROM, inspect and commit the resulting source changes,
 then build. `--annotate-generated` writes comments only into generated C in
 the build tree. Normal builds never refresh tracked `symbols/` files.
+
+## Host extension hooks
+
+The descriptor can attach title event/pause policy and an external completed
+surface; SDL/OpenGL presentation, auxiliary windows and surface composition
+remain in the engine. A title supplies view rectangles through `secondary_view`
+and `SnesSurfaceView` data, not another window loop. `on_machine_ready` runs
+after machine registration and mod activation. A visible title diagnostics mod
+may request the common `coverage_bundle_enabled` capture hook.
+
+`ConfigSetBindings` registers persistent title settings with the shared INI
+parser/writer. The title supplies data, defaults and optional enum codecs.
+`SnesSettingsMod` supplies common Mods-page feature/option routing, including
+player-supplied resource pickers; a title supplies resource validation.
+
+Diagnostic builds retain up to 120 completed pictures, bounded to 128 MiB,
+for PresentationDebug (Ctrl+F5), PresentationStepForward (Ctrl+F6) and
+PresentationStepBack (Ctrl+F7). These controls freeze pictures and do not
+rewind the simulation. They are unavailable during netplay and compile to
+no-ops in player builds. Save states and rewind are separate controls.

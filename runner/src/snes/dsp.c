@@ -18,6 +18,18 @@
 #error SNESRECOMP_DSP_NATIVE_MIX must be 0 or 1
 #endif
 
+/* Keep scheduling and mixing under the same build selection. Previously the
+ * native mixer was compiled but a separate, default-on environment switch
+ * diverted every sample to the per-clock reference DSP instead. */
+static uint64_t s_dsp_sample_calls;
+void dsp_reportServices(FILE *stream, uint64_t reference_clocks) {
+  fprintf(stream, "{\"snesrecomp_audio_services\":{\"provider\":\"%s\","
+      "\"sample_calls\":%llu,\"reference_clocks\":%llu}}\n",
+      SNESRECOMP_DSP_NATIVE_MIX ? "native-sample-mixer" : "reference-per-clock",
+      (unsigned long long)s_dsp_sample_calls,
+      (unsigned long long)reference_clocks);
+}
+
 static const int rateValues[32] = {
   0, 2048, 1536, 1280, 1024, 768, 640, 512,
   384, 320, 256, 192, 160, 128, 96, 80,
@@ -271,6 +283,7 @@ void dsp_set_output_suppressed(Dsp *dsp, bool suppressed) {
 }
 
 void dsp_cycle(Dsp* dsp) {
+  s_dsp_sample_calls++;
   if (--dsp->rateCounter < 0) dsp->rateCounter = 0x77ff;
   int totalL = 0;
   int totalR = 0;

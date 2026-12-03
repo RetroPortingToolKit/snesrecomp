@@ -84,4 +84,10 @@ void snes_beam_frame_driver_state_loaded(uint32_t version);
 const char *snes_beam_frame_driver_state_identity(void);
 bool snes_beam_frame_driver_state_preflight(const void *data, size_t size);
 
+/* Identity strings must remain alive for the application's lifetime. Titles
+ * without extra CPU hooks share scheduling and snapshot wiring too. */
+struct RtlGameInfo;
+const struct RtlGameInfo *snes_beam_frame_driver_game_info(
+    const char *title, const char *save_name_prefix);
+
 #endif /* SNESRECOMP_BEAM_FRAME_DRIVER_H */

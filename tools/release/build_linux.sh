@@ -66,7 +66,7 @@ if [ -z "$VERSION" ]; then
   [ -n "$VERSION" ] || VERSION="dev"
 fi
 FLAGS+=( -DSNESRECOMP_BUILD_VERSION="$VERSION" -DSNESRECOMP_ENABLE_LUA="$ENABLE_LUA"
-         -DSNESRECOMP_FRAME_IMPL=HLE -DSNESRECOMP_APU_TIME_IMPL=NATIVE
+         -DSNESRECOMP_FRAME_IMPL=AUTO -DSNESRECOMP_APU_TIME_IMPL=NATIVE
          -DSNESRECOMP_DSP_MIX_IMPL=NATIVE )
 if declare -F configure_game >/dev/null; then configure_game; fi
 if [ "$VARIANT" != stock ] && ! declare -F configure_game >/dev/null; then

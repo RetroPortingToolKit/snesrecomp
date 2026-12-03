@@ -5,7 +5,7 @@
 #include <string.h>
 #include "snes/ppu.h"
 #include "snes/ws_shadow.h"
-#include "snes/mmx_door.h"
+#include "metatile_fixture.h"
 
 int snes_frame_counter;
 static Ppu p;
@@ -40,10 +40,10 @@ int main(void) {
   uint16_t wall[3][4]={{0x0c07,0x0c07,0x0c42,0x0c42},
                       {0x0c43,0x0c43,0x0c43,0x0c43},
                       {0x8c42,0x8c42,0x8c07,0x8c07}};
-  assert(!MmxDoorBody(wall));
-  assert(MmxDoorBody(x3) && MmxDoorBody(x2));
-  x3[1][0] ^= 1; assert(!MmxDoorBody(x3));
-  memset(x2,0,sizeof(x2)); assert(!MmxDoorBody(x2));
+  assert(!fixture_pattern(wall));
+  assert(fixture_pattern(x3) && fixture_pattern(x2));
+  x3[1][0] ^= 1; assert(!fixture_pattern(x3));
+  memset(x2,0,sizeof(x2)); assert(!fixture_pattern(x2));
   setup(0x1c00,0x1300);
   assert(WsShadowTile(0,100,0x300,0,0x5000,0x1234)==0x1234 && calls==0);
   assert(WsShadowTile(0,255,0x300,0,0x5000,0x5678)==0x5678 && calls==0);

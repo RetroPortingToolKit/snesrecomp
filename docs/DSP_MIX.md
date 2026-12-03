@@ -1,41 +1,30 @@
-# DSP dry/echo mixing
+# DSP scheduling and mixing
 
-`SNESRECOMP_DSP_MIX_IMPL=LLE|NATIVE` selects voice-bus mixing at build time.
-The default is `LLE`; `NATIVE` is an opt-in shared-engine experiment pending
-combined title qualification. Both paths are portable C. CMake reports the
-effective choice. Keep the game's other configuration arguments, for example:
+The named `hle` build selects `SNESRECOMP_DSP_MIX_IMPL=NATIVE` by default on
+every host. Both `dsp.c` and `dsp_clock.c` receive that selection: the normal
+path actually calls the sample-level DSP and its fused voice mixer. Previously
+the native mixer was compiled while a default-on per-clock switch bypassed it.
+The retired `SNESRECOMP_DSP_PER_CLOCK` environment override is an error.
 
-```sh
-cmake -S . -B build -DSNESRECOMP_DSP_MIX_IMPL=NATIVE
-cmake --build build
-```
+The native pass computes each voice's scaled stereo contribution once and
+accumulates dry and enabled echo buses in voice order, saturating after each
+voice. The optional output-voice mirror uses the same fusion. BRR decoding,
+interpolation, envelopes, register/status updates, FIR, echo RAM writes and PCM
+publication occur through the sample-level DSP. SPC700 execution, CPU/SPC port
+ordering, output-rate conversion and host audio consumption remain separate.
 
-The native pass computes each voice's signed, scaled left/right contribution
-once, then accumulates the dry and enabled echo buses in the original voice
-order, saturating each bus after each contributing voice. The optional output
-voice mirror uses the same fusion with its independently masked voice outputs.
-The scalar path retains the second echo-input pass.
+The named `lle` build selects per-clock reference DSP scheduling and reference
+mixing together. It retains the hardware register-read schedule within each
+sample. The sample and per-clock schedules need not have identical cycles,
+internal bytes or PCM to satisfy the native path's player-facing contract.
+Current-build state/load, rewind and rollback remain required. There is no
+old-state migration contract.
 
-SPC execution, CPU/SPC port ordering, timers, live BRR RAM reads, Gaussian
-interpolation, key-on/off and envelope changes, DSP register readback, FIR
-rounding, echo feedback/RAM writes and PCM publication keep their current
-behavior. The enhanced shadow mixer may substitute the dry total but does not
-modify canonical voice outputs. Host output-rate conversion, the occupancy
-servo and recovery fades are unchanged. No music-driver ABI is assumed.
+Startup identifies `native-sample-mixer` or `reference-per-clock`. Normal exit
+reports sample calls and reference clocks even when diagnostic histories are
+off. A native build with reference clocks is visible in that report.
 
-The exact contract is identical signed 16-bit stereo PCM, sample counts and
-DSP/RAM effects. Both implementations use the existing state fields and ring;
-there is no new cache or unfinished job to serialize. Current-build snapshots,
-rewind and rollback retain that representation. Runtime implementation changes
-and old-state migration are not part of this selector.
-
-The ROM-free differential test builds both implementations in one executable:
-
-```sh
-python tests/audio/run_dsp_mix_test.py --cc gcc
-```
-
-It compares PCM, DSP state and all 64 KiB of shared RAM across 65,536 samples
-with live BRR/register writes, all 256 output voice masks, echo, suppression,
-ring wrap and state restore. Built-game measurements and current-build state
-checks remain necessary; a component result alone does not prove a game gain.
+`tests/audio/run_dsp_mix_test.py` is the existing ROM-free comparison of the
+two bus accumulation implementations within the sample-level DSP. It does
+not compare or qualify the sample scheduler against the per-clock scheduler.
+Source review and compilation alone do not establish audio acceptance.

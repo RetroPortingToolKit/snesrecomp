@@ -1,5 +1,5 @@
 /*
- * The S-DSP stepped per SPC clock (SNESRECOMP_DSP_PER_CLOCK, default on).
+ * The named LLE build's S-DSP, stepped per SPC clock.
  *
  * dsp.c computes a whole output sample at one clock. The hardware spreads a
  * sample over 32 clocks: each voice does its work in nine steps at fixed
@@ -26,13 +26,24 @@ enum { R_MVOLL = 0x0c, R_MVOLR = 0x1c, R_EVOLL = 0x2c, R_EVOLR = 0x3c, R_KON = 0
 enum { V_VOLL, V_VOLR, V_PITCHL, V_PITCHH, V_SRCN, V_ADSR1, V_ADSR2, V_GAIN, V_ENVX, V_OUTX };
 enum { M_RELEASE, M_ATTACK, M_DECAY, M_SUSTAIN };
 
-static int s_per_clock = -1;
+#ifndef SNESRECOMP_DSP_NATIVE_MIX
+#define SNESRECOMP_DSP_NATIVE_MIX 0
+#endif
+static uint64_t s_reference_clocks;
+uint64_t dsp_referenceClocks(void) { return s_reference_clocks; }
 bool dsp_perClock(void) {
-  if (s_per_clock < 0) {
-    const char *e = getenv("SNESRECOMP_DSP_PER_CLOCK");
-    s_per_clock = !(e && e[0] == '0');
+  static bool reported;
+  if (!reported) {
+    const char *obsolete = getenv("SNESRECOMP_DSP_PER_CLOCK");
+    if (obsolete && *obsolete) {
+      fputs("[dsp] SNESRECOMP_DSP_PER_CLOCK is retired; select the named hle or lle build\n", stderr);
+      exit(2);
+    }
+    fprintf(stderr, "[dsp] provider=%s\n",
+        SNESRECOMP_DSP_NATIVE_MIX ? "native-sample-mixer" : "reference-per-clock");
+    reported = true;
   }
-  return s_per_clock;
+  return !SNESRECOMP_DSP_NATIVE_MIX;
 }
 
 static int16_t clamp16(int32_t v) { return v < -0x8000 ? -0x8000 : v > 0x7fff ? 0x7fff : (int16_t)v; }
@@ -347,6 +358,7 @@ static void voice_step(Dsp *dsp, int v, int s) {
 }
 
 void dsp_clock(Dsp *dsp) {
+  s_reference_clocks++;
   DspClock *c = &dsp->clk;
   int clock = c->step;
   uint8_t voices = 0xff;

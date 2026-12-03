@@ -79,6 +79,10 @@
 #include "host_paths.h"
 #include "host_args.h"
 #include "headless_capture.h"
+#include "coverage_bundle.h"
+#include "secondary_views.h"
+#include "presentation_history.h"
+#include "execution_mode.h"
 #include "host_relaunch.h"
 #include "keybinds.h"
 #include "host_report.h"
@@ -504,6 +508,11 @@ static int WindowBaseHeight(void) {
 
 static int g_last_drawable_width, g_last_drawable_height;
 static const char *g_active_config_file;
+static uint32_t g_enhanced_field[kSnesDesktopMaxFrameWidth * 240];
+static bool g_enhanced_field_valid;
+static uint64_t s_enhanced_fields_produced;
+static uint64_t s_enhanced_compositions, s_game_compositions, s_ppu_compositions;
+static uint64_t s_external_compositions, s_hires_compositions;
 static int g_sdl_audio_mixer_volume = SNESRECOMP_SDL_MIX_MAXVOLUME;
 
 static struct RendererFuncs g_renderer_funcs;
@@ -540,10 +549,10 @@ static int g_frozen_w, g_frozen_h;
  * frame rather than once per present. */
 static unsigned g_present_frame;
 
-#ifndef SNESRECOMP_FRAME_STAGING_HLE
-#define SNESRECOMP_FRAME_STAGING_HLE 0
+#ifndef SNESRECOMP_FRAME_STAGING
+#define SNESRECOMP_FRAME_STAGING 0
 #endif
-#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING_HLE
+#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
 /* Compose where reads are cheap, then upload with a write-only row copy.
  * The frozen overlay snapshot and optional OSD/blend read this frame. */
 static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * 240];
@@ -646,14 +655,18 @@ int snesrecomp_get_window_scale(void)
 }
 
 int snesrecomp_desktop_new_renderer(void) {
-  return (g_ppu_render_flags & kPpuRenderFlags_NewRenderer) != 0;
+  return PpuSpanRendererEnabled();
+}
+const char *snesrecomp_desktop_config_path(void) {
+  return g_active_config_file ? g_active_config_file : "config.ini";
 }
 
 void snesrecomp_desktop_set_new_renderer(int enabled) {
-  g_config.new_renderer = enabled != 0;
+  /* Legacy source API; the named build owns the provider. */
+  enabled = PpuSpanRendererEnabled();
   if (enabled) g_ppu_render_flags |= kPpuRenderFlags_NewRenderer;
   else g_ppu_render_flags &= ~kPpuRenderFlags_NewRenderer;
-  g_new_ppu = g_ws_active || enabled != 0;
+  g_new_ppu = enabled != 0;
 }
 
 /* Presentation frame blending (config.ini [Graphics] FrameBlend, the
@@ -682,6 +695,8 @@ static void FrameBlendConfigure(void) {
 }
 
 static void GameReset(void) {
+  g_enhanced_field_valid = false;
+  SnesPresentationHistoryClear();
   if (g_game->on_reset) g_game->on_reset();
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
   if (g_blend) recomp_frame_blend_reset(g_blend);   /* never blend across a jump */
@@ -821,26 +836,20 @@ static void PreparePpuFrame(void) {
   g_snes_width = fw;
   g_snes_height = fh;
   /* Native widescreen ports rasterize directly into the widened field. */
-  g_ws_extra = g_game->native_widescreen ? (fw - 256) / 2 : 0;
+  g_ws_extra = (g_game->native_widescreen ||
+      (g_game->game_info && g_game->game_info->enhanced_render_frame)) ? (fw - 256) / 2 : 0;
   g_ws_active = g_ws_extra != 0;
-  g_new_ppu = (g_ppu_render_flags & kPpuRenderFlags_NewRenderer) != 0;
+  snesrecomp_desktop_set_new_renderer(PpuSpanRendererEnabled());
   if (g_config.no_sprite_limits)
     g_ppu_render_flags |= kPpuRenderFlags_NoSpriteLimits;
   else
     g_ppu_render_flags &= ~kPpuRenderFlags_NoSpriteLimits;
-  /* Neither render flag is widescreen-specific: kPpuRenderFlags_NewRenderer
-   * selects the span renderer over the per-pixel reference one, and
-   * kPpuRenderFlags_NoSpriteLimits lifts the per-line sprite cap. Widescreen
-   * is carried by PpuSetExtraSpace and the ws* fields, not by these bits.
-   * Gating the whole word on native_widescreen therefore silently discarded
-   * BOTH settings on every non-widescreen port: config `NewRenderer`, the
-   * ToggleRenderer hotkey and `no_sprite_limits` all resolved to a value the
-   * PPU never saw, so those ports always ran the reference rasteriser. */
+  /* Sprite limits remain elective; native/reference is fixed by the build.
+   * Widescreen geometry is carried by PpuSetExtraSpace and the ws* fields. */
   uint32 flags = g_ppu_render_flags;
-  if (g_ws_active) flags |= kPpuRenderFlags_NewRenderer;
   PpuBeginDrawing(g_ppu, g_my_pixels,
                   (g_game->native_widescreen ? fw : 256) * 4, flags);
-  PpuSetExtraSpace(g_ppu, (uint16_t)g_ws_extra);
+  PpuSetExtraSpace(g_ppu, g_game->native_widescreen ? (uint16_t)g_ws_extra : 0);
   /* Custom compositors own both columns through the additive hi-res hook. */
   PpuBindHiresSurface(g_ppu,
       !g_game->draw_frame || g_game->draw_hires_frame ? g_hires_pixels : NULL,
@@ -1421,21 +1430,53 @@ static SDL_HitTestResult HitTestCallback(SDL_Window *win, const SDL_Point *pt, v
  * interpolated present. The game's draw_ppu_frame runs guest code (the
  * raster IRQ), which is why nothing else in this file may call it. */
 static void CaptureSimulationFrame(unsigned number) {
-  PreparePpuFrame();
-  if (g_game->begin_sim_frame) g_game->begin_sim_frame(number);
+  g_enhanced_field_valid = false;
+  const bool pixels = PpuPixelsRequested();
+  if (pixels) PreparePpuFrame();
+  if (pixels && g_game->begin_sim_frame) g_game->begin_sim_frame(number);
   if (g_rtl_game_info && g_rtl_game_info->draw_ppu_frame)
     g_rtl_game_info->draw_ppu_frame();
-  if (g_game->end_sim_frame) g_game->end_sim_frame(g_my_pixels, number);
-  if (g_game->publish_native_field) g_game->publish_native_field(g_my_pixels, number);
+  if (pixels && g_game->end_sim_frame) g_game->end_sim_frame(g_my_pixels, number);
+  if (pixels && g_game->publish_native_field) g_game->publish_native_field(g_my_pixels, number);
+  /* Produce a whole-frame output from this completed simulation, before a
+   * run-ahead restore can invalidate a title's transient renderer caches.
+   * Additional presents consume these pixels without rerunning guest work. */
+  if (pixels && snesrecomp_execution_optimized_allowed(snesrecomp_execution_policy()) &&
+      g_rtl_game_info && g_rtl_game_info->enhanced_render_frame && !PpuHiresFrame(g_ppu)) {
+    const int source_width = g_game->native_widescreen ? g_snes_width : 256;
+    const int copy_width = source_width < g_snes_width ? source_width : g_snes_width;
+    const int source_x = (source_width - copy_width) / 2;
+    const int destination_x = (g_snes_width - copy_width) / 2;
+    memset(g_enhanced_field, 0, (size_t)g_snes_width * g_snes_height * 4);
+    for (int y = 0; y < g_snes_height; ++y)
+      memcpy(g_enhanced_field + (size_t)y * g_snes_width + destination_x,
+          g_my_pixels + ((size_t)y * source_width + source_x) * 4, (size_t)copy_width * 4);
+    RtlEnhancedRendererFrame frame = {0};
+    frame.pixels = (uint8_t *)g_enhanced_field;
+    frame.pitch = (size_t)g_snes_width * 4;
+    frame.width = g_snes_width; frame.height = g_snes_height;
+    frame.render_flags = g_ppu_render_flags; frame.widescreen_extra = (uint16)g_ws_extra;
+    frame.default_renderer_done = 1;
+    if (g_rtl_game_info->enhanced_render_frame(&frame) == kRtlEnhancedRender_Handled) {
+      g_enhanced_field_valid = true;
+      s_enhanced_fields_produced++;
+    }
+  }
 }
 
 #if defined(SNESRECOMP_NET_ROLLBACK)
 static void NetplayReplayFrame(uint32_t inputs, uint32_t tick) {
+  (void)tick;
   bool was_replaying = g_host_replaying_frame;
   g_host_replaying_frame = true;
+  bool was_drawing = PpuSetPixelsRequested(false);
   if (g_game->before_run_frame) g_game->before_run_frame();
   RtlRunFrame(inputs);
-  CaptureSimulationFrame(tick + 1);
+  /* Raster callbacks may execute guest IRQs/HDMA. Retain those effects, but
+   * neither build a native picture nor publish a discarded rollback field. */
+  if (g_rtl_game_info && g_rtl_game_info->draw_ppu_frame)
+    g_rtl_game_info->draw_ppu_frame();
+  PpuSetPixelsRequested(was_drawing);
   g_host_replaying_frame = was_replaying;
 }
 #endif
@@ -1454,7 +1495,11 @@ static void RunaheadCapture(void *context, int for_picture) {
    * no prepare, no begin/end sim frame, so a title-owned renderer's per-frame
    * capture still belongs to the speculated frame that follows. */
   if (g_rtl_game_info && g_rtl_game_info->draw_ppu_frame)
+  {
+    bool was_drawing = PpuSetPixelsRequested(false);
     g_rtl_game_info->draw_ppu_frame();
+    PpuSetPixelsRequested(was_drawing);
+  }
 }
 
 static bool HasHiresField(void) {
@@ -1497,6 +1542,11 @@ static int ComposeStateThumbnail(uint32_t *dst, size_t cap, int *w, int *h) {
     *w = g_snes_width; *h = g_snes_height;
     return 1;
   }
+  if (g_enhanced_field_valid) {
+    memcpy(dst, g_enhanced_field, pixels * 4);
+    *w = g_snes_width; *h = g_snes_height;
+    return 1;
+  }
   if (!g_game->draw_frame) return 0;
   if (!g_game->draw_frame((uint8 *)dst, (size_t)g_snes_width * 4, g_my_pixels,
                           g_snes_width, g_snes_height, 1.0))
@@ -1510,6 +1560,7 @@ static void NoteStateFrame(void) {
   if (g_ppu && g_ppu->renderBuffer) {
     int width = g_game->native_widescreen ? g_snes_width : 256;
     const uint32_t *frame = (const uint32_t *)g_ppu->renderBuffer;
+    if (g_enhanced_field_valid) { frame = g_enhanced_field; width = g_snes_width; }
     if (HasHiresField() && ReserveHiresPreview()) {
       size_t pixels = (size_t)g_snes_width * g_snes_height;
       uint32_t *preview = (uint32_t *)(g_hires_preview + pixels * 8);
@@ -1528,15 +1579,27 @@ void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
   g_custom_frame = false;
   if (g_present_horizontal_scale == 2 && HasHiresField()) {
     if (!ComposeHiresFrame(pixel_buffer, pitch)) Die("Invalid hi-res frame surface");
+    s_hires_compositions++;
     g_custom_frame = g_game->draw_hires_frame != NULL;
     debug_server_note_composed_frame(pixel_buffer, (unsigned)pitch,
                                      g_snes_width * 2, g_snes_height);
+    return;
+  }
+  if (g_enhanced_field_valid) {
+    for (int y = 0; y < g_snes_height; ++y)
+      memcpy(pixel_buffer + (size_t)y * pitch, g_enhanced_field + (size_t)y * g_snes_width,
+          (size_t)g_snes_width * 4);
+    s_enhanced_compositions++;
+    g_custom_frame = true;
+    debug_server_note_composed_frame(pixel_buffer, (unsigned)pitch,
+        g_snes_width, g_snes_height);
     return;
   }
   if (g_game->draw_frame &&
       g_game->draw_frame(pixel_buffer, pitch, g_my_pixels, g_snes_width,
                          g_snes_height, g_present_alpha)) {
     g_custom_frame = true;
+    s_game_compositions++;
     /* Publish what the title actually composed. The debug surface otherwise
      * captures g_ppu->renderBuffer, which for a game-owned compositor is the
      * authentic 256-column raster it composed FROM -- so a wide frame reads
@@ -1547,6 +1610,7 @@ void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
     return;
   }
   debug_server_note_composed_frame(NULL, 0, 0, 0);
+  s_ppu_compositions++;
   RtlWidescreenPresent(pixel_buffer, pitch, g_my_pixels, g_snes_width, g_snes_height);
 }
 
@@ -1636,6 +1700,44 @@ static void WritePpm(const char *path, const uint8 *pixel_buffer, int pitch,
 
 static void DrawPpuFrameWithPerf(void) {
   double profile_start = ProfileStart();
+  if (g_game->present_frame) {
+    int drawable_width, drawable_height;
+    SnesDesktopPresentSurface surface = {0};
+    g_renderer_funcs.GetOutputSize(&drawable_width, &drawable_height);
+    if (g_game->present_frame(g_my_pixels,
+        g_game->native_widescreen ? g_snes_width : 256, g_snes_height,
+        drawable_width, drawable_height, &surface)) {
+      if (!surface.pixels || surface.width <= 0 || surface.height <= 0 ||
+          surface.width > 16384 || surface.height > 16384 ||
+          surface.pitch < (size_t)surface.width * 4)
+        Die("Invalid game presentation surface");
+      SetPresenterDotScale(1);
+      uint8_t *destination = NULL;
+      int pitch;
+      g_renderer_funcs.BeginDraw(surface.width, surface.height, &destination, &pitch);
+      if (destination) {
+        s_external_compositions++;
+        for (int y = 0; y < surface.height; ++y)
+          memcpy(destination + (size_t)y * pitch,
+              (const uint8_t *)surface.pixels + (size_t)y * surface.pitch,
+              (size_t)surface.width * 4);
+        SnesPresentationHistoryRecord(destination, pitch, surface.width, surface.height);
+        ComposeOsd(destination, pitch, surface.width, surface.height, 1);
+        debug_server_note_composed_frame(destination, (unsigned)pitch,
+            surface.width, surface.height);
+        FrameDump_Present(g_present_frame, destination, pitch, surface.width, surface.height);
+      }
+      ProfileEnd(kProfileCompose, profile_start);
+      profile_start = ProfileStart();
+      g_renderer_funcs.EndDraw();
+      if (!SnesSecondaryViewsPresent(g_window, g_my_pixels,
+          g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
+        Die("Unable to present a player view");
+      ProfileEnd(kProfilePresent, profile_start);
+      RecordFrameTiming(g_present_frame);
+      return;
+    }
+  }
   /* The completed simulation owns raster dimensions and line marks. A
    * present must not rebind its buffers to a newer window size. */
   SetPresenterDotScale(HasHiresField() ? 2 : 1);
@@ -1660,10 +1762,10 @@ static void DrawPpuFrameWithPerf(void) {
    * draw/blend/snapshot/OSD order and upload the same bytes once at the end. */
   uint8 *pixel_buffer = present_buffer;
   int pitch = present_pitch;
-#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING_HLE
+#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
   const size_t frame_bytes = (size_t)(present_width * render_scale) *
                              (size_t)(g_snes_height * render_scale) * 4u;
-  bool staged = SNESRECOMP_FRAME_STAGING_HLE &&
+  bool staged = SNESRECOMP_FRAME_STAGING &&
                 frame_bytes <= sizeof(g_frame_stage);
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
   const bool blending = g_config.frame_blend && g_blend &&
@@ -1678,6 +1780,7 @@ static void DrawPpuFrameWithPerf(void) {
 
   profile_start = ProfileStart();
   RtlDrawPpuFrame(pixel_buffer, pitch, g_ppu_render_flags);
+  SnesPresentationHistoryRecord(pixel_buffer, pitch, present_width, g_snes_height);
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
   /* The shared blend keeps the UNBLENDED frame, so the mix never feeds back
    * on itself, and the PPU's own renderBuffer stays pure for thumbnails.
@@ -1848,7 +1951,7 @@ static void DrawPpuFrameWithPerf(void) {
   }
 
 
-#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING_HLE
+#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
   /* One linear, write-only copy into the presenter's buffer -- the access
    * pattern write-combined memory is good at. */
   if (staged) {
@@ -1865,6 +1968,9 @@ static void DrawPpuFrameWithPerf(void) {
   g_renderer_funcs.EndDraw();
   ProfileEnd(kProfilePresent, profile_start);
   RecordFrameTiming(g_present_frame);
+  if (!SnesSecondaryViewsPresent(g_window, g_my_pixels,
+      g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
+    Die("Unable to present a player view");
 }
 
 /* Seat-0 input word the overlays navigate with — the same sources the guest
@@ -4206,6 +4312,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   }
   if (game->editable_state_menu_controller) ConfigEnableStateMenuPadBinding();
   if (game->state_menu_hotkeys) ConfigUseStateMenuDefaults();
+  ConfigUsePresentationDebugDefaults();
   if (game->in_game_launcher) ConfigUseInGameLauncherDefaults();
   /* Before parsing: default [GamepadMap] rows exist for each routed seat. */
   ConfigSetPadSeats(HostConfiguredSeats());
@@ -4656,6 +4763,10 @@ error_reading:;
   if (g_mods_ready)
     snes_mod_runtime_activate_plugins_c();
 #endif
+  if (game->coverage_bundle_enabled && game->coverage_bundle_enabled() &&
+      !SnesCoverageBundleStart(game->game_info->title, game->game_info->save_name_prefix))
+    Die("Unable to create the coverage capture folder");
+  if (game->on_machine_ready) game->on_machine_ready();
 #if defined(SNES_HAS_LOBBY_CLIENT)
   if (g_netplay_pending) {
     if (game->netplay_ready) {
@@ -4741,6 +4852,7 @@ error_reading:;
     return 1;
   }
   g_window = window;
+  if (game->attach_window) game->attach_window(window);
   SDL_SetWindowHitTest(window, HitTestCallback, NULL);
   host_report_breadcrumb("window created: %dx%d flags=0x%x",
                          window_width, window_height, g_win_flags);
@@ -4998,9 +5110,13 @@ error_reading:;
     host_report_crash_test_tick();
 
     double event_profile_start = ProfileStart();
+    if (game->poll_pause && game->poll_pause(g_paused != 0))
+      HandleCommand(kKeys_Pause, true);
     while (SDL_PollEvent(&event)) {
+      if (SnesSecondaryViewsEvent(&event)) continue;
       if (HandleDeviceEvent(&event))
         continue;
+      if (game->handle_event && game->handle_event(&event)) continue;
       switch (event.type) {
       case SDL_MOUSEWHEEL:
         if (SDL_GetModState() & KMOD_CTRL && event.wheel.y != 0)
@@ -5109,6 +5225,20 @@ error_reading:;
     }
 
     StateMenuPadPoll();
+    if (!g_netplay_session && SnesPresentationHistoryHold()) {
+      int width, height, pitch;
+      const uint8_t *picture = SnesPresentationHistoryPicture(&width, &height);
+      uint8_t *pixels = NULL;
+      if (picture) {
+        g_renderer_funcs.BeginDraw(width, height, &pixels, &pitch);
+        if (pixels) for (int y=0; y<height; ++y)
+          memcpy(pixels+(size_t)y*pitch, picture+(size_t)y*width*4, (size_t)width*4);
+        g_renderer_funcs.EndDraw();
+      }
+      snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
+      SDL_Delay(16);
+      continue;
+    }
     if (g_paused && !g_savestate_menu_hotkey && !g_state_menu_pad_hotkey && !g_rewind_hotkey &&
         !g_open_launcher_hotkey) {
       g_present_alpha = 1;
@@ -5548,7 +5678,7 @@ error_reading:;
                          frameCtr, (unsigned long long)presentations,
                          run_end - run_start);
   host_report_breadcrumb("frame service: implementation=%s seconds=%.9f fps=%.3f cpu_seconds=%.9f",
-      SNESRECOMP_FRAME_STAGING_HLE ? "HLE" : "LLE", run_end - run_start,
+      PpuSpanRendererEnabled() ? "span-ppu" : "reference", run_end - run_start,
       run_end > run_start ? frameCtr / (run_end - run_start) : 0,
       run_cpu_start >= 0 && run_cpu_end >= run_cpu_start
           ? run_cpu_end - run_cpu_start : -1);
@@ -5576,6 +5706,17 @@ error_reading:;
     WriteConfigFile(g_active_config_file);
 
   if (!g_netplay_session) RtlWriteSram();
+  fprintf(stderr, "{\"snesrecomp_frame_outputs\":{\"enhanced_fields_produced\":%llu,"
+      "\"enhanced_compositions\":%llu,"
+      "\"game_compositions\":%llu,\"ppu_compositions\":%llu,"
+      "\"external_compositions\":%llu,\"hires_compositions\":%llu}}\n",
+      (unsigned long long)s_enhanced_fields_produced,
+      (unsigned long long)s_enhanced_compositions,
+      (unsigned long long)s_game_compositions,
+      (unsigned long long)s_ppu_compositions,
+      (unsigned long long)s_external_compositions,
+      (unsigned long long)s_hires_compositions);
+  SnesCoverageBundleFinish(frameCtr);
 #if defined(SNES_HAS_LOBBY_CLIENT)
   /* Reopen the launcher from a clean process. No match state is resumed and
    * offline mod selections are already the durable on-disk plan. */
@@ -5598,6 +5739,8 @@ error_reading:;
   if (game->replay_session)
     snesrecomp_desktop_audio_diagnostics(SnesReplaySessionDiagnosticsEnabled(), NULL, 1);
   if (game->on_shutdown) game->on_shutdown();
+  SnesSecondaryViewsDestroy();
+  SnesFrameViewsReset();
   if (game->replay_session) SnesReplaySessionShutdown();
   free(g_hires_preview); g_hires_preview = NULL; g_hires_preview_capacity = 0;
   g_present_horizontal_scale = 1;
@@ -5623,6 +5766,7 @@ error_reading:;
   g_cursor = true;
   SDL_DestroyWindow(window);
   SDL_Quit();
+  SnesPresentationHistoryClear();
   /* After everything is released -- the audio device, the window, the SRAM
    * and config writes -- so the new process starts against a quiet machine. */
   if (g_relaunch.pending) {
@@ -5762,6 +5906,15 @@ static void HandleCommand(uint32 j, bool pressed) {
     case kKeys_Screenshot: RequestScreenshot(); break;
     case kKeys_OpenLauncher:
       if (g_game->in_game_launcher) g_open_launcher_hotkey = 1;
+      break;
+    case kKeys_PresentationDebug:
+      if (!g_netplay_session) SnesPresentationHistoryToggle();
+      break;
+    case kKeys_PresentationStepForward:
+      if (!g_netplay_session) SnesPresentationHistoryForward();
+      break;
+    case kKeys_PresentationStepBack:
+      if (!g_netplay_session) SnesPresentationHistoryBack();
       break;
     case kKeys_ToggleRenderer:
       snesrecomp_desktop_set_new_renderer(!snesrecomp_desktop_new_renderer());
