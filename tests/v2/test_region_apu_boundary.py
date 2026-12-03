@@ -80,6 +80,8 @@ static void snes_catchupApu(Snes *snes) {
 }
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
 void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
+const CpuAotIoBus *g_cpu_aot_io;
+uint64 g_cpu_aot_io_deferred;
 #define SNES_COSIM 1
 '''
     source += timeline

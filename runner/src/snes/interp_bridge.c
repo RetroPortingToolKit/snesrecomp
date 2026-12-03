@@ -511,6 +511,84 @@ static bool bridge_bus_write_word(void *mem, uint32_t adrl, uint32_t adrh,
     return true;
 }
 
+/* Region-paced compiled code, one instruction that may reach an I/O register
+ * (cpu_state.h CpuAotIoBus). It runs compiled, but on this bus and inside the
+ * window the interpreter opens around each of its opcodes: the clock stays at
+ * the instruction's start, every transfer adds its region speed to
+ * s_interp_bus_master, and each access tells the devices its own lead
+ * (bridge_note_access), so a PPU, APU or $4212 read sees the clock it sees when
+ * the opcode is interpreted. A word access is claimed and split as
+ * interp816_readWord / _writeWord do it. The generated code calls _begin after
+ * its deadline check and _end once its body is done. It never opens the window
+ * for a word access whose high byte crosses $xx:FFFF (region_pacing.mmio_guards
+ * hands that to the interpreter), so the high byte here stays in the bank. */
+static uint8 bridge_aot_io_read8(CpuState *cpu, uint8 bank, uint16 addr) {
+    return bridge_bus_read(cpu, (uint32_t)bank << 16 | addr);
+}
+static uint16 bridge_aot_io_read16(CpuState *cpu, uint8 bank, uint16 addr) {
+    const uint32_t lo = (uint32_t)bank << 16 | addr, hi = (uint32_t)bank << 16 | (uint16_t)(addr + 1);
+    uint16_t v;
+    if (bridge_bus_read_word(cpu, lo, hi, &v)) return v;
+    v = bridge_bus_read(cpu, lo);
+    return (uint16)(v | bridge_bus_read(cpu, hi) << 8);
+}
+static void bridge_aot_io_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
+    bridge_bus_write(cpu, (uint32_t)bank << 16 | addr, v);
+}
+static void bridge_aot_io_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    const uint32_t lo = (uint32_t)bank << 16 | addr, hi = (uint32_t)bank << 16 | (uint16_t)(addr + 1);
+    if (bridge_bus_write_word(cpu, lo, hi, v, false)) return;
+    bridge_bus_write(cpu, lo, (uint8_t)v);
+    bridge_bus_write(cpu, hi, (uint8_t)(v >> 8));
+}
+static const CpuAotIoBus s_aot_io_bus = {
+    bridge_aot_io_read8, bridge_aot_io_read16, bridge_aot_io_write8, bridge_aot_io_write16,
+};
+static uint64_t s_aot_io_fetch;
+static int s_interp_bridge_depth;   /* defined with the bridge state below */
+static int s_aot_io_apu_driving;
+
+/* `fetch`: the region speeds of the instruction's opcode and operand bytes,
+ * the transfers the interpreter has made before its first data access.
+ * Returns 0, opening nothing, when no bridge runs this code (a host that calls
+ * region-paced bodies directly): the bridge's APU and clock bookkeeping is not
+ * live there, so the generated code hands the instruction to the interpreter,
+ * as main does for every possible I/O access.
+ *
+ * A compiled access on this bus is the interpreter's own bus access, so it
+ * also counts in the interpreter's poll heuristics (volatile, continuous and
+ * idle-live read epochs, the dynamic-value cache, the write epoch). That is
+ * intended: a poll loop then looks the same to the stable-poll and idle
+ * detectors whether its read ran compiled or interpreted. */
+int interp_bridge_aot_io_begin(CpuState *cpu, uint32_t fetch, unsigned fetch_bytes) {
+    (void)cpu;
+    if (s_interp_bridge_depth <= 0) return 0;
+    /* An interpreted opcode runs with the bridge driving the APU (no per-touch
+     * catch-up, no synthetic $4212 beam step); a compiled bounce clears it. */
+    s_aot_io_apu_driving = g_interp_apu_driving;
+    g_interp_apu_driving = 1;
+    s_interp_bus_master = fetch;
+    s_interp_bus_cycles = fetch_bytes;
+    s_access_adr = 0;
+    s_interp_bus_timing_active = 1;
+    s_aot_io_fetch = fetch;
+    g_cpu_aot_io_deferred = 0;
+    g_cpu_aot_io = &s_aot_io_bus;
+    return 1;
+}
+
+/* The instruction's clocks: what the compiled code credited (its fetch and
+ * internal precharge, the dynamic cycles) plus the data transfers made on the
+ * bus, charged as compiled code charges, then synced as an interpreted opcode
+ * leaves the machine. */
+void interp_bridge_aot_io_end(CpuState *cpu) {
+    s_interp_bus_timing_active = 0;
+    s_access_adr = 0;
+    g_cpu_aot_io = NULL;
+    g_interp_apu_driving = s_aot_io_apu_driving;
+    cpu_add_aot_master_cycles(cpu, g_cpu_aot_io_deferred + (s_interp_bus_master - s_aot_io_fetch));
+}
+
 #ifdef SNESRECOMP_APU_PORT_DIAG_TEST
 void interp_bridge_test_apu_port_diag_probe(CpuState *cpu, int apu_port) {
     uint16_t value;
@@ -4149,6 +4227,13 @@ static void tier2_record(uint32_t site, uint32_t target, uint8_t mx,
 }
 
 #ifdef SNESRECOMP_TIER2_TEST
+/* The poll heuristics' read epochs (volatile, continuous, idle-live), so a
+ * test can see that a compiled I/O read counts exactly as an interpreted one. */
+void interp_bridge_test_read_epochs(uint64_t out[3]) {
+    out[0] = s_interp_volatile_read_epoch;
+    out[1] = s_interp_continuous_read_epoch;
+    out[2] = s_interp_idle_live_epoch;
+}
 void Tier2CoverageTestRecord(uint32_t site, uint32_t target, uint8_t mx,
                              uint8_t kind, int clean) {
     tier2_record(site, target, mx, kind, clean);
