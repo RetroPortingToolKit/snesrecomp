@@ -135,8 +135,20 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                 and (output / 'module_namespace.h').is_file()
                 and (output / 'module_v2.c').is_file()):
             continue
+        # A namespaced module needs declarations beside its cfgs. Keep this
+        # generated header in the build tree; titles must not commit funcs.h.
+        source_cfg=title/module.get('cfg_dir',metadata.get('cfg_dir','recomp'))
+        module_cfg=build_dir/'native-module-cfg'/module['id']
+        module_cfg.mkdir(parents=True,exist_ok=True)
+        for source in tracked_inputs(title,[source_cfg.relative_to(title).as_posix()]):
+            if source.name=='funcs.h' or not source.is_file():continue
+            target=module_cfg/source.relative_to(source_cfg)
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(source,target)
+        run([python,'-B',ENGINE/'tools/v2_sync_funcs_h.py','--cfg-dir',module_cfg,
+             '--out',module_cfg/'funcs.h'],cwd=title,env=env)
         argv = [python, '-B', ENGINE / 'tools/v2_emit.py', '--rom', rom,
-            '--cfg-dir', title / module.get('cfg_dir', metadata.get('cfg_dir', 'recomp')),
+            '--cfg-dir', module_cfg,
             '--out-dir', output,
             '--analysis-backend', 'native', '--module-id', module['id'],
             '--module-prefix', module['prefix']]
