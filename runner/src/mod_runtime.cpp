@@ -28,6 +28,13 @@
 
 namespace fs = std::filesystem;
 
+// C++20 u8string uses char8_t. Preserve UTF-8 bytes under both C++17 and C++20.
+static std::string path_utf8(const fs::path& path) {
+    const auto bytes = path.u8string();
+    return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+
 namespace SNESRecomp {
 /* Every function reachable from C (the snes_mod_* API and the launcher's
  * provider callbacks) runs inside SNES_MOD_C_BEGIN / SNES_MOD_C_END. An
@@ -586,7 +593,7 @@ bool parse_boot_pokes(const std::string& text,
 bool read_manifest(const fs::path& path, Package& out, std::string* error) {
     std::ifstream file(ModPaths::for_io(path));
     if (!file) {
-        set_error(error, "cannot open manifest: " + path.u8string());
+        set_error(error, "cannot open manifest: " + path_utf8(path));
         return false;
     }
 
@@ -1690,10 +1697,10 @@ bool scan(Runtime& runtime, std::string* error) {
             if (!ModPaths::is_regular_file(manifest)) continue;
             Package package;
             if (!read_manifest(manifest, package, error)) return false;
-            if (package.id != package_dir.filename().u8string() ||
-                package.version != version_dir.filename().u8string()) {
+            if (package.id != path_utf8(package_dir.filename()) ||
+                package.version != path_utf8(version_dir.filename())) {
                 set_error(error, "package directory does not match manifest: " +
-                                 manifest.u8string());
+                                 path_utf8(manifest));
                 return false;
             }
             if (package.id == kCoveragePackage) {
@@ -1941,7 +1948,7 @@ bool read_file(const fs::path& path, std::vector<uint8_t>& out,
                std::string* error) {
     std::ifstream in(ModPaths::for_io(path), std::ios::binary);
     if (!in) {
-        set_error(error, "cannot open " + path.u8string());
+        set_error(error, "cannot open " + path_utf8(path));
         return false;
     }
     in.seekg(0, std::ios::end);
@@ -1953,7 +1960,7 @@ bool read_file(const fs::path& path, std::vector<uint8_t>& out,
     in.seekg(0);
     out.resize((size_t)size);
     if (!out.empty() && !in.read((char*)out.data(), size)) {
-        set_error(error, "cannot read " + path.u8string());
+        set_error(error, "cannot read " + path_utf8(path));
         return false;
     }
     return true;
@@ -3539,7 +3546,7 @@ extern "C" int snes_mod_runtime_package_root_c(const char* package_id,
     }
     if (!package) return 0;
 
-    const std::string root = package->root.u8string();
+    const std::string root = path_utf8(package->root);
     if (root.size() + 1 > cap) return 0;
     std::memcpy(out, root.c_str(), root.size() + 1);
     return 1;
