@@ -74,8 +74,12 @@ A call nested inside a checked call is not checked separately.
 Before each frame the machine is kept. Then:
 
 1. The frame runs with every call interpreted, including resumes into paused
-   compiled bodies. Its result is recorded.
+   compiled bodies. `hle_func` PCs run their ROM bytes too, however they are
+   reached ([HLE_FUNC.md](HLE_FUNC.md)). Its result is recorded.
 2. The machine is restored, and the frame runs for real.
+
+Each frame is therefore also a check of every `hle_func` helper against the
+routine it replaces. A helper that differs gives `frame_diff` rows.
 
 The two results are compared: WRAM, VRAM, CGRAM, OAM and the whole serialized
 machine (CPU and I/O registers, APU, DMA, cartridge). The S-DSP output ring is

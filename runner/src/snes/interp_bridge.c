@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include "interp_bridge.h"
+#include "hle_func.h"
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
 #include "tier2_capture.h"
@@ -814,6 +815,27 @@ static void bridge_aot_boundary_hook(CpuState *cpu) {
 static int s_oracle_interp_only;
 static uint32_t s_oracle_exclude;
 void (*g_interp_bridge_oracle_call)(CpuState *cpu, uint32_t target, uint8_t frame_size) = 0;
+
+/* hle_func PCs, registered by the generated hle_funcs_v2.c of a program that
+ * declares any (docs/HLE_FUNC.md). The interpreter runs the replacement on
+ * every arrival at one of them, not only on calls. */
+#define HLE_FUNC_PCS_MAX 1024
+static uint32_t s_hle_func_pcs[HLE_FUNC_PCS_MAX];
+static unsigned s_hle_func_pc_count;
+bool snes_hle_func_register_pcs(const uint32_t *pcs, unsigned count) {
+    for (unsigned i = 0; i < count; i++) {
+        if (s_hle_func_pc_count >= HLE_FUNC_PCS_MAX) return false;
+        s_hle_func_pcs[s_hle_func_pc_count++] = pcs[i] & 0xFFFFFFu;
+    }
+    return true;
+}
+static int hle_func_at(uint32_t pc24) {
+    for (unsigned i = 0; i < s_hle_func_pc_count; i++)
+        if ((s_hle_func_pcs[i] & 0xFFFFu) == (pc24 & 0xFFFFu) &&
+            cpu_dispatch_pc_matches(s_hle_func_pcs[i], pc24))
+            return 1;
+    return 0;
+}
 void (*g_interp_bridge_oracle_collect)(uint32_t key) = 0;
 uint32_t interp_bridge_oracle_key(const CpuState *cpu, uint32_t target) {
     return ((target & 0xFFFFFFu) << 3) | ((cpu->emulation ? 1u : 0u) << 2) |
@@ -2756,6 +2778,58 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
              * with the old pc_before would execute one opcode and classify
              * another, and could miss a terminal RTS. */
             if (redirected) continue;
+        }
+        /* An hle_func PC reached by a jump, a branch, a fall-through or a
+         * resumed compiled body: run the replacement, as compiled arrivals
+         * and interpreted calls do (docs/HLE_FUNC.md). The helper pops what
+         * the original's RTS/RTL pops, so execution continues at that return
+         * address. Not at the first step of a run started at the PC (a helper
+         * running the ROM bytes), and not where bouncing is off for the
+         * target or for the oracle's all-interpreted pass: there the ROM
+         * bytes run. */
+        if (s_hle_func_pc_count && !s_oracle_interp_only && (steps || pc_before != entry_pc24) &&
+            (!yield_pc || lle_yield_bounce_enabled()) &&
+            !lle_bounce_target_excluded(pc_before) && hle_func_at(pc_before)) {
+            sync_interp_to_cpu(&in, cpu);
+            const uint16_t s0 = cpu->S;
+            const uint8_t ret_lo = bridge_bus_read(cpu, (uint16_t)(s0 + 1u));
+            const uint8_t ret_hi = bridge_bus_read(cpu, (uint16_t)(s0 + 2u));
+            const uint8_t ret_bank = bridge_bus_read(cpu, (uint16_t)(s0 + 3u));
+            const int apu_driving = g_interp_apu_driving;
+            const int saved_base = s_interp_bounce_recomp_base, saved_owner = s_interp_bounce_owner_depth;
+            g_interp_apu_driving = 0;
+            s_interp_bounce_recomp_base = g_recomp_stack_top;
+            s_interp_bounce_owner_depth = s_interp_bridge_depth;
+            const RecompReturn hle_r = cpu_dispatch_pc_paired(cpu, pc_before, 0);
+            if (s_apu_pending_master) {
+                snes_refresh_charge();
+                cpu_aot_instruction_boundary(cpu);
+            }
+            s_interp_bounce_owner_depth = saved_owner;
+            s_interp_bounce_recomp_base = saved_base;
+            g_interp_apu_driving = apu_driving;
+            const uint16_t popped = (uint16_t)(cpu->S - s0);
+            if (hle_r != RECOMP_RETURN_NORMAL || s_lle_unwind_active || (popped != 2 && popped != 3)) {
+                fprintf(stderr, "[interp_bridge] hle_func $%06X reached by a jump: the helper returned %d "
+                        "and popped %u bytes; there only a normal return popping an RTS (2) or RTL (3) "
+                        "frame is supported\n", (unsigned)pc_before, (int)hle_r, (unsigned)popped);
+                abort();
+            }
+            if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+            sync_cpu_to_interp(cpu, &in);
+            const uint16_t ret_pc = (uint16_t)((((uint16_t)ret_hi << 8) | ret_lo) + 1u);
+            in.k = popped == 3 ? ret_bank : in.k;
+            in.pc = ret_pc;
+            /* The frame it consumed may belong to this bridge's caller: honor
+             * the RTS/RTL watermark, as a returning pre-opcode hook does. */
+            if (!yield_pc && !stop_on_rti && (uint16_t)in.sp > s_enter) {
+                if (out_return_pc)
+                    *out_return_pc = ((uint32_t)in.k << 16) | in.pc;
+                sync_interp_to_cpu(&in, cpu);
+                bridge_apu_flush(cpu);
+                return 1;
+            }
+            continue;
         }
         /* Opt-in control-flow tripwire: game code normally executes from the
          * LoROM $8000-$FFFF half of a bank.  If a return/jump crosses from ROM

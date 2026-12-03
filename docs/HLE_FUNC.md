@@ -80,14 +80,39 @@ available if the helper delegates to them.
 | Compiled `JMP`/`JML`/`BRL`/branch, `ptrtail`, fall-through, a caller whose `end:` range covers the PC, `PEI`;`RTS` (`rtsstack`) | yes, as a tail transfer | the jumping function's own value |
 | RTS/RTL trampoline or other dispatch-table lookup (`cpu_dispatch_pc_from`) | yes | 0 |
 | Interpreter `JSR`/`JSL`/`JSR (abs,X)` (bounce to the dispatch row) | yes | 2 or 3 |
+| Interpreter `JMP`/`JML`/`BRL`/branch/fall-through onto the PC, including the tail of a compiled body the interpreter resumed after a yield | yes, see below | 0 |
 | Interpreter with bouncing off for the target (`SNESRECOMP_LLE_BOUNCE=0` under the LLE scheduler, `SNESRECOMP_LLE_INTERP_TARGET` or its target file, `interp_bridge_set_lle_bounce_exclusions`) | **no**, the ROM bytes run | n/a |
-| Interpreter `JMP`/`JML`/branch/fall-through onto the PC | **no**, the ROM bytes run | n/a |
+| The per-frame oracle's all-interpreted pass (`SNESRECOMP_ORACLE_FRAMES=1`, [ORACLE.md](ORACLE.md)) | **no**, the ROM bytes run, so the oracle compares the helper against the ROM | n/a |
 | Host glue calling the `void` alias (`TextStep(cpu)`) | yes | whatever the glue set |
 
-The two interpreter limitations follow from the interpreter only intercepting
-call instructions. Code that the analyzer leaves in LLE and that jumps into
-the routine runs the original. If that matters, make the jumping code
-AOT-eligible, or move the replacement to the routine the interpreter calls.
+### Interpreted jumps
+
+The generator writes every `hle_func` PC to `hle_funcs_v2.c`, which registers
+them with the interpreter (`snes_hle_func_register_pcs`, `runner/src/hle_func.h`).
+Before each opcode, the interpreter checks the PC against that list, LoROM and
+HiROM mirrors included. On a match it runs the dispatch row, and so the helper,
+however the PC was reached. A call reaches the same row through the usual
+bounce.
+
+The interpreter runs the helper as a paired call, then continues at the return
+address the helper popped:
+
+- **RTS frame:** 2 popped bytes; the bank is unchanged.
+- **RTL frame:** 3 popped bytes; the bank comes from the frame.
+
+Anything else aborts with a message naming the PC: a return other than
+`RECOMP_RETURN_NORMAL`, an unwind, or a different number of popped bytes. A
+helper reached by a jump must therefore leave like the routine it replaces.
+
+If the popped frame belonged to the code that started this interpreter run,
+the run returns to that code, as an interpreted RTS would.
+
+The check is skipped in three cases, where the ROM bytes run:
+
+- the first instruction of a run that starts at the PC, which is how a helper
+  runs the original (`interp_tier_run_call_frame`);
+- a target with bouncing off;
+- the oracle's all-interpreted pass.
 
 `tests/v2/test_hle_func_seam.py` pins every compiled arrival shape in the
 table, with and without a `func` line.
@@ -265,8 +290,15 @@ the instructions on the replaced path.
    the same input. Before the helper changes behaviour on purpose, it should
    match the plain build exactly.
 2. Confirm that the stub is reached: generated callers name `<Name>_M?X?`, and
-   the always-on dispatch log records runtime lookups of the PC.
-3. `tests/v2/test_hle_func_seam.py` pins the emitter side: every compiled
+   the always-on dispatch log records runtime lookups of the PC. A hit counter
+   in the helper is the simplest check that it runs at all.
+3. Run with `SNESRECOMP_ORACLE_FRAMES=1` over input that exercises the routine.
+   Its all-interpreted pass runs the ROM bytes, so every frame compares the
+   helper against the original from the same starting state, and any
+   difference is a `frame_diff` row. On FFMQ, a `WalkDelta` helper that doubled
+   its result gave 53 `frame_diff` rows over 4,500 frames of walking. The
+   correct helper gave none over 97 calls.
+4. `tests/v2/test_hle_func_seam.py` pins the emitter side: every compiled
    arrival shape, the analyzer boundary, all four stubs, the dispatch row, and
    (compiled and executed) the frame, `SKIP_N`, and tail-context behaviour of
    real generated callers.
@@ -279,8 +311,9 @@ the instructions on the replaced path.
   has no `exit_mx`.
 - **Wrong PC for this ROM revision.** Nothing is replaced and the build stays
   quiet (see [Declaring a replacement](#declaring-a-replacement)).
-- **Expecting interpreted jumps to reach the helper.** Only interpreted calls
-  bounce.
+- **A helper reached by a jump that does not return like the original.** The
+  interpreter aborts unless the helper returns normally and pops exactly an RTS
+  or RTL frame (see [Interpreted jumps](#interpreted-jumps)).
 - **Runtime-only overrides.** Swapping a function pointer at a
   `cpu_dispatch_*` lookup (the idea in issue #133) reaches only the
   sites that look the address up. Direct compiled calls and cfg-named dispatch
