@@ -3316,8 +3316,10 @@ static void host_lobby_ensure_init(void) {
   memset(&opts, 0, sizeof(opts));
   opts.rematch_set_ready = 1;
   opts.max_players = g_game->num_players;
-  if (g_game->lobby_options) {
-    opts = *g_game->lobby_options;
+  const SnesHostLobbyOpts *declared = g_game->lobby_options
+      ? g_game->lobby_options() : NULL;
+  if (declared) {
+    opts = *declared;
     if (!opts.max_players) opts.max_players = g_game->num_players;
   }
   if (snes_host_lobby_init(&id, &opts) != 0)

@@ -164,10 +164,12 @@ the build tree. Normal builds never refresh tracked `symbols/` files.
 ## Host extension hooks
 
 `SnesDesktopHostGame.lobby_options` accepts the title's existing
-`SnesHostLobbyOpts` policy declaration: match capabilities, approved cosmetic
+`SnesHostLobbyOpts` policy declaration through a callback: match capabilities, approved cosmetic
 mods, ruleset checks and ready policy. The shared host still initializes and
 owns the lobby, launch result, session barrier and shutdown. A zero player
-limit uses the descriptor's player count. This preserves title rules without
+limit uses the descriptor's player count. The callback runs after the mod
+catalog is initialized, so the title can resolve approved package digests.
+This preserves title rules without
 another launcher or lobby lifecycle in the title.
 
 The descriptor can attach title event/pause policy and an external completed
