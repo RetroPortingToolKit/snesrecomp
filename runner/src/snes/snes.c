@@ -86,6 +86,23 @@ uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
   return line + 538u - (line & 7u);
 }
 
+/* The first HDMA run point (H=1104 on a line before V=225, where the beam
+ * walk runs HDMA) after master clock `after` (snes.h). */
+uint64_t snes_next_hdma_master(const Snes *snes, uint64_t after) {
+  int64_t h;
+  int v;
+  bool short_line;
+  snes_beam_at_clock(snes, after + 1u, &h, &v, &short_line);
+  uint64_t line = after + 1u - (uint64_t)h;
+  for (int n = 0; n < 263; n++) {
+    if (v < 225 && (n > 0 || h <= 1104)) return line + 1104u;
+    line += short_line ? 1360u : 1364u;
+    if (++v >= 262) v = 0;
+    short_line = false;   /* only one line per field is short, never a visible one */
+  }
+  return UINT64_MAX;
+}
+
 /* The beam (H in master clocks, V, whether its line is the short one) at
  * master clock `at`, either side of its last sync. */
 static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,

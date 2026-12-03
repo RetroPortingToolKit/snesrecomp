@@ -224,6 +224,8 @@ uint32_t snes_line_clocks(const Snes *snes, uint32_t v, bool parity);
 bool snes_refresh_at_beam(void);
 /* The first refresh point after master clock `after`. */
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after);
+/* The first HDMA run point (H=1104, V<225) after master clock `after`. */
+uint64_t snes_next_hdma_master(const Snes *snes, uint64_t after);
 
 /* Freeze (1) / release (0) the beam across an IRQ handler dispatch — see the
  * comment on the implementation. The host's frame loop brackets

@@ -775,6 +775,31 @@ static void bridge_aot_instruction_boundary(CpuState *cpu) {
  * interp_bridge_lle_master_deadline_reached. Mark its clock for the H/V IRQ
  * deadline, which only such a poll may take. */
 static void bridge_aot_boundary_hook(CpuState *cpu) {
+    /* Settle the DRAM refresh before the deadline poll, as the interpreter
+     * does before each opcode (docs/REGION_PACED_TIMING.md: paced labels
+     * finalize refresh, then poll). Without it a refresh point crossed inside
+     * compiled code was paid only at the next interpreted step, so the H/V
+     * IRQ poll saw a clock 40 short and took the interrupt up to two
+     * instructions late. On Final Fantasy Mystic Quest that moved the line-7
+     * raster IRQ past the handler's CLI/WAI window: its nested H-IRQ landed
+     * between CLI and WAI and the main thread lost the rest of the frame. */
+    if (s_interp_bridge_depth && cpu == &g_cpu) {
+        snes_refresh_charge();
+        /* The same holds for HDMA: the interpreter's per-step beam sync runs
+         * each line's HDMA (H=1104) inside the instruction that crosses it and
+         * stalls the CPU there. Compiled code leaves the beam unsynced, so the
+         * stall used to land at the next sync -- often the IRQ dispatch
+         * itself -- and the poll in between ran 18-60+ clocks early. Sync
+         * once per crossed HDMA point; the walk charges the stall. */
+        static uint64_t s_hdma_next;
+        if (s_hdma_next > cpu->master_cycles + 64u * 1364u)
+            s_hdma_next = 0;     /* the clock moved back: a load or a bridge install */
+        if (g_snes && cpu->master_cycles >= s_hdma_next) {
+            if (s_hdma_next)
+                snes_sync_master_clock(g_snes, cpu->master_cycles);
+            s_hdma_next = snes_next_hdma_master(g_snes, cpu->master_cycles);
+        }
+    }
     bridge_aot_instruction_boundary(cpu);
     if (s_irq_next_latch) {
         s_aot_boundary_master = cpu->master_cycles;
@@ -2208,6 +2233,17 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           if (pct && (steps % pct) == 0)
             fprintf(stderr, "[pctrace] step=%ld pc=%06X op=%02X\n", steps,
                     (unsigned)pc_before, bridge_bus_read(cpu, pc_before)); }
+        /* SNESRECOMP_AOTBLK="lo-hi" also logs each INTERPRETED instruction,
+         * in cpu_trace_block's format with tier "I", so a mixed run is one
+         * stream of (pc, master clock at instruction start) to diff against
+         * an all-interpreted run or a reference emulator. */
+        { static int ib_init; static long ib_lo = -1, ib_hi = -1;
+          extern int snes_frame_counter;
+          if (!ib_init) { ib_init = 1; const char *e = getenv("SNESRECOMP_AOTBLK");
+                          if (e) sscanf(e, "%ld-%ld", &ib_lo, &ib_hi); }
+          if (ib_lo >= 0 && snes_frame_counter >= ib_lo && snes_frame_counter <= ib_hi)
+            fprintf(stderr, "[aotblk] f=%d pc=$%06X master=%llu I\n", snes_frame_counter,
+                    (unsigned)pc_before, (unsigned long long)cpu->master_cycles); }
 #if SNESRECOMP_REVERSE_DEBUG
         /* The reverse debugger must observe whichever execution tier owns the
          * next guest instruction. AOT blocks arrive through cpu_trace_block;

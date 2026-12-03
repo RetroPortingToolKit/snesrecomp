@@ -183,6 +183,12 @@ void snes_refresh_charge(void) {
     g_c.master_cycles += g_refresh_owed;
     g_refresh_owed = 0;
 }
+/* Compiled-code boundaries sync the beam at HDMA points (snes.c); none here. */
+uint64_t snes_next_hdma_master(const Snes *snes, uint64_t after) {
+    (void)snes;
+    (void)after;
+    return UINT64_MAX;
+}
 static void redirect_to_return(CpuState *cpu, uint32_t pc) {
     (void)cpu; (void)pc;
     interp_bridge_pre_opcode_redirect(0x008500);

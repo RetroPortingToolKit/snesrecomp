@@ -63,6 +63,50 @@ the beam, and flushes the existing accumulator. It adds no credit. Flushing in
 the per-access credit callback would run the SPC midway through an instruction;
 omitting boundary flushes can defer a logged SPC event into the next host frame.
 
+## Refresh and HDMA at the deadline poll
+
+The H/V IRQ deadline poll compares the CPU's master clock with the next
+latch. That clock has to include every bus stall that hardware would already
+have taken by that boundary. The interpreter guarantees this per opcode: it
+settles the DRAM refresh before each step, and its beam syncs run each line's
+HDMA (H=1104) inside the instruction that crosses it.
+
+Compiled code leaves the beam unsynced between handoffs, so the boundary hook
+does both before the poll:
+
+- it calls `snes_refresh_charge()`, paying for any refresh point crossed since
+  the last settlement;
+- when the clock has passed the next HDMA run point
+  (`snes_next_hdma_master`), it syncs the beam once, which runs that HDMA and
+  charges its stall.
+
+Without these, a refresh or HDMA crossed inside compiled code was paid only at
+the next sync, often the interrupt dispatch itself. The poll in between ran
+40–60 clocks early, so the IRQ was taken up to two instructions late. Final
+Fantasy Mystic Quest's raster handler enables an H-IRQ and runs `CLI`/`WAI`
+for it. One such late line-7 IRQ (an HDMA stall at H=1104 of line 6, paid at
+the dispatch) delivered the H-IRQ between its `CLI` and `WAI`. The handler
+then slept until line 216, and the main thread lost most of the frame.
+
+Before the fix, compiled and interpreted runs of that game from one state
+agreed clock for clock for 132 frames, then split at that IRQ. With both
+settlements they agree at every instruction through it: 230,457 instructions
+over 21 frames, offset 0. The game's state matched bsnes v115 at 30 of 31
+checkpoints, against 22 before. The remaining one diverges identically with
+everything interpreted, so it is not compiled-code timing.
+
+### Comparing clocks across tiers
+
+`SNESRECOMP_AOTBLK=lo-hi` (a trace build, `-DSNESRECOMP_ENABLE_TRACE=ON`)
+writes one line per instruction in that frame window:
+`[aotblk] f=FRAME pc=$PC24 master=CLOCK`. The clock is the one at the
+instruction's start; interpreted instructions end with ` I`. Two runs from one
+state, for example with `SNESRECOMP_LLE_BOUNCE=0` (everything interpreted)
+against the default, can be aligned frame by frame. The cumulative difference
+in master clocks then steps where a tier prices something differently. A
+compiled PC can appear twice in a row when a body stops at a refresh or
+deadline point and resumes; merge those before aligning.
+
 ## Fallback and ownership
 
 The initial native-mode implementation supports ordinary immediate/implied,
