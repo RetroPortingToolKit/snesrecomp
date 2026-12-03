@@ -2030,33 +2030,14 @@ uint16 ReadRegWord(uint16 reg) {
   return (uint16_t)lo | ((uint16_t)hi << 8);
 }
 
-static void WriteVramWord(Ppu *ppu, uint16 value) {
-  uint16_t adr = ppu->vramPointer;
-  ppu->vram[adr & 0x7fff] = value;
-  ppu->vramWriteCount++;
-  // Atomic 16-bit STA $2118 hits both VRAM bytes at this word; record
-  // each as a byte event so the differ can compare against the
-  // oracle's REGISTER_2118 + REGISTER_2119 byte sequence.
-  uint32_t byte_addr = (uint32_t)(adr & 0x7fff) << 1;
-  debug_server_on_vram_write(byte_addr,     (uint8_t)(value & 0xff));
-  debug_server_on_vram_write(byte_addr + 1, (uint8_t)(value >> 8));
-  WsShadowOnVramWrite((uint16_t)(adr & 0x7fff), value);
-  /* With incOnHigh=1 (VMAIN bit 7), the pointer advances after the high
-   * byte ($2119). A 16-bit STA $2118 writes both bytes atomically, so
-   * the pointer advances by one word — same as the real hardware path
-   * (case 0x18 no-increment + case 0x19 increment). With incOnHigh=0,
-   * the pointer would advance after the low byte, placing the high byte
-   * in the NEXT word — but no sane game does 16-bit STA $2118 in that
-   * mode, so we unconditionally advance by one word. */
-  ppu->vramPointer += ppu->vramIncrement;
-}
-
 void WriteRegWord(uint16 reg, uint16 value) {
-  if (reg == 0x2118) {
-    // VRAM data port: atomic word write
-    WriteVramWord(g_ppu, value);
-    return;
-  }
+  /* A 16-bit store to $2118 is the low byte to $2118, then the high byte to
+   * $2119, as on the bus, through ppu_write. That applies the VMAIN address
+   * remap (bits 2-3) and increment rule (bit 7) at write time, and the raster
+   * journal and VRAM-write hooks see both bytes. A word fast path here wrote
+   * the raw pointer: Final Fantasy Mystic Quest's font blitter ($00:8E54,
+   * VMAIN=$88, remap mode 2, STA $18 with D=$2100) built the save screen's
+   * font unremapped. The generic order below is that sequence. */
   // APU port quirk: 16-bit STA $2140 transfers data via $2141 (hi)
   // and the ack-trigger via $2140 (lo). On real hardware both bytes
   // hit the bus together; SMW's SPC IPL upload protocol reads $2141
