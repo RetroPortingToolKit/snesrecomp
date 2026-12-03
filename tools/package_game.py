@@ -18,6 +18,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_game import build
 from release.runtime_dependencies import bundle_windows_runtime
+from content_helpers import built_helpers
 
 
 FORBIDDEN = ("*.sfc", "*.smc", "*.rom", "*.bin", "*.iso", "*.chd", "*.cue",
@@ -298,6 +299,10 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs):
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     copy_payload(executable, stage / executable.name)
+    for source, relative in built_helpers(title, build_dir, metadata):
+        if len(relative.parts) == 1:
+            assert_no_build_paths(source, (title, build_dir, Path(__file__).resolve().parents[1]))
+        copy_payload(source, stage / relative)
     stage_assets(title, build_dir, stage, metadata)
     stage_catalog(title, build_dir, stage, metadata)
     for name in ("config.ini", "logging.ini", "keybinds.ini", "README.md", "LICENSE", "LICENSE.md", "COPYING"):

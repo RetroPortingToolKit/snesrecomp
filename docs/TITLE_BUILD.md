@@ -195,3 +195,15 @@ for PresentationDebug (Ctrl+F5), PresentationStepForward (Ctrl+F6) and
 PresentationStepBack (Ctrl+F7). These controls freeze pictures and do not
 rewind the simulation. They are unavailable during netplay and compile to
 no-ops in player builds. Save states and rewind are separate controls.
+
+Declared `content_helpers` entries in `title.json` name a Python content extractor
+(`name`, `entry`, optional `exclude` and `notices` arrays). The shared build freezes
+it with the build environment?s PyInstaller; the shared packager verifies its
+source digest, binary hash and redistribution notices before staging it. Players
+need no Python installation. Extractors consume the original player-selected
+image at runtime; this declaration never admits arbitrary build-tree payloads.
+Only extractor sources and the helper declaration trigger rebuilding the helper.
+
+A title with native foreign character controllers declares `foreign_controllers: true`
+to use the engine?s registry, trace and serialization in `foreign_controller.h`.
+Controller bodies and their game interactions remain in the title.

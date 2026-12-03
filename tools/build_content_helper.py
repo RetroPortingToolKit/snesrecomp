@@ -1,0 +1,67 @@
+"""Freeze a declared content extractor; players need no Python installation."""
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from content_helpers import declarations, source_digest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--title', type=Path, required=True)
+    parser.add_argument('--build-dir', type=Path, required=True)
+    parser.add_argument('--name', required=True)
+    args = parser.parse_args()
+    title, build = args.title.resolve(), args.build_dir.resolve()
+    metadata = json.loads((title / 'title.json').read_text())
+    item = next(x for x in declarations(title, metadata) if x['name'] == args.name)
+    work = build / 'content-helpers' / args.name
+    notices = work / 'licenses'
+    notices.mkdir(parents=True, exist_ok=True)
+    command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
+        '--onefile', '--name', args.name, '--distpath', str(build),
+        '--workpath', str(work / 'build'), '--specpath', str(work)]
+    for module in item.get('exclude', []):
+        command += ['--exclude-module', module]
+    command.append(str(title / item['entry']))
+    subprocess.run(command, cwd=title, check=True)
+    notice_names = []
+    for package in item.get('notices', ['PyInstaller']):
+        distribution = importlib.metadata.distribution(package)
+        copied = 0
+        for entry in distribution.files or ():
+            if '.dist-info/' not in str(entry) or not any(
+                    p.lower().startswith(('license', 'copying')) for p in entry.parts):
+                continue
+            source = Path(distribution.locate_file(entry))
+            if source.is_file():
+                leaf = package + '-' + source.name
+                shutil.copyfile(source, notices / leaf)
+                notice_names.append(leaf)
+                copied += 1
+        if not copied:
+            raise RuntimeError(f'Missing redistribution notice for {package}')
+    python_license = next((p for p in (
+        Path(sys.base_prefix) / 'LICENSE.txt',
+        Path(f'/usr/share/doc/python{sys.version_info.major}.{sys.version_info.minor}/copyright'),
+    ) if p.is_file()), None)
+    if python_license is None:
+        raise RuntimeError('Cannot locate Python redistribution notice')
+    shutil.copyfile(python_license, notices / 'Python.txt')
+    notice_names.append('Python.txt')
+    executable = build / (args.name + ('.exe' if os.name == 'nt' else ''))
+    record = dict(source_digest=source_digest(title, item),
+        sha256=hashlib.sha256(executable.read_bytes()).hexdigest(),
+        notices={leaf: hashlib.sha256((notices / leaf).read_bytes()).hexdigest()
+                 for leaf in notice_names})
+    (build / 'content-helpers' / (args.name + '.json')).write_text(
+        json.dumps(record, indent=2) + '\n', encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()
