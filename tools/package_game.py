@@ -25,10 +25,18 @@ FORBIDDEN = ("*.sfc", "*.smc", "*.rom", "*.bin", "*.iso", "*.chd", "*.cue",
              "rom.cfg", "*.srm", "*.state", "*.sav", "*toolchain*", "*emulator*.exe")
 
 
-def assert_release_sources(title):
-    """Refuse changed source before starting an optimized release build."""
+def assert_release_sources(title, build_dir=None):
+    """Refuse changed or mismatched sources before and after the build."""
     engine = Path(__file__).resolve().parents[1]
-    for root in (Path(title).resolve(), engine, Path(title).resolve() / "recomp-ui"):
+    title = Path(title).resolve()
+    ui = title / "recomp-ui"
+    if build_dir is not None and (Path(build_dir) / "CMakeCache.txt").is_file():
+        cache = cmake_cache(Path(build_dir))
+        for key, expected in (("RECOMP_UI_ROOT", ui), ("SNESRECOMP_ROOT", engine)):
+            value = cache.get(key)
+            if not value or Path(value).resolve() != expected.resolve():
+                raise ValueError(f"Release build {key} must use {expected}; found {value!r}")
+    for root in (title, engine, ui):
         top = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
                                       text=True).strip()
         if Path(top).resolve() != root.resolve():
@@ -56,8 +64,12 @@ def safe_relative(value):
     return path
 
 
+def is_link(path):
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+
 def copy_payload(source, destination):
-    if source.is_symlink():
+    if is_link(source):
         raise ValueError(f"Payload must not follow symlinks: {source}")
     if source.is_dir():
         for child in source.iterdir():
@@ -67,6 +79,84 @@ def copy_payload(source, destination):
         shutil.copy2(source, destination)
     else:
         raise ValueError(f"Required payload missing: {source}")
+
+
+def tree_files(root):
+    """Read only this declared tree, without following links."""
+    if is_link(root):
+        raise ValueError(f"Release data must not follow symlinks: {root}")
+    if root.is_file():
+        return {"": root}
+    if not root.is_dir():
+        raise ValueError(f"Required release data missing: {root}")
+    result = {}
+    for child in sorted(root.iterdir()):
+        for relative, source in tree_files(child).items():
+            result[(PurePosixPath(child.name) / relative).as_posix()] = source
+    return result
+
+
+def tracked_tree(title, value):
+    relative = safe_relative(value)
+    if not relative.parts:
+        raise ValueError("Release data must name a file or directory inside the title")
+    source = title.joinpath(*relative.parts)
+    if not source.resolve().is_relative_to(title.resolve()):
+        raise ValueError(f"Release data leaves the title: {value}")
+    parent = source
+    while parent != title:
+        if is_link(parent):
+            raise ValueError(f"Release data must not follow symlinks: {parent}")
+        parent = parent.parent
+    files = tree_files(source)
+    tracked = set(subprocess.check_output([
+        "git", "--literal-pathspecs", "-C", str(title), "ls-files", "-z", "--", relative.as_posix()
+    ]).decode("utf-8").rstrip("\0").split("\0")) - {""}
+    actual = {path.relative_to(title).as_posix() for path in files.values()}
+    if actual != tracked:
+        raise ValueError(f"Release data must exactly match tracked files: {value}; "
+                         f"untracked={sorted(actual - tracked)}, missing={sorted(tracked - actual)}")
+    return files
+
+
+def title_payloads(title, metadata):
+    result = []
+    for item in metadata.get("payload", []):
+        if item.get("source", "title") != "title":
+            raise ValueError("Payload source must be 'title'; build-tree payloads are not releasable")
+        files = tracked_tree(title, item["path"])
+        destination = safe_relative(item.get("destination", item["path"]))
+        result.append((files, destination))
+    return result
+
+
+def matching_tree(expected, actual, description):
+    if expected.keys() != actual.keys():
+        raise ValueError(f"{description} file list differs: "
+                         f"extra={sorted(actual.keys() - expected.keys())}, "
+                         f"missing={sorted(expected.keys() - actual.keys())}")
+    for name, source in expected.items():
+        if source.read_bytes() != actual[name].read_bytes():
+            raise ValueError(f"{description} content differs: {name}")
+
+
+def catalog_sources(title, metadata):
+    files = tracked_tree(title, metadata["mods"])
+    if "state.toml" in files:
+        raise ValueError("Local mod selections must not be part of the release catalog")
+    return files
+
+
+def stage_catalog(title, build_dir, stage, metadata):
+    if metadata["mods"] == "NONE":
+        return
+    sources = catalog_sources(title, metadata)
+    built_root = build_dir / "mods/preloaded"
+    built = tree_files(built_root) if built_root.exists() else {}
+    matching_tree(sources, built, "Built mod catalog")
+    (stage / "mods/preloaded").mkdir(parents=True, exist_ok=True)
+    for name in sources:
+        copy_payload(built[name], stage / "mods/preloaded" / name)
 
 
 def stage_assets(title, build_dir, stage, metadata):
@@ -79,7 +169,7 @@ def stage_assets(title, build_dir, stage, metadata):
     for item in declarations:
         source = Path(item["source"])
         relative = safe_relative(item["destination"])
-        if source.is_symlink():
+        if is_link(source):
             raise ValueError(f"Asset source must not be a symlink: {source}")
         subprocess.run(["git", "--literal-pathspecs", "-C", str(source.parent), "ls-files",
                         "--error-unmatch", "--", source.name],
@@ -92,14 +182,11 @@ def stage_assets(title, build_dir, stage, metadata):
 
 def assert_catalog(title, metadata, stage):
     if metadata["mods"] == "NONE":
+        if (stage / "mods/preloaded").exists():
+            raise ValueError("Unexpected catalog for a title declaring mods NONE")
         return
-    root = title / metadata["mods"] / "packages"
-    for source in root.rglob("*"):
-        if not source.is_file():
-            continue
-        destination = stage / "mods/preloaded/packages" / source.relative_to(root)
-        if not destination.is_file() or source.read_bytes() != destination.read_bytes():
-            raise ValueError(f"Packaged mod catalog differs or is missing: {source.relative_to(root)}")
+    matching_tree(catalog_sources(title, metadata), tree_files(stage / "mods/preloaded"),
+                  "Packaged mod catalog")
 
 
 def assert_clean(stage, metadata):
@@ -187,6 +274,8 @@ def bundle_linux_runtime(executable, stage):
 
 def package(title, build_dir, stage, output, metadata, runtime_dirs):
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
+    assert_release_sources(title, build_dir)
+    payloads = title_payloads(title, metadata)
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (stage, output)):
         raise ValueError("Choose release paths outside C:")
     profile = json.loads((build_dir / "snesrecomp-profile-Release.json").read_text())
@@ -210,17 +299,15 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs):
         raise ValueError(f"Output already exists: {output}")
     copy_payload(executable, stage / executable.name)
     stage_assets(title, build_dir, stage, metadata)
-    if metadata["mods"] != "NONE":
-        copy_payload(build_dir / "mods/preloaded", stage / "mods/preloaded")
+    stage_catalog(title, build_dir, stage, metadata)
     for name in ("config.ini", "logging.ini", "keybinds.ini", "README.md", "LICENSE", "LICENSE.md", "COPYING"):
         source = title / name
         if source.is_file():
+            tracked_tree(title, name)
             copy_payload(source, stage / name)
-    for item in metadata.get("payload", []):
-        source_root = {"title": title, "build": build_dir}[item.get("source", "title")]
-        relative = safe_relative(item["path"])
-        destination = safe_relative(item.get("destination", relative.as_posix()))
-        copy_payload(source_root.joinpath(*relative.parts), stage.joinpath(*destination.parts))
+    for files, destination in payloads:
+        for relative, source in files.items():
+            copy_payload(source, stage.joinpath(*destination.parts) / relative)
     if os.name == "nt":
         bundle_windows_runtime(stage, [build_dir, *runtime_dirs])
     elif sys.platform.startswith("linux"):
@@ -269,13 +356,19 @@ def main():
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     args = parser.parse_args()
-    assert_release_sources(args.title)
+    args.title = args.title.resolve()
+    assert_release_sources(args.title, args.build_dir)
+    metadata_path = (args.title / (args.metadata or "title.json")).resolve()
+    if not metadata_path.is_relative_to(args.title):
+        raise ValueError("Title metadata must stay inside its checkout")
+    title_payloads(args.title, json.loads(metadata_path.read_text(encoding="utf-8")))
     for stamp in args.build_dir.glob("snesrecomp-profile-*.json"):
         if json.loads(stamp.read_text())["profile"] != "release":
             raise ValueError("This is a quick build tree; choose a separate release build directory")
     metadata = build(args.title, args.rom, args.build_dir, args.cache,
                      profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake,
                      metadata_file=args.metadata)
+    assert_release_sources(args.title, args.build_dir)
     runtime_dirs = args.runtime_dir
     if os.name == "nt" and not runtime_dirs:
         compiler = shutil.which("gcc")

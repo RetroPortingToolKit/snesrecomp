@@ -3,6 +3,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define SESSION_LOG_RETENTION_SECONDS (7 * 24 * 60 * 60)
+
+/* Only engine session filenames are eligible; replay histories are separate. */
+static unsigned long session_log_pid(const char *name) {
+  size_t n = strlen(name);
+  if (n < 29 || n > 48 || strncmp(name, "session-", 8) ||
+      strcmp(name + n - 4, ".log") || name[16] != '-' || name[23] != '-') return 0;
+  for (size_t i = 8; i < n - 4; ++i) {
+    if (i == 16 || i == 23) continue;
+    if (name[i] < '0' || name[i] > '9') return 0;
+  }
+  char *end;
+  unsigned long pid = strtoul(name + 24, &end, 10);
+  return end == name + n - 4 ? pid : 0;
+}
+
 static int console_override(const char *prefix, int fallback) {
   const char *value = getenv("SNESRECOMP_LOG_CONSOLE");
   char key[128];
@@ -25,11 +41,40 @@ static int redirected(FILE *stream, DWORD id) {
   DWORD type = GetFileType(GetStdHandle(id));
   return _fileno(stream) >= 0 && (type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE);
 }
+static void prune_logs(const wchar_t *folder) {
+  wchar_t pattern[32768], path[32768];
+  if (swprintf(pattern, 32768, L"%ls\\session-*.log", folder) < 0) return;
+  WIN32_FIND_DATAW entry;
+  HANDLE search = FindFirstFileW(pattern, &entry);
+  if (search == INVALID_HANDLE_VALUE) return;
+  FILETIME clock; GetSystemTimeAsFileTime(&clock);
+  ULARGE_INTEGER now = {.LowPart = clock.dwLowDateTime, .HighPart = clock.dwHighDateTime};
+  do {
+    if (entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+    char name[64];
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry.cFileName, -1,
+                             name, sizeof(name), NULL, NULL)) continue;
+    unsigned long pid = session_log_pid(name);
+    ULARGE_INTEGER written = {.LowPart = entry.ftLastWriteTime.dwLowDateTime,
+                              .HighPart = entry.ftLastWriteTime.dwHighDateTime};
+    if (!pid || now.QuadPart <= written.QuadPart ||
+        now.QuadPart - written.QuadPart <= (ULONGLONG)SESSION_LOG_RETENTION_SECONDS * 10000000) continue;
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (process) {
+      DWORD state = WaitForSingleObject(process, 0); CloseHandle(process);
+      if (state != WAIT_OBJECT_0) continue;
+    } else if (GetLastError() != ERROR_INVALID_PARAMETER) continue;
+    int n = swprintf(path, 32768, L"%ls\\%ls", folder, entry.cFileName);
+    if (n >= 0 && n < 32768) DeleteFileW(path);
+  } while (FindNextFileW(search, &entry));
+  FindClose(search);
+}
 static int open_log(const wchar_t *root) {
   wchar_t folder[32768], path[32768];
   int n = swprintf(folder, 32768, L"%ls\\logs", root);
   if (n < 0 || n >= 32768 ||
       (!CreateDirectoryW(folder, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)) return -1;
+  prune_logs(folder);
   SYSTEMTIME now; GetLocalTime(&now);
   n = swprintf(path, 32768, L"%ls\\session-%04u%02u%02u-%02u%02u%02u-%lu.log", folder,
       now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
@@ -78,7 +123,10 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
 #include "host_paths.h"
 #include <ctype.h>
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -115,9 +163,27 @@ static int make_dirs(char *path) {
   }
   return mkdir(path, 0755) != 0 && errno != EEXIST ? -1 : 0;
 }
+static void prune_logs(const char *folder) {
+  DIR *directory = opendir(folder);
+  if (!directory) return;
+  struct dirent *entry;
+  time_t now = time(NULL);
+  while ((entry = readdir(directory))) {
+    unsigned long pid = session_log_pid(entry->d_name);
+    if (!pid || pid > INT_MAX) continue;
+    char path[1400]; struct stat info;
+    int n = snprintf(path, sizeof(path), "%s/%s", folder, entry->d_name);
+    if (n < 0 || n >= (int)sizeof(path) || lstat(path, &info) || !S_ISREG(info.st_mode) ||
+        difftime(now, info.st_mtime) <= SESSION_LOG_RETENTION_SECONDS) continue;
+    if (!kill((pid_t)pid, 0) || errno != ESRCH) continue;
+    unlink(path);
+  }
+  closedir(directory);
+}
 static int open_log(const char *folder, char *path, size_t capacity) {
   char directory[1200], stamp[32] = "unknown-time";
   if (snprintf(directory, sizeof(directory), "%s", folder) >= (int)sizeof(directory) || make_dirs(directory)) return -1;
+  prune_logs(directory);
   time_t now = time(NULL); struct tm *t = localtime(&now);
   if (t) strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", t);
   if (snprintf(path, capacity, "%s/session-%s-%ld.log", folder, stamp, (long)getpid()) >= (int)capacity) return -1;

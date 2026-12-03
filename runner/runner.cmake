@@ -412,9 +412,16 @@ add_compile_definitions(
 message(STATUS "snesrecomp: execution path ${SNESRECOMP_ENGINE_PATH}; counted interpreter fallback linked")
 # Every title gets the package runtime and Mods page. Gameplay hooks and
 # guarded memory writes are independent of developer diagnostics.
+if((DEFINED SNESRECOMP_ENABLE_MODS AND NOT SNESRECOMP_ENABLE_MODS) OR
+   (DEFINED CACHE{SNESRECOMP_ENABLE_MODS} AND NOT "$CACHE{SNESRECOMP_ENABLE_MODS}"))
+    message(FATAL_ERROR "SNESRECOMP_ENABLE_MODS=OFF is unsupported: every title requires Mods.")
+endif()
+if((DEFINED RECOMP_UI_ENABLE_MODS AND NOT RECOMP_UI_ENABLE_MODS) OR
+   (DEFINED CACHE{RECOMP_UI_ENABLE_MODS} AND NOT "$CACHE{RECOMP_UI_ENABLE_MODS}"))
+    message(FATAL_ERROR "RECOMP_UI_ENABLE_MODS=OFF is unsupported: every SNES launcher requires Mods.")
+endif()
 set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
-    "Shared mod package loader and trusted-plugin runtime (required)" FORCE)
-if(SNESRECOMP_ENABLE_MODS)
+    "Shared mod package loader and trusted-plugin runtime (required)")
     enable_language(CXX)
     list(APPEND SNESRECOMP_RUNNER_SOURCES
         ${SNESRECOMP_RUNNER_ROOT}/src/mod_runtime.cpp
@@ -428,9 +435,6 @@ if(SNESRECOMP_ENABLE_MODS)
         "Enable recomp-ui Mods view for this SNES mod-enabled game" FORCE)
     message(STATUS
         "SNES mods: package loader + trusted static plugins enabled")
-else()
-    add_compile_definitions(SNESRECOMP_ENABLE_MODS=0)
-endif()
 
 set(SNESRECOMP_RUNNER_LIBRARIES)
 include(${CMAKE_CURRENT_LIST_DIR}/shared_runtime.cmake)
@@ -532,9 +536,7 @@ endfunction()
 #     fails the build if a declared package did not arrive. A staging step that
 #     half-worked is otherwise indistinguishable from a title with no mods.
 #
-# It also refuses a catalog that no loader will read: packages present with
-# SNESRECOMP_ENABLE_MODS OFF means the files ship and the Mods page stays dark,
-# which is the same empty page by a different route.
+# The package loader and Mods page are required; an OFF request fails above.
 #
 # POST_BUILD on the executable, for the reason snesrecomp_target_stage_dir
 # gives above: a sibling ALL target is skipped by `cmake --build --target <exe>`,
@@ -582,18 +584,6 @@ function(snesrecomp_target_mod_catalog target preloaded_dir)
     set(_ids "")
     if(IS_DIRECTORY "${_pkg_src}")
         _snesrecomp_package_ids("${_pkg_src}" _ids)
-    endif()
-
-    if(_ids AND NOT SNESRECOMP_ENABLE_MODS)
-        list(JOIN _ids "\n    " _pretty)
-        message(FATAL_ERROR
-            "This project ships a mod catalog:\n"
-            "    ${_pretty}\n"
-            "but SNESRECOMP_ENABLE_MODS is OFF, so the loader is not compiled "
-            "and the Mods page cannot show any of it. The packages would be "
-            "copied beside the executable and read by nothing.\n\n"
-            "Set it before including runner.cmake:\n\n"
-            "    set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL \"\" FORCE)\n")
     endif()
 
     # Nothing to stage yet: a scaffold with an empty packages/ is a valid

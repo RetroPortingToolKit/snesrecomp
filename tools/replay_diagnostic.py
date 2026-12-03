@@ -168,7 +168,11 @@ def main():
     parser.add_argument("--headless", action="store_true", help="full-speed SDL dummy video and audio")
     parser.add_argument("--mute", action="store_true", help="mute a visible reproduction")
     parser.add_argument("--until", type=int, help="stop after N completed executions")
+    parser.add_argument("--timeout", type=float, default=600,
+                        help="stop a replay reproduction after this many seconds (default: 600)")
     args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
     source = args.replay.resolve(strict=True)
     lines, prefix, tags, extra = inspect(source)
     if args.check:
@@ -247,8 +251,12 @@ def main():
     command = [str(exe), "--rom", str(rom), "--config", str(work / "config.ini"),
                "--no-launcher", "--replay-diagnostic", str(replay)]
     with (work / "replay.log").open("wb") as log:
-        code = subprocess.run(command, cwd=work, env=env, stdout=log,
-                              stderr=subprocess.STDOUT).returncode
+        try:
+            code = subprocess.run(command, cwd=work, env=env, stdout=log,
+                                  stderr=subprocess.STDOUT, timeout=args.timeout).returncode
+        except subprocess.TimeoutExpired:
+            code = 124
+            print("Replay timed out; the original hang may have reproduced. See replay.log.", flush=True)
     (work / "reproduction.json").write_text(
         json.dumps(dict(source=str(source), command=command, returncode=code), indent=2))
     print((work / "replay.log").read_text(encoding="utf-8", errors="replace"))

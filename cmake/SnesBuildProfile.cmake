@@ -49,7 +49,14 @@ macro(snesrecomp_configure_build_profile)
     # A property of the actual configuration, including multi-config builds.
     # There are no separate player switches for each diagnostic history.
     set(SNESRECOMP_DEBUG_RINGS "$<OR:$<CONFIG:Debug>,$<BOOL:${SNES_COSIM}>,$<STREQUAL:${SNESRECOMP_ENGINE_PATH},qa-stop>>")
-    set(SNESRECOMP_ENABLE_TRACE "${SNESRECOMP_DEBUG_RINGS}")
+    # Legacy single-config callers use this in if(), which cannot evaluate a
+    # generator expression. Target wiring must use DEBUG_RINGS for multi-config.
+    set(SNESRECOMP_ENABLE_TRACE OFF)
+    string(TOLOWER "${CMAKE_BUILD_TYPE}" _snes_build_type)
+    if(SNES_COSIM OR SNESRECOMP_ENGINE_PATH STREQUAL "qa-stop" OR
+       (NOT CMAKE_CONFIGURATION_TYPES AND _snes_build_type STREQUAL "debug"))
+        set(SNESRECOMP_ENABLE_TRACE ON)
+    endif()
     add_compile_definitions(
         SNESRECOMP_DEBUG_RINGS=$<BOOL:${SNESRECOMP_DEBUG_RINGS}>
         SNESRECOMP_QA_STOP_ON_MISS=$<STREQUAL:${SNESRECOMP_ENGINE_PATH},qa-stop>
