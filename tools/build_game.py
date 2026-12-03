@@ -113,6 +113,7 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                CARGO_BUILD_JOBS=str(jobs), CCACHE_DIR=str(cache / "ccache"),
                CCACHE_BASEDIR=str(title.parent), PYTHONDONTWRITEBYTECODE="1")
     python = build_python(title, cache, cmake, env)
+    (build_dir/'build-python.json').write_text(json.dumps({'executable':str(python)}),encoding='utf-8')
     generated = (build_dir / metadata.get("generated_dir", "generated")).resolve()
     if not generated.is_relative_to(build_dir):
         raise ValueError("Generated output must stay inside the build directory")
@@ -214,7 +215,7 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
         (build_dir / 'native-helpers.json').write_text(json.dumps(helpers, sort_keys=True), encoding='utf-8')
     # Local build convenience only. A release packager never stages this file.
     from generated_content import prepare
-    content=prepare(title,build_dir,rom,metadata,variant=content_variant,inputs=content_inputs)
+    content=prepare(title,build_dir,rom,metadata,variant=content_variant,inputs=content_inputs,python=python)
     if content:
         (build_dir/'generated-content-current.json').write_text(json.dumps({'root':str(content)}),encoding='utf-8')
     hint = build_dir / "rom.cfg"

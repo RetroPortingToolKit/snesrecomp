@@ -40,7 +40,7 @@ def files(root):
     return result
 
 
-def prepare(title, build_dir, rom, metadata, *, variant=None, inputs=(), required=False):
+def prepare(title, build_dir, rom, metadata, *, variant=None, inputs=(), python=None):
     declaration=metadata.get('generated_content')
     if not declaration:
         if inputs or variant:
@@ -96,7 +96,10 @@ def prepare(title, build_dir, rom, metadata, *, variant=None, inputs=(), require
     root.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='content-',dir=root.parent) as temp:
         work=Path(temp); target=work/'payload';target.mkdir()
-        argv=[sys.executable,'-B',str(title/entry),'--rom',str(rom),
+        if python is None:
+            record=build_dir/'build-python.json'
+            python=json.loads(record.read_text(encoding='utf-8'))['executable'] if record.is_file() else sys.executable
+        argv=[str(python),'-B',str(title/entry),'--rom',str(rom),
               '--out-dir',str(target),'--helpers-dir',str(build_dir),'--variant',variant]
         for name,path in provided.items():
             argv+=['--input',name+'='+str(path)]
