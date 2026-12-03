@@ -744,6 +744,9 @@ RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
  * other frame. */
 extern RecompReturn (*g_cpu_entry_fn[])(CpuState *);
 RecompReturn (*cpu_entry_frame_fn(int slot))(CpuState *);
+/* Cheap filter before cpu_aot_resume_fn: could any variant resume at pc24
+ * (either LoROM half)? Used by frameless entry (build option SNESRECOMP_AOT_FRAMELESS). */
+int cpu_aot_resume_maybe(uint32 pc24);
 /* Run `fn` from the instruction at pc24 as the frame (entry_s, hrv): a paired
  * call like cpu_dispatch_pc_paired, whose RTS/RTL host-returns once the
  * frame's own return frame (at entry_s + 1) is popped. */

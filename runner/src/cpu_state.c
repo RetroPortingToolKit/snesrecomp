@@ -316,6 +316,7 @@ static int cpu_sram_offset(uint8 bank, uint16 addr) {
  * elapse so the IPL ROM runs to the point of writing $BBAA. */
 #include <stdio.h>
 #include <stdlib.h>   /* getenv/strtol for the SNES_COSIM write watchpoint */
+#include <string.h>   /* memset: the frameless filter, rebuilt per program */
 /* APU pacing: every HW-register touch advances the main-CPU cycle
  * estimate. v1 did this in `debug_on_block_enter`; v2 doesn't emit
  * those, so without this bump the SPC never advances and SMW's
@@ -1413,12 +1414,17 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24, uint8 frame_size
     return fp(cpu);
 }
 
+/* The selected program's resume entries (cpu_aot_resume_count() of them). */
+static const AotResumeEntry *selected_resume_table(void) {
+    return s_program_dispatch ? s_program_resumes : g_aot_resume_table;
+}
+
 /* The first variant listed for (pc24, mx) -- the one with the most
  * instructions -- or, with `want`, that variant if it is listed. */
 static RecompReturn (*aot_resume_lookup(uint32 pc24, unsigned mx,
                                         RecompReturn (*want)(CpuState *)))(CpuState *) {
     const uint64_t key = ((uint64_t)pc24 << 2) | mx;
-    const AotResumeEntry *entries=s_program_dispatch?s_program_resumes:g_aot_resume_table;
+    const AotResumeEntry *entries = selected_resume_table();
     const unsigned n = cpu_aot_resume_count();
     unsigned lo = 0, hi = n;
     while (lo < hi) {
@@ -1431,6 +1437,34 @@ static RecompReturn (*aot_resume_lookup(uint32 pc24, unsigned mx,
     for (; lo < n && entries[lo].pc24 == pc24 && entries[lo].mx == mx; lo++)
         if (!want || entries[lo].fn == want) return entries[lo].fn;
     return NULL;
+}
+
+/* One bit per PC with bit 23 dropped: could some variant of the selected
+ * program resume at pc24 or at its $80 twin? A superset filter for the
+ * interpreter's per-instruction frameless check; cpu_aot_resume_fn decides the
+ * real identity (ROM mirrors only). 1 MB, built on first use by its only
+ * caller, the interpreter on the CPU thread, and rebuilt when another program
+ * (cpu_select_program, cpu_select_program_resumes) is selected. */
+int cpu_aot_resume_maybe(uint32 pc24) {
+    static uint8 *bits;
+    static const AotResumeEntry *built_for;
+    static unsigned built_count;
+    static int no_memory;   /* without the filter every PC asks the lookup */
+    const AotResumeEntry *entries = selected_resume_table();
+    const unsigned count = cpu_aot_resume_count();
+    if (!count || no_memory) return count != 0;
+    if (!bits || built_for != entries || built_count != count) {
+        if (!bits) bits = (uint8 *)calloc(1u << 20, 1);
+        else memset(bits, 0, 1u << 20);
+        if (!bits) { no_memory = 1; return 1; }
+        for (unsigned i = 0; i < count; i++) {
+            const uint32 pc = entries[i].pc24 & 0x7FFFFFu;
+            bits[pc >> 3] |= (uint8)(1u << (pc & 7));
+        }
+        built_for = entries; built_count = count;
+    }
+    pc24 &= 0x7FFFFFu;
+    return (bits[pc24 >> 3] >> (pc24 & 7)) & 1;
 }
 
 static RecompReturn (*aot_resume_find(CpuState *cpu, uint32 pc24,

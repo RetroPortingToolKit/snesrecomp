@@ -163,8 +163,18 @@ Compiled continuation is generated with `--instruction-blocks --region-paced
 guest return contracts; only those frames can resume in compiled code, each in
 the variant it was running, and no IRQ is taken before a resumed run's first
 instruction (as when it is interpreted).
-`SNESRECOMP_AOT_RESUME=0` keeps their continuations interpreted. Arbitrary
-interpreter PCs do not trigger speculative compiled entry. Loading a snapshot
+`SNESRECOMP_AOT_RESUME=0` keeps their continuations interpreted. By default,
+arbitrary interpreter PCs do not trigger speculative compiled entry.
+The build option `SNESRECOMP_AOT_FRAMELESS` (CMake, off by default) lets the interpreter enter a
+resume variant where no frame was recorded: it enters with the dispatch ABI
+(no host return, no frame sampled from the stack) at an entry S one below the
+current S. The first RTS/RTL that pops the frame on top of the stack then hands
+its popped address back to the interpreter, which goes on there as it would
+have. If that pop starts at the entry S of a live compiled ancestor, it
+resolves to that ancestor, as every compiled non-local return does. The switch
+pays where a host slices often (a timed unwind ends many compiled frames whose
+remaining code then runs interpreted) and costs one bitset lookup per
+interpreted instruction elsewhere. Loading a snapshot
 discards the host-only frame records, so execution continues through the normal
 interpreter/call-dispatch contract until a compiled call creates a new frame.
 Selected alternate/interpreted content cannot enter the stock resume table.
