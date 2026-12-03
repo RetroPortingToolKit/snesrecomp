@@ -454,6 +454,21 @@ uint8  cpu_read8_paced (CpuState *cpu, uint8 bank, uint16 addr);
 uint16 cpu_read16_paced(CpuState *cpu, uint8 bank, uint16 addr);
 void   cpu_write8_paced (CpuState *cpu, uint8 bank, uint16 addr, uint8  v);
 void   cpu_write16_paced(CpuState *cpu, uint8 bank, uint16 addr, uint16 v);
+/* A region-paced instruction that may reach an I/O register stays compiled
+ * and is timed as the interpreter times it: between
+ * interp_bridge_aot_io_begin and _end its accesses go through this bus (the
+ * interpreter's, which tells each device the clock of its own bus cycle), and
+ * the clocks it credits wait for the instruction's end, so every access sees
+ * the instruction's start plus its lead, as an interpreted one does. NULL
+ * outside such an instruction. */
+typedef struct CpuAotIoBus {
+    uint8  (*read8)  (CpuState *cpu, uint8 bank, uint16 addr);
+    uint16 (*read16) (CpuState *cpu, uint8 bank, uint16 addr);
+    void   (*write8) (CpuState *cpu, uint8 bank, uint16 addr, uint8  v);
+    void   (*write16)(CpuState *cpu, uint8 bank, uint16 addr, uint16 v);
+} CpuAotIoBus;
+extern const CpuAotIoBus *g_cpu_aot_io;
+extern uint64 g_cpu_aot_io_deferred;   /* clocks credited inside it, charged at its end */
 
 /* ── Interrupt-frame ABI (Option-1 cpu->S model) ────────────────────────── */
 
@@ -871,6 +886,11 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu);
  * poll at the next boundary uses it instead of the live I (interp_bridge.h). */
 void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i);
 int interp_bridge_lle_unwind_pending(void);
+/* Region-paced code around an instruction that may reach an I/O register
+ * (CpuAotIoBus): `fetch` is the region speed of its opcode and operand bytes.
+ * 0 when no bridge owns the code: the instruction then goes to the interpreter. */
+int  interp_bridge_aot_io_begin(CpuState *cpu, uint32 fetch, unsigned fetch_bytes);
+void interp_bridge_aot_io_end(CpuState *cpu);
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24);
 /* A compiled RTI. Under a host-delivered interrupt (interp_bridge_run_interrupt) the RTI is the host boundary:
  * RECOMP_RETURN_NORMAL. Under the scheduler (an NMI run as an ordinary slice) it goes on at the popped PB:PC, as

@@ -45,6 +45,16 @@
 CpuState g_cpu;
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
 void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
+/* Region-paced I/O window (cpu_state.c): the bridge's _begin/_end set and
+ * charge these; S_IO below opens it from a fake compiled body. The credit
+ * relay is cpu_state.c's: inside the window clocks wait for its end. */
+const CpuAotIoBus *g_cpu_aot_io;
+uint64 g_cpu_aot_io_deferred;
+void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks) {
+    if (g_cpu_aot_io) { g_cpu_aot_io_deferred += clocks; return; }
+    cpu->master_cycles += clocks;
+    if (g_cpu_aot_master_credit_hook) g_cpu_aot_master_credit_hook(cpu, clocks);
+}
 
 /* This fixture supplies the CPU runtime surface itself. Keep the nullable
  * boundary relay identical to cpu_state.c so the real bridge callback still
@@ -79,6 +89,26 @@ static uint32_t g_paired_target, g_paired_popped_pc;
 static int      g_nested_chain_direct;
 #define FAKE_AOT 0x008100u
 #define FAKE_AOT_2 0x008200u
+/* S_IO: a compiled body that runs one region-paced I/O instruction (its
+ * bytes would sit here) on the bridge's bus, as generated code does. */
+#define FAKE_IO 0x00A000u
+static int      g_io_case = -1, g_io_opened, g_io_driving_in, g_io_driving_restored;
+static uint64_t g_io_charge, g_io_writes, g_io_reads[3];
+extern void interp_bridge_test_read_epochs(uint64_t out[3]);
+/* What the device side sees at a probed address: the lead the bridge reports
+ * for this access (interp_bridge_access_lead) and whether it drives the APU. */
+extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+extern int g_interp_apu_driving;
+extern uint64_t g_interp_bridge_write_epoch;
+static uint16_t g_probe_adr;
+static uint32_t g_probe_lead[2];
+static int      g_probe_driving[2], g_probe_n;
+static void probe_access(uint16_t addr) {
+    if (!g_probe_adr || g_probe_n >= 2 ||
+        (addr != g_probe_adr && addr != (uint16_t)(g_probe_adr + 1))) return;
+    g_probe_lead[g_probe_n] = interp_bridge_access_lead(addr, 0xFFFFFFFFu);
+    g_probe_driving[g_probe_n++] = g_interp_apu_driving;
+}
 
 /* ── fakes the bridge links against (cpu_state.c provides these in prod) ── */
 /* The Phase-2 manifest recorder stamps the live frame counter on each
@@ -305,7 +335,7 @@ uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
  * step-ring dump into this hook, so provide the slot. */
 void (*g_interp_recent_dump_hook)(int n, FILE *out) = 0;
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
-    (void)cpu; return RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF];
+    (void)cpu; probe_access(addr); return RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF];
 }
 /* Model the claimed immutable read through this harness's flat-memory bus.
  * The actual cpu_state implementation/latches have their own bus test. */
@@ -329,7 +359,7 @@ bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
 static SnesDmaEdge g_dma_edge;
 static int g_dma_edge_ok = -1;
 void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
-    (void)cpu; RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF] = v;
+    (void)cpu; probe_access(addr); RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF] = v;
     if (bank == 0 && addr == 0x0420) g_write_site_pc24 = g_interp_wlog_pc24;
     if ((bank & 0x7F) < 0x40 && addr == 0x420B && g_snes_dma_edge_hook)
         g_dma_edge_ok = g_snes_dma_edge_hook(0x420B, &g_dma_edge);
@@ -357,6 +387,7 @@ uint8 cpu_dispatch_inline_arg_bytes(uint32 pc24) {
 int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24) {
     (void)cpu;
     pc24 &= 0xFFFFFF;
+    if (g_io_case >= 0) return pc24 == FAKE_IO;
     if (g_paired_return_probe) return pc24 == g_paired_target;
     return pc24 == FAKE_AOT ||
            ((g_aot_double_rewrite || g_aot_crosses_interp_owner || g_aot_nested_deadline) &&
@@ -399,9 +430,45 @@ static RecompReturn s8r_variant(CpuState *cpu) {
         return interp_bridge_lle_yield_unwind(cpu, S8R_PC + 1);
     abort();   /* the IRQ is due: the poll after the instruction takes it */
 }
+/* S_IO cases: LDA $2140 (m=1), STA $2100 (m=1), STA $2116 (m=0, a claimed word). */
+static const struct { uint8_t op; uint16_t adr; int write, word; } k_io_cases[] = {
+    {0xAD, 0x2140, 0, 0}, {0x8D, 0x2100, 1, 0}, {0x8D, 0x2116, 1, 1},
+};
+/* What region-paced emission does for one such instruction: open the window,
+ * precharge fetch (+ internal clocks, none for these), access the bus through
+ * the paced helpers (here g_cpu_aot_io directly), close it. */
+static void fake_compiled_io(CpuState *cpu) {
+    const uint32_t fetch = cpu_region_speed(FAKE_IO) + cpu_region_speed(FAKE_IO + 1) +
+                           cpu_region_speed(FAKE_IO + 2);
+    const uint64_t before = cpu->master_cycles;
+    const int driving = g_interp_apu_driving;
+    g_io_opened = interp_bridge_aot_io_begin(cpu, fetch, 3);
+    if (!g_io_opened) return;
+    g_io_driving_in = g_interp_apu_driving;
+    cpu_add_aot_master_cycles(cpu, fetch);
+    const uint64_t writes = g_interp_bridge_write_epoch;
+    uint64_t reads[3], after[3];
+    interp_bridge_test_read_epochs(reads);
+    const uint16_t adr = k_io_cases[g_io_case].adr;
+    if (!k_io_cases[g_io_case].write) cpu->A = g_cpu_aot_io->read8(cpu, 0, adr);
+    else if (k_io_cases[g_io_case].word) g_cpu_aot_io->write16(cpu, 0, adr, cpu->A);
+    else g_cpu_aot_io->write8(cpu, 0, adr, (uint8_t)cpu->A);
+    g_io_writes = g_interp_bridge_write_epoch - writes;
+    interp_bridge_test_read_epochs(after);
+    for (int i = 0; i < 3; i++) g_io_reads[i] = after[i] - reads[i];
+    interp_bridge_aot_io_end(cpu);
+    g_io_charge = cpu->master_cycles - before;
+    g_io_driving_restored = g_interp_apu_driving == driving && !g_cpu_aot_io;
+}
 RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
                                     uint8 frame_size) {
     cpu->host_return_valid = frame_size;
+    if (g_io_case >= 0 && (pc24 & 0xFFFFFF) == FAKE_IO) {
+        ++g_aot_called;
+        fake_compiled_io(cpu);
+        cpu->S = (uint16)(cpu->S + frame_size);   /* its RTS */
+        return RECOMP_RETURN_NORMAL;
+    }
     if (g_paired_return_probe && pc24 == g_paired_target) {
         ++g_aot_called;
         uint16_t lo = cpu_read8(cpu, 0, ++cpu->S);
@@ -908,6 +975,94 @@ static void irq_poll_timing_cases(void) {
 /* The paired caller resumes within PB even when the sequential PC or
  * a callee's inline argument bytes cross $FFFF. Exercise real interpreted
  * JSR, JSL and JSR (abs,X) calls against a frame-consuming paired body. */
+/* S_IO: an instruction that may reach an I/O register, run compiled inside
+ * the bridge's window (interp_bridge_aot_io_begin/_end), is timed as the
+ * interpreter times it: the same total clocks, the same lead at each byte the
+ * device sees, the APU driven by the bridge during the access, and the same
+ * write-epoch count. No bridge, no window. */
+static void compiled_io_cases(void) {
+    printf("S_IO compiled I/O on the bridge's bus matches the interpreted opcode\n");
+    CHECK(!interp_bridge_aot_io_begin(&g_c, 24, 3) && !g_cpu_aot_io,
+          "no bridge owns the code: the window stays shut");
+    for (int c = 0; c < (int)(sizeof k_io_cases / sizeof k_io_cases[0]); c++) {
+        const int m16 = k_io_cases[c].word;
+        uint32_t lead[2][2]; int driving[2][2], n[2]; uint64_t charge[2], writes[2], reads[2][3];
+        for (int tier = 0; tier < 2; tier++) {
+            memset(RAM, 0, MEMSZ); init_cpu();
+            g_c.emulation = 0; g_c.m_flag = m16 ? 0 : 1; cpu_mirrors_to_p(&g_c);
+            g_c.A = 0x1234;
+            const uint8_t ret[] = {0x60};
+            const uint8_t insn[] = {k_io_cases[c].op, (uint8_t)k_io_cases[c].adr,
+                                    (uint8_t)(k_io_cases[c].adr >> 8), 0x60};
+            const uint8_t call[] = {0x20, (uint8_t)FAKE_IO, (uint8_t)(FAKE_IO >> 8), 0x60};
+            g_probe_adr = k_io_cases[c].adr; g_probe_n = 0;
+            if (tier == 0) {
+                /* Interpreted: the run of the instruction + RTS less the RTS alone. */
+                load(0x8000, ret, sizeof ret);
+                cpu_push_jsr_return_frame(&g_c);
+                const uint64_t m0 = g_c.master_cycles;
+                g_probe_adr = 0;
+                uint64_t e0[3], e1[3], e2[3], e3[3];
+                interp_bridge_test_read_epochs(e0);
+                CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "io %d: RTS alone returns", c);
+                interp_bridge_test_read_epochs(e1);
+                const uint64_t rts = g_c.master_cycles - m0;
+                memset(RAM, 0, MEMSZ); init_cpu();
+                g_c.emulation = 0; g_c.m_flag = m16 ? 0 : 1; cpu_mirrors_to_p(&g_c);
+                g_c.A = 0x1234;
+                load(0x8000, insn, sizeof insn);
+                cpu_push_jsr_return_frame(&g_c);
+                g_probe_adr = k_io_cases[c].adr; g_probe_n = 0;
+                const uint64_t m1 = g_c.master_cycles, w1 = g_interp_bridge_write_epoch;
+                interp_bridge_test_read_epochs(e2);
+                CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "io %d: interpreted run returns", c);
+                interp_bridge_test_read_epochs(e3);
+                for (int i = 0; i < 3; i++) reads[0][i] = (e3[i] - e2[i]) - (e1[i] - e0[i]);
+                charge[0] = g_c.master_cycles - m1 - rts;
+                writes[0] = g_interp_bridge_write_epoch - w1;
+            } else {
+                g_io_case = c; g_aot_called = 0; g_io_opened = 0;
+                load(0x8000, call, sizeof call);
+                cpu_push_jsr_return_frame(&g_c);
+                CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "io %d: bounced run returns", c);
+                CHECK(g_aot_called == 1 && g_io_opened, "io %d: compiled body ran in the window", c);
+                CHECK(g_io_driving_in == 1 && g_io_driving_restored,
+                      "io %d: the bridge drives the APU inside, restored after", c);
+                charge[1] = g_io_charge;
+                writes[1] = g_io_writes;
+                for (int i = 0; i < 3; i++) reads[1][i] = g_io_reads[i];
+                g_io_case = -1;
+            }
+            n[tier] = g_probe_n;
+            for (int b = 0; b < 2; b++) { lead[tier][b] = g_probe_lead[b]; driving[tier][b] = g_probe_driving[b]; }
+            g_probe_adr = 0;
+        }
+        printf("    io %d $%04X: clocks %llu/%llu lead %u/%u writes %llu/%llu\n", c,
+               (unsigned)k_io_cases[c].adr, (unsigned long long)charge[0],
+               (unsigned long long)charge[1], (unsigned)lead[0][0], (unsigned)lead[1][0],
+               (unsigned long long)writes[0], (unsigned long long)writes[1]);
+        CHECK(charge[0] == charge[1], "io %d: clocks interpreted %llu compiled %llu", c,
+              (unsigned long long)charge[0], (unsigned long long)charge[1]);
+        CHECK(n[0] == 1 + m16 && n[1] == n[0], "io %d: bytes seen %d/%d", c, n[0], n[1]);
+        for (int b = 0; b < n[0]; b++) {
+            CHECK(lead[0][b] != 0xFFFFFFFFu && lead[0][b] == lead[1][b],
+                  "io %d byte %d: lead interpreted %u compiled %u", c, b, lead[0][b], lead[1][b]);
+            CHECK(driving[0][b] == 1 && driving[1][b] == 1, "io %d byte %d: APU driven", c, b);
+        }
+        CHECK(writes[0] == writes[1], "io %d: write epoch %llu/%llu", c,
+              (unsigned long long)writes[0], (unsigned long long)writes[1]);
+        /* A compiled I/O read is a genuine volatile read: the poll heuristics
+         * (stable-poll and idle detection, the wedge cap) count it as they
+         * count the interpreted one. */
+        for (int i = 0; i < 3; i++)
+            CHECK(reads[0][i] == reads[1][i], "io %d: read epoch %d %llu/%llu", c, i,
+                  (unsigned long long)reads[0][i], (unsigned long long)reads[1][i]);
+        if (!k_io_cases[c].write)
+            CHECK(reads[1][0] == 1, "io %d: the $2140 read is volatile (%llu)", c,
+                  (unsigned long long)reads[1][0]);
+    }
+}
+
 static void paired_continuation_bank_cases(void) {
     const uint8_t banks[] = {0x00, 0x40, 0x80, 0xc0, 0xff};
     const uint8_t ops[] = {0x20, 0x22, 0xfc};
@@ -1055,6 +1210,7 @@ int main(int argc, char **argv) {
 
     paired_continuation_bank_cases();
     irq_poll_timing_cases();
+    compiled_io_cases();
 
     printf("S0 APU timeline policy remains cartridge-scoped\n");
     CHECK(!interp_bridge_use_absolute_apu_timeline(false, false, false),

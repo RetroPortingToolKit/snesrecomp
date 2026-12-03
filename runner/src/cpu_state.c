@@ -787,13 +787,18 @@ void cpu_aot_instruction_boundary(CpuState *cpu) {
         g_cpu_aot_instruction_boundary_hook(cpu);
 }
 
+const CpuAotIoBus *g_cpu_aot_io = NULL;
+uint64 g_cpu_aot_io_deferred = 0;
+
 void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks) {
+    if (g_cpu_aot_io) { g_cpu_aot_io_deferred += clocks; return; }
     cpu->master_cycles += clocks;
     if (g_cpu_aot_master_credit_hook)
         g_cpu_aot_master_credit_hook(cpu, clocks);
 }
 
 uint8_t cpu_read8_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
+    if (g_cpu_aot_io) return g_cpu_aot_io->read8(cpu, bank, addr);
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr);
     cpu_add_aot_master_cycles(cpu, _sp);
     {
@@ -815,6 +820,7 @@ uint8_t cpu_read8_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
 }
 
 uint16_t cpu_read16_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
+    if (g_cpu_aot_io) return g_cpu_aot_io->read16(cpu, bank, addr);
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr) +
         cpu_region_speed(((uint32_t)bank << 16) | (uint16_t)(addr + 1));
     cpu_add_aot_master_cycles(cpu, _sp);
@@ -837,6 +843,7 @@ uint16_t cpu_read16_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
 }
 
 void cpu_write8_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t v) {
+    if (g_cpu_aot_io) { g_cpu_aot_io->write8(cpu, bank, addr, v); return; }
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr);
     cpu_add_aot_master_cycles(cpu, _sp);
     {
@@ -852,6 +859,7 @@ void cpu_write8_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t v) {
 }
 
 void cpu_write16_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint16_t v) {
+    if (g_cpu_aot_io) { g_cpu_aot_io->write16(cpu, bank, addr, v); return; }
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr) +
         cpu_region_speed(((uint32_t)bank << 16) | (uint16_t)(addr + 1));
     cpu_add_aot_master_cycles(cpu, _sp);
