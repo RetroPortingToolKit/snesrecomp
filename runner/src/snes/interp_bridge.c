@@ -1362,6 +1362,19 @@ static int aot_resume_on(void) {
     return on && cpu_aot_resume_count() && lle_yield_bounce_enabled();
 }
 
+/* Build option SNESRECOMP_AOT_FRAMELESS (runner.cmake, OFF by default): where
+ * no suspended frame is known, enter compiled code anyway as a frame one below
+ * S (frameless entry, in _interp_run_core). Opt-in: it pays where a host slices
+ * often and the interpreter would run the rest of a routine whose frame was
+ * never recorded, and costs a filter lookup per interpreted instruction
+ * elsewhere. */
+#ifndef SNESRECOMP_AOT_FRAMELESS
+#define SNESRECOMP_AOT_FRAMELESS 0
+#endif
+static int aot_resume_frameless_on(void) {
+    return SNESRECOMP_AOT_FRAMELESS != 0;
+}
+
 /* At an unwind from compiled code: record the frames of this bounce,
  * from the one that yielded (just popped, its slot is the stack top) out to
  * the bounce root. A frame that is not paired (dispatch ABI) ends the chain:
@@ -2088,6 +2101,31 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
     const uint16_t hi = st[(uint16_t)(entry_s + 2u) & 0x1FFFu];
     const uint32_t bank = hrv == 3 ? st[(uint16_t)(entry_s + 3u) & 0x1FFFu] : (pc24 >> 16) & 0xFFu;
     return (bank << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
+}
+
+/* A frameless entry (see _interp_run_core) enters with the dispatch ABI
+ * (hrv 0) at entry_s = S - 1, so no generated RTS/RTL takes it for a host
+ * return and nothing samples a frame from the stack. An RTS/RTL that pops the
+ * real frame on top of the stack (_ret_s = entry_s + 1) hands its popped PC
+ * back through the LLE unwind (interp_tier_dispatch_rewritten_return), which
+ * the bounce consumes; the address here is used only when the body returns
+ * NORMAL. With hrv 0 that is the dispatch-miss restore of a return whose pop
+ * started at entry_s (cpu_dispatch_pc_from: S = entry_s + frame size, PB = the
+ * popped bank): its frame is the bytes at entry_s + 1 and + 2, read from RAM,
+ * and the bank is the one it popped. Anything else is reported, once. */
+static uint32_t aot_frameless_return_pc(CpuState *cpu, uint16_t sp_entry, uint16_t entry_s) {
+    const uint16_t rose = (uint16_t)(cpu->S - sp_entry);
+    if (rose != 1 && rose != 2) {
+        static int reported;
+        if (!reported++)
+            fprintf(stderr, "[aot_frameless] normal return with S $%04X -> $%04X at PB $%02X: "
+                    "not a dispatch-miss restore\n", (unsigned)sp_entry, (unsigned)cpu->S,
+                    (unsigned)cpu->PB);
+    }
+    const uint8_t *st = cpu->ram;
+    const uint16_t lo = st[(uint16_t)(entry_s + 1u) & 0x1FFFu];
+    const uint16_t hi = st[(uint16_t)(entry_s + 2u) & 0x1FFFu];
+    return ((uint32_t)cpu->PB << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
 }
 
 static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
@@ -3213,6 +3251,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         RecompReturn (*resume_fn)(CpuState *) = NULL;
         uint16_t resume_entry_s = 0;
         uint8_t resume_hrv = 0;
+        int resume_frameless = 0;
         if (compiled_resume) {
             /* Compiled code just handed this instruction back (a region-paced
              * fallback: unmodeled, MMIO, a pointer it cannot preview). Run it here
@@ -3235,6 +3274,28 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                             goto aot_bounce;
                         }
                     }
+                }
+            }
+            /* No frame known (code the scheduler reached by a jump, or a slice
+             * that stopped after the resuming frame returned): in a
+             * SNESRECOMP_AOT_FRAMELESS build enter compiled code anyway, as a
+             * dispatch-ABI frame (hrv 0: no host return, no frame sampled)
+             * whose entry S is one below the current S. Its RTS/RTL pops above
+             * that entry and hands the popped address back to this scheduler,
+             * as the interpreter would have gone on (aot_frameless_return_pc).
+             * A pop that starts at a live compiled ancestor's entry S is that
+             * ancestor's return and resolves to it, as for any compiled
+             * non-local return (cpu_resolve_ancestor_skip). */
+            if (!resume_skip && !in.e && aot_resume_frameless_on() &&
+                cpu_aot_resume_maybe(pc_before)) {
+                sync_interp_to_cpu(&in, cpu);
+                resume_fn = cpu_aot_resume_fn(cpu, pc_before);
+                if (resume_fn) {
+                    target = pc_before;
+                    resume_entry_s = (uint16_t)(in.sp - 1u);
+                    resume_hrv = 0;
+                    resume_frameless = 1;
+                    goto aot_bounce;
                 }
             }
         }
@@ -3517,7 +3578,9 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                             (unsigned)_sp_pre, (int)_air, (unsigned)in.sp);
                 /* Sequential code and inline arguments advance the 16-bit
                  * PC within the caller's program bank. */
-                const uint32_t ret = resume_fn
+                const uint32_t ret = resume_frameless
+                    ? aot_frameless_return_pc(cpu, _sp_pre, resume_entry_s)
+                    : resume_fn
                     ? aot_resume_return_pc(cpu, resume_entry_s, _fs, pc_before)
                     : (pc_before & 0xFF0000u) |
                       ((pc_before + (uint32_t)call_len +

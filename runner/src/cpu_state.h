@@ -700,6 +700,9 @@ unsigned cpu_aot_resume_count(void);
 /* The variant that resumes at pc24 for the live (m,x); NULL when none (or in
  * emulation mode, or WRAM code, whose bodies are guarded per entry). */
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *);
+/* Cheap filter before cpu_aot_resume_fn: could any variant resume at pc24
+ * (either LoROM half)? Used by frameless entry (build option SNESRECOMP_AOT_FRAMELESS). */
+int cpu_aot_resume_maybe(uint32 pc24);
 /* Run `fn` from the instruction at pc24 as the frame (entry_s, hrv): a paired
  * call like cpu_dispatch_pc_paired, whose RTS/RTL host-returns once the
  * frame's own return frame (at entry_s + 1) is popped. */

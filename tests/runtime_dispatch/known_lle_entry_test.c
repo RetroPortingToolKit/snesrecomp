@@ -99,8 +99,11 @@ const DispatchEntry g_dispatch_table[] = {
 const unsigned g_dispatch_table_count =
     (unsigned)(sizeof g_dispatch_table / sizeof g_dispatch_table[0]);
 
-const AotResumeEntry g_aot_resume_table[] = {{0x008100u, 0, fake_aot}};
-const unsigned g_aot_resume_count = 1;
+/* $00:8100 has a real LoROM mirror at $80:8100; $70:6100 (SRAM) and $F0:6100
+ * are a pair that only differs in bit 23 and is not a mirror. */
+const AotResumeEntry g_aot_resume_table[] = {{0x008100u, 0, fake_aot},
+                                             {0x706100u, 0, fake_aot}};
+const unsigned g_aot_resume_count = 2;
 /* This dispatch fixture probes resume eligibility, not generated prologues.
  * The actual paired-resume/ledger path is exercised by the bridge/game gates. */
 void cpu_arm_aot_resume(uint32_t pc, uint16_t s, uint8_t hrv) {
@@ -392,6 +395,13 @@ int main(void) {
     cpu_select_program(alternate, 1, NULL, 0);
     fails += check(!cpu_aot_resume_fn(&cpu, 0x008100u),
                    "alternate content cannot resume stock compiled code");
+    fails += check(!cpu_aot_resume_maybe(0x008100u),
+                   "frameless filter follows the alternate program, not the stock table");
+    const AotResumeEntry alternate_resumes[] = {{0x008300u, 0, fake_aot}};
+    cpu_select_program_resumes(alternate_resumes, 1);
+    fails += check(cpu_aot_resume_maybe(0x008300u) && !cpu_aot_resume_maybe(0x008100u),
+                   "frameless filter is rebuilt for the program's own resume entries");
+    cpu_select_program_resumes(NULL, 0);
     fails += check(!cpu_dispatch_has_entry(&cpu, 0x008100u),
                    "alternate program cannot reach stock AOT table");
     fails += check(cpu_dispatch_inline_arg_bytes(0x008300u) == 3,
@@ -412,6 +422,15 @@ int main(void) {
                    "resume lookup agrees with actual LoROM dispatch mirror");
     fails += check(cpu_dispatch_has_entry(&cpu, 0x008100u),
                    "default program restores stock dispatch");
+    fails += check(cpu_aot_resume_maybe(0x008100u) && cpu_aot_resume_maybe(0x808100u),
+                   "frameless filter admits both LoROM halves");
+    fails += check(!cpu_aot_resume_maybe(0x008101u) && !cpu_aot_resume_maybe(0x018100u),
+                   "frameless filter rejects PCs no variant resumes at");
+    fails += check(cpu_aot_resume_fn(&cpu, 0x706100u) == fake_aot,
+                   "non-mirrored resume entry resumes at its exact PC");
+    fails += check(cpu_aot_resume_maybe(0xF06100u) &&
+                       !cpu_aot_resume_fn(&cpu, 0xF06100u),
+                   "frameless filter is a superset; the lookup keeps the mirror rule");
 
     cpu_state_init(&cpu, ram);
     cart.type = CART_LOROM;

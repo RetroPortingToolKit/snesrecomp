@@ -161,8 +161,17 @@ void ppudma_note_interrupt(int is_nmi) { (void)is_nmi; }
 uint32_t cpu_region_speed(uint32_t addr24) {
     return (uint32_t)snes_region_speed(addr24, g_memsel);
 }
-/* Compiled resume (cpu_state.c, common_cpu_infra.c): no compiled code here, so nothing resumes and no frame is live. */
-const unsigned g_aot_resume_count = 0;
+/* Compiled resume (cpu_state.c, common_cpu_infra.c): no compiled code here, so
+ * nothing resumes and no frame is live -- except in the frameless build
+ * (-DBRIDGE_TEST_FRAMELESS=1, run with --frameless), where one variant resumes
+ * at FRAMELESS_PC. */
+#ifndef BRIDGE_TEST_FRAMELESS
+#define BRIDGE_TEST_FRAMELESS 0
+#endif
+#ifndef SNESRECOMP_AOT_FRAMELESS   /* the build option, as interp_bridge.c sees it */
+#define SNESRECOMP_AOT_FRAMELESS 0
+#endif
+const unsigned g_aot_resume_count = BRIDGE_TEST_FRAMELESS;
 unsigned cpu_aot_resume_count(void) { return g_aot_resume_count; }
 int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
     a &= 0xFFFFFFu; b &= 0xFFFFFFu;
@@ -170,11 +179,43 @@ int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
                      (a & 0x7F0000u) < 0x400000u && (a & 0xFFFFu) >= 0x8000u);
 }
 int g_recomp_yield_popped_top;
-RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) { (void)cpu; (void)pc24; return NULL; }
+/* Frameless entry: the variant that resumes at FRAMELESS_PC is an RTS there.
+ * Under hrv 0 generated code pops the frame and, in a direct bounce, hands
+ * the popped PC to the owning interpreter (interp_tier_dispatch_rewritten_return).
+ * With g_frameless_normal it is a PHP; RTS instead, a computed return that pops
+ * the pushed P byte and the low return byte: the RTS's pop starts at entry_s,
+ * cpu_dispatch_pc_from misses on the popped PC and restores S = entry_s + 2,
+ * returning NORMAL; the scheduler must go on at that popped PC. */
+#define FRAMELESS_PC 0x008501u
+static int g_frameless_calls, g_frameless_normal;
+static uint16_t g_frameless_entry_s, g_frameless_s;
+static uint8_t g_frameless_hrv;
+static RecompReturn frameless_rts(CpuState *cpu) {
+    if (g_frameless_normal) {
+        cpu_write8(cpu, 0, cpu->S, 0x0F); cpu->S--;          /* PHP (P = $0F) */
+        cpu->S = (uint16_t)(cpu->S + 2);                      /* RTS pop */
+        cpu->S = (uint16_t)(g_frameless_entry_s + 2u);        /* dispatch-miss restore */
+        return RECOMP_RETURN_NORMAL;
+    }
+    const uint16_t lo = cpu_read8(cpu, 0, ++cpu->S);
+    const uint16_t hi = cpu_read8(cpu, 0, ++cpu->S);
+    const uint32_t rpc = ((uint32_t)cpu->PB << 16) | (uint16_t)((lo | hi << 8) + 1u);
+    return interp_tier_dispatch_rewritten_return(cpu, rpc, FRAMELESS_PC);
+}
+RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) {
+    (void)cpu;
+    return BRIDGE_TEST_FRAMELESS && !cpu->emulation && (pc24 & 0x7FFFFF) == FRAMELESS_PC ? frameless_rts : NULL;
+}
+int cpu_aot_resume_maybe(uint32 pc24) {
+    return BRIDGE_TEST_FRAMELESS && (pc24 & 0x7FFFFF) == FRAMELESS_PC;
+}
 RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24, uint16 entry_s, uint8 hrv,
                                         RecompReturn (*fn)(CpuState *)) {
-    (void)cpu; (void)pc24; (void)entry_s; (void)hrv; (void)fn;
-    abort();   /* cpu_aot_resume_fn never offers a resume */
+    if (!BRIDGE_TEST_FRAMELESS || pc24 != FRAMELESS_PC) abort();
+    ++g_frameless_calls;
+    g_frameless_entry_s = entry_s; g_frameless_hrv = hrv; g_frameless_s = cpu->S;
+    cpu->host_return_valid = hrv;
+    return fn(cpu);
 }
 int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail) {
     (void)slot; (void)entry_s; (void)hrv; (void)tail; return 0;
@@ -819,6 +860,43 @@ static void compiled_io_cases(void) {
     }
 }
 
+/* Frameless entry, run as the scheduler runs it (run_until_quiescent):
+ * $8080 JSR $8500 / LDA #$5A / STA $0430 / BRA * (quiescent), $8500 NOP / RTS.
+ * With the switch on, the RTS at $8501 runs compiled as a frame entered at
+ * S - 1 with hrv 0 and the scheduler goes on at $8083. Mode 1 returns NORMAL
+ * from a PHP; RTS (see frameless_rts): the scheduler goes on at the popped
+ * $8210 ($82 low return byte, $0F pushed P, + 1), which runs the same tail. Off, or in emulation mode, it stays
+ * interpreted. */
+static int frameless_test(int on) {
+    static const uint8_t main_code[] = {0x20,0x00,0x85, 0xA9,0x5A, 0x8D,0x30,0x04, 0x80,0xFE};
+    static const uint8_t callee[] = {0xEA, 0x60};
+    printf("S_FL frameless entry (SNESRECOMP_AOT_FRAMELESS %s)\n", on ? "on" : "off");
+    for (int mode = 0; mode < 3; mode++) {
+        memset(RAM, 0, MEMSZ); init_cpu();
+        g_c.emulation = mode == 2; cpu_mirrors_to_p(&g_c);
+        load(0x8080, main_code, sizeof main_code);
+        load(0x8500, callee, sizeof callee);
+        load(0x8210, main_code + 3, sizeof main_code - 3);
+        cpu_push_jsr_return_frame(&g_c);
+        const uint16_t s0 = g_c.S;
+        g_frameless_calls = 0; g_frameless_normal = mode == 1;
+        const int rc = interp_bridge_run_until_quiescent(&g_c, 0x008080);
+        const int entered = on && mode != 2;
+        printf("    mode %d: rc=%d calls=%d entry_s=$%04X hrv=%u S=$%04X [$0430]=%02X\n", mode, rc,
+               g_frameless_calls, g_frameless_entry_s, g_frameless_hrv, g_c.S, RAM[0x0430]);
+        CHECK(rc == 1, "mode %d: quiescent, rc=%d", mode, rc);
+        CHECK(g_frameless_calls == entered, "mode %d: entered %d times", mode, g_frameless_calls);
+        if (entered)
+            CHECK(g_frameless_s == s0 - 2 && g_frameless_entry_s == s0 - 3 && g_frameless_hrv == 0,
+                  "mode %d: entered at S $%04X as entry_s $%04X hrv %u", mode, g_frameless_s,
+                  g_frameless_entry_s, g_frameless_hrv);
+        CHECK(RAM[0x0430] == 0x5A && g_c.S == (uint16_t)(s0 - (entered && mode == 1)),
+              "mode %d: went on at the popped PC (S $%04X)", mode, g_c.S);
+    }
+    printf("frameless: %d/%d checks passed\n", g_check - g_fail, g_check);
+    return g_fail != 0;
+}
+
 static void paired_continuation_bank_cases(void) {
     const uint8_t banks[] = {0x00, 0x40, 0x80, 0xc0, 0xff};
     const uint8_t ops[] = {0x20, 0x22, 0xfc};
@@ -963,6 +1041,8 @@ int main(int argc, char **argv) {
 #endif
         return native_yield_budget_test();
     }
+    if (argc == 2 && !strcmp(argv[1], "--frameless"))
+        return frameless_test(SNESRECOMP_AOT_FRAMELESS);
 
     paired_continuation_bank_cases();
     compiled_io_cases();
