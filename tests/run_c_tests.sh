@@ -334,6 +334,18 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
     -o "$OUT/sa1_timer_span_test"
 "$OUT/sa1_timer_span_test"
 
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_timing_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_timing_test"
+SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_timing_test"
+SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_timing_test"
+for mode in fast hybrid; do
+  SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_test"
+done
+
 echo "=== manual joypad serial protocol ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

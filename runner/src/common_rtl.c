@@ -423,7 +423,9 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
  *     which is the pre-multitap two-pad machine exactly. */
 /* v12: the field parity (the short line's field) after the RDNMI latch.
  *      v11 files load with the parity of a fresh reset. */
-#define RTL_SAV_VERSION 12u /* Field parity for the short line. */
+/* v13: the SA-1 instruction a sync stopped part-way (timed SA-1 models).
+ *      v11/v12 files load with none in progress. */
+#define RTL_SAV_VERSION 13u /* SA-1 instruction in progress. */
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN 11u
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
@@ -1851,6 +1853,19 @@ uint8 *RomPtr(uint32_t addr) {
 
 static int _writereg_ppu_count = 0;
 static int _writereg_dma_count = 0;
+/* The S-CPU clock an SA-1 window access ($2200-$23FF, I-RAM $3000-$37FF:
+ * 6-clock bus cycles) meets the SA-1 at: a read 2 clocks into its bus cycle,
+ * a write at its end, as on hardware (bsnes syncs the coprocessors at those
+ * points). The interpreter knows where in the instruction the access falls;
+ * elsewhere, and in the hybrid SA-1 model, the CPU's clock as it stands. */
+static uint64_t sa1_cpu_access_clock(uint16 reg, bool write) {
+  extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+  if (sa1_timing_is_hybrid()) return g_cpu.master_cycles;
+  uint32_t lead = interp_bridge_access_lead(reg, 0xffffffffu);
+  if (lead == 0xffffffffu) return g_cpu.master_cycles;
+  return g_cpu.master_cycles + lead + (write ? 4u : 0u);
+}
+
 void WriteReg(uint16 reg, uint8 value) {
   /* Advance emulated beam time before the write lands.
    *
@@ -1880,7 +1895,7 @@ void WriteReg(uint16 reg, uint8 value) {
   if (g_snes && cart_has_sa1(g_snes->cart) &&
       ((reg >= 0x2200 && reg < 0x2400) ||
        (reg >= 0x3000 && reg < 0x3800))) {
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    cart_sync_coprocessors(g_snes->cart, sa1_cpu_access_clock(reg, true));
     cart_write(g_snes->cart, 0, reg, value);
     debug_server_on_reg_write(reg, value);
     return;
@@ -1941,7 +1956,7 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
   if (g_snes && cart_has_sa1(g_snes->cart) &&
       ((reg >= 0x2200 && reg < 0x2400) ||
        (reg >= 0x3000 && reg < 0x3800))) {
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    cart_sync_coprocessors(g_snes->cart, sa1_cpu_access_clock(reg, false));
     return sa1_cpu_read(g_snes->cart->sa1, 0, reg, open_bus);
   }
   if (reg >= 0x2000 && reg < 0x2008) {
