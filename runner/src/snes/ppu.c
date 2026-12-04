@@ -4233,7 +4233,6 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     }
     case BGMODE & 0xff:
-      assert((val & 0xf0) == 0);
       ppu->bgmode = val;
       break;
     case MOSAIC & 0xff:
