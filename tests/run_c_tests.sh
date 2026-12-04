@@ -391,6 +391,29 @@ echo "=== DSP-1 bus/core shell ==="
     -o "$OUT/dsp1_firmware_test"
 "$OUT/dsp1_firmware_test"
 
+# NEC DSP-2/3/4 loader (synthetic files only); built with and without HLE.
+for hle in 0 1; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -DSNESRECOMP_DSP1_HLE=$hle \
+    "$ROOT/tests/dsp1/dsp1_variant_loader_test.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm \
+    -o "$OUT/dsp1_variant_loader_test_$hle"
+"$OUT/dsp1_variant_loader_test_$hle"
+done
+
+# Real DSP-2/3/4 firmware smoke test: skips unless SNESRECOMP_DSPn_ROM is set.
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dsp1/dsp1_variant_smoke_test.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm \
+    -o "$OUT/dsp1_variant_smoke_test"
+"$OUT/dsp1_variant_smoke_test"
+
 echo "=== SA-1 CPU, mapping and peripherals ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
