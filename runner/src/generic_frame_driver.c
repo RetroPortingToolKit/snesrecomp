@@ -44,8 +44,8 @@ static uint32_t read_vector(uint32_t addr) {
 }
 
 static uint32_t reset_vector(void) { return read_vector(0x00FFFCu); }
-static uint32_t nmi_vector(void)   { return read_vector(0x00FFEAu); }
-static uint32_t irq_vector(void)   { return read_vector(0x00FFEEu); }
+static uint32_t nmi_vector(void)   { return read_vector(cpu_interrupt_vector_address(&g_cpu, 1)); }
+static uint32_t irq_vector(void)   { return read_vector(cpu_interrupt_vector_address(&g_cpu, 0)); }
 
 /* Run one interrupt handler to its RTI, entered as hardware enters it: the
  * frame is pushed at the PC the guest was interrupted AT, so the handler's

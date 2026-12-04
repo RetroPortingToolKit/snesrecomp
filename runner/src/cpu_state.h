@@ -480,6 +480,37 @@ static inline void cpu_push_interrupt_frame_at(CpuState *cpu, uint32 pc24) {
     cpu->P = (uint8)((cpu->P | 0x04u) & ~0x08u);
 }
 
+/* Hardware interrupt (NMI/IRQ) vector address: the emulation-mode vectors are
+ * $FFFA/$FFFE, the native ones $FFEA/$FFEE. */
+static inline uint32 cpu_interrupt_vector_address(const CpuState *cpu, int nmi) {
+    if (cpu->emulation) return nmi ? 0x00FFFAu : 0x00FFFEu;
+    return nmi ? 0x00FFEAu : 0x00FFEEu;
+}
+
+/* The hardware interrupt sequence's CPU cycles: 8 in native mode, 7 in
+ * emulation mode (PB is not pushed). */
+static inline unsigned cpu_interrupt_entry_cycles(const CpuState *cpu) {
+    return cpu->emulation ? 7u : 8u;
+}
+
+/* The sequence's master clocks, each cycle priced by the region it accesses.
+ * Call before the frame is pushed: `pc24` is the address the interrupted
+ * stream resumes at, S is still the interrupted stream's. The cycles are a
+ * read at PC (the opcode that is not executed), one internal cycle (6), the
+ * pushes (PB in native mode only, PCH, PCL, P) at S downward in bank $00 and
+ * the two vector bytes. In emulation mode S stays in page 1. */
+static inline uint32 cpu_interrupt_entry_clocks(const CpuState *cpu,
+                                                uint32 pc24, uint32 vector) {
+    uint32 clocks = cpu_region_speed(pc24 & 0xFFFFFFu) + 6u;
+    uint16 s = cpu->S;
+    for (unsigned n = cpu->emulation ? 3u : 4u; n; n--) {
+        clocks += cpu_region_speed(s);
+        s = cpu->emulation ? (uint16)(0x0100u | (uint8)(s - 1u)) : (uint16)(s - 1u);
+    }
+    return clocks + cpu_region_speed(vector & 0xFFFFFFu) +
+           cpu_region_speed((vector & 0xFF0000u) | (uint16)(vector + 1u));
+}
+
 /* Generated host-C control flow has no runtime PC offset. Its generated RTI
  * pops this frame and returns through C, so the bank value and live P are the
  * only meaningful fields in this wrapper. */
