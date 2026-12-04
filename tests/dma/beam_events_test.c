@@ -78,6 +78,20 @@ int main(void) {
   s.hPos = 1360; s.vPos = 261;
   snes_advance_master_cycles(&s, 12);
   assert(s.hPos == 8 && s.vPos == 0 && !s.inVblank && !s.rdnmiPending);
+  /* Multiplier: RDMPY holds A*B and RDDIV is left holding B, as after the
+   * hardware's eight shift steps. A divide replaces RDDIV with its quotient,
+   * and the next multiply leaves B there again. */
+  snes_writeReg(&s, 0x4202, 0x12);
+  snes_writeReg(&s, 0x4203, 0x34);
+  assert(snes_readReg(&s, 0x4216) == 0xa8 && snes_readReg(&s, 0x4217) == 0x03);
+  assert(snes_readReg(&s, 0x4214) == 0x34 && snes_readReg(&s, 0x4215) == 0x00);
+  snes_writeReg(&s, 0x4204, 0x64); snes_writeReg(&s, 0x4205, 0x00);
+  snes_writeReg(&s, 0x4206, 0x07);
+  assert(snes_readReg(&s, 0x4214) == 14 && snes_readReg(&s, 0x4215) == 0);
+  snes_writeReg(&s, 0x4202, 0x56);
+  snes_writeReg(&s, 0x4203, 0x78);
+  assert(snes_readReg(&s, 0x4214) == 0x78 && snes_readReg(&s, 0x4215) == 0x00);
+  assert(snes_readReg(&s, 0x4216) == 0x50 && snes_readReg(&s, 0x4217) == 0x28);
   puts("beam events: mid-span clocks, HBlank-side IRQs/resume, joypad timer and field latches PASS");
   return 0;
 }
