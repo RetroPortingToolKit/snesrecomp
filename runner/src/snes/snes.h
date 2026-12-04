@@ -60,6 +60,12 @@ struct Snes {
 
   // Host timing anchor; excluded from savestates and reconciled after load.
   uint64_t beamMasterLast;
+  /* Master clock of the H/V comparator match that set inIrq (0: unknown, e.g.
+   * after a load; treated as long past). Host timing like beamMasterLast. The
+   * IRQ line rises SNES_IRQ_LINE_DELAY clocks after the match ($4211 reads it
+   * from then) and the CPU sees it SNES_IRQ_SEEN_DELAY clocks after it
+   * (bsnes CPU::irqPoll: counters compared 10 clocks late, polled every 4). */
+  uint64_t irqMatchMaster;
 
   // --- saveload blob starts here (hPos .. divideResult) ---
   uint16_t hPos;
@@ -199,6 +205,18 @@ void snes_set_raster_irq_beam_enabled(bool enabled);
  * hosts supplying inNmi pulses select false at setup to avoid a second beam
  * edge. Default true; host policy, outside serialized guest state. */
 void snes_set_rdnmi_beam_enabled(bool enabled);
+/* H/V IRQ timing (bsnes CPU::irqPoll): the comparator matches at H = (HTIME + 1) * 4
+ * (any H with V only: the line's start), compares counters 10 clocks behind the
+ * beam and is polled every 4 clocks (H = 2 mod 4): the line rises 10 clocks after
+ * the match and the CPU's interrupt logic sees it at the next poll, 14 after. The
+ * CPU takes it after an instruction whose last bus cycle starts at or after that
+ * point (CPU::lastCycle), the rule the NMI already follows. */
+#define SNES_IRQ_LINE_DELAY 10u
+#define SNES_IRQ_SEEN_DELAY 14u
+/* The comparator's H match point in master clocks: (HTIME + 1) * 4, 0 with V only. */
+#define SNES_IRQ_TARGET_H(s) ((s)->hIrqEnabled ? ((uint32_t)(s)->hTimer + 1u) * 4u : 0u)
+/* True when the H/V IRQ line (not a coprocessor's) is up at master clock `now`. */
+bool snes_irq_line_up(const Snes *snes, uint64_t now);
 bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out);
 
 /* Master clocks from the current beam position to the next programmed H/V IRQ

@@ -125,8 +125,11 @@ static uint64_t next_irq_latch(void) {
   return to_irq ? g_snes->beamMasterLast + to_irq + 1u : 0;
 }
 
+static uint32_t s_last_pc;
+
 /* Parked time: the beam, APU and coprocessors advance; the CPU does not. */
 static void advance_parked(uint64_t until) {
+  s_last_pc = 0; /* no instruction ran: nothing to finish before an interrupt */
   g_cpu.master_cycles = until;
   snes_refresh_exempt();
   snes_sync_master_clock_parked(g_snes, g_cpu.master_cycles);
@@ -210,7 +213,6 @@ void snes_beam_frame_driver_deadlines(uint64_t *deadline, uint64_t *hard) {
 
 /* The instructions a slice starts: the last one decides the field's NMI. */
 static void (*s_prev_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
-static uint32_t s_last_pc;
 static uint64_t s_last_dma; /* g_snes_dma_charged as the last instruction started */
 uint32_t snes_beam_frame_driver_last_pc(void) { return s_last_pc; }
 static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
@@ -314,6 +316,25 @@ static void finish_nmi_approach(uint64_t frame_end) {
   (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
 }
 
+/* The H/V IRQ is taken after the instruction whose last bus cycle starts at or
+ * after the CPU sees the line (snes.h, SNES_IRQ_SEEN_DELAY after the match), as
+ * the NMI is (finish_nmi_approach); the bridge yields at the first boundary past
+ * the match, so the instruction it stopped after may still run ahead of the
+ * handler, and with a short instruction one more. A coprocessor's IRQ line keeps
+ * its own rule, as does a CPU that ran no instruction (parked, WAI). */
+static bool irq_seen_by_last_instruction(void) {
+  if (cart_irq_pending() || !g_snes->inIrq || !g_snes->irqMatchMaster || !s_last_pc) return true;
+  const uint64_t seen = g_snes->irqMatchMaster + SNES_IRQ_SEEN_DELAY;
+  const uint64_t dma = g_snes_dma_charged - s_last_dma;
+  const unsigned last = snes_last_cycle_clocks(s_last_pc, s_resume_pc);
+  return g_cpu.master_cycles - dma - last >= seen;
+}
+
+static void finish_irq_approach(void) {
+  for (int i = 0; i < 4 && irq_wanted() && !irq_seen_by_last_instruction(); i++)
+    (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
+}
+
 /* NMI can still fire late in this field: it is off and RDNMI is still set. */
 static bool late_nmi_possible(void) { return !g_snes->nmiEnabled && g_snes->rdnmiPending; }
 
@@ -383,6 +404,9 @@ static void run_frame_exact(void) {
     }
     if (g_cpu.master_cycles >= frame_end)
       break;
+    if (!s_wai_halted) finish_irq_approach();
+    if (g_cpu.master_cycles >= frame_end)
+      break;
     if (irq_wanted()) {
       s_wai_halted = false;
       take_interrupt(frame_end, false);
@@ -393,9 +417,10 @@ static void run_frame_exact(void) {
       cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
       continue;
     }
+    /* A parked CPU wakes where it sees the line. */
     uint32_t to_irq = snes_master_clocks_until_irq(g_snes);
     if (to_irq)
-      to_irq += 1;
+      to_irq += SNES_IRQ_SEEN_DELAY;
     if (to_irq == 0 || to_irq > BFD_MASTER_CYCLES_PER_LINE)
       to_irq = BFD_MASTER_CYCLES_PER_LINE;
     uint64_t next = g_cpu.master_cycles + to_irq;
