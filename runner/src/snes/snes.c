@@ -193,6 +193,26 @@ static void snes_latch_position(uint16_t *h_dot, uint16_t *v_out) {
   if (hv_log) fprintf(stderr, "[hv] h=%lld v=%d dot=%u at=%llu\n", (long long)h, v, *h_dot, (unsigned long long)at);
 }
 
+/* The beam at the current instruction's start (V line, H in master clocks), for the beam trace
+ * (SNESRECOMP_BEAM_TRACE in headless_tas.c). */
+/* The beam at master clock `at` (V line, H in master clocks), for the beam trace. */
+void snes_beam_at_master(uint64_t at, int *v_out, int *h_out) {
+  int64_t h = 0;
+  int v = 0;
+  if (s_latch_snes) snes_beam_at_clock(s_latch_snes, at, &h, &v, NULL);
+  *v_out = v;
+  *h_out = (int)h;
+}
+
+void snes_beam_now(int *v_out, int *h_out) {
+  extern uint64_t rtl_cpu_master_now(void);
+  int64_t h = 0;
+  int v = 0;
+  if (s_latch_snes) snes_beam_at_clock(s_latch_snes, rtl_cpu_master_now(), &h, &v, NULL);
+  *v_out = v;
+  *h_out = (int)h;
+}
+
 void snes_set_hdma_beam_enabled(Snes *snes, bool enabled) {
   snes->hdmaBeamOff = !enabled;
 }
