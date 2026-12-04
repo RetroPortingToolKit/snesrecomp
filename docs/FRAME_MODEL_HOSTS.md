@@ -92,9 +92,19 @@ register-access beam hook. `SNESRECOMP_PPU_RENDER_READS=0` retains the CPU-addre
 behavior throughout. This is a limited register-read model, not full PPU bus
 fetch emulation.
 
-With the master-clock APU timeline (`RtlApuUseMasterClock`) the beam and the
-driver follow MesenCE's timing; each rule has its own switch (`=0` turns it
-off, `=1` on without the timeline):
+The master-clock APU timeline is the runtime default. `SNESRECOMP_APU_MASTER_CLOCK=0`
+or `RtlApuUseMasterClock(false, lead)` selects the older frame-quantized model
+(frame-sized SPC steps, phase-accumulated refresh, no 60-clock interrupt entry,
+CPU addresses for PPU register reads); any other env value, or none, keeps the
+timeline. The call overrides the env var and `lead` (master clocks from an
+instruction's start to its port access) is 0 unless the call sets it. The
+choice is made on the first query, so a host that opts out calls the API (or
+sets the env var) before the first frame or state load. Save states do not
+record the mode: loading one made in the other mode re-anchors the SPC clock
+but is not otherwise reconciled, so keep one mode per session.
+
+With the timeline the beam and the driver follow MesenCE's timing; each rule
+has its own switch (`=0` turns it off, `=1` on regardless of the timeline):
 
 | Switch | Where | Rule |
 |---|---|---|
