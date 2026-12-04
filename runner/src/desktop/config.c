@@ -1235,6 +1235,9 @@ void WriteConfigFile(const char *filename) {
         matched = 1;
       }
     }
+    if (!matched && (StringEqualsNoCase(cur, "Video") || StringEqualsNoCase(cur, "Emulation")) &&
+        (CfgLineIsKey(line, "FrameBlend") || CfgLineIsKey(line, "Vsync")))
+      matched = 1; /* Canonical Graphics values were emitted above. */
     if (!matched) {
       CfgBuf_Str(&out, line);
       CfgBuf_Str(&out, "\n");

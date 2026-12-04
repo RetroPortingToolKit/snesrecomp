@@ -324,6 +324,19 @@ int RtlWriteSramImage(const char *path, const uint8 *bytes, size_t size);
 /* Save-directory root for SRAM + savestate slots. Default "saves". Netplay
  * guests use "saves/netplay" so host-driven sync cannot clobber personal files.
  * Pass NULL/"" to restore the default. */
+/* Base is application data; context is a protected replay/netplay sandbox.
+ * Title-relative saves paths are rebased into that context. NULL resets to
+ * the application context, never to an unrelated app's default folder. */
+/* A save root holds fewer than RTL_SAVE_ROOT_MAX bytes. Every SRAM, slot,
+ * Quick and thumbnail path is built into RTL_SAVE_PATH_MAX bytes. A setter
+ * refuses a root that cannot hold the longest file suffix, reports it and
+ * keeps the previous root (the int setters return 0). */
+#define RTL_SAVE_ROOT_MAX 256
+#define RTL_SAVE_PATH_MAX 512
+int RtlSetSaveBaseRoot(const char *root);
+const char *RtlSaveBaseRoot(void);
+int RtlSetSaveContextRoot(const char *root);
+const char *RtlSaveContextRoot(void);
 void RtlSetSaveRoot(const char *root);
 const char *RtlSaveRoot(void);
 /* Optional stable directory for the Quick slot when a host switches SRAM
@@ -339,6 +352,8 @@ size_t RtlSnapshotGuestSize(uint32 *version_out);
  * validate input version/length before viewing bytes at the returned offset. */
 size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out);
 void RtlEnsureSaveDir(void);
+/* A path that does not fit is reported and returned as an empty string;
+ * the caller must then skip the save or load and report it as failed. */
 void RtlSaveSlotPath(int slot, char *buf, size_t buflen);
 void RtlSramFilePath(char *buf, size_t buflen);
 // Copy a legacy saves/<legacy_title>.srm forward to the generic saves/save.srm

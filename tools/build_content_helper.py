@@ -26,7 +26,7 @@ def main():
     notices = work / 'licenses'
     notices.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
-        '--onefile', '--name', args.name, '--distpath', str(build),
+        '--onefile', '--paths', str(Path(__file__).parent), '--name', args.name, '--distpath', str(build),
         '--workpath', str(work / 'build'), '--specpath', str(work)]
     for module in item.get('exclude', []):
         command += ['--exclude-module', module]

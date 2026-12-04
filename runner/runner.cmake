@@ -1114,6 +1114,7 @@ function(snesrecomp_target_desktop_host target)
     cmake_parse_arguments(DH "${options}" "" "" ${ARGN})
     target_sources(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/content_prepare.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_clock.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/startup.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/coverage_bundle.c

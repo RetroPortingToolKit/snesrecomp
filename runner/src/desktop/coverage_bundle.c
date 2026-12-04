@@ -127,10 +127,12 @@ void SnesCoverageBundleFinish(unsigned frames) {
   int copied = 0;
   if (bundle_mkdir(saves) == 0) {
     RtlSramFilePath(source, sizeof(source));
-    copied += copy_save(source, saves);
+    if (source[0])
+      copied += copy_save(source, saves);
     for (int slot = 0; slot < 12; ++slot) {
       RtlSaveSlotPath(slot, source, sizeof(source));
-      copied += copy_save(source, saves);
+      if (source[0])
+        copied += copy_save(source, saves);
     }
   }
   char summary[1200];

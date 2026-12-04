@@ -1,69 +1,160 @@
-"""Refuse non-padding runs copied from the original image into release files.
+"""Refuse original-image runs in raw staging and recursively unpacked content.
 
-This complements the declared payload manifest; it is not a licence inference.
-Every byte offset is checked for 64-byte runs with at least eight distinct
-values, excluding generic padding/simple repeating machine-code constants.
-ZIP payload members are checked after decompression as well as the ZIP itself.
+Check the raw AppDir before compression. ZIP, tar, gzip/bzip2/xz and frozen
+PyInstaller payloads are opened recursively; unsupported archive formats fail
+closed. Bounds limit expanded data, members and nesting, never elapsed time.
+Padding/simple constants with fewer than eight distinct values are excluded.
 """
-from pathlib import Path
+import argparse
+import bz2
+from contextlib import contextmanager
+import gzip
 import io
+import lzma
+from pathlib import Path
+import shutil
+import tarfile
+import tempfile
 import zipfile
 
-RUN = 64
-CHUNK = 2 * 1024 * 1024
+RUN=64
+CHUNK=2*1024*1024
+MAX_MEMBER=2*1024**3
+MAX_DEPTH=16
+MAX_MEMBERS=100000
+COOKIE=b'MEI\014\013\012\013\016'
 
 
 def image_windows(original):
-    image = Path(original).read_bytes()
-    if len(image) % 0x8000 == 512:
-        image = image[512:]
-    result = {}
-    for offset in range(max(0, len(image) - RUN + 1)):
-        window = image[offset:offset + RUN]
-        if len(set(window)) >= 8:
-            result.setdefault(window, offset)
-    return result
+    data=Path(original).read_bytes()
+    if len(data)%0x8000==512:data=data[512:]
+    windows={}
+    for offset in range(max(0,len(data)-RUN+1)):
+        window=data[offset:offset+RUN]
+        if len(set(window))>=8:windows.setdefault(window,offset)
+    return windows
 
 
-def check_stream(stream, label, windows):
-    tail = b''
-    consumed = 0
+def check_stream(stream,label,windows):
+    tail=b'';consumed=0;cookie=False
     while True:
-        block = stream.read(CHUNK)
-        if not block:
-            return
-        data = tail + block
-        for offset in range(max(0, len(data) - RUN + 1)):
-            source = windows.get(data[offset:offset + RUN])
+        block=stream.read(CHUNK)
+        if not block:return cookie
+        data=tail+block
+        cookie=cookie or COOKIE in data
+        for offset in range(max(0,len(data)-RUN+1)):
+            source=windows.get(data[offset:offset+RUN])
             if source is not None:
                 raise ValueError(f'Original-image bytes in release file {label} '
-                                 f'at {consumed - len(tail) + offset:#x} '
-                                 f'(image offset {source:#x}, run >= {RUN} bytes)')
-        tail = data[-(RUN - 1):]
-        consumed += len(block)
+                    f'at {consumed-len(tail)+offset:#x} (image offset {source:#x}, run >= {RUN} bytes)')
+        tail=data[-(RUN-1):];consumed+=len(block)
 
 
-def check_file(path, windows):
-    with path.open('rb') as stream:
-        check_stream(stream, str(path), windows)
-    if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path) as archive:
-            for item in archive.infolist():
-                if item.is_dir():
-                    continue
-                if item.file_size > 2 * 1024**3:
-                    raise ValueError(f'Oversized release ZIP member: {item.filename}')
-                with archive.open(item) as stream:
-                    check_stream(stream, str(path) + '!' + item.filename, windows)
+@contextmanager
+def expanded(stream,workspace,label):
+    with tempfile.SpooledTemporaryFile(max_size=32*1024**2,dir=workspace) as out:
+        size=0
+        while True:
+            block=stream.read(CHUNK)
+            if not block:break
+            size+=len(block)
+            if size>MAX_MEMBER:raise ValueError('Oversized archive member: '+label)
+            out.write(block)
+        out.seek(0)
+        yield out
 
 
-def assert_no_image_bytes(original, stage):
-    windows = image_windows(original)
-    if not windows:
-        raise ValueError('Original image has no usable scan windows')
-    count = 0
-    for path in sorted(Path(stage).rglob('*')):
-        if path.is_file():
-            check_file(path, windows)
-            count += 1
+def _scan(stream,label,windows,workspace,depth=0):
+    if depth>MAX_DEPTH:raise ValueError('Archive nesting limit: '+label)
+    stream.seek(0)
+    cookie=check_stream(stream,label,windows)
+    stream.seek(0);header=stream.read(512);stream.seek(0)
+    if header.startswith((b'7z\xbc\xaf\x27\x1c',b'Rar!',b'MSCF',b'\x28\xb5\x2f\xfd')):
+        raise ValueError('Unsupported compressed release payload: '+label)
+    if zipfile.is_zipfile(stream):
+        stream.seek(0)
+        with zipfile.ZipFile(stream) as archive:
+            if len(archive.infolist())>MAX_MEMBERS:raise ValueError('Too many ZIP entries: '+label)
+            for member in archive.infolist():
+                if member.is_dir():continue
+                if member.file_size>MAX_MEMBER:raise ValueError('Oversized ZIP member: '+label+'!'+member.filename)
+                with archive.open(member) as source,expanded(source,workspace,label+'!'+member.filename) as nested:
+                    _scan(nested,label+'!'+member.filename,windows,workspace,depth+1)
+        return
+    stream.seek(0)
+    codec=None
+    if header.startswith(b'\x1f\x8b'):codec=gzip.GzipFile(fileobj=stream,mode="rb")
+    elif header.startswith(b'BZh'):codec=bz2.BZ2File(stream,mode="rb")
+    elif header.startswith(b'\xfd7zXZ\x00'):codec=lzma.LZMAFile(stream,mode="rb")
+    if codec is not None:
+        with codec,expanded(codec,workspace,label+'!decompressed') as nested:
+            _scan(nested,label+'!decompressed',windows,workspace,depth+1)
+        return
+    stream.seek(0)
+    try:tar=tarfile.open(fileobj=stream,mode='r:')
+    except tarfile.ReadError:tar=None
+    if tar is not None:
+        with tar as archive:
+            for count,member in enumerate(archive):
+                if count>=MAX_MEMBERS:raise ValueError('Too many tar entries: '+label)
+                if not member.isfile():continue
+                if member.size>MAX_MEMBER:raise ValueError('Oversized tar member: '+label+'!'+member.name)
+                with archive.extractfile(member) as source,expanded(source,workspace,label+'!'+member.name) as nested:
+                    _scan(nested,label+'!'+member.name,windows,workspace,depth+1)
+        return
+    if header.startswith(b'PYZ\x00') or cookie:
+        try:
+            from PyInstaller.archive.readers import CArchiveReader
+            from PyInstaller.loader.pyimod01_archive import ZlibArchiveReader
+        except ImportError as error:
+            raise ValueError('Scanning a frozen helper requires its build Python environment: '+label) from error
+        # Reader APIs need a filename. The private scan workspace is outside
+        # the stage; no archive path is ever used as an extraction pathname.
+        with tempfile.NamedTemporaryFile(dir=workspace,delete=False) as saved:
+            stream.seek(0);shutil.copyfileobj(stream,saved);path=Path(saved.name)
+        try:
+            if header.startswith(b'PYZ\x00'):
+                archive=ZlibArchiveReader(str(path))
+                if len(archive.toc)>MAX_MEMBERS:raise ValueError('Too many frozen modules: '+label)
+                for name in archive.toc:
+                    data=archive.extract(name,raw=True)
+                    if data is None:continue
+                    if len(data)>MAX_MEMBER:raise ValueError('Oversized frozen module: '+label+'!'+name)
+                    _scan(io.BytesIO(data),label+'!'+name,windows,workspace,depth+1)
+            else:
+                archive=CArchiveReader(str(path))
+                if len(archive.toc)>MAX_MEMBERS:raise ValueError('Too many frozen entries: '+label)
+                for name,entry in archive.toc.items():
+                    if entry[2]>MAX_MEMBER:raise ValueError('Oversized frozen member: '+label+'!'+name)
+                    data=archive.extract(name)
+                    _scan(io.BytesIO(data),label+'!'+name,windows,workspace,depth+1)
+        finally:
+            path.unlink()
+
+
+def check_file(path,windows,workspace=None):
+    path=Path(path)
+    if workspace is None:
+        with tempfile.TemporaryDirectory(prefix='image-scan-',dir=path.parent) as temporary:
+            return check_file(path,windows,temporary)
+    with path.open('rb') as stream:_scan(stream,str(path),windows,workspace)
+
+
+def assert_no_image_bytes(original,stage):
+    windows=image_windows(original)
+    if not windows:raise ValueError('Original image has no usable scan windows')
+    stage=Path(stage);count=0
+    with tempfile.TemporaryDirectory(prefix='image-scan-',dir=stage.parent) as workspace:
+        for path in sorted(stage.rglob('*')):
+            if path.is_symlink() and (not path.exists() or not path.resolve().is_relative_to(stage.resolve())):
+                raise ValueError('Release link escapes its staged tree: '+str(path))
+            if path.is_file():check_file(path,windows,workspace);count+=1
     return count
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rom',type=Path,required=True)
+    parser.add_argument('--stage',type=Path,required=True)
+    args=parser.parse_args()
+    print(f'Original-image byte scan: {assert_no_image_bytes(args.rom,args.stage)} staged files checked')

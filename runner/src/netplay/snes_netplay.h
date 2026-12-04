@@ -13,6 +13,9 @@ extern "C" {
  * The canonical input schema is always required, even without this call.
  * A supplied qualification is namespaced by that schema; zero selects the
  * default portable profile namespace, and cannot disable the barrier. */
+/* Host battery policy also governs guest sandbox flush and restoration. */
+void snes_netplay_set_sram_permissions(int (*read_allowed)(void), int (*write_allowed)(void));
+
 void snes_netplay_set_profile_caps(uint32_t qualification,uint32_t cpu_features,
     uint32_t backends,uint32_t profiles,uint32_t architecture,
     void (*settled)(uint32_t profile,uint32_t transcript));

@@ -37,3 +37,17 @@ packaging still runs on the corresponding platform.
 
 Existing opt-in title fixtures use `SnesFixture.cmake` to link the real engine
 host. No fixture is a shipping launcher or a release dependency.
+
+Optional first-Play content uses `prepare_content` and a plain shared preparation
+window, before `prepare_rom`. The callback must leave stock content playable and
+report unavailable optional packs through the Mods provider. Shared
+`exclusive_content_lock` serializes publication across processes.
+
+`save_root` declares an application's battery/state base (the default derives
+from `sram_path`). Replay and guest sessions create a protected context beneath
+that app's scope; title-relative root changes stay within it. Guest battery
+flushes and restores honor the host's read/write permissions.
+
+Release scans inspect the full raw staged tree before AppImage compression,
+including nested archives and frozen helpers. Run the scan with the helper's
+build Python environment so its frozen payloads can be opened.

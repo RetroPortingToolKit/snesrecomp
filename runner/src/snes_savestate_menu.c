@@ -170,31 +170,43 @@ static void blit_thumb(uint32_t *dst, int x0, int y0, int w, int h,
 
 /* ── Slot files ────────────────────────────────────────────────────────── */
 
-static void slot_path(int slot, char *buf, size_t cap)
+/* Both return 0, with an empty path, when the path does not fit. */
+static int slot_path(int slot, char *buf, size_t cap)
 {
+    if (!cap) return 0;
     RtlSaveSlotPath(slot, buf, cap);
+    return buf[0] != '\0';
 }
 
-static void thumb_path(int slot, char *buf, size_t cap)
+static int thumb_path(int slot, char *buf, size_t cap)
 {
-    char sav[192];
+    char sav[RTL_SAVE_PATH_MAX];
+    int written;
+    if (cap) buf[0] = '\0';
     RtlSaveSlotPath(slot, sav, sizeof(sav));
-    snprintf(buf, cap, "%s.thumb", sav);
+    if (!sav[0]) return 0;
+    written = snprintf(buf, cap, "%s.thumb", sav);
+    if (written < 0 || (size_t)written >= cap) {
+        if (cap) buf[0] = '\0';
+        fprintf(stderr, "[saves] slot %d thumbnail path too long\n", slot);
+        return 0;
+    }
+    return 1;
 }
 
 static int slot_exists(int slot)
 {
-    char path[256];
+    char path[RTL_SAVE_PATH_MAX];
     struct stat st;
-    slot_path(slot, path, sizeof(path));
+    if (!slot_path(slot, path, sizeof(path))) return 0;
     return stat(path, &st) == 0 && st.st_size > 0;
 }
 
 static int slot_mtime(int slot, time_t *out)
 {
-    char path[256];
+    char path[RTL_SAVE_PATH_MAX];
     struct stat st;
-    slot_path(slot, path, sizeof(path));
+    if (!slot_path(slot, path, sizeof(path))) return 0;
     if (stat(path, &st) != 0 || st.st_size <= 0)
         return 0;
     if (out) *out = st.st_mtime;
@@ -205,12 +217,13 @@ static int slot_mtime(int slot, time_t *out)
 
 static int read_thumb(int slot, uint32_t *out)
 {
-    char path[256];
+    char path[RTL_SAVE_PATH_MAX];
     FILE *f;
     uint32_t hdr[3];
     size_t px = (size_t)SSM_THUMB_W * SSM_THUMB_H;
 
-    thumb_path(slot, path, sizeof(path));
+    if (!thumb_path(slot, path, sizeof(path)))
+        return 0;
     f = fopen(path, "rb");
     if (!f)
         return 0;
@@ -228,11 +241,12 @@ static int read_thumb(int slot, uint32_t *out)
 
 static void write_thumb(int slot, const uint32_t *src)
 {
-    char path[256];
+    char path[RTL_SAVE_PATH_MAX];
     FILE *f;
     uint32_t hdr[3];
 
-    thumb_path(slot, path, sizeof(path));
+    if (!thumb_path(slot, path, sizeof(path)))
+        return;
     f = fopen(path, "wb");
     if (!f)
         return;
@@ -392,9 +406,12 @@ static void menu_move(int delta)
 int snes_savestate_menu_write_slot(int slot)
 {
     if (slot < 0) return 0;
-    char path[256];
+    char path[RTL_SAVE_PATH_MAX];
     RtlEnsureSaveDir();
-    slot_path(slot, path, sizeof(path));
+    if (!slot_path(slot, path, sizeof(path))) {
+        fprintf(stderr, "*** Saving slot %d FAILED: save path too long\n", slot);
+        return 0;
+    }
     printf("*** Saving slot %d: %s\n", slot, path);
 #if defined(SNESRECOMP_NET)
     bool saved = snes_netplay_active() ? RtlSaveSnapshotRingBlanked(path) : RtlSaveSnapshot(path);
@@ -418,7 +435,7 @@ int snes_savestate_menu_write_slot(int slot)
 
 static void menu_submit(int save)
 {
-    char path[256];
+    char path[RTL_SAVE_PATH_MAX];
     if (snes_netplay_active()) {
         /* Every peer saves or loads in step; netplay reports the result. */
         if (!snes_netplay_is_host() || !snes_netplay_menu_ready()) return;
@@ -434,7 +451,11 @@ static void menu_submit(int save)
         return;
     }
     RtlEnsureSaveDir();
-    slot_path(s_selected, path, sizeof(path));
+    if (!slot_path(s_selected, path, sizeof(path))) {
+        if (save) set_local_status("SAVE FAILED: SLOT %02d", "QUICK SAVE FAILED");
+        else set_local_status("LOAD FAILED: SLOT %02d", "QUICK LOAD FAILED");
+        return;
+    }
     if (save) {
         if (!snes_savestate_menu_write_slot(s_selected)) {
             set_local_status("SAVE FAILED: SLOT %02d", "QUICK SAVE FAILED");

@@ -233,6 +233,8 @@ chmod +x "$APPDIR/AppRun"
 
 mkdir -p "$(dirname "$OUTPUT")"
 [ ! -e "$OUTPUT" ] || { echo "Output exists: $OUTPUT" >&2; exit 1; }
+if [ -z "${SNES_RELEASE_ROM:-}" ]; then echo "Original image required for AppDir scan" >&2; exit 1; fi
+"${SNES_RELEASE_PYTHON:-python3}" "$(dirname -- "$0")/../source_image_scan.py" --rom "$SNES_RELEASE_ROM" --stage "$APPDIR"
 ARCH=x86_64 $APPIMAGETOOL --runtime-file "$RUNTIME" --no-appstream "$APPDIR" "$OUTPUT"
 chmod 0755 "$OUTPUT"
 echo "AppImage: $OUTPUT"

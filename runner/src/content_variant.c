@@ -401,7 +401,7 @@ int snes_variant_store_last_selection(const char *base_root,
 
 /* ── Activation ───────────────────────────────────────────────────────────── */
 
-static char s_base_root[96];
+static char s_base_root[RTL_SAVE_ROOT_MAX];
 
 static const char *base_root(void) {
     if (!s_base_root[0]) snprintf(s_base_root, sizeof(s_base_root), "%s", RtlSaveRoot());
@@ -447,6 +447,17 @@ int snes_variant_prepare(const SnesContentVariant *variant, int profile,
     }
     v->available = 1;
 
+    /* The variant's save folder must fit before any host state changes. */
+    char root[RTL_SAVE_PATH_MAX];
+    snes_variant_save_root(v, profile, base_root(), root, sizeof(root));
+    if (strlen(root) >= RTL_SAVE_ROOT_MAX) {
+        if (error) snprintf(error, error_cap, "variant save folder is too long");
+        fprintf(stderr, "[variant] save folder for '%s' is too long; not activated\n",
+                v->decl.id);
+        if (owned) free((void *)image);
+        return 0;
+    }
+
     /* Everything verified: commit host state. Order matters only in that the
      * module must be selected before any guest code can dispatch, which is
      * before SnesInit -- and the caller holds SnesInit until we return. */
@@ -462,10 +473,8 @@ int snes_variant_prepare(const SnesContentVariant *variant, int profile,
         if (info && info->session_reset) info->session_reset();
     }
 
-    char root[96];
-    snes_variant_save_root(v, profile, base_root(), root, sizeof(root));
     mkdir_p(root);
-    RtlSetSaveRoot(root);
+    RtlSetSaveRoot(root);   /* a refused root is reported; the previous stays */
     RtlEnsureSaveDir();
 
     s_active = v;

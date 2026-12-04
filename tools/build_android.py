@@ -85,7 +85,19 @@ def main():
     # Gradle and generated content belong to the build workspace. Copy only
     # tracked inputs; never inject content.zip into the title checkout.
     tracked=subprocess.check_output(['git','-C',str(a.title),'ls-files','-z','--',android['project']])
-    for entry in tracked.decode('utf-8').split('\0'):
+    entries=[name for name in tracked.decode('utf-8').split('\0') if name]
+    live={Path(name).relative_to(Path(android['project'])).as_posix() for name in entries}
+    if project.exists():
+        for previous in sorted(project.rglob('*'),reverse=True):
+            relative=previous.relative_to(project)
+            if '.gradle' in relative.parts or 'build' in relative.parts:continue
+            if previous.is_symlink() or getattr(previous,'is_junction',lambda:False)():
+                raise ValueError('Copied Android project must not follow links')
+            if previous.is_file() and relative.as_posix() not in live:
+                # content.zip is replaced just below; retain no stale source.
+                previous.unlink()
+            elif previous.is_dir() and not any(previous.iterdir()):previous.rmdir()
+    for entry in entries:
         if not entry:continue
         source=a.title/entry
         if source.is_symlink():raise ValueError('Android inputs must not follow links')

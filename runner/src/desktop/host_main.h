@@ -346,7 +346,8 @@ typedef struct SnesDesktopHostGame {
   /* NULL-terminated package ids required by this distribution, independent of
    * whether their features are enabled. Refuse a partial extraction early. */
   const char *const *required_mod_packages;
-  /* Shutdown runs before the final battery write, after frame autosave. */
+  /* Shutdown runs before final battery write and netplay/rewind teardown,
+   * after frame autosave. Keep state needed by that teardown alive. */
   int (*sram_read_allowed)(void);
   int (*sram_write_allowed)(void);
   /* Zero preserves existing hosts; opt in to the selected, verified image. */
@@ -356,6 +357,12 @@ typedef struct SnesDesktopHostGame {
   /* First two existing input actions perform shared quick save/load. */
   int quick_state_actions;
   int (*quick_state_allowed)(void); /* NULL allows it outside netplay. */
+  /* Optional content only: report failures through the Mods provider and keep
+   * stock playable. Runs on a worker, before prepare_rom, with shared UI. */
+  void (*prepare_content)(const char *original_path);
+  const char *content_preparation_label;
+  /* App battery/state base; NULL derives it from sram_path, then saves. */
+  const char *save_root;
 } SnesDesktopHostGame;
 
 /* The whole program. Returns the process exit code. */
