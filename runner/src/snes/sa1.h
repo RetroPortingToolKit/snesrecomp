@@ -38,6 +38,8 @@ void sa1_destroy(Sa1 *sa1);
 void sa1_reset(Sa1 *sa1);
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address);
 void sa1_sync(Sa1 *sa1, uint64_t master_clock);
+/* True when SNESRECOMP_SA1_TIMING selects the hybrid model. */
+bool sa1_timing_is_hybrid(void);
 void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli);
 
 uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
