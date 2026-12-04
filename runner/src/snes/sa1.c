@@ -958,10 +958,13 @@ static void sa1_request_interrupt(Sa1 *sa1) {
   bool irq = (sa1->io.timer_irq_enable && sa1->io.timer_irq_flag)
           || (sa1->io.dma_irq_enable && sa1->io.dma_irq_flag)
           || (sa1->io.sa1_irq_enable && sa1->io.sa1_irq_flag);
-  if (irq) {
-    sa1->interrupt_vector_kind = 2;
-    sa1->cpu->irqWanted = true;
-  }
+  /* IRQ is a level: the request follows the sources. A request raised while
+   * the handler runs with I set must drop once the handler acknowledges the
+   * source ($220B); left pending, it fires after the handler's CLI with no
+   * source and so without the CIV vector override, i.e. through the ROM
+   * header's $FFEE. */
+  sa1->cpu->irqWanted = irq;
+  if (irq) sa1->interrupt_vector_kind = 2;
 }
 
 Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
