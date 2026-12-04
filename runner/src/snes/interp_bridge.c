@@ -446,12 +446,12 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
  * $2140 (kick lo, data hi) executed as two byte writes releases the APU lock
  * between the bytes, so the audio thread can run the SPC hundreds of samples
  * with the kick applied but the data stale — the driver latches garbage and
- * the upload/command handshake wedges (the USA rich-cfg LLE live wedge/garble;
- * nondeterministic because it races the callback). On silicon the two bus
- * cycles sit inside one SPC cycle — atomic. WriteRegWord's hi-then-lo APU
- * order restores that atomicity; ReadRegWord's snapshot likewise fixes torn
- * 16-bit $2140 polls. Non-HW / wrapping / RMW-reversed pairs fall back to the
- * exact byte-pair behavior. */
+ * the upload/command handshake wedges (nondeterministic because it races the
+ * callback). On silicon the two bus cycles sit within about one SPC cycle.
+ * WriteRegWord issues both bytes under one claim, in hardware order on the
+ * master-clock timeline (each at its own clock); ReadRegWord's snapshot
+ * likewise fixes torn 16-bit $2140 polls. Non-HW / wrapping / RMW-reversed
+ * pairs fall back to the exact byte-pair behavior. */
 static int bridge_hw_word(uint32_t adrl, uint32_t adrh) {
     if (adrh != adrl + 1) return 0;               /* contiguous, no wrap */
     uint16_t a = (uint16_t)(adrl & 0xFFFF);
