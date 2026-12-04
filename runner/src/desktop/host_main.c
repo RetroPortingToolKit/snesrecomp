@@ -41,6 +41,8 @@
 #endif
 
 #include "host_main.h"
+#include "host_api.h"
+#include "hd_gpu.h"
 #include "startup.h"
 #include "host_clock.h"
 #include "host_pad_binding.h"
@@ -72,6 +74,7 @@
 #include "config.h"
 #include "display_aspect.h"
 #include "crc32.h"
+#include "sha256.h"
 #include "util.h"
 #include "spc_player.h"
 #include "launcher.h"
@@ -317,8 +320,11 @@ static uint16 g_seat_pad[kSnesHostPadSeats];
 static int g_ppu_render_flags = 0;
 static int g_snes_width = 256, g_snes_height = 224;
 static double g_present_alpha = 1;
+double snesrecomp_host_present_alpha(void) { return g_present_alpha; }
 static bool g_reset_clock;
 static double g_simulation_hz = SNES_HOST_NTSC_HZ;
+static const SnesHostClock *g_observation_clock;
+static const uint64_t *g_observation_presentations;
 
 int snesrecomp_desktop_frame_width(void) { return g_snes_width > 0 ? g_snes_width : 256; }
 int snesrecomp_desktop_frame_height(void) { return g_snes_height > 0 ? g_snes_height : 224; }
@@ -353,6 +359,28 @@ static double ProcessCpuSeconds(void) {
   return -1;
 }
 
+static double ThreadCpuSeconds(void) {
+#ifdef _WIN32
+  FILETIME created, exited, kernel, user;
+  if (GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
+    uint64_t ticks=((uint64_t)kernel.dwHighDateTime<<32)|kernel.dwLowDateTime;
+    ticks+=((uint64_t)user.dwHighDateTime<<32)|user.dwLowDateTime;
+    return (double)ticks/1e7;
+  }
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
+  struct timespec now;
+  if (!clock_gettime(CLOCK_THREAD_CPUTIME_ID,&now))
+    return (double)now.tv_sec+(double)now.tv_nsec/1e9;
+#endif
+  return -1;
+}
+static bool HostObservationEnabled(void) {
+  return g_game && g_game->host_observation &&
+      (!g_game->host_observation_enabled || g_game->host_observation_enabled());
+}
+static void HostObserve(SnesHostObservationKind kind, unsigned phase,
+    double at, double elapsed, double cpu, double wanted, const char *event);
+typedef struct HostProfileToken { double wall, cpu; } HostProfileToken;
 /* Opt-in wall-time diagnostics (SNESRECOMP_HOST_PROFILE=1). No guest state is
  * sampled or changed here. Values include preemption/lock waits and are not
  * CPU-time measurements. */
@@ -384,12 +412,20 @@ static void RecordFrameTiming(unsigned frame) {
     g_frame_timing_previous[i] = g_timings[i].total;
   }
 }
-static double ProfileStart(void) {
-  return g_profile ? MonotonicSeconds() : 0;
+static HostProfileToken ProfileStart(void) {
+  bool observe=HostObservationEnabled();
+  return (HostProfileToken){(g_profile || observe)?MonotonicSeconds():0,
+                           observe?ThreadCpuSeconds():-1};
 }
-static void ProfileEnd(unsigned stage, double start) {
-  if (!g_profile) return;
-  double elapsed = MonotonicSeconds() - start;
+static void ProfileEnd(unsigned stage, HostProfileToken start) {
+  if (!g_profile && !HostObservationEnabled()) return;
+  double at=MonotonicSeconds(), elapsed=at-start.wall;
+  if (HostObservationEnabled()) {
+    double cpu=ThreadCpuSeconds();
+    HostObserve(SNES_HOST_PHASE,stage,at,elapsed,
+        cpu>=0 && start.cpu>=0?cpu-start.cpu:-1,-1,NULL);
+  }
+  if (!g_profile || stage>=kProfileCount) return;
   g_timings[stage].total += elapsed;
   if (elapsed > g_timings[stage].maximum) {
     g_timings[stage].maximum = elapsed;
@@ -444,7 +480,9 @@ static void CloseDeadlineTimer(void) {}
 #endif
 
 static void WaitUntil(double deadline) {
-  double profile_start = ProfileStart();
+  HostProfileToken profile_start = ProfileStart();
+  if (HostObservationEnabled()) HostObserve(SNES_HOST_EVENT,kProfileWait,
+      profile_start.wall,0,-1,deadline-profile_start.wall,"pacing request");
   if (WaitUntilNative(deadline)) {
     ProfileEnd(kProfileWait, profile_start);
     return;
@@ -614,6 +652,7 @@ int snesrecomp_get_vsync(void)
 
 void snesrecomp_set_frame_blend(int enabled)
 {
+    if (g_game->frame_blend_unsupported) return;
     g_config.frame_blend = enabled != 0;
     g_config_dirty = true; /* forces config write */
     FrameBlendConfigure();
@@ -621,20 +660,21 @@ void snesrecomp_set_frame_blend(int enabled)
 
 int snesrecomp_get_frame_blend(void)
 {
-    return g_config.frame_blend;
+    return g_config.frame_blend && !g_game->frame_blend_unsupported;
 }
 
 void snesrecomp_set_run_ahead(int frames)
 {
+    if (g_game->run_ahead_unsupported) return;
     if (frames < 0) frames = 0;
     g_config.run_ahead = frames;
     g_config_dirty = true; /* forces config write */
-    snes_runahead_set_frames(g_config.run_ahead);
+    snes_runahead_set_frames(snesrecomp_get_run_ahead());
 }
 
 int snesrecomp_get_run_ahead(void)
 {
-    return (int)g_config.run_ahead;
+    return g_game->run_ahead_unsupported ? 0 : (int)g_config.run_ahead;
 }
 
 void snesrecomp_set_window_scale(int scale)
@@ -680,8 +720,8 @@ static unsigned g_blend_frame;
 #endif
 static void FrameBlendConfigure(void) {
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
-  if (g_config.frame_blend && !g_blend) g_blend = recomp_frame_blend_create();
-  if (g_config.frame_blend && !g_blend) {
+  if (snesrecomp_get_frame_blend() && !g_blend) g_blend = recomp_frame_blend_create();
+  if (snesrecomp_get_frame_blend() && !g_blend) {
     /* Out of memory for one frame. Say so and present unblended rather
      * than silently leaving a checkbox on that does nothing. */
     fprintf(stderr, "[video] frame blending unavailable (out of memory)\n");
@@ -689,7 +729,7 @@ static void FrameBlendConfigure(void) {
   }
   if (g_blend) recomp_frame_blend_reset(g_blend);
   g_blend_frame = 0;
-  if (g_config.frame_blend)
+  if (snesrecomp_get_frame_blend())
     host_report_breadcrumb("frame blending on ([Graphics] FrameBlend)");
 #endif
 }
@@ -1698,8 +1738,27 @@ static void WritePpm(const char *path, const uint8 *pixel_buffer, int pitch,
     host_report_breadcrumb("screenshot: wrote %s (%dx%d) at frame %u", path, w, h, frame);
 }
 
+static void PrepareHdOsd(const SnesHdFrame *hd,int width,int height) {
+  SnesHdView view;
+  g_hd_osd_active = g_config.mode7.enabled && !snesrecomp_get_frame_blend() && hd &&
+      SnesHdFrameView(hd,&view) && view.width==(unsigned)width && view.height==(unsigned)height;
+  bool atlas = !hd && g_config.mode7.enabled && !snesrecomp_get_frame_blend() && g_game->render_hd_surface;
+  if (atlas) { memset(&view,0,sizeof(view)); view.width=width; view.height=height; g_hd_osd_active=true; }
+  if(g_hd_osd_active && (size_t)view.width*view.height>g_hd_osd_capacity) {
+    size_t count=(size_t)view.width*view.height;
+    uint32_t *resized=realloc(g_hd_osd,count*4);
+    if(resized) {g_hd_osd=resized;g_hd_osd_capacity=count;}
+    else g_hd_osd_active=false;
+  }
+  if(g_hd_osd_active) {
+    if(atlas) memset(g_hd_osd,0,(size_t)view.width*view.height*4);
+    else for(unsigned y=0;y<view.height;++y)
+      memcpy(g_hd_osd+y*view.width,view.lines[y].overlay,view.width*4);
+  }
+}
+
 static void DrawPpuFrameWithPerf(void) {
-  double profile_start = ProfileStart();
+  HostProfileToken profile_start = ProfileStart();
   if (g_game->present_frame) {
     int drawable_width, drawable_height;
     SnesDesktopPresentSurface surface = {0};
@@ -1721,8 +1780,15 @@ static void DrawPpuFrameWithPerf(void) {
           memcpy(destination + (size_t)y * pitch,
               (const uint8_t *)surface.pixels + (size_t)y * surface.pitch,
               (size_t)surface.width * 4);
+        const SnesHdFrame *hd = g_game->present_hd && g_game->hd_frame ? g_game->hd_frame() : NULL;
+        if (g_game->present_hd) PrepareHdOsd(hd, surface.width, surface.height);
         SnesPresentationHistoryRecord(destination, pitch, surface.width, surface.height);
         ComposeOsd(destination, pitch, surface.width, surface.height, 1);
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+        if (g_config.output_method == kOutputMethod_OpenGL && g_hd_osd_active)
+          snesrecomp_opengl_set_hd(hd, g_hd_osd, surface.width * 4);
+#endif
+        g_hd_osd_active = false;
         debug_server_note_composed_frame(destination, (unsigned)pitch,
             surface.width, surface.height);
         FrameDump_Present(g_present_frame, destination, pitch, surface.width, surface.height);
@@ -1768,7 +1834,7 @@ static void DrawPpuFrameWithPerf(void) {
   bool staged = SNESRECOMP_FRAME_STAGING &&
                 frame_bytes <= sizeof(g_frame_stage);
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
-  const bool blending = g_config.frame_blend && g_blend &&
+  const bool blending = snesrecomp_get_frame_blend() && g_blend &&
                         frame_bytes <= sizeof(g_frame_stage);
   staged |= blending;
 #endif
@@ -1834,27 +1900,17 @@ static void DrawPpuFrameWithPerf(void) {
     }
   }
   const SnesHdFrame *hd = NULL;
-  SnesHdView hd_view;
-  if (g_present_horizontal_scale == 1 && g_config.mode7.enabled && !g_config.frame_blend) {
+  if (g_present_horizontal_scale == 1 && g_config.mode7.enabled && !snesrecomp_get_frame_blend()) {
     hd = g_game->hd_frame ? g_game->hd_frame() :
          !g_custom_frame ? SnesHdCaptureFrame(g_hd_capture) : NULL;
   }
-  g_hd_osd_active = hd && SnesHdFrameView(hd, &hd_view) &&
-      hd_view.width == (unsigned)g_snes_width && hd_view.height == (unsigned)g_snes_height;
-  if (g_hd_osd_active && (size_t)hd_view.width * hd_view.height > g_hd_osd_capacity) {
-    size_t count = (size_t)hd_view.width * hd_view.height;
-    uint32_t *resized = realloc(g_hd_osd, count * 4);
-    if (resized) { g_hd_osd = resized; g_hd_osd_capacity = count; }
-    else g_hd_osd_active = false;
-  }
-  if (g_hd_osd_active) for (unsigned y = 0; y < hd_view.height; ++y)
-    memcpy(g_hd_osd + y * hd_view.width, hd_view.lines[y].overlay, hd_view.width * 4);
+  PrepareHdOsd(hd, present_width * render_scale, g_snes_height * render_scale);
   if (!HeadlessCapture_Enabled())   /* OSD/toasts stay out of captured footage */
     ComposeOsd(pixel_buffer, pitch, present_width * render_scale,
                g_snes_height * render_scale, 2);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   if (g_config.output_method == kOutputMethod_OpenGL && g_hd_osd_active)
-    snesrecomp_opengl_set_hd(hd, g_hd_osd, g_snes_width * 4);
+    snesrecomp_opengl_set_hd(hd, g_hd_osd, present_width * render_scale * 4);
 #endif
   g_hd_osd_active = false;
   /* Use the same completed simulation index as the common WRAM dumper. */
@@ -2253,6 +2309,7 @@ static bool PadGesturePressed(PadGesture *g) {
 }
 
 static uint16_t PollTitleActions(void) {
+  static uint16_t previous_quick;
   if (!g_game->input_action_labels || g_game->input_action_count <= 0 ||
       !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) ||
       snes_savestate_menu_is_open() || snes_rewind_is_open()) return 0;
@@ -2296,10 +2353,23 @@ static uint16_t PollTitleActions(void) {
   const uint8_t *keys = snesrecomp_sdl_get_keyboard_state();
   uint16_t actions = 0;
   for (int i = 0; i < g_game->input_action_count && i < SNES_INPUT_ACTION_COUNT; ++i) {
-    const bool key = g_config.player_src[0] == 1 && keybinds_binding_down(
+    const bool key = (g_game->quick_state_actions || g_config.player_src[0] == 1) && keybinds_binding_down(
         keys, g_mouse_buttons, g_config.input_action_key[i]);
     if (key || SnesHostPadBindingDown(g_config.input_action_pad[i], buttons, axes))
       actions |= (uint16_t)(1u << (12 + i));
+  }
+  if (g_game->quick_state_actions) {
+    uint16_t pressed = actions & ~previous_quick;
+    previous_quick = actions;
+    if (!g_netplay_session && snesrecomp_host_frame_is_live() &&
+        (!g_game->quick_state_allowed || g_game->quick_state_allowed())) {
+      if (pressed & (1u << 12)) snes_savestate_menu_write_slot(SNES_SAVESTATE_QUICK_SLOT);
+      else if (pressed & (1u << 13)) {
+        RtlSaveLoad(kSaveLoad_Load, SNES_SAVESTATE_QUICK_SLOT);
+        GameReset();
+      }
+    }
+    return 0;
   }
   return actions;
 }
@@ -3142,12 +3212,14 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
   g_sdl_present_rect.h = viewport.height;
   g_sdl_renderer_rect.w = width;
   g_sdl_renderer_rect.h = height;
+  HostProfileToken lock_start=ProfileStart();
   if (!snesrecomp_sdl_lock_texture(g_texture, &g_sdl_renderer_rect,
                                    (void **)pixels, pitch)) {
     printf("Failed to lock texture: %s\n", SDL_GetError());
     *pixels = NULL;
     return;
   }
+  ProfileEnd(SNES_HOST_TEXTURE_LOCK,lock_start);
 }
 
 static void CaptureSdlFrame(uint32 frame) {
@@ -3183,14 +3255,18 @@ static void CaptureSdlFrame(uint32 frame) {
 }
 
 static void SdlRenderer_EndDraw(void) {
+  HostProfileToken phase=ProfileStart();
   SDL_UnlockTexture(g_texture);
+  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);phase=ProfileStart();
   SDL_RenderClear(g_renderer);
+  ProfileEnd(SNES_HOST_CLEAR,phase);phase=ProfileStart();
   /* SDL3's SDL_RenderTexture takes SDL_FRect, not SDL_Rect. */
   snesrecomp_sdl_render_texture(g_renderer, g_texture, &g_sdl_renderer_rect,
                                 &g_sdl_present_rect);
+  ProfileEnd(SNES_HOST_BLIT,phase);
   if (HeadlessCapture_FrameWanted(g_present_frame))
     CaptureSdlFrame(g_present_frame);
-  SDL_RenderPresent(g_renderer);
+  phase=ProfileStart();SDL_RenderPresent(g_renderer);ProfileEnd(SNES_HOST_SWAP,phase);
 }
 
 /* SDL_Renderer re-activates its own context on every call, so only the
@@ -3201,6 +3277,52 @@ static void SdlRenderer_Reconfigure(void) {
     snesrecomp_sdl_set_render_vsync(g_renderer, VSyncInterval());
   if (g_texture)
     snesrecomp_sdl_set_texture_linear(g_texture, g_config.linear_filtering);
+}
+
+static void HostObserve(SnesHostObservationKind kind,unsigned phase,
+    double at,double elapsed,double cpu,double wanted,const char *event) {
+  if (!g_game || !g_game->host_observation ||
+      (kind!=SNES_HOST_SESSION && kind!=SNES_HOST_END && !HostObservationEnabled())) return;
+  static int width,height;
+  static Uint32 window_flags;
+  static uint64_t last_missed,total_missed;
+  if(g_observation_clock) {
+    uint64_t missed=g_observation_clock->missed_presentations;
+    total_missed+=missed>=last_missed?missed-last_missed:missed;
+    last_missed=missed;
+  }
+  SnesHostObservation o={.kind=kind,.phase=(SnesHostPhase)phase,
+      .frame=kind==SNES_HOST_PHASE && phase!=kProfilePresent?g_profile_frame:g_present_frame,
+      .presentations=g_observation_presentations?*g_observation_presentations:0,
+      .missed_presentations=total_missed,
+      .at=at,.seconds=elapsed,.thread_cpu_seconds=cpu,.wanted_seconds=wanted,
+      .window=g_window,.renderer=g_renderer,.vsync=(int)g_config.vsync,
+      .paused=g_paused!=0,.event=event,.refresh_hz=DisplayRefresh(),
+      .controller_id=(int)g_gamepad[0].joystick_id,
+      .controller_attached=g_gamepad[0].joystick_id!=(SDL_JoystickID)-1,
+      .controller_x=g_gamepad[0].last_axis_x,.controller_y=g_gamepad[0].last_axis_y,
+      .controller_buttons=g_gamepad[0].modifiers,
+      .backend=g_config.output_method==kOutputMethod_OpenGL?"OpenGL":
+          g_config.output_method==kOutputMethod_SDLSoftware?"SDL software":"SDL"};
+  if (g_window && (kind==SNES_HOST_SESSION || kind==SNES_HOST_ITERATION || phase==kProfilePresent)) {
+    int w=0,h=0;g_renderer_funcs.GetOutputSize(&w,&h);
+    Uint32 flags=(Uint32)SDL_GetWindowFlags(g_window);
+    if (kind!=SNES_HOST_SESSION && (w!=width || h!=height || flags!=window_flags))
+      o.event="window changed";
+    width=w;height=h;window_flags=flags;
+  }
+  o.width=width;o.height=height;
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+  SnesHdGpuStats stats={0};
+  if (g_config.output_method==kOutputMethod_OpenGL) {
+    o.shader_loaded=snesrecomp_opengl_shader_loaded();
+    if (kind==SNES_HOST_SESSION)
+      snesrecomp_opengl_video_info(&o.gpu,&o.gpu_vendor,&o.driver,&o.vsync);
+    if (kind==SNES_HOST_PHASE && phase==kProfilePresent && snesrecomp_opengl_hd_stats(&stats))
+      o.hd_gpu=&stats;
+  }
+#endif
+  g_game->host_observation(&o);
 }
 
 static const struct RendererFuncs kSdlRendererFuncs = {
@@ -3298,6 +3420,7 @@ static uint32 ModTransformInputs(uint32 inputs) {
 #if defined(SNES_HAS_LOBBY_CLIENT)
 static SnesNetplayConfig g_netplay_cfg;
 static int g_netplay_pending;    /* launcher armed a session; start after SnesInit */
+static int g_netplay_variant;
 static int g_netplay_from_lobby; /* admit pump waits for the lobby peer */
 static int g_netplay_exit_requested;
 
@@ -3316,8 +3439,33 @@ static void host_lobby_ensure_init(void) {
   memset(&opts, 0, sizeof(opts));
   opts.rematch_set_ready = 1;
   opts.max_players = g_game->num_players;
+  const SnesHostLobbyOpts *declared = g_game->lobby_options
+      ? g_game->lobby_options() : NULL;
+  if (declared) {
+    opts = *declared;
+    if (!opts.max_players) opts.max_players = g_game->num_players;
+  }
   if (snes_host_lobby_init(&id, &opts) != 0)
     fprintf(stderr, "netplay: snes_host_lobby_init failed\n");
+}
+
+/* Called after validation of the selected image (including a cached initial
+ * choice). NULL clears it. Never advertise the build's expected image. */
+static int HostVerifiedRomChanged(const char *path) {
+  if (!g_game->lobby_rom_fingerprint) return 1;
+  snes_lobby_set_disc_fp(NULL);
+  if (!path || !*path) return 1;
+  size_t size = 0;
+  uint8_t *image = ReadWholeFile(path, &size);
+  if (!image || !size) { free(image); return 0; }
+  size_t header = size % 0x8000 == 512 ? 512 : 0;
+  uint8_t hash[32]; char hex[65];
+  sha256_compute(image + header, size - header, hash);
+  free(image);
+  for (unsigned i = 0; i < sizeof(hash); ++i)
+    snprintf(hex + i * 2, sizeof(hex) - i * 2, "%02x", hash[i]);
+  snes_lobby_set_disc_fp(hex);
+  return 1;
 }
 
 /* Self-test evidence: the menu panel this peer shows, as a BMP. */
@@ -3709,7 +3857,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
    * back as 9%, so the slider walked down a percent every time the
    * player pressed Play. */
   for (int seat = 0; seat < RECOMP_LAUNCHER_MAX_PLAYERS; ++seat)
-    ls->deadzone[seat] = (g_config.gamepad_deadzone * 100 + 32767 / 2) / 32767;
+    ls->deadzone[seat] = (ConfigPlayerDeadzone(seat) * 100 + 32767 / 2) / 32767;
   ls->skip_launcher = g_config.skip_launcher;
   ls->msu1_enabled  = 0;
   /* Display rows the framework host wires (see FrameBlendConfigure,
@@ -3769,7 +3917,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   /* Capability rows: each is drawn only because this host wires it. A
    * row that does nothing is worse than no row. */
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
-  gi->has_frame_blend  = 1;
+  gi->has_frame_blend  = !g_game->frame_blend_unsupported;
 #endif
   SnesLauncherVideo_Configure(ls, gi,
       game->display_aspect_supported && !game->aspect_labels,
@@ -3787,7 +3935,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   /* Rewind rows. The runtime has always had the ring; without this the
    * player has no way to size it or switch it off. */
   gi->has_rewind_depth = game->rewind_settings ? 1 : 0;
-  gi->has_run_ahead    = 1;   /* the runtime snapshots a machine in a frame */
+  gi->has_run_ahead    = !g_game->run_ahead_unsupported;   /* the runtime snapshots a machine in a frame */
   gi->has_vsync        = 1;
   gi->has_renderer     = 1;
   RendererEnumerate();
@@ -3856,6 +4004,10 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
     gi->netplay_supported = 1;
     host_lobby_ensure_init();
     gi->netplay = snes_host_lobby_callbacks();
+#if defined(RECOMP_LAUNCHER_HAS_VERIFIED_ROM_CHANGED)
+    if (game->lobby_rom_fingerprint)
+      gi->verified_rom_changed_cb = HostVerifiedRomChanged;
+#endif
   }
 #endif
 #if defined(SNESRECOMP_HOST_HAS_CODEGEN)
@@ -3865,6 +4017,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
     snesrecomp_codegen_host_autowire(gi, gi->name);
 #endif
   if (game->configure_launcher) game->configure_launcher(gi);
+  if (game->configure_launcher_settings) game->configure_launcher_settings(gi, ls);
 }
 
 /* The player's edits, into g_config and the file. Runs on EVERY way out of
@@ -3903,6 +4056,8 @@ static void LauncherCommit(const RecompLauncherCSettings *ls, const char *config
 #endif
   }
   g_config.gamepad_deadzone    = (ls->deadzone[0] * 32767 + 50) / 100;
+  for (int seat = 0; seat < kSnesHostPadSeats && seat < RECOMP_LAUNCHER_MAX_PLAYERS; ++seat)
+    g_config.gamepad_deadzone_player[seat] = (ls->deadzone[seat] * 32767 + 50) / 100;
   g_config.skip_launcher       = ls->skip_launcher != 0;
   g_config.frame_blend         = ls->frame_blend != 0;
   g_config.run_ahead           = ls->run_ahead;
@@ -3983,7 +4138,7 @@ static void ApplyLiveSettings(const Config *before) {
   if (g_config.frame_blend != before->frame_blend)
     FrameBlendConfigure();
   if (g_config.run_ahead != before->run_ahead)
-    snes_runahead_set_frames(g_config.run_ahead);
+    snes_runahead_set_frames(snesrecomp_get_run_ahead());
   if (g_game->rewind_settings &&
       (g_config.rewind_enabled != before->rewind_enabled ||
        g_config.rewind_depth != before->rewind_depth ||
@@ -4075,6 +4230,7 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
   int act = recomp_launcher_run_window(g_launcher_title, &ls, &gi, ".",
                                        g_rom_path[0] ? g_rom_path : NULL,
                                        rom, sizeof(rom));
+  if (g_game->launcher_closed) g_game->launcher_closed(&ls);
   recomp_launcher_set_preserve_sdl(0);
   host_report_breadcrumb("in-game launcher: action=%d rom=%s", act,
                          rom[0] ? rom : "(unchanged)");
@@ -4191,6 +4347,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     return 2;
   }
   g_game = game;
+  snes_runahead_set_supported(!game->run_ahead_unsupported);
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+  snesrecomp_opengl_set_hd_surface(game->render_hd_surface);
+  snesrecomp_opengl_set_hd_observer(game->hd_presented);
+#endif
   ConfigEnableInputActions(game->input_action_count);
   if (game->window_title && game->window_title[0])
     snprintf(g_window_title, sizeof(g_window_title), "%s", game->window_title);
@@ -4428,7 +4589,30 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
         snprintf(g_mod_state_path, sizeof(g_mod_state_path), "%s/state.toml", mods_dir);
     }
   }
+  if (game->required_mod_packages) {
+    if (!g_mods_ready) {
+      char reason[1024];
+      snprintf(reason,sizeof(reason),"Unable to start Mods: %s",snes_mod_runtime_last_error_c());
+      Die(reason);
+    }
+    const RecompLauncherCModProvider *provider = g_mods_ready ?
+        snes_mod_runtime_launcher_provider_c() : NULL;
+    for (const char *const *required = game->required_mod_packages; *required; ++required) {
+      int found = 0;
+      if (provider && provider->feature_count && provider->feature_get) {
+        int count = provider->feature_count(provider->ctx);
+        for (int i = 0; i < count; ++i) {
+          RecompLauncherCModFeature feature = {0};
+          if (provider->feature_get(provider->ctx, i, &feature) &&
+              !strcmp(feature.package_id, *required)) { found = 1; break; }
+        }
+      }
+      if (!found) Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
+    }
+  }
 #endif
+
+  if (game->mods_initialized) game->mods_initialized();
 
   /* Resolve the SNES ROM path: launcher -> positional -> beside the exe ->
    * rom.cfg cache -> file picker. Every path checks the dump against the
@@ -4495,6 +4679,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
         int act = recomp_launcher_run_window(
             g_launcher_title, &ls, &gi, ".", init_rom[0] ? init_rom : NULL,
             rom_path_buf, sizeof(rom_path_buf));
+        if (game->launcher_closed) game->launcher_closed(&ls);
         host_report_breadcrumb("launcher: action=%d rom=%s", act,
                                rom_path_buf[0] ? rom_path_buf : "(none)");
 #if defined(RECOMP_LAUNCHER_HAS_NETPLAY_MODE_POLICY)
@@ -4528,6 +4713,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
             SnesHostLaunchResult res;
             snes_host_app_apply_launch(&ls.netplay_launch, &res);
             g_netplay_cfg = res.net_cfg;
+            g_netplay_variant = ls.netplay_launch.session_variant;
             g_netplay_pending = 1;
             g_netplay_from_lobby = 1;
           }
@@ -4594,6 +4780,14 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     char reason[512] = {0};
     if (!game->prepare_netplay(g_netplay_from_lobby, reason, sizeof(reason))) {
       fprintf(stderr, "netplay: launch refused: %s\n", reason);
+      return 1;
+    }
+  }
+  if (g_netplay_pending && game->configure_netplay) {
+    char reason[512] = {0};
+    if (!game->configure_netplay(&g_netplay_cfg, g_netplay_from_lobby,
+          g_netplay_variant, reason, sizeof(reason))) {
+      fprintf(stderr, "netplay: title profile refused: %s\n", reason);
       return 1;
     }
   }
@@ -4745,9 +4939,22 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       goto error_reading;
   }
   host_report_breadcrumb("rom loaded: %u bytes", kRom_SIZE);
+#if defined(SNES_HAS_LOBBY_CLIENT)
+  if (game->lobby_rom_fingerprint && !HostVerifiedRomChanged(rom_path_buf))
+    Die("Unable to read the selected game image for online play");
+#endif
   if (game->on_rom_loaded) game->on_rom_loaded(kRom, kRom_SIZE);
-
-  RtlRegisterGame(game->game_info);
+  if (game->prepare_rom) {
+    size_t prepared_size = kRom_SIZE;
+    if (!game->prepare_rom(&kRom, &prepared_size, rom_path_buf) || !kRom ||
+        prepared_size == 0 || prepared_size > INT_MAX) {
+      free(kRom);
+      Die("Unable to prepare the selected cartridge content");
+      return 1;
+    }
+    kRom_SIZE = (uint32)prepared_size;
+  }
+  RtlRegisterGame(game->select_game_info ? game->select_game_info() : game->game_info);
   msu1_set_rom_path(rom_path_buf);
   Snes *snes = SnesInit(kRom, kRom_SIZE);
   host_report_breadcrumb("SnesInit: %s", snes ? "ok" : "FAILED");
@@ -4769,13 +4976,6 @@ error_reading:;
   if (game->on_machine_ready) game->on_machine_ready();
 #if defined(SNES_HAS_LOBBY_CLIENT)
   if (g_netplay_pending) {
-    if (game->netplay_ready) {
-      char reason[512] = {0};
-      if (!game->netplay_ready(reason, sizeof(reason))) {
-        fprintf(stderr, "netplay: required mod failed to activate: %s\n", reason);
-        return 1;
-      }
-    }
 #if defined(SNESRECOMP_NET_ROLLBACK)
     snes_netplay_rb_set_replay_frame(NetplayReplayFrame);
 #endif
@@ -4797,6 +4997,13 @@ error_reading:;
       }
     }
 #endif
+    if (game->netplay_ready) {
+      char reason[512] = {0};
+      if (!game->netplay_ready(reason, sizeof(reason))) {
+        fprintf(stderr, "netplay: required mod failed to activate: %s\n", reason);
+        return 1;
+      }
+    }
     int nrc = snes_netplay_start(&g_netplay_cfg);
     if (nrc != 0) {
       fprintf(stderr, "netplay: snes_netplay_start failed (%d)\n", nrc);
@@ -4814,7 +5021,7 @@ error_reading:;
    * 0 disables; 1 is the useful setting for most titles. Offline only --
    * snes_runahead_run_frame refuses during netplay regardless. The env
    * override wins, for a one-off comparison without editing the file. */
-  snes_runahead_set_frames(g_config.run_ahead);
+  snes_runahead_set_frames(snesrecomp_get_run_ahead());
   snes_runahead_configure();
 
 #ifdef ENABLE_ORACLE_BACKEND
@@ -4970,7 +5177,8 @@ error_reading:;
   PreparePpuFrame();
 
   MkDir("saves");
-  if (!g_netplay_session) RtlReadSram();
+  if (!g_netplay_session && (!game->sram_read_allowed || game->sram_read_allowed()))
+    RtlReadSram();
 
   OverlaySelftestPadAttach();
   OpenAllGamepads();
@@ -5047,6 +5255,7 @@ error_reading:;
   const char *trace_first_env = HostGetenv("STATE_TRACE_START_FRAME");
   unsigned trace_first = trace_first_env ? (unsigned)strtoul(trace_first_env, NULL, 10) : 1;
   uint64_t presentations = 0;
+  g_observation_presentations=&presentations;
   const char *frame_timing_path = HostGetenv("FRAME_TIMING");
   if (frame_timing_path) g_frame_timings = calloc(kFrameTimingCapacity, sizeof(*g_frame_timings));
   bool profile_requested = g_frame_timings ||
@@ -5059,6 +5268,7 @@ error_reading:;
   const double run_cpu_start = ProcessCpuSeconds();
   uint8 audiopaused = true;
   SnesHostClock video_clock;
+  g_observation_clock=&video_clock;
   double presentation_hz = WantedPresentationHz(DisplayRefresh());
   if (presentation_hz <= 0) presentation_hz = g_simulation_hz;
   snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
@@ -5080,7 +5290,15 @@ error_reading:;
   RefreshGameCursor(true);
 
   int review_refresh = 0;
+  HostObserve(SNES_HOST_SESSION,0,MonotonicSeconds(),0,-1,-1,NULL);
+  double observation_iteration=0, observation_cpu=-1;
   while (running && !HeadlessCapture_Failed()) {
+    if (HostObservationEnabled()) {
+      double now=MonotonicSeconds(),cpu=ThreadCpuSeconds();
+      if (observation_iteration) HostObserve(SNES_HOST_ITERATION,0,now,
+          now-observation_iteration,cpu>=0 && observation_cpu>=0?cpu-observation_cpu:-1,-1,NULL);
+      observation_iteration=now;observation_cpu=cpu;
+    }
     if (!g_netplay_session) {
       int control = debug_server_consume_runtime_control();
       if (control == 3) { exit_reason = "runtime quit request"; break; }
@@ -5109,7 +5327,7 @@ error_reading:;
      * whole crash-capture pipeline (minidump + report + crash copy). */
     host_report_crash_test_tick();
 
-    double event_profile_start = ProfileStart();
+    HostProfileToken event_profile_start = ProfileStart();
     if (game->poll_pause && game->poll_pause(g_paused != 0))
       HandleCommand(kKeys_Pause, true);
     while (SDL_PollEvent(&event)) {
@@ -5302,6 +5520,7 @@ error_reading:;
       hooks.capture_local_pad = &netplay_capture_pad;
       hooks.poll_events = &netplay_poll_events;
       hooks.connect_timeout_ms = 30000;
+      hooks.peer_timeout_ms = game->netplay_peer_timeout_ms;
       admitted = snes_host_barrier_admit(g_netplay_from_lobby, &run, &hooks);
       running = run;
       if (!running) {
@@ -5313,7 +5532,7 @@ error_reading:;
         for (;;) {
           uint32 inputs = snes_netplay_published_inputs() | snes_netplay_active_mask();
           g_profile_frame = frameCtr + 1;
-          double profile_start = ProfileStart();
+          HostProfileToken profile_start = ProfileStart();
           if (game->before_run_frame) game->before_run_frame();
           RtlRunFrame(inputs);
           ProfileEnd(kProfileGuest, profile_start);
@@ -5399,6 +5618,7 @@ error_reading:;
       continue;
     }
 
+    HostProfileToken input_profile_start=ProfileStart();
     /* Input-source assignments apply to each keyboard and mouse map independently. */
     PollLocalControls(snesrecomp_sdl_get_keyboard_state());
 
@@ -5545,7 +5765,8 @@ error_reading:;
 #if SNESRECOMP_ENABLE_MODS
     inputs = ModTransformInputs(inputs);
 #endif
-    double profile_start = ProfileStart();
+    ProfileEnd(SNES_HOST_INPUT,input_profile_start);
+    HostProfileToken profile_start = ProfileStart();
     double guest_start = MonotonicSeconds();
     PushExtraSeats(frameCtr + 1);
     if (game->before_run_frame) game->before_run_frame();
@@ -5650,6 +5871,8 @@ error_reading:;
     }
   }
 
+  HostObserve(SNES_HOST_END,0,MonotonicSeconds(),0,-1,-1,NULL);
+  g_observation_clock=NULL;g_observation_presentations=NULL;
   const double run_end = MonotonicSeconds();
   const double run_cpu_end = ProcessCpuSeconds();
   CloseDeadlineTimer();
@@ -5705,7 +5928,9 @@ error_reading:;
   if (g_config_dirty)
     WriteConfigFile(g_active_config_file);
 
-  if (!g_netplay_session) RtlWriteSram();
+  if (game->on_shutdown) game->on_shutdown();
+  if (!g_netplay_session && (!game->sram_write_allowed || game->sram_write_allowed()))
+    RtlWriteSram();
   fprintf(stderr, "{\"snesrecomp_frame_outputs\":{\"enhanced_fields_produced\":%llu,"
       "\"enhanced_compositions\":%llu,"
       "\"game_compositions\":%llu,\"ppu_compositions\":%llu,"
@@ -5738,7 +5963,6 @@ error_reading:;
    * recorder's accepted records (SDL owns its worker thread). */
   if (game->replay_session)
     snesrecomp_desktop_audio_diagnostics(SnesReplaySessionDiagnosticsEnabled(), NULL, 1);
-  if (game->on_shutdown) game->on_shutdown();
   SnesSecondaryViewsDestroy();
   SnesFrameViewsReset();
   if (game->replay_session) SnesReplaySessionShutdown();
@@ -5927,7 +6151,7 @@ static void HandleCommand(uint32 j, bool pressed) {
       snesrecomp_set_vsync(g_config.vsync ? 0 : 1);
       break;
     case kKeys_ToggleFrameBlend:
-      snesrecomp_set_frame_blend(!g_config.frame_blend);
+      snesrecomp_set_frame_blend(!snesrecomp_get_frame_blend());
       break;
     case kKeys_ToggleRunAhead:
       snesrecomp_set_run_ahead(g_config.run_ahead + 1);
@@ -5940,6 +6164,12 @@ static void HandleCommand(uint32 j, bool pressed) {
 }
 
 static void HandleInput(int keyCode, int keyMod, bool pressed) {
+  if (g_game && g_game->quick_state_actions) {
+    SDL_Scancode scan = snesrecomp_sdl_scancode_from_key((SDL_Keycode)keyCode);
+    for (int i = 0; i < 2; ++i)
+      if (g_config.input_action_key[i] > 0 && g_config.input_action_key[i] == (int)scan)
+        return; /* The shared quick action owns this key, ahead of slot keys. */
+  }
   int j = FindCmdForSdlKey(keyCode, (SDL_Keymod)keyMod);
   if (j != 0)
     HandleCommand(j, pressed);
@@ -6191,7 +6421,8 @@ static void HandleGamepadAxisInput(GamepadInfo *gi, int axis, Sint16 value) {
   if (axis == SDL_CONTROLLER_AXIS_LEFTX || axis == SDL_CONTROLLER_AXIS_LEFTY) {
     *(axis == SDL_CONTROLLER_AXIS_LEFTX ? &gi->last_axis_x : &gi->last_axis_y) = value;
     int buttons = 0;
-    if (gi->last_axis_x * gi->last_axis_x + gi->last_axis_y * gi->last_axis_y >= g_config.gamepad_deadzone * g_config.gamepad_deadzone) {
+    int deadzone = ConfigPlayerDeadzone((int)(gi - g_gamepad));
+    if (gi->last_axis_x * gi->last_axis_x + gi->last_axis_y * gi->last_axis_y >= deadzone * deadzone) {
       // in the non deadzone part, divide the circle into eight 45 degree
       // segments rotated by 22.5 degrees that control which direction to move.
       static const uint8 kSegmentToButtons[8] = {

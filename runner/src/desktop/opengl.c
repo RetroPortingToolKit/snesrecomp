@@ -65,8 +65,29 @@ void snesrecomp_opengl_set_horizontal_scale(int scale) {
 static unsigned int g_program, g_flash_program, g_VAO;
 static GlTextureWithSize g_texture;
 static GlslShader *g_glsl_shader;
+int snesrecomp_opengl_shader_loaded(void) {return g_glsl_shader!=NULL;}
 static SnesHdGpu *g_hd_gpu;
 static bool g_hd_tried;
+static uint g_hd_surface_osd;
+static int (*g_hd_surface)(SnesHdGpu *, unsigned, unsigned, unsigned, int, SnesHdGpuImage *);
+static void (*g_hd_observer)(unsigned, unsigned);
+void snesrecomp_opengl_set_hd_observer(void (*observe)(unsigned,unsigned)) {g_hd_observer=observe;}
+void snesrecomp_opengl_video_info(const char **gpu,const char **vendor,
+    const char **driver,int *vsync) {
+  *gpu=(const char *)glGetString(GL_RENDERER);
+  *vendor=(const char *)glGetString(GL_VENDOR);
+  *driver=(const char *)glGetString(GL_VERSION);
+#if SNESRECOMP_SDL3
+  SDL_GL_GetSwapInterval(vsync);
+#else
+  *vsync=SDL_GL_GetSwapInterval();
+#endif
+}
+int snesrecomp_opengl_hd_stats(SnesHdGpuStats *stats) {
+  return g_hd_gpu && SnesHdGpuReadStats(g_hd_gpu,false,stats);
+}
+void snesrecomp_opengl_set_hd_surface(int (*compose)(SnesHdGpu *,
+    unsigned, unsigned, unsigned, int, SnesHdGpuImage *)) { g_hd_surface = compose; }
 static const SnesHdFrame *g_hd_frame;
 static const uint32_t *g_hd_overlay;
 static size_t g_hd_overlay_pitch;
@@ -337,6 +358,8 @@ static void OpenGLRenderer_Reconfigure(void) {
 
 static void OpenGLRenderer_Destroy(void) {
   SnesHdGpuDestroy(g_hd_gpu); g_hd_gpu = NULL; g_hd_tried = false;
+  if (g_hd_surface_osd) glDeleteTextures(1, &g_hd_surface_osd);
+  g_hd_surface_osd = 0;
   if (g_glsl_shader) GlslShader_Destroy(g_glsl_shader);
   g_glsl_shader = NULL; g_shader_resolved = false;
   glDeleteTextures(1, &g_texture.gl_texture); memset(&g_texture, 0, sizeof(g_texture));
@@ -497,15 +520,24 @@ static void OpenGLRenderer_EndDraw(void) {
   GlTextureWithSize image = g_texture;
   SnesHdGpuImage hd_image;
   bool enhanced = false;
-  if (g_hd_frame && g_config.mode7.enabled) {
+  bool custom_hd = false;
+  if (g_config.mode7.enabled && (g_hd_surface || g_hd_frame)) {
     if (!g_hd_tried) { g_hd_gpu = SnesHdGpuCreate(); g_hd_tried = true; }
-    enhanced = SnesHdGpuRender(g_hd_gpu, g_hd_frame, g_config.mode7.scale,
+    if (g_hd_gpu && g_hd_surface)
+      custom_hd = enhanced = g_hd_surface(g_hd_gpu, g_config.mode7.scale,
+          (unsigned)viewport.width, (unsigned)viewport.height,
+          !g_config.linear_filtering && !g_glsl_shader, &hd_image) != 0;
+    if (!enhanced && g_hd_frame) {
+      enhanced = SnesHdGpuRender(g_hd_gpu, g_hd_frame, g_config.mode7.scale,
         (unsigned)viewport.width, (unsigned)viewport.height,
         !g_config.linear_filtering && !g_glsl_shader, 128u * 1024u * 1024u,
         (const uint32_t *)g_screen_buffer, g_draw_width * 4,
         g_hd_overlay, g_hd_overlay_pitch, &hd_image);
+    }
     if (enhanced) image = (GlTextureWithSize){hd_image.texture, hd_image.width, hd_image.height};
   }
+  if (g_hd_observer) g_hd_observer(g_config.mode7.scale,
+      enhanced ? (hd_image.visible_samples ? g_config.mode7.scale : hd_image.width / (unsigned)g_draw_width) : 0);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, enhanced ? image.gl_texture : g_texture.gl_texture);
   if (!enhanced) {
@@ -535,6 +567,25 @@ static void OpenGLRenderer_EndDraw(void) {
   } else {
     GlslShader_Render(g_glsl_shader, &image, viewport.x, viewport.y,
                       viewport.width, viewport.height);
+  }
+
+  /* A custom camera atlas already contains its title foregrounds. Retain the
+   * common OSD as a transparent layer over it, including with display filters. */
+  if (custom_hd && g_hd_overlay) {
+    if (!g_hd_surface_osd) glGenTextures(1, &g_hd_surface_osd);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_hd_surface_osd);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(g_hd_overlay_pitch / 4));
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_draw_width, g_draw_height,
+        0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, g_hd_overlay);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
+    glUseProgram(g_program); glUniform1i(glGetUniformLocation(g_program,"exactNearest"),0);
+    glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glBindVertexArray(g_VAO); glDrawArrays(GL_TRIANGLE_STRIP,0,4); glDisable(GL_BLEND);
   }
 
   if (g_capture_frame) {

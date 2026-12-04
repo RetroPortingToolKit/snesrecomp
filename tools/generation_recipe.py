@@ -74,6 +74,8 @@ class Recipe:
             for hook in self.data.get(phase, []):
                 script = self.script(hook)
                 inputs[hook.get("script", hook.get("engine_script"))] = hashlib.sha256(script.read_bytes()).hexdigest()
+        for name in self.data.get("inputs", []):
+            inputs[name] = hashlib.sha256(self.local(name).read_bytes()).hexdigest()
         return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
     def run(self, phase: str, *, rom: Path, cfg_dir: Path,
@@ -112,7 +114,7 @@ def load_recipe(cfg_dir: Path) -> Recipe | None:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     allowed = {"schema", "identity_file", "cfg_roots", "no_host_root_scan", "instruction_blocks", "region_paced",
                "aot_resume", "profiles", "historical_profiles", "bind_legacy_profiles",
-               "prepare", "postprocess", "out_dir", "emitter", "project_root", "source_roots", "image_overlays", "generation_cfg_dir"}
+               "prepare", "postprocess", "out_dir", "emitter", "project_root", "source_roots", "image_overlays", "generation_cfg_dir", "inputs"}
     if type(data.get("schema")) is not int or data.get("schema") != 1 or data.keys() - allowed:
         raise ValueError(f"unsupported generation recipe: {path}")
     if "project_root" in data and not isinstance(data["project_root"], str):
@@ -125,7 +127,11 @@ def load_recipe(cfg_dir: Path) -> Recipe | None:
     if "generation_cfg_dir" in data:
         if not isinstance(data["generation_cfg_dir"], str):
             raise ValueError("recipe generation_cfg_dir must be a path")
-        recipe.local(data["generation_cfg_dir"])
+        value = data["generation_cfg_dir"]
+        if "{out_dir}" not in value:
+            recipe.local(value)
+        elif value != "{out_dir}.cfg":
+            raise ValueError("build-local CFG directory must be {out_dir}.cfg")
     emitter = data.get("emitter", {})
     numeric = {"max_insns", "max_nodes", "bank_shard_threshold_kib", "bank_shard_pc_span"}
     if (not isinstance(emitter, dict) or emitter.keys() - (numeric | {"no_hle"})
@@ -149,6 +155,9 @@ def load_recipe(cfg_dir: Path) -> Recipe | None:
         from tools.image_overlay import overlay_image
         # Structural, range and overlap checks precede prepare hooks/output.
         overlay_image(b'', [recipe.local(p["file"]) for p in overlays])
+    for name in data.get("inputs", []):
+        if not isinstance(name, str) or not recipe.local(name).is_file():
+            raise ValueError("recipe inputs must name existing project files")
     roots = data.get("source_roots", [])
     if not isinstance(roots, list) or not all(isinstance(v, str) for v in roots):
         raise ValueError("recipe source_roots must be a list of paths")

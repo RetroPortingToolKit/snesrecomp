@@ -54,6 +54,12 @@ struct RecompLauncherCModProvider;
 struct SnesHdFrame;
 struct RecompLauncherCGameInfo;
 struct SnesReplaySessionGame;
+struct SnesHostLobbyOpts;
+struct SnesNetplayConfig;
+struct RecompLauncherCSettings;
+struct SnesHdGpu;
+struct SnesHdGpuImage;
+struct SnesHdGpuStats;
 struct SDL_Window;
 union SDL_Event;
 
@@ -73,6 +79,39 @@ typedef struct SnesDesktopHostFrameStats {
 void snesrecomp_desktop_audio_diagnostics(int enabled,
     const SnesDesktopHostFrameStats *frame, int final_snapshot);
 #define SNESRECOMP_HAS_AUDIO_REPORT_DIAGNOSTICS 1
+
+
+/* Read-only notifications for a title's existing visible Diagnostics recorder.
+ * Durations are seconds; unavailable backend-specific values stay negative.
+ * No observer means no additional timing or CPU-time queries. */
+typedef enum SnesHostPhase {
+  SNES_HOST_GUEST, SNES_HOST_RASTER, SNES_HOST_ACQUIRE, SNES_HOST_COMPOSE,
+  SNES_HOST_PRESENT, SNES_HOST_TRACE, SNES_HOST_GAME_HOOK, SNES_HOST_EVENTS,
+  SNES_HOST_WAIT, SNES_HOST_PHASE_COUNT,
+  SNES_HOST_TEXTURE_LOCK, SNES_HOST_TEXTURE_UNLOCK, SNES_HOST_CLEAR,
+  SNES_HOST_BLIT, SNES_HOST_SWAP, SNES_HOST_INPUT
+} SnesHostPhase;
+typedef enum SnesHostObservationKind {
+  SNES_HOST_SESSION, SNES_HOST_PHASE, SNES_HOST_ITERATION, SNES_HOST_EVENT,
+  SNES_HOST_END
+} SnesHostObservationKind;
+struct SDL_Renderer;
+typedef struct SnesHostObservation {
+  SnesHostObservationKind kind;
+  SnesHostPhase phase;
+  unsigned frame;
+  uint64_t presentations, missed_presentations;
+  double at, seconds, thread_cpu_seconds, wanted_seconds, refresh_hz;
+  struct SDL_Window *window;
+  struct SDL_Renderer *renderer; /* NULL on the GL backend. */
+  int width, height, vsync, paused;
+  int shader_loaded;
+  int controller_id, controller_x, controller_y, controller_attached;
+  uint32_t controller_buttons;
+  const char *backend, *event;
+  const char *gpu, *gpu_vendor, *driver;
+  const struct SnesHdGpuStats *hd_gpu;
+} SnesHostObservation;
 
 typedef struct SnesDesktopHostGame {
   /* ── Identity ─────────────────────────────────────────────────────────── */
@@ -216,6 +255,8 @@ typedef struct SnesDesktopHostGame {
 
   /* Optional title policy after the shared launcher has been seeded. */
   void (*configure_launcher)(struct RecompLauncherCGameInfo *info);
+  /* Title match rules and cosmetic policy; lobby lifecycle stays in the host. */
+  const struct SnesHostLobbyOpts *(*lobby_options)(void);
   /* Before a netplay launch commits mods. from_lobby distinguishes an
    * agreed room plan from direct/environment launch. Return 0 to refuse. */
   int (*prepare_netplay)(int from_lobby, char *reason, size_t reason_cap);
@@ -271,6 +312,50 @@ typedef struct SnesDesktopHostGame {
   /* After registration, machine creation and mod activation, before frame 1. */
   void (*on_machine_ready)(void);
   SnesSecondaryViewCallback *secondary_view;
+  /* Prepare a writable in-memory cartridge after observing the original input.
+   * The title may replace its allocation; the on-disk image remains read-only. */
+  int (*prepare_rom)(uint8_t **rom, size_t *size, const char *path);
+  const struct RtlGameInfo *(*select_game_info)(void);
+  /* Bind existing title content/music preferences to the shared launcher. */
+  void (*configure_launcher_settings)(struct RecompLauncherCGameInfo *info,
+                                      struct RecompLauncherCSettings *settings);
+  /* Drain title content workers while the launcher's settings still exist,
+   * before the shared host persists the final choices. */
+  void (*launcher_closed)(struct RecompLauncherCSettings *settings);
+  /* Declare a title simulation profile after the common launch is decoded.
+   * Transport creation, admission, replay and shutdown stay in the engine. */
+  int (*configure_netplay)(struct SnesNetplayConfig *config, int from_lobby,
+                           int session_variant, char *reason, size_t reason_cap);
+  /* A title-owned camera layout over the shared immutable HD jobs. The common
+   * presenter owns context, sampler, filters, OSD and swap. Zero uses its normal
+   * single-frame/portable path. */
+  int (*render_hd_surface)(struct SnesHdGpu *gpu, unsigned scale,
+      unsigned width, unsigned height, int visible_samples, struct SnesHdGpuImage *out);
+  void (*hd_presented)(unsigned requested_scale, unsigned effective_gpu_scale);
+  /* Custom compositors may not implement speculative or blended surfaces.
+   * These capability declarations hide controls and leave saved choices intact. */
+  int run_ahead_unsupported;
+  int frame_blend_unsupported;
+  /* A custom completed surface explicitly opts into shared HD composition.
+   * Zero preserves existing present_frame hosts' portable presentation. */
+  int present_hd;
+  /* Session/end are delivered once even when per-frame timings are disabled. */
+  int (*host_observation_enabled)(void);
+  void (*host_observation)(const SnesHostObservation *observation);
+  int netplay_peer_timeout_ms; /* 0 keeps the shared admission default. */
+  /* NULL-terminated package ids required by this distribution, independent of
+   * whether their features are enabled. Refuse a partial extraction early. */
+  const char *const *required_mod_packages;
+  /* Shutdown runs before the final battery write, after frame autosave. */
+  int (*sram_read_allowed)(void);
+  int (*sram_write_allowed)(void);
+  /* Zero preserves existing hosts; opt in to the selected, verified image. */
+  int lobby_rom_fingerprint;
+  /* Migrate title-owned settings/resources before validating a launch plan. */
+  void (*mods_initialized)(void);
+  /* First two existing input actions perform shared quick save/load. */
+  int quick_state_actions;
+  int (*quick_state_allowed)(void); /* NULL allows it outside netplay. */
 } SnesDesktopHostGame;
 
 /* The whole program. Returns the process exit code. */

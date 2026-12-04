@@ -47,6 +47,8 @@ typedef struct SnesProgramModule {
     uint8_t rom_sha256[32];
     const char *program_digest; /* generated manifest SHA-256; NULL for older trees */
     const char *build_digest; /* generator/config/manifest identity */
+    const AotResumeEntry *resumes;
+    unsigned resume_count;
 } SnesProgramModule;
 
 #define SNES_PROGRAM_MODULE_MAX 16

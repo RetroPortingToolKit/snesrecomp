@@ -196,6 +196,7 @@ typedef struct Config {
    * keyboard player sharing one keyboard has to be asked for. */
   int player_src[kSnesHostPadSeats];
   int gamepad_deadzone;
+  int gamepad_deadzone_player[kSnesHostPadSeats]; /* -1 inherits the shared radius */
 
   // Which players have keyboard controls
   uint8 has_keyboard_controls;
@@ -326,5 +327,6 @@ typedef struct SnesConfigBinding {
   int (*format)(const void *data, char *out, size_t capacity);
 } SnesConfigBinding;
 void ConfigSetBindings(const SnesConfigBinding *bindings, int count);
+int ConfigPlayerDeadzone(int player);
 int FindCmdForSdlKey(SDL_Keycode code, SDL_Keymod mod);
 int FindCmdForGamepadButton(int button, uint32 modifiers);

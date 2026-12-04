@@ -21,6 +21,9 @@ int snesrecomp_abspath(const char *path, char *out, size_t max_len);
  * directory cannot be determined.
  */
 int snesrecomp_exe_dir_path(const char *leaf, char *out, size_t max_len);
+/* Read-only installed assets: inside an AppImage mount, rather than beside
+ * its user-visible file. Android uses the activity's extracted data folder. */
+int snesrecomp_install_dir_path(const char *leaf, char *out, size_t max_len);
 
 /*
  * Full path of the running executable -- inside an AppImage, the .AppImage

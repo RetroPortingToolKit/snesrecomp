@@ -1008,6 +1008,14 @@ void CpuDispatchLogDumpJson(FILE *f) {
  * mismatch (or a RAM body with no guard record — fail safe) suppresses the AOT
  * bounce so the interpreter floor runs the real bytes, and logs loudly. */
 static const DispatchEntry *s_program_dispatch;
+static const AotResumeEntry *s_program_resumes;
+static unsigned s_program_resume_count;
+void cpu_select_program_resumes(const AotResumeEntry *entries,unsigned count) {
+    s_program_resumes=entries;s_program_resume_count=entries?count:0;
+}
+unsigned cpu_aot_resume_count(void) {
+    return s_program_dispatch?s_program_resume_count:g_aot_resume_count;
+}
 void cpu_select_interpreted_program(void) {
     static const DispatchEntry empty[1] = {{0}};
     cpu_select_program(empty, 0, NULL, 0);
@@ -1019,6 +1027,7 @@ static unsigned s_program_guard_count;
 void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
                         const RamRoutineGuard *guards, unsigned guard_count) {
     s_program_dispatch = dispatch;
+    cpu_select_program_resumes(NULL,0);
     s_program_dispatch_count = count;
     s_program_guards = guards;
     s_program_guard_count = guard_count;
@@ -1383,10 +1392,11 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24, uint8 frame_size
 
 static RecompReturn (*aot_resume_lookup(uint32 pc24, unsigned mx))(CpuState *) {
     const uint64_t key = ((uint64_t)pc24 << 2) | mx;
-    unsigned lo = 0, hi = g_aot_resume_count;
+    const AotResumeEntry *entries=s_program_dispatch?s_program_resumes:g_aot_resume_table;
+    unsigned lo = 0, hi = cpu_aot_resume_count();
     while (lo < hi) {
         const unsigned mid = lo + (hi - lo) / 2;
-        const AotResumeEntry *e = &g_aot_resume_table[mid];
+        const AotResumeEntry *e = &entries[mid];
         const uint64_t k = ((uint64_t)e->pc24 << 2) | e->mx;
         if (k < key) lo = mid + 1;
         else if (k > key) hi = mid;
@@ -1398,8 +1408,8 @@ static RecompReturn (*aot_resume_lookup(uint32 pc24, unsigned mx))(CpuState *) {
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) {
     pc24 &= 0xFFFFFFu;
     const uint8 bank = (uint8)(pc24 >> 16);
-    /* The generated resume table belongs only to the stock program. */
-    if (s_program_dispatch || !g_aot_resume_count || cpu->emulation || bank == 0x7E || bank == 0x7F)
+    /* Entries belong to the selected image, just like dispatch and guards. */
+    if (!cpu_aot_resume_count() || cpu->emulation || bank == 0x7E || bank == 0x7F)
         return NULL;
     const unsigned mx = (unsigned)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1));
     RecompReturn (*fn)(CpuState *) = aot_resume_lookup(pc24, mx);

@@ -1,0 +1,20 @@
+# Existing title fixtures link the actual engine host, not private host stubs.
+# Excluded sources are title adapters whose policies the fixture itself drives.
+function(snesrecomp_add_fixture target game)
+    cmake_parse_arguments(FIX "" "" "SOURCES;EXCLUDE" ${ARGN})
+    get_target_property(_sources ${game} SOURCES)
+    foreach(_source IN LISTS _sources)
+        get_filename_component(_leaf "${_source}" NAME)
+        if(_leaf STREQUAL winmain.c OR _source IN_LIST FIX_EXCLUDE)
+            list(REMOVE_ITEM _sources "${_source}")
+        endif()
+    endforeach()
+    add_executable(${target} EXCLUDE_FROM_ALL ${FIX_SOURCES} ${_sources}
+        "${SNESRECOMP_FRAMEWORK_ROOT}/runner/tests/host_fixture.c")
+    foreach(_property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS)
+        get_target_property(_value ${game} ${_property})
+        if(_value)
+            set_property(TARGET ${target} PROPERTY ${_property} "${_value}")
+        endif()
+    endforeach()
+endfunction()

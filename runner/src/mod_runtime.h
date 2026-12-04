@@ -244,6 +244,14 @@ int snes_mod_runtime_exempted_packages_c(char* out, uint32_t cap);
 int snes_mod_runtime_unapproved_cosmetics_c(char* out, uint32_t cap);
 
 int snes_mod_runtime_effective_set_c(char* out, uint32_t cap);
+  /* Persist local preferences/resources without activating a ROM plan. */
+  int snes_mod_runtime_save_preferences_c(void);
+  /* A trusted host may negotiate this option's effective value separately.
+   * Omit only that option from network selection/identity and never adopt a
+   * peer's saved value for it. The feature and all other options still match. */
+  int snes_mod_runtime_network_local_option_c(const char* package_id,
+                                              const char* feature_id,
+                                              const char* option_id);
 
 /* Stage a lobby's selections without replacing the owner's offline plan.
  * Idempotent, not nested. Resources remain local and persist normally.

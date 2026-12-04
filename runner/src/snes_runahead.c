@@ -23,8 +23,15 @@ static void    *s_capture_ctx;
  * as snes_rewind.c does. */
 #define RA_PROBE_CAP (2u * 1024u * 1024u)
 
+static int s_supported = 1;
+void snes_runahead_set_supported(int supported) {
+    s_supported = supported != 0;
+    if (!s_supported) snes_runahead_set_frames(0);
+}
+
 void snes_runahead_set_frames(int frames)
 {
+    if (!s_supported) frames = 0;
     if (frames < 0) frames = 0;
     if (frames > SNES_RUNAHEAD_MAX) frames = SNES_RUNAHEAD_MAX;
     if (frames == s_frames) return;

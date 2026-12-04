@@ -33,6 +33,8 @@ extern bool g_config_dirty;
  * this is true. Speculative frames and netplay rollback replay must not
  * change a window, write settings or perform application actions. */
 bool snesrecomp_host_frame_is_live(void);
+/* The shared presentation clock's interpolation fraction, for custom surfaces. */
+double snesrecomp_host_present_alpha(void);
 
 /* Request a normal application shutdown at the host's next event poll.
  * Returns to the caller; configuration, SRAM and host resources follow the

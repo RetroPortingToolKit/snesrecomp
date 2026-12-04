@@ -45,6 +45,17 @@ static int HdCommit(void *c, const char *image) {
   return g_hd_parent.commit ? g_hd_parent.commit(c, image) : 1;
 }
 static const RecompLauncherCModProvider *HdHostProvider(const RecompLauncherCModProvider *parent) {
+  /* A prepared renderer may already declare the shared HD feature, with its
+   * own capability/status data. Do not add a duplicate package or control. */
+  if (parent && parent->feature_count && parent->feature_get) {
+    RecompLauncherCModFeature feature;
+    int count = parent->feature_count(parent->ctx);
+    for (int i = 0; i < count; ++i) {
+      memset(&feature, 0, sizeof(feature));
+      if (parent->feature_get(parent->ctx, i, &feature) &&
+          SnesHdModIdentity(feature.package_id, feature.id)) return parent;
+    }
+  }
   g_hd_parent = parent ? *parent : (RecompLauncherCModProvider){0};
   g_hd_provider = g_hd_parent;
   g_hd_provider.package_count = HdPackageCount; g_hd_provider.package_get = HdPackageGet;

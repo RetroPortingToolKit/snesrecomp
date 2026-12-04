@@ -430,6 +430,7 @@ set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
     enable_language(CXX)
     list(APPEND SNESRECOMP_RUNNER_SOURCES
         ${SNESRECOMP_RUNNER_ROOT}/src/mod_runtime.cpp
+        ${SNESRECOMP_RUNNER_ROOT}/src/content_helper.cpp
         ${SNESRECOMP_RUNNER_ROOT}/src/snes_text_xlate.cpp
     )
     set(CMAKE_CXX_STANDARD 17)
@@ -1157,3 +1158,9 @@ include(${SNESRECOMP_RUNNER_ROOT}/recomp_net.cmake)
 # Dear ImGui pre-boot launcher is NOT vendored here. Games that need it add
 # RetroPortingToolKit/recomp-ui as a repo-root submodule and call recomp_target_launcher_ui()
 # themselves (see docs/LAUNCHER_DESIGN.md).
+
+function(snesrecomp_target_content_packs target)
+    target_sources(${target} PRIVATE
+        "${SNESRECOMP_RUNNER_ROOT}/src/content_pack.c"
+        "${SNESRECOMP_RUNNER_ROOT}/src/content_patch.c")
+endfunction()

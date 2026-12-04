@@ -28,6 +28,13 @@
 
 namespace fs = std::filesystem;
 
+// C++20 u8string uses char8_t. Preserve UTF-8 bytes under both C++17 and C++20.
+static std::string path_utf8(const fs::path& path) {
+    const auto bytes = path.u8string();
+    return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+
 namespace SNESRecomp {
 /* Every function reachable from C (the snes_mod_* API and the launcher's
  * provider callbacks) runs inside SNES_MOD_C_BEGIN / SNES_MOD_C_END. An
@@ -287,6 +294,7 @@ struct Runtime {
     std::map<std::string, PackageSelection> selections;
     std::map<std::string, PackageSelection> offline_selections;
     bool temporary_selection = false;
+    std::set<std::string> network_local_options;
     std::map<std::string, std::string> shared_resources;
     Validation validation;
     Validation committed;
@@ -586,7 +594,7 @@ bool parse_boot_pokes(const std::string& text,
 bool read_manifest(const fs::path& path, Package& out, std::string* error) {
     std::ifstream file(ModPaths::for_io(path));
     if (!file) {
-        set_error(error, "cannot open manifest: " + path.u8string());
+        set_error(error, "cannot open manifest: " + path_utf8(path));
         return false;
     }
 
@@ -1690,10 +1698,10 @@ bool scan(Runtime& runtime, std::string* error) {
             if (!ModPaths::is_regular_file(manifest)) continue;
             Package package;
             if (!read_manifest(manifest, package, error)) return false;
-            if (package.id != package_dir.filename().u8string() ||
-                package.version != version_dir.filename().u8string()) {
+            if (package.id != path_utf8(package_dir.filename()) ||
+                package.version != path_utf8(version_dir.filename())) {
                 set_error(error, "package directory does not match manifest: " +
-                                 manifest.u8string());
+                                 path_utf8(manifest));
                 return false;
             }
             if (package.id == kCoveragePackage) {
@@ -1941,7 +1949,7 @@ bool read_file(const fs::path& path, std::vector<uint8_t>& out,
                std::string* error) {
     std::ifstream in(ModPaths::for_io(path), std::ios::binary);
     if (!in) {
-        set_error(error, "cannot open " + path.u8string());
+        set_error(error, "cannot open " + path_utf8(path));
         return false;
     }
     in.seekg(0, std::ios::end);
@@ -1953,7 +1961,7 @@ bool read_file(const fs::path& path, std::vector<uint8_t>& out,
     in.seekg(0);
     out.resize((size_t)size);
     if (!out.empty() && !in.read((char*)out.data(), size)) {
-        set_error(error, "cannot read " + path.u8string());
+        set_error(error, "cannot read " + path_utf8(path));
         return false;
     }
     return true;
@@ -3390,6 +3398,8 @@ extern "C" int snes_mod_runtime_effective_set_c(char* out, uint32_t cap) {
                 for (const SNESRecomp::Option& option : package->options) {
                     if (option.feature_id != feature.id)
                         continue;
+                    if (runtime.network_local_options.count(package->id + "/" +
+                            feature.id + "/" + option.id)) continue;
                     opts[option.id] =
                         SNESRecomp::option_value(runtime, *package, feature, option);
                 }
@@ -3539,7 +3549,7 @@ extern "C" int snes_mod_runtime_package_root_c(const char* package_id,
     }
     if (!package) return 0;
 
-    const std::string root = package->root.u8string();
+    const std::string root = path_utf8(package->root);
     if (root.size() + 1 > cap) return 0;
     std::memcpy(out, root.c_str(), root.size() + 1);
     return 1;
@@ -3969,6 +3979,8 @@ extern "C" int snes_mod_runtime_adopt_set_c(const char* want, char* reason,
         while (toks >> tok) {
             const std::size_t eq = tok.find('=');
             if (eq == std::string::npos) continue;
+            if (runtime.network_local_options.count(pkg_id + "/" + feature_id +
+                    "/" + tok.substr(0, eq))) continue;
             if (!SNESRecomp::provider_feature_set_option(
                     nullptr, pkg_id.c_str(), feature_id.c_str(),
                     tok.substr(0, eq).c_str(), tok.substr(eq + 1).c_str())) {
@@ -4006,6 +4018,25 @@ snes_mod_runtime_launcher_provider_c(void) {
     return nullptr;
 #endif
     SNES_MOD_C_END(nullptr)
+}
+
+extern "C" int snes_mod_runtime_save_preferences_c(void) {
+    SNES_MOD_C_BEGIN
+    auto& runtime = SNESRecomp::state();
+    return runtime.initialized && SNESRecomp::save_state(runtime, &runtime.error);
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_network_local_option_c(const char* package_id,
+        const char* feature_id, const char* option_id) {
+    SNES_MOD_C_BEGIN
+    if (!package_id || !feature_id || !option_id) return 0;
+    auto& runtime = SNESRecomp::state();
+    const auto* package = SNESRecomp::selected_package(runtime, package_id);
+    if (!package || !SNESRecomp::find_option(*package, feature_id, option_id)) return 0;
+    runtime.network_local_options.insert(std::string(package_id) + "/" + feature_id + "/" + option_id);
+    return 1;
+    SNES_MOD_C_END(0)
 }
 
 extern "C" int snes_mod_runtime_begin_temporary_c(void) {

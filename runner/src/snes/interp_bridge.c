@@ -1279,10 +1279,9 @@ static int aot_resume_on(void) {
         const char *t = getenv("SNESRECOMP_LLE_INTERP_TARGET_FILE");
         /* Off with the interpreter levers too: a run that keeps compiled entries
          * interpreted (bounce off, a target list) must not reach them mid-way. */
-        on = g_aot_resume_count && !(e && e[0] == '0') &&
-             lle_yield_bounce_enabled() && !(t && t[0]);
+        on = !(e && e[0] == '0') && !(t && t[0]);
     }
-    return on;
+    return on && cpu_aot_resume_count() && lle_yield_bounce_enabled();
 }
 
 /* At an unwind from compiled code: record the frames of this bounce,

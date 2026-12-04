@@ -146,6 +146,7 @@ static void RefreshGameCursor(bool force) {}
 static void ChangeWindowScale(int scale) {}
 static void FrameBlendConfigure(void) {}
 static void snes_runahead_set_frames(int frames) {}
+static int snesrecomp_get_run_ahead(void) { return g_config.run_ahead; }
 static void snes_rewind_set_defaults(int enabled,int depth,int interval) {}
 static void snes_rewind_shutdown(void) {}
 static void snes_rewind_configure(void) {}

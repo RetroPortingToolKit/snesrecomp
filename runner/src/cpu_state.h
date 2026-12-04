@@ -678,6 +678,10 @@ typedef struct AotResumeEntry {
 } AotResumeEntry;
 extern const AotResumeEntry g_aot_resume_table[];
 extern const unsigned g_aot_resume_count;
+/* Selected program's compiled instruction entries. NULL/zero is deliberate
+ * for an older module; NULL program dispatch continues to use stock entries. */
+void cpu_select_program_resumes(const AotResumeEntry *entries,unsigned count);
+unsigned cpu_aot_resume_count(void);
 /* The variant that resumes at pc24 for the live (m,x); NULL when none (or in
  * emulation mode, or WRAM code, whose bodies are guarded per entry). */
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *);

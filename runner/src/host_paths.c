@@ -29,7 +29,8 @@
 /* Full path of the running executable. Returns 1 on success. Platforms
  * without a query mechanism (e.g. Switch homebrew) return 0 and callers
  * fall back to cwd-relative behavior. */
-static int get_exe_path(char *out, size_t max_len) {
+static int get_exe_path(char *out, size_t max_len, int user_visible) {
+    (void)user_visible;
 #if defined(_WIN32)
     DWORD n = GetModuleFileNameA(NULL, out, (DWORD)max_len);
     return (n > 0 && n < max_len) ? 1 : 0;
@@ -41,7 +42,7 @@ static int get_exe_path(char *out, size_t max_len) {
      * $APPIMAGE instead identifies the user-visible file beside config.ini,
      * rom.cfg, and saves. */
     const char *appimg = getenv("APPIMAGE");
-    if (appimg && appimg[0]) {
+    if (user_visible && appimg && appimg[0]) {
         size_t len = strlen(appimg);
         if (len >= max_len) return 0;
         memcpy(out, appimg, len + 1);
@@ -71,7 +72,7 @@ static void get_exe_dir(char *out, size_t max_len) {
     }
 #endif
     char exe_path[1024];
-    if (get_exe_path(exe_path, sizeof(exe_path))) {
+    if (get_exe_path(exe_path, sizeof(exe_path), 1)) {
         char *last_sep = NULL;
         for (char *p = exe_path; *p; p++)
             if (*p == '/' || *p == '\\') last_sep = p;
@@ -108,14 +109,14 @@ int snesrecomp_abspath(const char *path, char *out, size_t max_len) {
 int snesrecomp_exe_path(char *out, size_t max_len) {
     if (!out || max_len == 0) return 0;
     out[0] = '\0';
-    return get_exe_path(out, max_len);
+    return get_exe_path(out, max_len, 1);
 }
 
 int snesrecomp_exe_basename(char *out, size_t max_len) {
     char exe_path[1024];
     if (!out || max_len == 0) return 0;
     out[0] = '\0';
-    if (!get_exe_path(exe_path, sizeof(exe_path))) return 0;
+    if (!get_exe_path(exe_path, sizeof(exe_path), 1)) return 0;
 
     const char *base = exe_path;
     for (const char *p = exe_path; *p; p++)
@@ -137,6 +138,20 @@ int snesrecomp_exe_basename(char *out, size_t max_len) {
     memcpy(out, base, len);
     out[len] = '\0';
     return 1;
+}
+
+int snesrecomp_install_dir_path(const char *leaf, char *out, size_t max_len) {
+#ifdef __ANDROID__
+    return snesrecomp_exe_dir_path(leaf, out, max_len);
+#else
+    char executable[1024];
+    if (!leaf || !out || !max_len || !get_exe_path(executable, sizeof(executable), 0)) return 0;
+    char *end = NULL;
+    for (char *p=executable; *p; ++p) if (*p=='/' || *p=='\\') end=p;
+    if (!end) return 0;
+    end[1]='\0';
+    return snprintf(out,max_len,"%s%s",executable,leaf)<(int)max_len;
+#endif
 }
 
 int snesrecomp_exe_dir_path(const char *leaf, char *out, size_t max_len) {

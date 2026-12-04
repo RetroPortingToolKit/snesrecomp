@@ -10,12 +10,14 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
 ENGINE = Path(__file__).resolve().parents[1]
+NATIVE_MODULE_EMITTER = ('--instruction-blocks', '--region-paced', '--aot-resume')
 
 
 def run(argv, *, cwd, env):
@@ -33,7 +35,9 @@ def generation_key(title, rom, metadata):
     digest = hashlib.sha256()
     # Only metadata consumed by generation participates; a cover, catalog or
     # package payload edit must not regenerate the ROM program.
-    digest.update(json.dumps({"cfg_dir": metadata.get("cfg_dir", "recomp")}, sort_keys=True).encode())
+    digest.update(json.dumps({"cfg_dir": metadata.get("cfg_dir", "recomp"),
+        "native_modules": metadata.get("native_modules", []),
+        "native_module_emitter": NATIVE_MODULE_EMITTER if metadata.get("native_modules") else []}, sort_keys=True).encode())
     requirements = title / "build-requirements.txt"
     if requirements.is_file():
         digest.update(requirements.read_bytes())
@@ -46,8 +50,13 @@ def generation_key(title, rom, metadata):
     # Ignored generated output is excluded by git ls-files.
     sys.path.insert(0, str(ENGINE))
     from tools.generation_recipe import load_recipe
+    from tools.native_modules import declarations
+    for module in declarations(title, metadata):
+        title_paths.append(module.get('cfg_dir', cfg_dir))
+        title_paths.extend(p['file'] for p in module.get('image_overlays', []))
     recipe = load_recipe(title / cfg_dir)
     if recipe:
+        title_paths.extend(recipe.data.get("inputs", []))
         for root in recipe.data.get("source_roots", []):
             title_paths.append(recipe.local(root).relative_to(title).as_posix())
     for root, paths in ((ENGINE, ("tools", "recompiler", "recompiler-rs/src")),
@@ -81,7 +90,7 @@ def build_python(title, cache, cmake, env):
 
 
 def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
-          jobs=2, cmake="cmake", definitions=(), metadata_file=None):
+          jobs=2, cmake="cmake", definitions=(), metadata_file=None, generate_only=False, content_inputs=(), content_variant=None):
     title, rom, build_dir, cache = (Path(p).expanduser().resolve()
                                    for p in (title, rom, build_dir, cache))
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (build_dir, cache)):
@@ -90,6 +99,11 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
     if not metadata_path.is_relative_to(title):
         raise ValueError("Title metadata must stay inside its checkout")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    native_helpers = metadata.get('native_helpers', [])
+    if (not isinstance(native_helpers, list) or any(not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', name)
+                for name in native_helpers) or
+            len(native_helpers) != len(set(native_helpers))):
+        raise ValueError('Invalid declared native helper targets')
     if not rom.is_file():
         raise ValueError(f"Original ROM not found: {rom}")
     for directory in (build_dir, cache, cache / "tmp", cache / "cargo", cache / "ccache", cache / "downloads"):
@@ -101,6 +115,7 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                CARGO_BUILD_JOBS=str(jobs), CCACHE_DIR=str(cache / "ccache"),
                CCACHE_BASEDIR=str(title.parent), PYTHONDONTWRITEBYTECODE="1")
     python = build_python(title, cache, cmake, env)
+    (build_dir/'build-python.json').write_text(json.dumps({'executable':str(python)}),encoding='utf-8')
     generated = (build_dir / metadata.get("generated_dir", "generated")).resolve()
     if not generated.is_relative_to(build_dir):
         raise ValueError("Generated output must stay inside the build directory")
@@ -112,6 +127,54 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
              "--out-dir", generated, "--funcs-h", generated / "funcs.h", "--no-tests"],
             cwd=title, env=env)
         receipt.write_text(key + "\n", encoding="ascii")
+    from tools.native_modules import declarations
+    from tools.rom_identity import parse
+    modules = declarations(title, metadata)
+    original_identity = parse(title / metadata['identity']) if modules else {}
+    for module in modules:
+        output = build_dir / 'native-modules' / module['id']
+        module_receipt = output / 'generation-input.sha256'
+        if (module_receipt.is_file() and module_receipt.read_text().strip() == key
+                and (output / 'module_namespace.h').is_file()
+                and (output / 'module_v2.c').is_file()):
+            continue
+        # A namespaced module needs declarations beside its cfgs. Keep this
+        # generated header in the build tree; titles must not commit funcs.h.
+        source_cfg=title/module.get('cfg_dir',metadata.get('cfg_dir','recomp'))
+        module_cfg=build_dir/'native-module-cfg'/module['id']
+        module_cfg.mkdir(parents=True,exist_ok=True)
+        # sync_symbols globs bank*.cfg. A deleted/renamed source bank must not
+        # remain a generation input from a previous incremental invocation.
+        live_banks={p.name for p in source_cfg.glob('bank*.cfg') if p.is_file()}
+        for previous in module_cfg.glob('bank*.cfg'):
+            if previous.is_symlink():raise ValueError('Module cfg must not follow links')
+            if previous.name not in live_banks:previous.unlink()
+        for source in tracked_inputs(title,[source_cfg.relative_to(title).as_posix()]):
+            if source.name=='funcs.h' or not source.is_file():continue
+            target=module_cfg/source.relative_to(source_cfg)
+            target.parent.mkdir(parents=True,exist_ok=True)
+            shutil.copy2(source,target)
+        run([python,'-B',ENGINE/'tools/v2_sync_funcs_h.py','--cfg-dir',module_cfg,
+             '--out',module_cfg/'funcs.h'],cwd=title,env=env)
+        argv = [python, '-B', ENGINE / 'tools/v2_emit.py', '--rom', rom,
+            '--cfg-dir', module_cfg,
+            '--out-dir', output,
+            '--analysis-backend', 'native', *NATIVE_MODULE_EMITTER,
+            '--module-id', module['id'],
+            '--module-prefix', module['prefix']]
+        for name in ('cfg_roots', 'no_host_root_scan'):
+            if module.get(name, False):
+                argv.append('--' + name.replace('_', '-'))
+        overlays = module.get('image_overlays', [])
+        if overlays:
+            argv += ['--image-original-sha256', original_identity['expected_sha256']]
+        for overlay in overlays:
+            argv += ['--image-overlay', title / overlay['file'],
+                     '--image-overlay-sha256', overlay['sha256']]
+        run(argv, cwd=title, env=env)
+        module_receipt.write_text(key + '\n', encoding='ascii')
+    if generate_only:
+        return metadata
     configuration = "Debug" if profile == "quick" else "Release"
     configure = [cmake, "-S", title, "-B", build_dir, "-G", "Ninja",
                  f"-DCMAKE_BUILD_TYPE={configuration}", "-DBUILD_TESTING=OFF",
@@ -141,10 +204,29 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
                 ("SNESRECOMP_BUILD_PROFILE", "SNESRECOMP_ENGINE_PATH", "CMAKE_BUILD_TYPE")):
             raise ValueError(f"Use the named profile/path arguments: {definition}")
         configure.append(definition)
+    from build_identity import sources,save
+    ui=title/'recomp-ui'
+    for definition in definitions:
+        if definition.startswith('-DRECOMP_UI_ROOT='):ui=Path(definition.split('=',1)[1]).resolve()
+    source_identity=sources(title,ENGINE,ui)
     run(configure, cwd=title, env=env)
     run([cmake, "--build", build_dir, "--config", configuration, "--target",
-         metadata["executable"], "--parallel", jobs], cwd=title, env=env)
+         metadata["executable"], *native_helpers, "--parallel", jobs], cwd=title, env=env)
+    if sources(title,ENGINE,ui)!=source_identity:
+        raise ValueError('Sources changed while the candidate was compiling')
+    executable=build_dir/(metadata.get('program_name',metadata['executable'])+('.exe' if os.name=='nt' else ''))
+    save(build_dir,source_identity,executable)
+    helpers = {}
+    for name in native_helpers:
+        binary = build_dir / (name + ('.exe' if os.name == 'nt' else ''))
+        helpers[binary.name] = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if helpers:
+        (build_dir / 'native-helpers.json').write_text(json.dumps(helpers, sort_keys=True), encoding='utf-8')
     # Local build convenience only. A release packager never stages this file.
+    from generated_content import prepare
+    content=prepare(title,build_dir,rom,metadata,variant=content_variant,inputs=content_inputs,python=python)
+    if content:
+        (build_dir/'generated-content-current.json').write_text(json.dumps({'root':str(content)}),encoding='utf-8')
     hint = build_dir / "rom.cfg"
     if not hint.exists():
         hint.write_text(str(rom) + "\n", encoding="utf-8")
@@ -160,6 +242,9 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--profile", choices=("quick", "release"), default="quick")
     parser.add_argument("--engine-path", choices=("hle", "lle", "qa-stop"), default="hle")
+    parser.add_argument("--content-input",action="append",default=[],help="Declared original content input ID=PATH")
+    parser.add_argument("--content-variant",help="Declared content edition")
+    parser.add_argument("--generate-only", action="store_true", help="Prepare stock and declared native modules without compiling")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     parser.add_argument("--define", action="append", default=[])
@@ -168,7 +253,8 @@ def main():
         parser.error("--jobs must be positive")
     build(args.title, args.rom, args.build_dir, args.cache, profile=args.profile,
           engine_path=args.engine_path, jobs=args.jobs, cmake=args.cmake, definitions=args.define,
-          metadata_file=args.metadata)
+          metadata_file=args.metadata, generate_only=args.generate_only,
+          content_inputs=args.content_input, content_variant=args.content_variant)
 
 
 if __name__ == "__main__":

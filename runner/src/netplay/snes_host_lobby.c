@@ -175,6 +175,10 @@ static int m_check_set(void *ctx, const char *want, char *reason, uint32_t cap)
 static int m_adopt_set(void *ctx, const char *want, char *reason, uint32_t cap)
 {
   (void)ctx;
+  if (g_opts.temporary_mod_choices && !snes_mod_runtime_begin_temporary_c()) {
+    if (reason && cap) snprintf(reason, cap, "Unable to prepare the room's mod settings.");
+    return SNES_MODSET_OPTION;
+  }
   return snes_mod_runtime_adopt_set_c(want, reason, cap);
 }
 
@@ -272,14 +276,26 @@ int snes_host_lobby_init(const SnesHostLobbyIdentity *id,
 #if SNESRECOMP_ENABLE_MODS
   h.mods = &g_snes_mods;
 #endif
+  if (g_opts.configure_hooks) g_opts.configure_hooks(&h);
   return recomp_netplay_host_init(&h);
 }
 
 void snes_host_lobby_shutdown(void) { recomp_netplay_host_shutdown(); }
 
+static int snes_lobby_unavailable(void *ctx) { (void)ctx; return 0; }
 const RecompLauncherCNetplayCallbacks *snes_host_lobby_callbacks(void)
 {
-  return recomp_netplay_host_callbacks();
+  const RecompLauncherCNetplayCallbacks *base = recomp_netplay_host_callbacks();
+  if (!base || (!g_opts.no_spectators && !g_opts.no_automatch)) return base;
+  static RecompLauncherCNetplayCallbacks callbacks;
+  callbacks = *base;
+  if (g_opts.no_spectators) {
+    callbacks.host_can_spectate = snes_lobby_unavailable;
+    callbacks.allow_spectators_get = NULL;
+    callbacks.allow_spectators_set = NULL;
+  }
+  if (g_opts.no_automatch) callbacks.automatch_available = snes_lobby_unavailable;
+  return &callbacks;
 }
 
 void snes_host_lobby_prepare_rematch(void)
@@ -287,9 +303,20 @@ void snes_host_lobby_prepare_rematch(void)
   recomp_netplay_host_prepare_rematch();
 }
 
-int snes_host_lobby_leave(void) { return recomp_netplay_host_leave(); }
+int snes_host_lobby_leave(void) {
+  int result = recomp_netplay_host_leave();
+#if SNESRECOMP_ENABLE_MODS
+  if (g_opts.temporary_mod_choices) snes_mod_runtime_end_temporary_c();
+#endif
+  return result;
+}
 
-void snes_host_lobby_disconnect(void) { recomp_netplay_host_disconnect(); }
+void snes_host_lobby_disconnect(void) {
+  recomp_netplay_host_disconnect();
+#if SNESRECOMP_ENABLE_MODS
+  if (g_opts.temporary_mod_choices) snes_mod_runtime_end_temporary_c();
+#endif
+}
 
 const char *snes_host_lobby_resume_endpoint(void)
 {
