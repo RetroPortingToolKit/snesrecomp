@@ -8,6 +8,7 @@
  */
 
 #include "dsp1.h"
+#include "cart.h"
 #include "dsp1_hle.h"
 #include "saveload.h"
 
@@ -86,6 +87,9 @@ struct Dsp1 {
   Dsp1Flag fa, fb;
   int firmware_ok;
   int hle_active;
+  /* NecDspVariant; selects firmware only (derived from the ROM header, so not
+   * part of save state). */
+  int variant;
   int warned_missing;
   int in_dsp;
   uint64_t last_master;
@@ -665,6 +669,7 @@ static void dsp1_hle_write_data(Dsp1 *d, uint8_t value) {
 Dsp1 *dsp1_create(void) {
   Dsp1 *d = (Dsp1 *)calloc(1, sizeof(Dsp1));
   if (d) {
+    d->variant = NEC_DSP_1;
     d->hle_active = SNESRECOMP_DSP1_HLE;
     dsp1_reset(d);
   }
@@ -722,9 +727,15 @@ void dsp1_sync(Dsp1 *d, uint64_t master_clock) {
   while (d->budget > 0 && guard-- > 0) {
     if (!d->firmware_ok) {
       if (!d->warned_missing++) {
-        fprintf(stderr,
-                "[dsp1] firmware missing; DSP-1 will not execute. Set "
-                "SNESRECOMP_DSP1_ROM or place dsp1b.rom/dsp1.rom nearby.\n");
+        if (d->variant == NEC_DSP_1)
+          fprintf(stderr,
+                  "[dsp1] firmware missing; DSP-1 will not execute. Set "
+                  "SNESRECOMP_DSP1_ROM or place dsp1b.rom/dsp1.rom nearby.\n");
+        else
+          fprintf(stderr,
+                  "[dsp%d] firmware missing; DSP-%d will not execute. Set "
+                  "SNESRECOMP_DSP%d_ROM or place dsp%d.rom nearby.\n",
+                  d->variant, d->variant, d->variant, d->variant);
       }
       d->budget = 0;
       break;
@@ -882,68 +893,109 @@ static int dsp1_load_firmware_file(Dsp1 *d, const char *path) {
   int extra = fgetc(f);
   fclose(f);
   if (n != sizeof(buf) || extra != EOF) {
-    fprintf(stderr, "[dsp1] %s is %u bytes, expected 8192 - ignoring\n",
-            path, (unsigned)(n + (extra == EOF ? 0 : 1)));
+    fprintf(stderr, "[dsp%d] %s is %u bytes, expected 8192 - ignoring\n",
+            d->variant, path, (unsigned)(n + (extra == EOF ? 0 : 1)));
     return 0;
   }
   int reversed = dsp1_parse_firmware(d, buf);
-  fprintf(stderr, "[dsp1] loaded %s (%s firmware byte order)\n",
-          path, reversed ? "reversed" : "ares");
+  fprintf(stderr, "[dsp%d] loaded %s (%s firmware byte order)\n",
+          d->variant, path, reversed ? "reversed" : "ares");
   return 1;
 }
 
-int dsp1_load_firmware(Dsp1 *d, const char *rom_path) {
+static int dsp1_load_named(Dsp1 *d, const char *dir, const char *name) {
+  char buf[1100];
+  if (snprintf(buf, sizeof buf, "%s%s", dir, name) >= (int)sizeof buf) return 0;
+  return dsp1_load_firmware_file(d, buf);
+}
+
+/* Directory part (with trailing separator) of rom_path, or "". */
+static size_t dsp1_dir_length(const char *rom_path) {
+  size_t n = rom_path ? strlen(rom_path) : 0;
+  while (n && rom_path[n - 1] != '/' && rom_path[n - 1] != '\\') n--;
+  return n;
+}
+
+int dsp1_load_variant_firmware(Dsp1 *d, int variant, const char *rom_path) {
   if (!d) return 0;
+  if (variant < NEC_DSP_1 || variant > NEC_DSP_4) variant = NEC_DSP_1;
+  d->variant = variant;
   d->firmware_ok = 0;
-  d->hle_active = SNESRECOMP_DSP1_HLE;
-  fprintf(stderr, "[dsp1] implementation=%s (build-fixed)\n",
-          dsp1_build_implementation());
-  if (SNESRECOMP_DSP1_HLE) {
+  /* The command-level model exists for DSP-1 only; DSP-2/3/4 always run the
+   * firmware on the low-level core. */
+  d->hle_active = variant == NEC_DSP_1 ? SNESRECOMP_DSP1_HLE : 0;
+  fprintf(stderr, "[dsp%d] implementation=%s%s\n", variant,
+          d->hle_active ? "HLE" : "LLE",
+          variant == NEC_DSP_1 ? " (build-fixed)" : "");
+  if (d->hle_active) {
     dsp1_reset(d);
     fprintf(stderr, "[dsp1] firmware inputs ignored by HLE build; "
                     "unverified commands stop execution.\n");
     return 0;
   }
 
-  const char *env = getenv("SNESRECOMP_DSP1_ROM");
+  char env_name[24], file[16], bin[16], alt[24];
+  snprintf(env_name, sizeof env_name, "SNESRECOMP_DSP%d_ROM", variant);
+  const char *env = getenv(env_name);
   if (env && env[0] && dsp1_load_firmware_file(d, env)) return 1;
-  if (dsp1_load_firmware_file(d, "dsp1b.rom")) return 1;
-  if (dsp1_load_firmware_file(d, "dsp1.rom")) return 1;
-  if (dsp1_load_firmware_file(d, "dsp1.bin")) return 1;
-  if (dsp1_load_firmware_file(d, "firmware/dsp1b.rom")) return 1;
-  if (dsp1_load_firmware_file(d, "firmware/dsp1.rom")) return 1;
-  if (dsp1_load_firmware_file(d, "firmware/dsp1.bin")) return 1;
+
+  if (variant == NEC_DSP_1) {
+    if (dsp1_load_firmware_file(d, "dsp1b.rom")) return 1;
+    if (dsp1_load_firmware_file(d, "dsp1.rom")) return 1;
+    if (dsp1_load_firmware_file(d, "dsp1.bin")) return 1;
+    if (dsp1_load_firmware_file(d, "firmware/dsp1b.rom")) return 1;
+    if (dsp1_load_firmware_file(d, "firmware/dsp1.rom")) return 1;
+    if (dsp1_load_firmware_file(d, "firmware/dsp1.bin")) return 1;
+  } else {
+    snprintf(file, sizeof file, "dsp%d.rom", variant);
+    snprintf(bin, sizeof bin, "dsp%d.bin", variant);
+    snprintf(alt, sizeof alt, "firmware/dsp%d.rom", variant);
+    if (dsp1_load_firmware_file(d, file)) return 1;
+    if (dsp1_load_firmware_file(d, bin)) return 1;
+    if (dsp1_load_firmware_file(d, alt)) return 1;
+  }
 
   if (rom_path && rom_path[0]) {
-    char buf[1024];
-    size_t n = strlen(rom_path);
-    if (n < sizeof(buf) - 20) {
-      memcpy(buf, rom_path, n + 1);
-      while (n && buf[n - 1] != '/' && buf[n - 1] != '\\') n--;
-      buf[n] = '\0';
-      strcat(buf, "dsp1b.rom");
-      if (dsp1_load_firmware_file(d, buf)) return 1;
-      buf[n] = '\0';
-      strcat(buf, "dsp1.rom");
-      if (dsp1_load_firmware_file(d, buf)) return 1;
-      buf[n] = '\0';
-      strcat(buf, "dsp1.bin");
-      if (dsp1_load_firmware_file(d, buf)) return 1;
+    size_t n = dsp1_dir_length(rom_path);
+    if (n < 900) {
+      char dir[1024];
+      memcpy(dir, rom_path, n);
+      dir[n] = '\0';
+      if (variant == NEC_DSP_1) {
+        if (dsp1_load_named(d, dir, "dsp1b.rom")) return 1;
+        if (dsp1_load_named(d, dir, "dsp1.rom")) return 1;
+        if (dsp1_load_named(d, dir, "dsp1.bin")) return 1;
+      } else {
+        if (dsp1_load_named(d, dir, file)) return 1;
+        if (dsp1_load_named(d, dir, bin)) return 1;
+      }
     }
   }
 
   dsp1_reset(d);
-  fprintf(stderr,
-          "[dsp1] LLE build requires an 8192-byte DSP-1 firmware image. "
-          "Set SNESRECOMP_DSP1_ROM or place dsp1b.rom/dsp1.rom nearby. "
-          "DSP-1 will not execute without firmware.\n");
+  if (variant == NEC_DSP_1)
+    fprintf(stderr,
+            "[dsp1] LLE build requires an 8192-byte DSP-1 firmware image. "
+            "Set SNESRECOMP_DSP1_ROM or place dsp1b.rom/dsp1.rom nearby. "
+            "DSP-1 will not execute without firmware.\n");
+  else
+    fprintf(stderr,
+            "[dsp%d] requires an 8192-byte DSP-%d firmware image. "
+            "Set %s or place %s nearby. "
+            "DSP-%d will not execute without firmware.\n",
+            variant, variant, env_name, file, variant);
   return 0;
+}
+
+int dsp1_load_firmware(Dsp1 *d, const char *rom_path) {
+  return dsp1_load_variant_firmware(d, NEC_DSP_1, rom_path);
 }
 
 const char *dsp1_build_implementation(void) {
   return SNESRECOMP_DSP1_HLE ? "HLE" : "LLE";
 }
 
+int dsp1_variant(const Dsp1 *d) { return d ? d->variant : 0; }
 int dsp1_firmware_loaded(const Dsp1 *d) { return d ? d->firmware_ok : 0; }
 int dsp1_hle_active(const Dsp1 *d) { return d ? d->hle_active : 0; }
 int dsp1_hle_failed(const Dsp1 *d) {

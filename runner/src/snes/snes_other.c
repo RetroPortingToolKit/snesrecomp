@@ -85,31 +85,18 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
    * sub-types (SPC7110, ST010/011/018) are still unsupported. */
   if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor == 0x10)
     headers[used].cartType = CART_CX4;
-  /* The high cartridge-type nibble identifies the NEC DSP family, not the
-   * firmware. Keep this mapper deliberately scoped to the $20/$03 signature
-   * used by Super Mario Kart's SHVC-1K1X board; DSP-2/3/4 use related header
-   * encodings but different firmware and/or maps. */
-  bool has_nec_dsp = headers[used].coprocessor == 0 &&
-                     (headers[used].chips == 3 || headers[used].chips == 5);
-  bool has_smk_dsp1_map = has_nec_dsp && headers[used].speed == 2 &&
-                          headers[used].type == 0 &&
-                          headers[used].chips == 3;
-  bool has_smk_title =
-      strcmp(headers[used].name, "SUPER MARIO KART     ") == 0;
-  bool has_smk_dsp1_hirom = has_nec_dsp && has_smk_title &&
-                            headers[used].speed == 3 &&
-                            headers[used].type == 1 &&
-                            headers[used].chips == 5;
-  if (has_smk_dsp1_map)
-    headers[used].cartType = CART_DSP1;
-  else if (has_smk_dsp1_hirom)
-    headers[used].cartType = CART_DSP1_HIROM;
-  else if (has_nec_dsp) {
-    printf("Failed to load rom: unsupported NEC DSP board "
-           "(map=%x, cartridge type=%02x)\n",
-           (headers[used].speed << 4) | headers[used].type,
-           (headers[used].coprocessor << 4) | headers[used].chips);
-    return false;
+  /* NEC uPD7725 boards (DSP-1 to DSP-4) are identified from the header alone;
+   * cart.h has the rules and the maps. All LoROM variants share one board
+   * layout; HiROM boards carry DSP-1 only. The variant picks the firmware. */
+  {
+    uint8_t map_mode = (uint8_t)((headers[used].speed << 4) | headers[used].type);
+    uint8_t cartridge_type =
+        (uint8_t)((headers[used].coprocessor << 4) | headers[used].chips);
+    if (cart_nec_dsp_variant(map_mode, cartridge_type, headers[used].maker) !=
+        NEC_DSP_NONE)
+      headers[used].cartType = cart_nec_dsp_map_is_hirom(map_mode)
+                                   ? CART_DSP1_HIROM
+                                   : CART_DSP1;
   }
   if(headers[used].cartType > CART_SA1) {
     printf("Failed to load rom: unsupported type (%d)\n", headers[used].cartType);
