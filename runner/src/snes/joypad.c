@@ -26,10 +26,22 @@ typedef struct SnesJoypads {
 
 static SnesJoypads g_jp;
 
-/* Which seats the host left unplugged. Host setup, not guest state: kept
- * outside g_jp so a reset (which rebuilds g_jp) and the zero default
- * (every seat plugged) both hold. */
+/* Which seats the host left unplugged: the one source of plug state. Host
+ * setup, not guest state, like a pad in a port: kept outside g_jp so a reset
+ * (which rebuilds g_jp) unplugs nothing and the zero default is every seat
+ * plugged, before any reset too. g_jp.connected mirrors it for savestates. */
 static uint8_t s_unplugged[SNES_MAX_PLAYERS];
+
+static int seat_plugged(int seat)
+{
+    return !s_unplugged[seat];
+}
+
+static void set_plugged(int seat, int plugged)
+{
+    s_unplugged[seat] = plugged ? 0u : 1u;
+    g_jp.connected[seat] = plugged ? 1u : 0u;
+}
 
 void joypad_reset_state(void)
 {
@@ -43,7 +55,7 @@ void joypad_reset_state(void)
     g_jp.tap[0] = tap0;
     g_jp.tap[1] = tap1;
     for (i = 0; i < joypad_player_count(); i++)
-        g_jp.connected[i] = s_unplugged[i] ? 0u : 1u;
+        g_jp.connected[i] = (uint8_t)seat_plugged(i);
 }
 
 /* ── seat mapping ────────────────────────────────────────────────────── */
@@ -82,7 +94,7 @@ static int seat_for(unsigned port, int line)
         /* An empty port: nothing drives the line, every read (manual or
          * automatic) sees 0. Games tell a plugged pad from an empty port by
          * the 1s a pad returns after its 16 buttons. */
-        return g_jp.connected[seat] ? seat : -1;
+        return seat_plugged(seat) ? seat : -1;
     }
 
     /* IOBit 1 selects the tap's first pad pair, IOBit 0 the second. */
@@ -126,15 +138,14 @@ void joypad_set_connected(int slot, int connected)
 {
     if (slot < 0 || slot >= SNES_MAX_PLAYERS)
         return;
-    g_jp.connected[slot] = connected ? 1u : 0u;
-    s_unplugged[slot] = connected ? 0u : 1u;
+    set_plugged(slot, connected);
 }
 
 int joypad_get_connected(int slot)
 {
     if (slot < 0 || slot >= SNES_MAX_PLAYERS)
         return 0;
-    return g_jp.connected[slot] ? 1 : 0;
+    return seat_plugged(slot);
 }
 
 void joypad_set_multitap(int port, int enabled)
@@ -154,7 +165,7 @@ void joypad_set_multitap(int port, int enabled)
      * empty slot says so with joypad_set_connected AFTER configuring ports,
      * which is the order docs/MULTITAP.md documents. */
     for (i = 0; i < joypad_player_count(); i++)
-        g_jp.connected[i] = 1;
+        set_plugged(i, 1);
 }
 
 int joypad_get_multitap(int port)
@@ -267,7 +278,7 @@ static uint8_t read_line(Snes *snes, unsigned port, int line, uint8_t idx)
     if (idx < 16)
         return (uint8_t)((g_jp.latched[seat] >> idx) & 1u);
     if (idx == 16 && g_jp.tap[port])
-        return g_jp.connected[seat] ? 1u : 0u; /* 17th bit: seat occupied */
+        return seat_plugged(seat) ? 1u : 0u; /* 17th bit: seat occupied */
     return 1u;
 }
 
