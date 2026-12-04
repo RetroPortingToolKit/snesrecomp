@@ -273,7 +273,7 @@ def bundle_linux_runtime(executable, stage):
     launcher.chmod(0o755)
 
 
-def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False):
+def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False, original_image=None):
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
     assert_release_sources(title, build_dir)
     payloads = title_payloads(title, metadata)
@@ -351,7 +351,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     if appimage:
         if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
         image=stage/(metadata['name']+'.AppImage')
-        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),
+        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=sys.executable,
             SNES_RELEASE_COVER=str(title/metadata['cover']),
             SNES_RELEASE_NATIVE_HELPERS=' '.join(native_helpers),
             SNES_RELEASE_FROZEN_HELPERS=' '.join(item['name'] for item in metadata.get('content_helpers',[])))
@@ -366,6 +366,10 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         (stage/'Run.sh').unlink(missing_ok=True)
     assert_catalog(title, metadata, stage)
     assert_clean(stage, metadata, licensed_media)
+    if original_image is None:
+        raise ValueError('Release packaging requires the original image for the payload scan')
+    from source_image_scan import assert_no_image_bytes
+    print(f'Original-image byte scan: {assert_no_image_bytes(original_image, stage)} staged files checked')
     hashes = {p.relative_to(stage).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted(stage.rglob("*")) if p.is_file()}
     if os.name != "nt":
@@ -436,7 +440,7 @@ def main():
     if os.name == "nt" and not runtime_dirs:
         compiler = shutil.which("gcc")
         runtime_dirs = [Path(compiler).parent] if compiler else []
-    package(args.title, args.build_dir, args.stage, args.output, metadata, runtime_dirs, content, args.appimage)
+    package(args.title, args.build_dir, args.stage, args.output, metadata, runtime_dirs, content, args.appimage, args.rom)
 
 
 if __name__ == "__main__":

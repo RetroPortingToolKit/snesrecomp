@@ -22,6 +22,11 @@ enum {
 };
 
 Config g_config;
+int ConfigPlayerDeadzone(int player) {
+  return player >= 0 && player < kSnesHostPadSeats &&
+      g_config.gamepad_deadzone_player[player] >= 0
+      ? g_config.gamepad_deadzone_player[player] : g_config.gamepad_deadzone;
+}
 static bool s_state_menu_defaults;
 /* Set when a [KeyMap] line carried a binding this framework used to GENERATE
  * as its default and has since changed; the line is read as the new default
@@ -546,7 +551,15 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
                key[5] < '1' + kSnesHostPadSeats && !key[6]) {
       return ConfigSetPlayerGuid(key[5] - '1', value);
     }
-    /* DeadzonePn is launcher-owned; accepted silently so
+    if (StringStartsWithNoCase(key, "DeadzoneP") && key[9] >= '1' &&
+        key[9] < '1' + kSnesHostPadSeats && !key[10]) {
+      char *end; long percent = strtol(value, &end, 10);
+      if (end == value || (*end && *end != ' ' && *end != '\t') || percent < 0 || percent > 100)
+        return false;
+      g_config.gamepad_deadzone_player[key[9] - '1'] = (int)((percent * 32767 + 50) / 100);
+      return true;
+    }
+    /* Other launcher-owned keys are accepted silently so
      * the runner does not report the launcher's own keys as unknown. */
     return true;
   } else if (section == 8) {
@@ -819,6 +832,7 @@ void ParseConfigFile(const char *filename) {
   for (int i = 0; i < kSnesHostPadSeats; ++i) s_player_src_seen[i] = false;
   memset(g_config.player_guid, 0, sizeof(g_config.player_guid));
   g_config.gamepad_deadzone = SNES_CONFIG_DEFAULT_DEADZONE;
+  for (int i = 0; i < kSnesHostPadSeats; ++i) g_config.gamepad_deadzone_player[i] = -1;
   g_config.display_aspect = kSnesDisplayAspect_Crt4x3;
   g_config.skip_launcher = false;
   g_config.state_menu_pad_binding = 0;
@@ -1042,6 +1056,10 @@ void WriteConfigFile(const char *filename) {
     { "Controller", "Action2Key" }, { "Controller", "Action2Pad" },
     { "Controller", "Action3Key" }, { "Controller", "Action3Pad" },
     { "Controller", "SourceP2" },
+    { "Controller", "DeadzoneP1" }, { "Controller", "DeadzoneP2" },
+    { "Controller", "DeadzoneP3" }, { "Controller", "DeadzoneP4" },
+    { "Controller", "DeadzoneP5" }, { "Controller", "DeadzoneP6" },
+    { "Controller", "DeadzoneP7" }, { "Controller", "DeadzoneP8" },
     { "Controller", "GuidP1" }, { "Controller", "GuidP2" },
     { "Controller", "GuidP3" }, { "Controller", "GuidP4" },
     { "Controller", "GuidP5" }, { "Controller", "GuidP6" },
@@ -1097,6 +1115,10 @@ void WriteConfigFile(const char *filename) {
          g_config.enable_gamepad[1] ? "true" : "false");
   CfgSet(kvs, N, "General", "SkipLauncher", "%d", g_config.skip_launcher ? 1 : 0);
   CfgSet(kvs, N, "GamepadMap", "GamepadDeadzone", "%d", g_config.gamepad_deadzone);
+  for (int player = 0; player < kSnesHostPadSeats; ++player) {
+    char key[32]; snprintf(key, sizeof(key), "DeadzoneP%d", player + 1);
+    CfgSet(kvs, N, "Controller", key, "%d", (ConfigPlayerDeadzone(player) * 100 + 16383) / 32767);
+  }
   CfgSet(kvs, N, "Netplay", "PlayerName", "%s", g_config.netplay_player_name);
   CfgSet(kvs, N, "Graphics", "FrameBlend", "%d", g_config.frame_blend ? 1 : 0);
   CfgSet(kvs, N, "Graphics", "VSync", "%s",

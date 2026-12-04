@@ -74,6 +74,7 @@
 #include "config.h"
 #include "display_aspect.h"
 #include "crc32.h"
+#include "sha256.h"
 #include "util.h"
 #include "spc_player.h"
 #include "launcher.h"
@@ -1909,7 +1910,7 @@ static void DrawPpuFrameWithPerf(void) {
                g_snes_height * render_scale, 2);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   if (g_config.output_method == kOutputMethod_OpenGL && g_hd_osd_active)
-    snesrecomp_opengl_set_hd(hd, g_hd_osd, g_snes_width * 4);
+    snesrecomp_opengl_set_hd(hd, g_hd_osd, present_width * render_scale * 4);
 #endif
   g_hd_osd_active = false;
   /* Use the same completed simulation index as the common WRAM dumper. */
@@ -2308,6 +2309,7 @@ static bool PadGesturePressed(PadGesture *g) {
 }
 
 static uint16_t PollTitleActions(void) {
+  static uint16_t previous_quick;
   if (!g_game->input_action_labels || g_game->input_action_count <= 0 ||
       !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) ||
       snes_savestate_menu_is_open() || snes_rewind_is_open()) return 0;
@@ -2351,10 +2353,23 @@ static uint16_t PollTitleActions(void) {
   const uint8_t *keys = snesrecomp_sdl_get_keyboard_state();
   uint16_t actions = 0;
   for (int i = 0; i < g_game->input_action_count && i < SNES_INPUT_ACTION_COUNT; ++i) {
-    const bool key = g_config.player_src[0] == 1 && keybinds_binding_down(
+    const bool key = (g_game->quick_state_actions || g_config.player_src[0] == 1) && keybinds_binding_down(
         keys, g_mouse_buttons, g_config.input_action_key[i]);
     if (key || SnesHostPadBindingDown(g_config.input_action_pad[i], buttons, axes))
       actions |= (uint16_t)(1u << (12 + i));
+  }
+  if (g_game->quick_state_actions) {
+    uint16_t pressed = actions & ~previous_quick;
+    previous_quick = actions;
+    if (!g_netplay_session && snesrecomp_host_frame_is_live() &&
+        (!g_game->quick_state_allowed || g_game->quick_state_allowed())) {
+      if (pressed & (1u << 12)) snes_savestate_menu_write_slot(SNES_SAVESTATE_QUICK_SLOT);
+      else if (pressed & (1u << 13)) {
+        RtlSaveLoad(kSaveLoad_Load, SNES_SAVESTATE_QUICK_SLOT);
+        GameReset();
+      }
+    }
+    return 0;
   }
   return actions;
 }
@@ -3432,8 +3447,25 @@ static void host_lobby_ensure_init(void) {
   }
   if (snes_host_lobby_init(&id, &opts) != 0)
     fprintf(stderr, "netplay: snes_host_lobby_init failed\n");
-  if (g_game->expected_sha256_hex && g_game->expected_sha256_hex[0])
-    snes_lobby_set_disc_fp(g_game->expected_sha256_hex);
+}
+
+/* Called after validation of the selected image (including a cached initial
+ * choice). NULL clears it. Never advertise the build's expected image. */
+static int HostVerifiedRomChanged(const char *path) {
+  if (!g_game->lobby_rom_fingerprint) return 1;
+  snes_lobby_set_disc_fp(NULL);
+  if (!path || !*path) return 1;
+  size_t size = 0;
+  uint8_t *image = ReadWholeFile(path, &size);
+  if (!image || !size) { free(image); return 0; }
+  size_t header = size % 0x8000 == 512 ? 512 : 0;
+  uint8_t hash[32]; char hex[65];
+  sha256_compute(image + header, size - header, hash);
+  free(image);
+  for (unsigned i = 0; i < sizeof(hash); ++i)
+    snprintf(hex + i * 2, sizeof(hex) - i * 2, "%02x", hash[i]);
+  snes_lobby_set_disc_fp(hex);
+  return 1;
 }
 
 /* Self-test evidence: the menu panel this peer shows, as a BMP. */
@@ -3825,7 +3857,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
    * back as 9%, so the slider walked down a percent every time the
    * player pressed Play. */
   for (int seat = 0; seat < RECOMP_LAUNCHER_MAX_PLAYERS; ++seat)
-    ls->deadzone[seat] = (g_config.gamepad_deadzone * 100 + 32767 / 2) / 32767;
+    ls->deadzone[seat] = (ConfigPlayerDeadzone(seat) * 100 + 32767 / 2) / 32767;
   ls->skip_launcher = g_config.skip_launcher;
   ls->msu1_enabled  = 0;
   /* Display rows the framework host wires (see FrameBlendConfigure,
@@ -3972,6 +4004,10 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
     gi->netplay_supported = 1;
     host_lobby_ensure_init();
     gi->netplay = snes_host_lobby_callbacks();
+#if defined(RECOMP_LAUNCHER_HAS_VERIFIED_ROM_CHANGED)
+    if (game->lobby_rom_fingerprint)
+      gi->verified_rom_changed_cb = HostVerifiedRomChanged;
+#endif
   }
 #endif
 #if defined(SNESRECOMP_HOST_HAS_CODEGEN)
@@ -4020,6 +4056,8 @@ static void LauncherCommit(const RecompLauncherCSettings *ls, const char *config
 #endif
   }
   g_config.gamepad_deadzone    = (ls->deadzone[0] * 32767 + 50) / 100;
+  for (int seat = 0; seat < kSnesHostPadSeats && seat < RECOMP_LAUNCHER_MAX_PLAYERS; ++seat)
+    g_config.gamepad_deadzone_player[seat] = (ls->deadzone[seat] * 32767 + 50) / 100;
   g_config.skip_launcher       = ls->skip_launcher != 0;
   g_config.frame_blend         = ls->frame_blend != 0;
   g_config.run_ahead           = ls->run_ahead;
@@ -4552,6 +4590,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
   }
   if (game->required_mod_packages) {
+    if (!g_mods_ready) {
+      char reason[1024];
+      snprintf(reason,sizeof(reason),"Unable to start Mods: %s",snes_mod_runtime_last_error_c());
+      Die(reason);
+    }
     const RecompLauncherCModProvider *provider = g_mods_ready ?
         snes_mod_runtime_launcher_provider_c() : NULL;
     for (const char *const *required = game->required_mod_packages; *required; ++required) {
@@ -4568,6 +4611,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
   }
 #endif
+
+  if (game->mods_initialized) game->mods_initialized();
 
   /* Resolve the SNES ROM path: launcher -> positional -> beside the exe ->
    * rom.cfg cache -> file picker. Every path checks the dump against the
@@ -4894,6 +4939,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       goto error_reading;
   }
   host_report_breadcrumb("rom loaded: %u bytes", kRom_SIZE);
+#if defined(SNES_HAS_LOBBY_CLIENT)
+  if (game->lobby_rom_fingerprint && !HostVerifiedRomChanged(rom_path_buf))
+    Die("Unable to read the selected game image for online play");
+#endif
   if (game->on_rom_loaded) game->on_rom_loaded(kRom, kRom_SIZE);
   if (game->prepare_rom) {
     size_t prepared_size = kRom_SIZE;
@@ -5128,7 +5177,8 @@ error_reading:;
   PreparePpuFrame();
 
   MkDir("saves");
-  if (!g_netplay_session) RtlReadSram();
+  if (!g_netplay_session && (!game->sram_read_allowed || game->sram_read_allowed()))
+    RtlReadSram();
 
   OverlaySelftestPadAttach();
   OpenAllGamepads();
@@ -5878,7 +5928,9 @@ error_reading:;
   if (g_config_dirty)
     WriteConfigFile(g_active_config_file);
 
-  if (!g_netplay_session) RtlWriteSram();
+  if (game->on_shutdown) game->on_shutdown();
+  if (!g_netplay_session && (!game->sram_write_allowed || game->sram_write_allowed()))
+    RtlWriteSram();
   fprintf(stderr, "{\"snesrecomp_frame_outputs\":{\"enhanced_fields_produced\":%llu,"
       "\"enhanced_compositions\":%llu,"
       "\"game_compositions\":%llu,\"ppu_compositions\":%llu,"
@@ -5911,7 +5963,6 @@ error_reading:;
    * recorder's accepted records (SDL owns its worker thread). */
   if (game->replay_session)
     snesrecomp_desktop_audio_diagnostics(SnesReplaySessionDiagnosticsEnabled(), NULL, 1);
-  if (game->on_shutdown) game->on_shutdown();
   SnesSecondaryViewsDestroy();
   SnesFrameViewsReset();
   if (game->replay_session) SnesReplaySessionShutdown();
@@ -6113,6 +6164,12 @@ static void HandleCommand(uint32 j, bool pressed) {
 }
 
 static void HandleInput(int keyCode, int keyMod, bool pressed) {
+  if (g_game && g_game->quick_state_actions) {
+    SDL_Scancode scan = snesrecomp_sdl_scancode_from_key((SDL_Keycode)keyCode);
+    for (int i = 0; i < 2; ++i)
+      if (g_config.input_action_key[i] > 0 && g_config.input_action_key[i] == (int)scan)
+        return; /* The shared quick action owns this key, ahead of slot keys. */
+  }
   int j = FindCmdForSdlKey(keyCode, (SDL_Keymod)keyMod);
   if (j != 0)
     HandleCommand(j, pressed);
@@ -6364,7 +6421,8 @@ static void HandleGamepadAxisInput(GamepadInfo *gi, int axis, Sint16 value) {
   if (axis == SDL_CONTROLLER_AXIS_LEFTX || axis == SDL_CONTROLLER_AXIS_LEFTY) {
     *(axis == SDL_CONTROLLER_AXIS_LEFTX ? &gi->last_axis_x : &gi->last_axis_y) = value;
     int buttons = 0;
-    if (gi->last_axis_x * gi->last_axis_x + gi->last_axis_y * gi->last_axis_y >= g_config.gamepad_deadzone * g_config.gamepad_deadzone) {
+    int deadzone = ConfigPlayerDeadzone((int)(gi - g_gamepad));
+    if (gi->last_axis_x * gi->last_axis_x + gi->last_axis_y * gi->last_axis_y >= deadzone * deadzone) {
       // in the non deadzone part, divide the circle into eight 45 degree
       // segments rotated by 22.5 degrees that control which direction to move.
       static const uint8 kSegmentToButtons[8] = {

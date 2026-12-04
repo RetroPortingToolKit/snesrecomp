@@ -95,6 +95,8 @@ typedef struct SnesHostLobbyOpts {
   void (*configure_hooks)(struct RecompNetplayHostHooks *hooks);
   int no_spectators;
   int no_automatch;
+  /* Adopt a room's plan for this session, preserving the offline selection. */
+  int temporary_mod_choices;
 } SnesHostLobbyOpts;
 
 /* Init once before first launcher open. Returns 0 on success. */

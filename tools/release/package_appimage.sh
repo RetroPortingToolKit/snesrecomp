@@ -3,7 +3,7 @@
 #
 #   package_appimage.sh --build DIR --assets DIR --notices DIR --output FILE [--exe NAME]
 #
-# Called by tools/make_release.py --platform linux. The AppImage carries the
+# Called by tools/package_game.py --appimage. The AppImage carries the
 # executables, launcher assets and the shared-library closure the loader can
 # actually reach. Bundled content (mods/, assets/, docs) stays beside the
 # AppImage in the release folder, where the game resolves it from its working
@@ -68,6 +68,14 @@ fetch_tool "$LINUXDEPLOY_URL" "$LINUXDEPLOY_SHA" "$LINUXDEPLOY_BIN"
 fetch_tool "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA" "$APPIMAGETOOL_BIN"
 LINUXDEPLOY="$LINUXDEPLOY_BIN --appimage-extract-and-run"
 APPIMAGETOOL="$APPIMAGETOOL_BIN --appimage-extract-and-run"
+# Reuse the runtime embedded in the SHA256-pinned tool AppImage. Without an
+# explicit runtime file appimagetool can download an unpinned runtime.
+RUNTIME="$TOOLS_DIR/type2-runtime-x86_64"
+RUNTIME_SIZE="$("$APPIMAGETOOL_BIN" --appimage-offset)"
+case "$RUNTIME_SIZE" in ''|*[!0-9]*) echo "Invalid pinned runtime size" >&2; exit 1;; esac
+[ "$RUNTIME_SIZE" -gt 0 ] || { echo "Empty pinned runtime" >&2; exit 1; }
+"${SNES_RELEASE_PYTHON:?packager Python required}" "$(dirname "$0")/../appimage_runtime.py" \
+  --source "$APPIMAGETOOL_BIN" --sha256 "$APPIMAGETOOL_SHA" --size "$RUNTIME_SIZE" --output "$RUNTIME"
 
 ICON="$WORK/snesrecomp-game.png"
 command -v convert >/dev/null 2>&1 || { echo "ImageMagick convert is required for the icon" >&2; exit 1; }
@@ -225,6 +233,6 @@ chmod +x "$APPDIR/AppRun"
 
 mkdir -p "$(dirname "$OUTPUT")"
 [ ! -e "$OUTPUT" ] || { echo "Output exists: $OUTPUT" >&2; exit 1; }
-ARCH=x86_64 $APPIMAGETOOL --no-appstream "$APPDIR" "$OUTPUT"
+ARCH=x86_64 $APPIMAGETOOL --runtime-file "$RUNTIME" --no-appstream "$APPDIR" "$OUTPUT"
 chmod 0755 "$OUTPUT"
 echo "AppImage: $OUTPUT"

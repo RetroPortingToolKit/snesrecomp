@@ -50,8 +50,15 @@ static double armed_until;
 static unsigned creates, arms, waits, closes, polls, sleeps;
 static const char *scenario;
 static double MonotonicSeconds(void) { return now; }
-static double ProfileStart(void) { return now; }
-static void ProfileEnd(unsigned stage, double started) { (void)stage; (void)started; }
+typedef struct { double wall, cpu; } HostProfileToken;
+static HostProfileToken ProfileStart(void) { return (HostProfileToken){now, -1}; }
+static void ProfileEnd(unsigned stage, HostProfileToken started) { (void)stage; (void)started; }
+enum { SNES_HOST_EVENT };
+static bool HostObservationEnabled(void) { return false; }
+static void HostObserve(int kind, unsigned phase, double at, double wall,
+                        double cpu, double wanted, const char *event) {
+  (void)kind; (void)phase; (void)at; (void)wall; (void)cpu; (void)wanted; (void)event;
+}
 enum { kProfileWait };
 #if TEST_WINDOWS
 static void host_report_breadcrumb(const char *fmt, ...) { (void)fmt; }

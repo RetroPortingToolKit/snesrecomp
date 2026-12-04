@@ -294,6 +294,7 @@ struct Runtime {
     std::map<std::string, PackageSelection> selections;
     std::map<std::string, PackageSelection> offline_selections;
     bool temporary_selection = false;
+    std::set<std::string> network_local_options;
     std::map<std::string, std::string> shared_resources;
     Validation validation;
     Validation committed;
@@ -3397,6 +3398,8 @@ extern "C" int snes_mod_runtime_effective_set_c(char* out, uint32_t cap) {
                 for (const SNESRecomp::Option& option : package->options) {
                     if (option.feature_id != feature.id)
                         continue;
+                    if (runtime.network_local_options.count(package->id + "/" +
+                            feature.id + "/" + option.id)) continue;
                     opts[option.id] =
                         SNESRecomp::option_value(runtime, *package, feature, option);
                 }
@@ -3976,6 +3979,8 @@ extern "C" int snes_mod_runtime_adopt_set_c(const char* want, char* reason,
         while (toks >> tok) {
             const std::size_t eq = tok.find('=');
             if (eq == std::string::npos) continue;
+            if (runtime.network_local_options.count(pkg_id + "/" + feature_id +
+                    "/" + tok.substr(0, eq))) continue;
             if (!SNESRecomp::provider_feature_set_option(
                     nullptr, pkg_id.c_str(), feature_id.c_str(),
                     tok.substr(0, eq).c_str(), tok.substr(eq + 1).c_str())) {
@@ -4013,6 +4018,25 @@ snes_mod_runtime_launcher_provider_c(void) {
     return nullptr;
 #endif
     SNES_MOD_C_END(nullptr)
+}
+
+extern "C" int snes_mod_runtime_save_preferences_c(void) {
+    SNES_MOD_C_BEGIN
+    auto& runtime = SNESRecomp::state();
+    return runtime.initialized && SNESRecomp::save_state(runtime, &runtime.error);
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_network_local_option_c(const char* package_id,
+        const char* feature_id, const char* option_id) {
+    SNES_MOD_C_BEGIN
+    if (!package_id || !feature_id || !option_id) return 0;
+    auto& runtime = SNESRecomp::state();
+    const auto* package = SNESRecomp::selected_package(runtime, package_id);
+    if (!package || !SNESRecomp::find_option(*package, feature_id, option_id)) return 0;
+    runtime.network_local_options.insert(std::string(package_id) + "/" + feature_id + "/" + option_id);
+    return 1;
+    SNES_MOD_C_END(0)
 }
 
 extern "C" int snes_mod_runtime_begin_temporary_c(void) {

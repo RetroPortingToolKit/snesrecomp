@@ -346,6 +346,16 @@ typedef struct SnesDesktopHostGame {
   /* NULL-terminated package ids required by this distribution, independent of
    * whether their features are enabled. Refuse a partial extraction early. */
   const char *const *required_mod_packages;
+  /* Shutdown runs before the final battery write, after frame autosave. */
+  int (*sram_read_allowed)(void);
+  int (*sram_write_allowed)(void);
+  /* Zero preserves existing hosts; opt in to the selected, verified image. */
+  int lobby_rom_fingerprint;
+  /* Migrate title-owned settings/resources before validating a launch plan. */
+  void (*mods_initialized)(void);
+  /* First two existing input actions perform shared quick save/load. */
+  int quick_state_actions;
+  int (*quick_state_allowed)(void); /* NULL allows it outside netplay. */
 } SnesDesktopHostGame;
 
 /* The whole program. Returns the process exit code. */

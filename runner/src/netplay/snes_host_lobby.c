@@ -175,6 +175,10 @@ static int m_check_set(void *ctx, const char *want, char *reason, uint32_t cap)
 static int m_adopt_set(void *ctx, const char *want, char *reason, uint32_t cap)
 {
   (void)ctx;
+  if (g_opts.temporary_mod_choices && !snes_mod_runtime_begin_temporary_c()) {
+    if (reason && cap) snprintf(reason, cap, "Unable to prepare the room's mod settings.");
+    return SNES_MODSET_OPTION;
+  }
   return snes_mod_runtime_adopt_set_c(want, reason, cap);
 }
 
@@ -299,9 +303,20 @@ void snes_host_lobby_prepare_rematch(void)
   recomp_netplay_host_prepare_rematch();
 }
 
-int snes_host_lobby_leave(void) { return recomp_netplay_host_leave(); }
+int snes_host_lobby_leave(void) {
+  int result = recomp_netplay_host_leave();
+#if SNESRECOMP_ENABLE_MODS
+  if (g_opts.temporary_mod_choices) snes_mod_runtime_end_temporary_c();
+#endif
+  return result;
+}
 
-void snes_host_lobby_disconnect(void) { recomp_netplay_host_disconnect(); }
+void snes_host_lobby_disconnect(void) {
+  recomp_netplay_host_disconnect();
+#if SNESRECOMP_ENABLE_MODS
+  if (g_opts.temporary_mod_choices) snes_mod_runtime_end_temporary_c();
+#endif
+}
 
 const char *snes_host_lobby_resume_endpoint(void)
 {

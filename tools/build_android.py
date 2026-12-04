@@ -80,9 +80,20 @@ def main():
     metadata=json.loads((a.title/'title.json').read_text());android=metadata['android']
     build(a.title,a.rom,a.build_dir,a.cache,profile='release',generate_only=True)
     dependencies=a.cache/'android-dependencies';fetch(a.title/android['sources'],dependencies)
-    project=a.title/android['project']
+    source_project=a.title/android['project']
+    project=a.build_dir/'android-project'
+    # Gradle and generated content belong to the build workspace. Copy only
+    # tracked inputs; never inject content.zip into the title checkout.
+    tracked=subprocess.check_output(['git','-C',str(a.title),'ls-files','-z','--',android['project']])
+    for entry in tracked.decode('utf-8').split('\0'):
+        if not entry:continue
+        source=a.title/entry
+        if source.is_symlink():raise ValueError('Android inputs must not follow links')
+        target=project/source.relative_to(source_project)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(source,target)
     content(a.desktop_package,project/'app/src/main/assets/content.zip',a.desktop_package_sha256)
-    env=dict(os.environ,SNESRECOMP_ROOT=str(ENGINE),SNESRECOMP_GENERATED_DIR=str(a.build_dir/'generated'),
+    env=dict(os.environ,SNESRECOMP_TITLE_ROOT=str(a.title),SNESRECOMP_ROOT=str(ENGINE),SNESRECOMP_GENERATED_DIR=str(a.build_dir/'generated'),
         SNESRECOMP_NATIVE_MODULES_DIR=str(a.build_dir/'native-modules'),SNESRECOMP_ANDROID_DEPENDENCIES=str(dependencies),
         Python3_EXECUTABLE=sys.executable,GRADLE_USER_HOME=str(a.cache/'gradle'),TEMP=str(a.cache/'tmp'),TMP=str(a.cache/'tmp'))
     if not a.debug:

@@ -6630,18 +6630,16 @@ static void cmd_interp_stats(const char *args) {
     uint64_t mcyc = share.master_cycles;
     uint64_t ccyc = share.cpu_cycles;
     double icyc_pct = share.interp_cycle_pct;
-    uint64_t nirq_runs = 0, nirq_miss = 0;
     send_fmt("{\"ok\":true,\"dispatch_total\":%u,"
              "\"found1\":%llu,\"found0\":%llu,\"found0_pct\":%.3f,"
              "\"tier_hits\":%ld,\"tier2_sites\":%d,"
              "\"tier2_clean\":%llu,\"tier2_bail\":%llu,"
-             "\"native_irq_runs\":%llu,\"native_irq_miss\":%llu,"
+             "\"native_irq_runs\":\"unavailable\",\"native_irq_miss\":\"unavailable\","
              "\"interp_insns\":%llu,\"interp_cycles\":%llu,"
              "\"cpu_cycles\":%llu,\"master_cycles\":%llu,"
              "\"interp_cycle_pct\":%.4f,\"aot_cycle_pct\":%.4f}",
              total, (unsigned long long)f1, (unsigned long long)f0, pct,
              interp_tier_hit_count(), sites, clean, bail,
-             (unsigned long long)nirq_runs, (unsigned long long)nirq_miss,
              (unsigned long long)iins, (unsigned long long)icyc,
              (unsigned long long)ccyc, (unsigned long long)mcyc,
              icyc_pct, share.aot_cycle_pct);

@@ -430,6 +430,7 @@ set(SNESRECOMP_ENABLE_MODS ON CACHE BOOL
     enable_language(CXX)
     list(APPEND SNESRECOMP_RUNNER_SOURCES
         ${SNESRECOMP_RUNNER_ROOT}/src/mod_runtime.cpp
+        ${SNESRECOMP_RUNNER_ROOT}/src/content_helper.cpp
         ${SNESRECOMP_RUNNER_ROOT}/src/snes_text_xlate.cpp
     )
     set(CMAKE_CXX_STANDARD 17)

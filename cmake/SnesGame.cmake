@@ -264,10 +264,33 @@ function(snesrecomp_add_game target)
         string(SHA256 _snapshot_id "${_identity_inputs}")
         string(SUBSTRING "${_snapshot_id}" 0 24 _snapshot_id)
         string(SHA256 _source_id "${_version};${_game_revision};${_engine_revision};${_game_changes};${_engine_changes}")
-        execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD:recomp-ui
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE _ui_revision
-            OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-        string(SHA256 _compatibility_id "${_identity_inputs};ui=${_ui_revision}")
+        # Describe the UI actually compiled, including an external SDK checkout.
+        # A title need not carry a root-level recomp-ui gitlink.
+        execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+            WORKING_DIRECTORY "${RECOMP_UI_ROOT}" OUTPUT_VARIABLE _ui_revision
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _ui_git_result)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --show-toplevel
+            WORKING_DIRECTORY "${RECOMP_UI_ROOT}" OUTPUT_VARIABLE _ui_git_root
+            OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        file(REAL_PATH "${RECOMP_UI_ROOT}" _ui_actual_root)
+        if(_ui_git_result EQUAL 0 AND _ui_git_root STREQUAL _ui_actual_root)
+            execute_process(COMMAND "${GIT_EXECUTABLE}" diff --binary HEAD
+                WORKING_DIRECTORY "${RECOMP_UI_ROOT}" OUTPUT_VARIABLE _ui_changes
+                COMMAND_ERROR_IS_FATAL ANY)
+        else()
+            file(GLOB_RECURSE _ui_sources LIST_DIRECTORIES false
+                "${RECOMP_UI_ROOT}/src/*" "${RECOMP_UI_ROOT}/CMakeLists.txt")
+            list(SORT _ui_sources)
+            set(_ui_changes "")
+            foreach(_ui_source IN LISTS _ui_sources)
+                file(RELATIVE_PATH _ui_name "${RECOMP_UI_ROOT}" "${_ui_source}")
+                file(SHA256 "${_ui_source}" _ui_hash)
+                string(APPEND _ui_changes "${_ui_name}=${_ui_hash};")
+            endforeach()
+            string(SHA256 _ui_revision "${_ui_changes}")
+            set(_ui_revision "source-${_ui_revision}")
+        endif()
+        string(SHA256 _compatibility_id "${_identity_inputs};ui=${_ui_revision};${_ui_changes}")
         set_property(SOURCE ${GAME_IDENTITY_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
             SNESRECOMP_SOURCE_BUILD_ID="${_version} ${_game_revision} ${_engine_revision} ${_source_id}"
             SNESRECOMP_SOURCE_DIGEST="${_source_id}"
