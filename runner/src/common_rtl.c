@@ -299,7 +299,7 @@ static void rtl_sync_apu_frame_boundary(void);
 /* Master-clock APU timeline. Off by default; SNESRECOMP_APU_MASTER_CLOCK=1 or
  * RtlApuUseMasterClock turns it on. The SPC's time is the CPU's master clock
  * since power-on scaled to the SMP's 2 x 1,025,280 half-cycles per
- * 21,477,270 master clocks (MesenCE, bsnes), with no per-frame rebasing,
+ * 21,477,272 master clocks, with no per-frame rebasing,
  * relative catch-up or boot path: a CPU write is queued at the SPC cycle that
  * first sees it, a CPU read runs the SPC through the last cycle whose writes
  * it sees. `lead` is the master clocks from the CPU's instruction start to its
@@ -307,8 +307,14 @@ static void rtl_sync_apu_frame_boundary(void);
  * MesenCE (Secret of Evermore's sound uploads): an SPC access sees a CPU write
  * from 2 half-cycles on, a CPU read sees SPC writes up to its own half-cycle.
  * SNESRECOMP_APU_KR / _KW (half-cycles) move the two edges for experiments. */
+/* The ratio is bsnes': its chips keep integer frequencies, so the master clock
+ * (315/88 x 6 MHz = 21,477,272.73 Hz) counts as 21,477,272 against the SMP's
+ * 32040 x 768 / 12 = 2,050,560. MesenCE uses 21,477,270, which runs the SPC
+ * 9.3e-8 fast against bsnes: over a long TAS that drifts the sound driver by
+ * thousands of master clocks until a load's handshake lands a driver tick
+ * later (about 18 minutes into one long recording). */
 #define RTL_SMP_HALF_PER_SEC 2050560ull
-#define RTL_MASTER_PER_SEC 21477270ull
+#define RTL_MASTER_PER_SEC 21477272ull
 static int s_apu_master = -1;
 static uint32_t s_apu_lead;
 static int s_apu_kr, s_apu_kw;
