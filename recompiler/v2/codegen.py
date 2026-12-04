@@ -2639,11 +2639,19 @@ def _emit_return(op: Return) -> List[str]:
         # usual mid-caller dispatch miss prematurely returns with locals (and
         # saved DB/P/Y state) still on the stack. The unsigned delta makes the
         # comparison safe across 16-bit S wrap for realistic (<32 KiB) frames.
+        #
+        # The continuation still belongs to this routine: its own return frame
+        # is above entry S, untouched. Run it until it returns past entry S,
+        # not past the post-pop S. A routine that hand-pushes its own
+        # fall-through under a second frame (PHK; PEA next-1; PEA rtl-1; JML,
+        # the RTL trampoline) is reached here when the callee's RTS pops the
+        # inner frame; the RTL there pops the outer one and lands back in this
+        # routine. Stopping at that RTL would return to the host caller and
+        # skip the rest of the routine, its RTS included.
         "  if (_ret_s != _entry_s &&",
         "      (uint16)(_entry_s - _ret_s) < 0x8000u &&",
         "      !cpu_dispatch_has_entry(cpu, _rpc24)) {",
-        f"    return interp_tier_dispatch_popped_return(cpu, _rpc24, 0x{src24:06x}u,",
-        f"        (uint16)(_entry_s + {frame_sz}u));",
+        f"    return interp_tier_dispatch_tail(cpu, _rpc24, 0x{src24:06x}u, _entry_s, _hrv);",
         "  }",
         "  cpu_trace_mark_nlr_exit(BD_EXIT_KIND_TRAMPOLINE);",
         # Miss-restore = post-return-pop S (entry_s + frame_size). On a dispatch

@@ -2333,6 +2333,35 @@ int main(int argc, char **argv) {
       }
     }
 
+    /* S21: an RTL trampoline in a compiled routine entered by JSR: PHK;
+     * PEA cont-1; PEA rtl-1; JML callee. The callee's RTS pops the inner
+     * frame, which is deeper than the routine's entry S, and lands on an RTL
+     * that pops the outer frame back into the routine. The generated RTS
+     * hands that continuation to interp_tier_dispatch_tail with the routine's
+     * entry S: the routine's rest must run up to its own RTS, not stop at the
+     * RTL and leave the hand-pushed bytes' place in the caller's frame. */
+    { memset(RAM, 0, MEMSZ); init_cpu();
+      g_c.emulation = 0; cpu_mirrors_to_p(&g_c);
+      uint8_t cont[] = {0xA9,0x5A, 0x60};    /* LDA #$5A ; RTS */
+      uint8_t rtl[]  = {0x6B};               /* RTL */
+      load(0x8505, cont, sizeof cont);
+      load(0x8601, rtl, sizeof rtl);
+      cpu_push_jsr_return_frame(&g_c);       /* routine's own frame */
+      const uint16 entry_s = g_c.S;          /* $01FD */
+      cpu_write8(&g_c, 0, g_c.S--, 0x00);    /* PHK */
+      cpu_write8(&g_c, 0, g_c.S--, 0x85);    /* PEA $8504 */
+      cpu_write8(&g_c, 0, g_c.S--, 0x04);
+      cpu_write8(&g_c, 0, g_c.S--, 0x86);    /* PEA $8600 */
+      cpu_write8(&g_c, 0, g_c.S--, 0x00);
+      g_c.S = (uint16)(g_c.S + 2);           /* callee's RTS pops $8600 */
+      RecompReturn r = interp_tier_dispatch_tail(
+          &g_c, 0x008601, 0x0084FF, entry_s, 2);
+      printf("S21 RTL trampoline continuation runs to the routine's RTS\n");
+      CHECK(r == RECOMP_RETURN_NORMAL, "r=%d exp NORMAL", (int)r);
+      CHECK((g_c.A & 0xFF) == 0x5A, "A.lo=%02X exp 5A (continuation skipped)",
+            g_c.A & 0xFF);
+      CHECK(g_c.S == 0x01FF, "S=%04X exp 01FF (routine's frame popped)", g_c.S); }
+
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
     tier2_capture_close();
