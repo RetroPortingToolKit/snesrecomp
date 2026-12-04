@@ -26,6 +26,11 @@ typedef struct SnesJoypads {
 
 static SnesJoypads g_jp;
 
+/* Which seats the host left unplugged. Host setup, not guest state: kept
+ * outside g_jp so a reset (which rebuilds g_jp) and the zero default
+ * (every seat plugged) both hold. */
+static uint8_t s_unplugged[SNES_MAX_PLAYERS];
+
 void joypad_reset_state(void)
 {
     uint8_t tap0 = g_jp.tap[0];
@@ -38,7 +43,7 @@ void joypad_reset_state(void)
     g_jp.tap[0] = tap0;
     g_jp.tap[1] = tap1;
     for (i = 0; i < joypad_player_count(); i++)
-        g_jp.connected[i] = 1;
+        g_jp.connected[i] = s_unplugged[i] ? 0u : 1u;
 }
 
 /* ── seat mapping ────────────────────────────────────────────────────── */
@@ -64,14 +69,20 @@ static int seat_for(unsigned port, int line)
         return -1;
 
     if (!g_jp.tap[port]) {
+        int seat;
         /* A standard controller drives Data1 only. */
         if (line != 0)
             return -1;
         if (g_jp.tap[0] && port == 1)
-            return 4;          /* tap on port 1 -> lone pad on port 2 is seat 4 */
-        if (g_jp.tap[1] && port == 0)
-            return 0;          /* tap on port 2 -> lone pad on port 1 is seat 0 */
-        return (int)port;      /* no taps at all */
+            seat = 4;          /* tap on port 1 -> lone pad on port 2 is seat 4 */
+        else if (g_jp.tap[1] && port == 0)
+            seat = 0;          /* tap on port 2 -> lone pad on port 1 is seat 0 */
+        else
+            seat = (int)port;  /* no taps at all */
+        /* An empty port: nothing drives the line, every read (manual or
+         * automatic) sees 0. Games tell a plugged pad from an empty port by
+         * the 1s a pad returns after its 16 buttons. */
+        return g_jp.connected[seat] ? seat : -1;
     }
 
     /* IOBit 1 selects the tap's first pad pair, IOBit 0 the second. */
@@ -116,6 +127,7 @@ void joypad_set_connected(int slot, int connected)
     if (slot < 0 || slot >= SNES_MAX_PLAYERS)
         return;
     g_jp.connected[slot] = connected ? 1u : 0u;
+    s_unplugged[slot] = connected ? 0u : 1u;
 }
 
 int joypad_get_connected(int slot)
