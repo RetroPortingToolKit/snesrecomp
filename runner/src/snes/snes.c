@@ -865,6 +865,29 @@ static void snes_charge_dma_slot(Snes *snes, uint32_t clocks) {
   else snes_sync_master_clock(snes, snes->beamMasterLast + clocks);
 }
 
+/* The bits a CPU read of an internal register drives. The others are not
+ * connected and read as the CPU's data bus (open bus): $4200-$420F are
+ * write-only, $4016 drives the two data lines of port 1, $4017 those of port
+ * 2 and its tied-high bits 2-4, $4210 the NMI flag and CPU version, $4211 the
+ * IRQ flag, $4212 the VBlank, HBlank and auto-joypad bits. */
+uint8_t snes_reg_driven_bits(uint16_t adr) {
+  switch(adr) {
+    case 0x4016: return 0x03;
+    case 0x4017: return 0x1f;
+    case 0x4210: return 0x8f;
+    case 0x4211: return 0x80;
+    case 0x4212: return 0xc1;
+    default: return adr >= 0x4213 && adr < 0x4220 ? 0xff : 0x00;
+  }
+}
+
+/* A CPU read of $4016/$4017 or $4200-$421F: the register's driven bits, the
+ * data bus in the rest. */
+uint8_t snes_readRegOpenBus(Snes* snes, uint16_t adr, uint8_t open_bus) {
+  const uint8_t driven = snes_reg_driven_bits(adr);
+  return (uint8_t)((snes_readReg(snes, adr) & driven) | (open_bus & ~driven));
+}
+
 uint8_t snes_readReg(Snes* snes, uint16_t adr) {
   switch(adr) {
     case 0x4210: {
@@ -973,7 +996,8 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
       /* $4016 bit 0 latches both ports; reads shift B through R, then 1s.
        * Bit 0 is Data1 and bit 1 is Data2 — a standard controller drives
        * Data1 only, a multitap drives both. */
-      return joypad_read_port(snes, adr - 0x4016);
+      /* $4017 bits 2-4 are tied high. */
+      return (uint8_t)(joypad_read_port(snes, adr - 0x4016) | (adr == 0x4017 ? 0x1c : 0));
     /* $4218/9 = port1 Data1, $421A/B = port2 Data1,
      * $421C/D = port1 Data2, $421E/F = port2 Data2. The Data2 pair is only
      * ever driven by a multitap; with none present they read 0 as before. */

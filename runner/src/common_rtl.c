@@ -1980,10 +1980,10 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
      * "16 reads done" state). Phase B koopa-stomp investigation
      * (2026-04-24) found these reads were falling through to the
      * default `return 0` and breaking SMW's CheckWhichControllers-
-     * ArePluggedIn detection. */
-    return snes_readReg(g_snes, reg);
+     * ArePluggedIn detection. Bits a port does not drive read open bus. */
+    return snes_readRegOpenBus(g_snes, reg, open_bus);
   } else if (reg >= 0x4200 && reg < 0x4220) {
-    return recomp_read_internal_reg(reg);
+    return snes_readRegOpenBus(g_snes, reg, open_bus);
   } else if (reg >= 0x4300 && reg < 0x4380) {
     return dma_read(g_dma, reg);
   } else if (reg >= 0x4800 && reg < 0x4808 &&
