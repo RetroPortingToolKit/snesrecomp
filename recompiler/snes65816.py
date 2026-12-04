@@ -499,12 +499,19 @@ def opcode_table() -> dict:
 
 def decode_insn(data: bytes, offset: int, pc: int, bank: int,
                 m: int = 1, x: int = 1) -> Optional[Insn]:
-    """Decode one 65816 instruction. Returns None on unknown opcode."""
+    """Decode one 65816 instruction. Returns None on an unknown opcode, or an
+    instruction cut off by the end of the image or running past $FFFF (the CPU
+    fetches the rest from $0000 of the same bank, not from the next bytes of
+    the image; the interpreter executes it)."""
+    if offset >= len(data):
+        return None
     op = data[offset]
     if op not in _OPCODES:
         return None
     mnem, mode, len_spec = _OPCODES[op]
     length = len_spec(m, x) if callable(len_spec) else len_spec
+    if offset + length > len(data) or (pc & 0xFFFF) + length > 0x10000:
+        return None
 
     def b(n): return data[offset + n]
     def word(): return b(1) | (b(2) << 8)
