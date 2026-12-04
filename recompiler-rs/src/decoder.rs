@@ -1152,8 +1152,12 @@ fn decode_function_pass(
             graph.data_region_exec_pcs.insert(addr24(bank, pc));
         }
 
-        let mut insn = decode_insn(rom, offset, pc, bank, key.m, key.x)
-            .unwrap_or_else(|| panic!("v2 decoder: unknown opcode at ${bank:02X}:{pc:04X}"));
+        // Every opcode is defined; decode_insn refuses only an instruction cut off by the end of the image or
+        // running past $FFFF. Like an address outside ROM, it is left to the interpreter.
+        let mut insn = match decode_insn(rom, offset, pc, bank, key.m, key.x) {
+            Some(insn) => insn,
+            None => continue,
+        };
         // A conditional branch arm that enters authority-declared data at a
         // BRK byte executes that byte as a software interrupt: the
         // assertion-trap idiom `BPL +; db $00; +:` (Super Metroid

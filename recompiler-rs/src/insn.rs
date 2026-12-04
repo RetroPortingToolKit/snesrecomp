@@ -529,6 +529,13 @@ pub fn decode_insn(data: &[u8], offset: usize, pc: u32, bank: u32, m: u8, x: u8)
             }
         }
     };
+    // An instruction cut off by the end of the image is not decodable, like an unknown opcode: a walk that reaches
+    // the last bytes of the ROM (data after a never-taken jump) must stop there, not read past it. Nor is one that
+    // runs past $FFFF: the CPU fetches the rest from $0000 of the same bank (RAM or I/O in the ROM banks), not from
+    // the next bytes of the image. The interpreter executes such an instruction.
+    if offset + length as usize > data.len() || (pc & 0xFFFF) + length as u32 > 0x10000 {
+        return None;
+    }
 
     let b = |n: usize| -> u32 { data[offset + n] as u32 };
     let word = || -> u32 { b(1) | (b(2) << 8) };
@@ -611,6 +618,21 @@ mod tests {
         let i = decode_insn(&data, 0, 0x8000, 0x00, 0, 1).unwrap();
         assert_eq!(i.length, 3);
         assert_eq!(i.operand, 0x1234);
+    }
+
+    #[test]
+    fn instruction_cut_off_by_image_or_bank_end_is_not_decoded() {
+        // JML long at the last byte but two: its operand runs past the image.
+        let data = [0xEA, 0x5C, 0x00, 0x80];
+        assert!(decode_insn(&data, 1, 0x8001, 0, 1, 1).is_none());
+        // LDA #imm fits at m=1 and does not at m=0.
+        let data = [0xA9, 0x34];
+        assert!(decode_insn(&data, 0, 0x8000, 0, 1, 1).is_some());
+        assert!(decode_insn(&data, 0, 0x8000, 0, 0, 1).is_none());
+        // JSR abs at $FFFE: its operand's high byte would be fetched from $0000.
+        let data = [0x20, 0x00, 0x80];
+        assert!(decode_insn(&data, 0, 0xFFFE, 0, 1, 1).is_none());
+        assert!(decode_insn(&data, 0, 0xFFFD, 0, 1, 1).is_some());
     }
 
     #[test]

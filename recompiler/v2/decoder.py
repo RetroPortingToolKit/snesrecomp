@@ -1226,6 +1226,8 @@ def _detect_inline_arg_bytes_stack_slot(rom: bytes, bank: int, addr: int,
             ins = decode_insn(rom, off, pc, bank, m=m, x=x)
         except Exception:
             return None
+        if ins is None:
+            return None
         op, mn = ins.opcode, ins.mnem
         if mn in _TERMINATORS:
             return None
@@ -2273,10 +2275,10 @@ def _decode_function_pass(rom: bytes, bank: int, start: int,
 
         insn = decode_insn(rom, offset, pc, bank, m=key.m, x=key.x)
         if insn is None:
-            raise ValueError(
-                f"v2 decoder: unknown opcode ${rom[offset]:02X} at "
-                f"${bank:02X}:{pc:04X} entry_mx=({key.m},{key.x})"
-            )
+            # Every opcode is defined; decode_insn refuses only an instruction
+            # cut off by the end of the image or running past $FFFF. Like an
+            # address outside ROM, it is left to the interpreter.
+            continue
 
         # A conditional branch arm entering authority data at a BRK byte
         # executes it as a software interrupt (the `BPL +; db $00; +:`
