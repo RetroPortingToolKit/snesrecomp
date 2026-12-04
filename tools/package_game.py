@@ -353,12 +353,17 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     # Inspect raw executables and payloads before AppImage compression.
     if original_image is None:
         raise ValueError('Release packaging requires the original image for the payload scan')
-    from source_image_scan import assert_no_image_bytes
-    print(f'Original-image byte scan: {assert_no_image_bytes(original_image, stage)} staged files checked')
+    scan_python=sys.executable
+    if metadata.get('content_helpers'):
+        # Use the environment that built the frozen payload, rather than
+        # requiring PyInstaller in the caller's global Python installation.
+        scan_python=json.loads((build_dir/'build-python.json').read_text())['executable']
+    subprocess.run([scan_python,'-B',str(Path(__file__).with_name('source_image_scan.py')),
+        '--rom',str(original_image),'--stage',str(stage)],check=True)
     if appimage:
         if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
         image=stage/(metadata['name']+'.AppImage')
-        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=sys.executable,SNES_RELEASE_ROM=str(original_image),
+        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=scan_python,SNES_RELEASE_ROM=str(original_image),
             SNES_RELEASE_COVER=str(title/metadata['cover']),
             SNES_RELEASE_NATIVE_HELPERS=' '.join(native_helpers),
             SNES_RELEASE_FROZEN_HELPERS=' '.join(item['name'] for item in metadata.get('content_helpers',[])))
