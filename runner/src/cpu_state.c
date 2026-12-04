@@ -441,6 +441,14 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
     return true;
 }
 
+/* $00-$3F/$80-$BF:$6000-$7FFF on a plain LoROM or HiROM cartridge. Nothing
+ * drives the bus there unless cart RAM is mapped (callers test SRAM first). */
+static bool cpu_cart_open_bus_window(uint8 bank, uint16 addr) {
+    const Cart *cart = g_snes ? g_snes->cart : NULL;
+    return cart && (cart->type == CART_LOROM || cart->type == CART_HIROM) &&
+           (bank & 0x7f) < 0x40 && addr >= 0x6000 && addr < 0x8000;
+}
+
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
@@ -464,12 +472,11 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
         return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
     int sram = cpu_sram_offset(bank, addr);
     if (sram >= 0) return cpu_latch_read8(cpu, g_sram[sram]);
-    /* Plain LoROM leaves $00-$3F/$80-$BF:$6000-$7FFF unmapped. Data
-     * reads there observe open bus; they are not invalid ROM pointers.
-     * BS Deluxe's absent Practice rival ($FF) reaches this window while
-     * fetching unused vehicle graphics. Keep RomPtr's pointer guard intact. */
-    if (g_snes && g_snes->cart && g_snes->cart->type == CART_LOROM &&
-        (bank & 0x7f) < 0x40 && addr >= 0x6000 && addr < 0x8000)
+    /* Plain LoROM and HiROM carts leave $00-$3F/$80-$BF:$6000-$7FFF
+     * unmapped when no SRAM claimed it above. Data reads there observe open
+     * bus; they are not invalid ROM pointers. Keep RomPtr's pointer guard
+     * intact. */
+    if (cpu_cart_open_bus_window(bank, addr))
         return cpu->open_bus;
     /* ROM read. RomPtr requires the global g_rom pointer to be live. */
     return cpu_latch_read8(cpu, *RomPtr(((uint32)bank << 16) | addr));
@@ -552,10 +559,9 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
             : cpu_read8(cpu, bank, (uint16)(addr + 1));
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
     }
-    /* Split an unmapped LoROM word (including the $7FFF/$8000 boundary)
+    /* Split an unmapped LoROM/HiROM word (including the $7FFF/$8000 boundary)
      * through the byte bus so the second fetch observes the first latch. */
-    if (g_snes && g_snes->cart && g_snes->cart->type == CART_LOROM &&
-        (bank & 0x7f) < 0x40 && addr >= 0x6000 && addr < 0x8000) {
+    if (cpu_cart_open_bus_window(bank, addr)) {
         uint8 lo = cpu_read8(cpu, bank, addr);
         uint8 hi = cpu_read8(cpu, bank, (uint16)(addr + 1));
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
