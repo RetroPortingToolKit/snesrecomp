@@ -324,6 +324,7 @@ bool rtl_apu_master_clock(void) {
   return s_apu_master;
 }
 uint64_t rtl_cpu_master_now(void) { return g_cpu.master_cycles; }
+uint8_t rtl_cpu_open_bus(void) { return g_cpu.open_bus; }
 
 void RtlApuUseMasterClock(bool on, uint32_t lead) {
   rtl_apu_master_clock();
@@ -1283,7 +1284,7 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 8u
+#define RTL_RB_RESIDUE_VERSION 9u
 
 typedef struct RtlRollbackResidue {
   uint32 magic;
@@ -1354,7 +1355,7 @@ typedef struct RtlRollbackResidue {
    * with forced mispredicts: identical port schedules, SPC clock three frames
    * (51,264 cycles) apart at the first APU-partition fork. */
   RtlApuFrameClock apu_frame_clock;
-  /* v8 extends ppu_rb with all hardware port/latch state. */
+  /* v8 extends ppu_rb with all hardware port/latch state. v9 adds the PPU open-bus latches. */
 } RtlRollbackResidue;
 
 size_t RtlRollbackSnapshotBound(void) {
@@ -1961,7 +1962,7 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
   }
   if (reg >= 0x2100 && reg < 0x2140) {
     uint8 v = ppu_read(g_ppu, reg & 0xff);
-    if (reg == 0x2137) v = open_bus;  /* SLHV drives no data: the read sees open bus (MesenCE) */
+    if (!ppu_reg_drives_bus((uint8_t)reg)) v = open_bus;  /* SLHV and registers with no read path: open bus */
     /* SNESRECOMP_PPU_READ_LOG=1: "[ppur] <reg> <val> <cpu clock>" per PPU register read (a probe). */
     static int ppur_log = -1;
     if (ppur_log < 0) ppur_log = getenv("SNESRECOMP_PPU_READ_LOG") != NULL;
@@ -1979,10 +1980,10 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
      * "16 reads done" state). Phase B koopa-stomp investigation
      * (2026-04-24) found these reads were falling through to the
      * default `return 0` and breaking SMW's CheckWhichControllers-
-     * ArePluggedIn detection. */
-    return snes_readReg(g_snes, reg);
+     * ArePluggedIn detection. Bits a port does not drive read open bus. */
+    return snes_readRegOpenBus(g_snes, reg, open_bus);
   } else if (reg >= 0x4200 && reg < 0x4220) {
-    return recomp_read_internal_reg(reg);
+    return snes_readRegOpenBus(g_snes, reg, open_bus);
   } else if (reg >= 0x4300 && reg < 0x4380) {
     return dma_read(g_dma, reg);
   } else if (reg >= 0x4800 && reg < 0x4808 &&
