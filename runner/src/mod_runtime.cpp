@@ -19,6 +19,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -1883,7 +1884,15 @@ bool save_state(Runtime& runtime, std::string* error) {
     }
     std::error_code ec;
     ModPaths::create_directories(runtime.root, ec);
-    const fs::path temp = runtime.root / "state.toml.tmp";
+    /* A name of this process's own: instances sharing a config directory (parallel headless runs) must not
+     * rename each other's half-written file away. The rename below still publishes atomically. */
+    static const std::string temp_tag = [] {
+        std::random_device rd;
+        std::ostringstream tag;
+        tag << std::hex << rd() << '-' << std::chrono::steady_clock::now().time_since_epoch().count();
+        return tag.str();
+    }();
+    const fs::path temp = runtime.root / ("state.toml." + temp_tag + ".tmp");
     const fs::path output = runtime.root / "state.toml";
     std::ofstream file(ModPaths::for_io(temp), std::ios::trunc);
     if (!file) {
