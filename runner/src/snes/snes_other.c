@@ -94,10 +94,17 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
    * $2x LoROM family (Super Mario RPG is $23/$35). */
   if (headers[used].coprocessor == 3)
     headers[used].cartType = CART_SA1;
-  /* Coprocessor id $F means "see the $FFBF sub-type byte"; $10 there is
-   * Capcom's Cx4 (Mega Man X2 / X3 — the only two Cx4 titles). The other $F
-   * sub-types (SPC7110, ST010/011/018) are still unsupported. */
-  if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor == 0x10)
+  /* Coprocessor id $F means "see the $FFBF sub-type byte"; $10 there is the
+   * Cx4. $FFBF is only present in extended headers; without one, map mode $20
+   * with cartridge type $F3 is the Cx4 board (no other $F board uses that
+   * pair). The other $F sub-types (SPC7110, ST010/011/018) are still
+   * unsupported. */
+  const bool has_cx4 =
+      headers[used].coprocessor == 0xf &&
+      (headers[used].exCoprocessor == 0x10 ||
+       (headers[used].headerVersion == 1 && headers[used].speed == 2 &&
+        headers[used].type == 0 && headers[used].chips == 3));
+  if (has_cx4)
     headers[used].cartType = CART_CX4;
   /* The high cartridge-type nibble identifies the NEC DSP family, not the
    * firmware. The board comes from the header alone: map mode $20 with type
@@ -128,7 +135,7 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
     printf("Failed to load rom: unsupported type (%d)\n", headers[used].cartType);
     return false;
   }
-if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor != 0x10) {
+if (headers[used].coprocessor == 0xf && !has_cx4) {
      /* SPC7110 / ST010 / ST011 / ST018 are not modelled. Load as plain LoROM
       * so the failure surfaces through the off-rails ring (which names the
       * unbacked window) rather than as a bare refusal — but say so plainly, a
@@ -138,20 +145,14 @@ if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor != 0x10) {
             headers[used].exCoprocessor);
    }
 
-   /* S-DD1 detection:
-    * - Star Ocean: coprocessor=4, chips=5, V3 header (maker=0x33)
-    * - Street Fighter Alpha 2 / Zero 2: coprocessor=4, chips=3, V3 header
-    * Fallback: ROM name check (snes9x approach)
-    */
+   /* S-DD1 boards: coprocessor id 4 (cartridge type $43 or $45) with the
+    * S-DD1 map mode ($22, or $32 for fast ROM). The header decides; the
+    * title and the developer id play no part. */
    bool has_sdd1 = headers[used].coprocessor == 4 &&
                    (headers[used].chips == 5 || headers[used].chips == 3) &&
-                   headers[used].maker == 0x33;
+                   headers[used].type == 2;
 
-   bool has_sdd1_name = strncmp(headers[used].name, "STAR OCEAN", 10) == 0 ||
-                        strncmp(headers[used].name, "STREET FIGHTER ALPHA2", 21) == 0 ||
-                        strncmp(headers[used].name, "STREET FIGHTER ZERO2", 20) == 0;
-
-   if (has_sdd1 || has_sdd1_name)
+   if (has_sdd1)
        headers[used].cartType = CART_SDD1;
 
    printf("[snes_load] name=%s coproc=%d chips=%d maker=%02x -> cartType=%d\n",
