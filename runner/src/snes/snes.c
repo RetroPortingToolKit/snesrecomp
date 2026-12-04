@@ -1052,6 +1052,8 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
     }
     case 0x4203: {
       snes->multiplyResult = snes->multiplyA * val;
+      /* The hardware shifts B:A out of RDDIV, leaving B there. */
+      snes->divideResult = val;
       break;
     }
     case 0x4204: {
