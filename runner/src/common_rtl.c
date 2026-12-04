@@ -2038,6 +2038,14 @@ uint16 ReadRegWord(uint16 reg) {
 }
 
 static void WriteVramWord(Ppu *ppu, uint16 value) {
+  /* This port write is the guest's own, so it meets the same drawing gate as
+   * the byte ports; the beam must be brought up to it first, as WriteReg does. */
+  if (g_snes && rtl_apu_master_clock())
+    snes_sync_master_clock(g_snes, g_cpu.master_cycles);
+  if (ppu_vramBusy(ppu, 0x18)) {
+    ppu->vramPointer += ppu->vramIncrement;
+    return;
+  }
   uint16_t adr = ppu->vramPointer;
   ppu->vram[adr & 0x7fff] = value;
   ppu->vramWriteCount++;
