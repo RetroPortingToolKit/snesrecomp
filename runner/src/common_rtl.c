@@ -337,9 +337,18 @@ void RtlSetCpuAccessClockHook(RtlCpuAccessClockHook hook) { s_cpu_access_clock =
  * access's own cycle; anything else uses the instruction-wide lead. */
 static uint16_t s_apu_access_adr;
 static bool s_apu_access_write;
+/* Master clocks the access in progress trails the instruction's own port
+ * access by: the high byte of a 16-bit store lands one bus access after the
+ * low byte. The interpreter already reports each byte's own lead, so this only
+ * applies where the lead is the instruction-wide s_apu_lead. */
+static uint32_t s_apu_access_after;
 static uint64_t rtl_apu_half_ticks(void) {
   extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
-  uint32_t lead = s_apu_access_adr ? interp_bridge_access_lead(s_apu_access_adr, s_apu_lead) : s_apu_lead;
+  uint32_t lead = s_apu_lead;
+  if (s_apu_access_adr) {
+    const uint32_t own = interp_bridge_access_lead(s_apu_access_adr, 0xffffffffu);
+    lead = own != 0xffffffffu ? own : s_apu_lead + s_apu_access_after;
+  }
   /* A write lands at the end of its 6-clock bus cycle, 4 after the sample point. */
   if (s_apu_access_write) lead += 4;
   const uint64_t start = g_cpu.master_cycles;
@@ -2064,13 +2073,21 @@ void WriteRegWord(uint16 reg, uint16 value) {
     WriteVramWord(g_ppu, value);
     return;
   }
-  // APU port quirk: 16-bit STA $2140 transfers data via $2141 (hi)
-  // and the ack-trigger via $2140 (lo). On real hardware both bytes
-  // hit the bus together; SMW's SPC IPL upload protocol reads $2141
-  // the moment it sees $2140 change. If we write lo first the IPL
-  // latches stale $2141. Order hi-then-lo so $2141 is in place
-  // before $2140 fires the trigger.
   if (reg >= 0x2140 && reg <= 0x217F) {
+    if (rtl_apu_master_clock()) {
+      /* On hardware the low byte is written first and the high byte one bus
+       * access later; each reaches the SPC at its own clock, so the order and
+       * the gap are what the timeline sees. */
+      WriteReg(reg, (uint8)value);
+      s_apu_access_after = cpu_region_speed(reg);
+      WriteReg(reg + 1, value >> 8);
+      s_apu_access_after = 0;
+      return;
+    }
+    /* Compensation for the legacy APU timing, where both bytes land at the
+     * same SPC time and the SPC can run between the two host writes. An
+     * upload loop reads $2141 as soon as it sees $2140 change, so $2141 must
+     * already be in place: write the high byte first. */
     WriteReg(reg + 1, value >> 8);
     WriteReg(reg, (uint8)value);
     return;
