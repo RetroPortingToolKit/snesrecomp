@@ -337,7 +337,7 @@ void RtlSetCpuAccessClockHook(RtlCpuAccessClockHook hook) { s_cpu_access_clock =
  * access's own cycle; anything else uses the instruction-wide lead. */
 static uint16_t s_apu_access_adr;
 static bool s_apu_access_write;
-static uint64_t rtl_apu_half_ticks(void) {
+static uint64_t rtl_apu_access_master(void) {
   extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
   uint32_t lead = s_apu_access_adr ? interp_bridge_access_lead(s_apu_access_adr, s_apu_lead) : s_apu_lead;
   /* A write lands at the end of its 6-clock bus cycle, 4 after the sample point. */
@@ -347,9 +347,21 @@ static uint64_t rtl_apu_half_ticks(void) {
   /* A refresh point from the instruction's start up to its access stalls
    * the access; the clock pays for it at the next charge. */
   if (snes_refresh_at_beam() && snes_next_refresh(g_snes, start - 1u) <= start + lead) m += 40u;
+  return m;
+}
+static uint64_t rtl_apu_half_ticks(void) {
+  const uint64_t m = rtl_apu_access_master();
   return (m / RTL_MASTER_PER_SEC) * RTL_SMP_HALF_PER_SEC +
          (m % RTL_MASTER_PER_SEC) * RTL_SMP_HALF_PER_SEC / RTL_MASTER_PER_SEC;
 }
+/* Port edges, as bsnes (sfc/cpu/io.cpp, sfc/smp/io.cpp, sfc/smp/memory.cpp):
+ * the two chips meet only at port accesses. An SPC port read in cycle c
+ * samples half a cycle in (half-cycle 2c+1) and sees CPU writes that ended
+ * by then; an SPC port write lands at the end of its cycle (half-cycle 2c+2)
+ * and a CPU read sees it only if that is strictly before the read's sample
+ * point. Computed from master clocks exactly (no rounding to half-cycles).
+ * SNESRECOMP_APU_REFERENCE=mesen keeps the earlier half-cycle edges. */
+static bool rtl_apu_edges_mesen(void) { return apu_reference_mesen(); }
 /* SPC cycle c starts at half-cycle 2c. A state load or reset leaves portClock
  * elsewhere: re-anchor when the two are far apart. */
 static int64_t rtl_apu_spc_cycle(int64_t half) {
@@ -363,11 +375,32 @@ static int64_t rtl_apu_spc_cycle(int64_t half) {
 }
 /* A write at half-cycle h is seen by SPC accesses from half-cycle h + 2 on. */
 static uint64_t rtl_apu_write_target(void) {
+  if (!rtl_apu_edges_mesen()) {
+    /* First c with (2c+1) half-cycles >= the write's end, in master clocks:
+     * c >= (m*H - M) / 2M, H/M the half-cycle/master ratio. */
+    const int64_t m = (int64_t)rtl_apu_access_master();
+    const int64_t M = (int64_t)RTL_MASTER_PER_SEC, H = (int64_t)RTL_SMP_HALF_PER_SEC;
+    const int64_t num = m * H - M + (int64_t)s_apu_kr * M;
+    const int64_t cyc = num <= 0 ? 0 : (num + 2 * M - 1) / (2 * M);
+    int64_t c = rtl_apu_spc_cycle(2 * cyc);
+    return c < 0 ? 0 : (uint64_t)c;
+  }
   int64_t c = rtl_apu_spc_cycle((int64_t)rtl_apu_half_ticks() + 3 + s_apu_kr);
   return c < 0 ? 0 : (uint64_t)c;
 }
 /* A read at half-cycle h sees SPC writes made by half-cycle h. */
 static uint64_t rtl_apu_read_last(void) {
+  if (!rtl_apu_edges_mesen()) {
+    /* Last c with (2c+2) half-cycles < the read's sample point:
+     * c < (m*H - 2M) / 2M. */
+    const int64_t m = (int64_t)rtl_apu_access_master();
+    const int64_t M = (int64_t)RTL_MASTER_PER_SEC, H = (int64_t)RTL_SMP_HALF_PER_SEC;
+    const int64_t num = m * H - 2 * M - (int64_t)s_apu_kw * M;
+    if (num <= 0) return 0;
+    const int64_t cyc = (num - 1) / (2 * M);
+    int64_t c = rtl_apu_spc_cycle(2 * cyc);
+    return c < 0 ? 0 : (uint64_t)c;
+  }
   int64_t c = rtl_apu_spc_cycle((int64_t)rtl_apu_half_ticks() - s_apu_kw);
   return c < 0 ? 0 : (uint64_t)c;
 }
