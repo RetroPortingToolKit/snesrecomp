@@ -121,6 +121,20 @@ void apu_free(Apu* apu) {
   free(apu);
 }
 
+/* Which emulator's APU conventions to follow where the two differ
+ * (SNESRECOMP_APU_REFERENCE): bsnes (default) starts the SPC's first
+ * instruction at power-on and has the two chips meet at port accesses as in
+ * sfc/smp; mesen keeps the earlier MesenCE-measured 3-cycle reset and
+ * half-cycle port edges. */
+bool apu_reference_mesen(void) {
+  static int mesen = -1;
+  if (mesen < 0) {
+    const char *e = getenv("SNESRECOMP_APU_REFERENCE");
+    mesen = e && !strcmp(e, "mesen");
+  }
+  return mesen;
+}
+
 void apu_reset(Apu* apu) {
   apu->romReadable = true; // before resetting spc, because it reads reset vector from it
   spc_reset(apu->spc);
@@ -142,9 +156,10 @@ void apu_reset(Apu* apu) {
     apu->timer[i].counter = 0;
     apu->timer[i].enabled = false;
   }
-  /* Access-exact timing: the IPL's first $F4 access lands on SPC cycle 2400
-   * from power-on (MesenCE), which a 3-cycle reset gives this core. */
-  apu->cpuCyclesLeft = apu_accessCycles() ? 3 : 7;
+  /* Access-exact timing: bsnes runs the IPL's first instruction from cycle 0
+   * (its $F4 poll then starts on cycle 2404); MesenCE has it land on cycle
+   * 2407, which a 3-cycle reset gives this core. */
+  apu->cpuCyclesLeft = apu_accessCycles() ? (apu_reference_mesen() ? 3 : 0) : 7;
   apu->portClock = 0;
   apu->holdActive = false;
   apu->held = false;

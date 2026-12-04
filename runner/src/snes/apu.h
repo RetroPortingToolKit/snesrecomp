@@ -105,6 +105,7 @@ void apu_port_sched_restore(Apu *apu, const ApuPortSched *in);
 Apu* apu_init();
 void apu_free(Apu* apu);
 void apu_reset(Apu* apu);
+bool apu_reference_mesen(void);
 void apu_cycle(Apu* apu);
 /* Advance one bounded job. The build selects scalar clocks or native event
  * spans; both preserve port order, SPC/timer state and DSP sample edges. */
