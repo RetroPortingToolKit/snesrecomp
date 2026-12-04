@@ -497,7 +497,9 @@ void snes_catchup_stats(uint64_t *calls, uint64_t *cycles) {
 
 uint8_t snes_readBBus(Snes* snes, uint8_t adr) {
   if(adr < 0x40) {
-    return ppu_read(g_ppu, adr);
+    extern uint8_t rtl_cpu_open_bus(void);
+    const uint8_t v = ppu_read(g_ppu, adr);
+    return ppu_reg_drives_bus(adr) ? v : rtl_cpu_open_bus();
   }
   if(adr < 0x80) {
     // APU port read ($2140-$217F). Synchronize the SPC to this exact guest
