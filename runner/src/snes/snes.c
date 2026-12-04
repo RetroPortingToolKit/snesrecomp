@@ -252,10 +252,10 @@ void snes_free(Snes* snes) {
 
 /* RTLS v5 and earlier serialized beamMasterLast between vPos and
  * apuCatchupCycles (+8 bytes). v6+ keeps it host-only (before hPos). */
-static uint32_t s_saveload_version = 12;
+static uint32_t s_saveload_version = 13;
 
 void snes_saveload_set_version(uint32_t version) {
-  s_saveload_version = version ? version : 12;
+  s_saveload_version = version ? version : 13;
 }
 
 uint32_t snes_saveload_get_version(void) { return s_saveload_version; }
@@ -358,6 +358,26 @@ void snes_saveload(Snes *snes, SaveLoadInfo *sli) {
     sli->func(sli, &snes->fieldParity, sizeof(snes->fieldParity));
   else
     snes->fieldParity = false;
+  /* v13: the multiply/divide in flight. The epoch is an absolute CPU clock:
+   * meaningful where the clock is restored with the state; otherwise it is
+   * stale or ahead of the current clock, and the first access settles the
+   * operation. Written through locals, so a save leaves the fields as they
+   * are. */
+  if (s_saveload_version >= 13) {
+    uint8_t kind = snes->aluKind, ctr = snes->aluCtr;
+    uint32_t shift = snes->aluShift;
+    uint64_t epoch = snes->aluEpoch;
+    sli->func(sli, &kind, sizeof(kind));
+    sli->func(sli, &ctr, sizeof(ctr));
+    sli->func(sli, &shift, sizeof(shift));
+    sli->func(sli, &epoch, sizeof(epoch));
+    snes->aluKind = kind <= 2 ? kind : 0;
+    snes->aluCtr = snes->aluKind ? (ctr <= 16 ? ctr : 16) : 0;
+    snes->aluShift = shift;
+    snes->aluEpoch = epoch;
+  } else {
+    snes->aluKind = snes->aluCtr = 0;
+  }
 
   snes->cpu->e = 0;
 }
@@ -396,6 +416,7 @@ void snes_reset(Snes* snes, bool hard) {
   s_latch_snes = snes;
   g_ppu_latch_position_hook = snes_latch_position;
   g_ppu_beam_hook = snes_ppu_beam;
+  snes->aluKind = snes->aluCtr = 0;
   snes->multiplyA = 0xff;
   snes->multiplyResult = 0xfe01;
   snes->divideA = 0xffff;
@@ -863,6 +884,76 @@ static void snes_charge_dma_slot(Snes *snes, uint32_t clocks) {
   else snes_sync_master_clock(snes, snes->beamMasterLast + clocks);
 }
 
+/* Hardware multiply/divide ($4202-$4206, results $4214-$4217). One step runs
+ * per S-CPU bus cycle, eight for a multiply and sixteen for a divide
+ * (bsnes cpu-io.cpp:163-192 starts them, timing.cpp:143-168 steps them). The
+ * live RDMPY/RDDIV are multiplyResult/divideResult; a read sees the steps
+ * that finished before its own cycle, a write those plus its own cycle's.
+ *
+ * Bus cycles last 6, 8 or 12 clocks and the access clock does not say which.
+ * A step is counted per 6 clocks, the shortest cycle: code that waits the
+ * documented number of cycles always reads a finished result, and a read in a
+ * slower stretch can see a result up to a third of the span early. DRAM
+ * refresh (five more steps each line in bsnes) is not counted.
+ *
+ * Latency applies only to an access whose own clock is known (the interpreter's
+ * per-access lead). Compiled code stamps accesses at the end of its block, so
+ * an operation it starts, or any access it makes, settles the operation. */
+#define SNES_ALU_STEP_CLOCKS 6u
+#define SNES_ALU_NO_LEAD 0xffffffffu
+
+static void snes_alu_step(Snes *snes) {
+  snes->aluCtr--;
+  if (snes->aluKind == 1) {
+    if (snes->divideResult & 1) snes->multiplyResult = (uint16_t)(snes->multiplyResult + snes->aluShift);
+    snes->divideResult >>= 1;
+    snes->aluShift <<= 1;
+  } else {
+    snes->divideResult = (uint16_t)(snes->divideResult << 1);
+    snes->aluShift >>= 1;
+    if (snes->multiplyResult >= snes->aluShift) {
+      snes->multiplyResult = (uint16_t)(snes->multiplyResult - snes->aluShift);
+      snes->divideResult |= 1;
+    }
+  }
+  if (!snes->aluCtr) snes->aluKind = 0;
+}
+
+static void snes_alu_settle(Snes *snes) {
+  while (snes->aluCtr) snes_alu_step(snes);
+}
+
+/* The access clock of the register access at `adr`, or false if unknown. */
+static bool snes_alu_access_clock(uint16_t adr, uint64_t *at) {
+  extern uint64_t rtl_cpu_master_now(void);
+  extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+  const uint32_t lead = interp_bridge_access_lead(adr, SNES_ALU_NO_LEAD);
+  if (lead == SNES_ALU_NO_LEAD) return false;
+  *at = rtl_cpu_master_now() + lead;
+  return true;
+}
+
+/* Run the steps that have happened before this access. */
+static void snes_alu_sync(Snes *snes, uint16_t adr, bool is_write) {
+  if (!snes->aluCtr) return;
+  uint64_t at;
+  if (!snes_alu_access_clock(adr, &at) || at < snes->aluEpoch) {
+    snes_alu_settle(snes);
+    return;
+  }
+  uint64_t n = (at - snes->aluEpoch) / SNES_ALU_STEP_CLOCKS;
+  if (!is_write) n = n ? n - 1 : 0;
+  if (n > snes->aluCtr) n = snes->aluCtr;
+  snes->aluEpoch += n * SNES_ALU_STEP_CLOCKS;
+  while (n--) snes_alu_step(snes);
+}
+
+static void snes_alu_start(Snes *snes, uint16_t adr, uint8_t kind, uint8_t steps) {
+  snes->aluKind = kind;
+  snes->aluCtr = steps;
+  if (!snes_alu_access_clock(adr, &snes->aluEpoch)) snes_alu_settle(snes);
+}
+
 uint8_t snes_readReg(Snes* snes, uint16_t adr) {
   switch(adr) {
     case 0x4210: {
@@ -959,12 +1050,16 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
        * and bit 7 is port 2's (which doubles as the PPU counter latch). */
       return joypad_read_iobit();
     case 0x4214:
+      snes_alu_sync(snes, adr, false);
       return snes->divideResult & 0xff;
     case 0x4215:
+      snes_alu_sync(snes, adr, false);
       return snes->divideResult >> 8;
     case 0x4216:
+      snes_alu_sync(snes, adr, false);
       return snes->multiplyResult & 0xff;
     case 0x4217:
+      snes_alu_sync(snes, adr, false);
       return snes->multiplyResult >> 8;
     case 0x4016:  /* JOYSER0 — manual joypad read, port 1. */
     case 0x4017:  /* JOYSER1 — manual joypad read, port 2. */
@@ -1051,9 +1146,15 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
       break;  
     }
     case 0x4203: {
-      snes->multiplyResult = snes->multiplyA * val;
-      /* The hardware shifts B:A out of RDDIV, leaving B there. */
-      snes->divideResult = val;
+      /* A write while an operation runs only clears RDMPY; it does not
+       * restart (bsnes cpu-io.cpp:163-164). Otherwise B:A is loaded into
+       * RDDIV and shifted out, leaving B there once the steps are done. */
+      snes_alu_sync(snes, adr, true);
+      snes->multiplyResult = 0;
+      if (snes->aluCtr) break;
+      snes->divideResult = (uint16_t)(val << 8 | snes->multiplyA);
+      snes->aluShift = val;
+      snes_alu_start(snes, adr, 1, 8);
       break;
     }
     case 0x4204: {
@@ -1065,13 +1166,14 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
       break;
     }
     case 0x4206: {
-      if(val == 0) {
-        snes->divideResult = 0xffff;
-        snes->multiplyResult = snes->divideA;
-      } else {
-        snes->divideResult = snes->divideA / val;
-        snes->multiplyResult = snes->divideA % val;
-      }
+      /* RDMPY takes the dividend at once; the quotient is built a bit per
+       * step in RDDIV, shifting out its old contents (bsnes
+       * cpu-io.cpp:184-192). Ignored for starting while an operation runs. */
+      snes_alu_sync(snes, adr, true);
+      snes->multiplyResult = snes->divideA;
+      if (snes->aluCtr) break;
+      snes->aluShift = (uint32_t)val << 16;
+      snes_alu_start(snes, adr, 2, 16);
       break;
     }
     case 0x4207: {
