@@ -211,6 +211,16 @@ echo "=== live HDMA CPU stalls and mid-field channel/table changes ==="
     $GC_SECTIONS_LINKER -o "$OUT/hdma_cpu_stall_test"
 "$OUT/hdma_cpu_stall_test"
 
+echo "=== WAI wake clock (6-clock idle grid, IRQ and NMI phases) ==="
+"$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/frame_driver/wai_wake_test.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/wai_wake_test"
+"$OUT/wai_wake_test" exact
+"$OUT/wai_wake_test" plain
+
 echo "=== fiber snapshot (rewindable execution position) ==="
 # Darwin exposes the POSIX context API but marks it deprecated.
 "$CC" $FIBER_PLATFORM_FLAGS -std=c11 -Wall -Wextra -Werror -O1 \
