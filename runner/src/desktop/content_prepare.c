@@ -26,13 +26,23 @@ static int PrepareThread(void *opaque) {
   return 0;
 }
 
+/* No window or worker: prepare on this thread so stock still starts. */
+static int PrepareWithoutWindow(const char *label, const char *path,
+                                void (*prepare)(const char *)) {
+  fprintf(stderr, "[content] preparation window unavailable (%s); preparing without it\n",
+          SDL_GetError());
+  fprintf(stderr, "[content] %s\n", label);
+  prepare(path);
+  return 1;
+}
+
 int SnesHostPrepareContent(const char *label, const char *path,
                           void (*prepare)(const char *)) {
   if (!prepare) return 1;
   if (!label || !*label) label = "Preparing content";
   unsigned flags = getenv("SNESRECOMP_WINDOW_HIDDEN") ? SDL_WINDOW_HIDDEN : 0;
   SDL_Window *window = snesrecomp_sdl_create_window(label, 480, 112, flags);
-  if (!window) return 0;
+  if (!window) return PrepareWithoutWindow(label, path, prepare);
 #if SNESRECOMP_SDL3
   SDL_Renderer *renderer = SDL_CreateRenderer(window, NULL);
 #else
@@ -44,7 +54,7 @@ int SnesHostPrepareContent(const char *label, const char *path,
   if (!thread) {
     if (renderer) SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
-    return 0;
+    return PrepareWithoutWindow(label, path, prepare);
   }
   fprintf(stderr, "[content] %s\n", label);
   int closed = 0;

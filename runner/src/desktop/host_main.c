@@ -4495,7 +4495,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   /* Before after_config, so a port that wants to inspect the parsed rewind
    * settings sees the same opt-in the writer will honour. */
   if (game->rewind_settings) ConfigEnableRewindKeys();
-  char app_save_root[256]="saves";
+  char app_save_root[RTL_SAVE_PATH_MAX]="saves";
   if(game->save_root)snprintf(app_save_root,sizeof(app_save_root),"%s",game->save_root);
   else if(game->sram_path) {
     const char *last=NULL;
@@ -4510,7 +4510,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     /* The host writes SRAM on exit even without autosave. Playback must
      * never overwrite the player's progress. */
     g_config.autosave = false;
-    char replay_root[256];
+    char replay_root[RTL_SAVE_PATH_MAX];
     const char *suffix=!strncmp(RtlSaveBaseRoot(),"saves",5)?RtlSaveBaseRoot()+5:"";
     snprintf(replay_root,sizeof(replay_root),"replay-saves%s",suffix);
     if(!RtlSetSaveContextRoot(replay_root))Die("Invalid replay save folder");

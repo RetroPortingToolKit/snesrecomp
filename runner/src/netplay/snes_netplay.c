@@ -274,8 +274,8 @@ typedef struct {
     int          use_ice;
     int          ice_hub;     /* adopted waiting-room ICE agents */
     int          guest_sandbox;      /* save root redirected to saves/netplay */
-    char         previous_save_root[256];
-    char         previous_save_context[256];
+    char         previous_save_root[RTL_SAVE_ROOT_MAX];
+    char         previous_save_context[RTL_SAVE_ROOT_MAX];
     int          sram_sync_sent;     /* host: SRAM blob transfer started */
     int          sram_sync_done;     /* both: initial SRAM sync finished */
     int          host_sram_applied;  /* host already has live SRAM */
@@ -1254,7 +1254,7 @@ int snes_netplay_start(const SnesNetplayConfig *cfg)
     snprintf(g_np.previous_save_context,sizeof(g_np.previous_save_context),"%s",RtlSaveContextRoot());
     /* Guest scope derives from this app/replay, never a global saves folder. */
     if (g_np.local_slot != 0) {
-        char sandbox[256];
+        char sandbox[RTL_SAVE_PATH_MAX];
         snprintf(sandbox,sizeof(sandbox),"%s/netplay",RtlSaveContextRoot());
         if(!RtlSetSaveContextRoot(sandbox))return -1;
         RtlEnsureSaveDir();
@@ -1413,10 +1413,14 @@ static void np_enter_load_ready(int slot)
 
 static int np_write_slot_file(int slot, const void *data, size_t size)
 {
-    char name[128];
+    char name[RTL_SAVE_PATH_MAX];
     FILE *f;
     RtlEnsureSaveDir();
     RtlSaveSlotPath(slot, name, sizeof(name));
+    if (!name[0]) {
+        fprintf(stderr, "snes_netplay: failed to write slot %d (path too long)\n", slot);
+        return -1;
+    }
     f = fopen(name, "wb");
     if (!f) {
         fprintf(stderr, "snes_netplay: failed to write %s\n", name);
@@ -1434,11 +1438,12 @@ static int np_write_slot_file(int slot, const void *data, size_t size)
 
 static int np_read_slot_file(int slot, uint8_t **out, size_t *out_size)
 {
-    char name[128];
+    char name[RTL_SAVE_PATH_MAX];
     FILE *f;
     long sz;
     uint8_t *buf;
     RtlSaveSlotPath(slot, name, sizeof(name));
+    if (!name[0]) return -1;
     f = fopen(name, "rb");
     if (!f) return -1;
     if (fseek(f, 0, SEEK_END) != 0) {
@@ -1599,11 +1604,20 @@ static int np_snapshot(uint8_t **out, size_t *size, rnet_u32 *crc)
     return 1;
 }
 
-static void np_thumb_path(int slot, char *buf, size_t cap)
+static int np_thumb_path(int slot, char *buf, size_t cap)
 {
-    char sav[192];
+    char sav[RTL_SAVE_PATH_MAX];
+    int written;
+    if (cap) buf[0] = '\0';
     RtlSaveSlotPath(slot, sav, sizeof(sav));
-    snprintf(buf, cap, "%s.thumb", sav);
+    if (!sav[0]) return 0;
+    written = snprintf(buf, cap, "%s.thumb", sav);
+    if (written < 0 || (size_t)written >= cap) {
+        if (cap) buf[0] = '\0';
+        fprintf(stderr, "snes_netplay: slot %d thumbnail path too long\n", slot);
+        return 0;
+    }
+    return 1;
 }
 
 /* Slot transfer payload: magic, state size, state bytes, thumbnail bytes. */
@@ -1611,11 +1625,10 @@ static int np_slot_blob(int slot, uint8_t **out, size_t *out_size)
 {
     uint8_t *state = NULL, *blob;
     size_t state_size = 0, thumb_size = 0;
-    char path[256];
-    FILE *f;
+    char path[RTL_SAVE_PATH_MAX];
+    FILE *f = NULL;
     if (np_read_slot_file(slot, &state, &state_size) != 0) return 0;
-    np_thumb_path(slot, path, sizeof(path));
-    f = fopen(path, "rb");
+    if (np_thumb_path(slot, path, sizeof(path))) f = fopen(path, "rb");
     if (f) {
         if (fseek(f, 0, SEEK_END) == 0) { long t = ftell(f); thumb_size = t > 0 ? (size_t)t : 0; }
         rewind(f);
@@ -1636,14 +1649,14 @@ static int np_slot_blob(int slot, uint8_t **out, size_t *out_size)
 static int np_store_slot_blob(int slot, const uint8_t *blob, size_t size)
 {
     uint32_t magic, state_size;
-    char path[256];
+    char path[RTL_SAVE_PATH_MAX];
     FILE *f;
     if (size < 8) return 0;
     memcpy(&magic, blob, 4); memcpy(&state_size, blob + 4, 4);
     if (magic != NP_SLOT_BLOB_MAGIC || state_size > size - 8) return 0;
     if (np_write_slot_file(slot, blob + 8, state_size) != 0) return 0;
-    np_thumb_path(slot, path, sizeof(path));
-    if (size > 8 + (size_t)state_size && (f = fopen(path, "wb")) != NULL) {
+    if (size > 8 + (size_t)state_size && np_thumb_path(slot, path, sizeof(path)) &&
+        (f = fopen(path, "wb")) != NULL) {
         fwrite(blob + 8 + state_size, 1, size - 8 - state_size, f);
         fclose(f);
     }
@@ -2204,9 +2217,9 @@ static void np_guest_handle_probe(void)
         g_np.menu != NP_MENU_OFF) {
         rnet_u32 local_sz = 0, local_crc = 0;
         if (op == RNET_STATE_OP_LOAD && np_force_mismatch(4)) {
-            char path[256];
+            char path[RTL_SAVE_PATH_MAX];
             RtlSaveSlotPath((int)slot, path, sizeof(path));
-            remove(path);
+            if (path[0]) remove(path);
             fprintf(stderr, "snes_netplay: menu FORCED empty slot=%u (validation knob)\n",
                     (unsigned)slot);
         }

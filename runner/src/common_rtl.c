@@ -1776,9 +1776,16 @@ void RtlAudioRewindProducer(uint32_t cursor) {
 }
 
 void RtlSaveLoad(int cmd, int slot) {
-  char name[128];
+  char name[RTL_SAVE_PATH_MAX];
   RtlEnsureSaveDir();
   RtlSaveSlotPath(slot, name, sizeof(name));
+  if (!name[0]) {
+    fprintf(stderr, "*** %s slot %d FAILED: save path too long\n",
+      cmd == kSaveLoad_Save ? "Saving" : "Loading", slot);
+    host_report_breadcrumb("savestate %s FAILED: path too long",
+      cmd == kSaveLoad_Save ? "save" : "load");
+    return;
+  }
   printf("*** %s slot %d: %s\n",
     cmd == kSaveLoad_Save ? "Saving" : "Loading", slot, name);
   /* Breadcrumb the operation: a crash shortly after a state load is a
@@ -2912,13 +2919,13 @@ void RtlRenderAudio(int16 *audio_buffer, int samples, int channels) {
  * cannot overwrite personal progress. Older builds named the SRAM after the
  * game's internal title ("smw" for every title); RtlMigrateLegacySram copies
  * that forward the first time the generic name is used under the main root. */
-static char s_save_root[256] = "saves";
-static char s_save_base[256] = "saves";
-static char s_save_context[256] = "saves";
-static char s_quick_save_root[256];
+static char s_save_root[RTL_SAVE_ROOT_MAX] = "saves";
+static char s_save_base[RTL_SAVE_ROOT_MAX] = "saves";
+static char s_save_context[RTL_SAVE_ROOT_MAX] = "saves";
+static char s_quick_save_root[RTL_SAVE_ROOT_MAX];
 
 static bool save_path_safe(const char *path) {
-  if (!path || !*path || strlen(path) >= sizeof(s_save_root)) return false;
+  if (!path || !*path) return false;
   for (const char *p=path; *p;) {
     const char *end=p; while (*end && *end!='/' && *end!='\\') ++end;
     if (end-p==2 && p[0]=='.' && p[1]=='.') return false;
@@ -2926,38 +2933,66 @@ static bool save_path_safe(const char *path) {
   }
   return true;
 }
+/* Longest file name appended to a root: "/" + title or prefix + "_save" +
+ * an int slot + ".sav" + ".thumb". Covers save.srm and every Quick form. */
+static size_t save_suffix_max(void) {
+  size_t name=0;
+  if (g_rtl_game_info && g_rtl_game_info->save_name_prefix)
+    name=strlen(g_rtl_game_info->save_name_prefix);
+  if (g_rtl_game_info && g_rtl_game_info->title && strlen(g_rtl_game_info->title)>name)
+    name=strlen(g_rtl_game_info->title);
+  return 1+name+5+11+4+6;
+}
+static bool save_root_fits(const char *root, const char *what) {
+  size_t n=strlen(root);
+  if (n<RTL_SAVE_ROOT_MAX && n+save_suffix_max()<RTL_SAVE_PATH_MAX) return true;
+  fprintf(stderr,"[saves] %s folder is too long (%lu bytes); keeping the previous folder\n",
+          what,(unsigned long)n);
+  return false;
+}
+static bool save_path_built(int written, char *buf, size_t cap, const char *what) {
+  if (written>=0 && (size_t)written<cap) return true;
+  fprintf(stderr,"[saves] %s path does not fit %lu bytes; save/load FAILED\n",
+          what,(unsigned long)cap);
+  if (cap) buf[0]=0;
+  return false;
+}
 static bool save_path_under(const char *path, const char *base) {
   size_t n=strlen(base);
   return !strncmp(path,base,n) && (!path[n] || path[n]=='/' || path[n]=='\\');
 }
-static void resolve_save_root(const char *input, char *out, size_t cap) {
-  char requested[256];
-  snprintf(requested,sizeof(requested),"%s",input && *input ? input:s_save_context);
+/* Writes `out` only on success; a refused root leaves the previous one. */
+static bool resolve_save_root(const char *input, char *out, size_t cap, const char *what) {
+  const char *source=input && *input ? input:s_save_context;
+  if (strlen(source)>=RTL_SAVE_ROOT_MAX) return save_root_fits(source,what);
+  char requested[RTL_SAVE_ROOT_MAX];
+  snprintf(requested,sizeof(requested),"%s",source);
   size_t n=strlen(requested);
   while(n>1 && (requested[n-1]=='/' || requested[n-1]=='\\'))requested[--n]=0;
   const char *suffix=NULL;
   if (!save_path_safe(requested)) {
     fprintf(stderr,"[saves] Invalid save folder; retaining the application scope\n");
-    snprintf(out,cap,"%s",s_save_context); return;
+    snprintf(out,cap,"%s",s_save_context); return true;
   }
+  char resolved[RTL_SAVE_PATH_MAX];
   if (save_path_under(requested,s_save_context)) {
-    snprintf(out,cap,"%s",requested); return;
+    snprintf(resolved,sizeof(resolved),"%s",requested);
+  } else {
+    if (save_path_under(requested,s_save_base)) suffix=requested+strlen(s_save_base);
+    else if (save_path_under(requested,"saves")) suffix=requested+5;
+    if (suffix) snprintf(resolved,sizeof(resolved),"%s%s",s_save_context,suffix);
+    else if (strcmp(s_save_context,s_save_base)) {
+      fprintf(stderr,"[saves] Save folder kept inside the protected session scope\n");
+      snprintf(resolved,sizeof(resolved),"%s",s_save_context);
+    } else snprintf(resolved,sizeof(resolved),"%s",requested);
   }
-  if (save_path_under(requested,s_save_base)) suffix=requested+strlen(s_save_base);
-  else if (save_path_under(requested,"saves")) suffix=requested+5;
-  if (suffix) {
-    if (strlen(s_save_context)+strlen(suffix)>=cap) {
-      fprintf(stderr,"[saves] Save folder is too long; retaining application scope\n");
-      snprintf(out,cap,"%s",s_save_context);
-    } else snprintf(out,cap,"%s%s",s_save_context,suffix);
-  } else if (strcmp(s_save_context,s_save_base)) {
-    fprintf(stderr,"[saves] Save folder kept inside the protected session scope\n");
-    snprintf(out,cap,"%s",s_save_context);
-  } else snprintf(out,cap,"%s",requested);
+  if (!save_root_fits(resolved,what) || strlen(resolved)>=cap) return false;
+  snprintf(out,cap,"%s",resolved);
+  return true;
 }
 int RtlSetSaveBaseRoot(const char *root) {
   if(!root || !*root)root="saves";
-  if(!save_path_safe(root))return 0;
+  if(!save_path_safe(root) || !save_root_fits(root,"Application save"))return 0;
   snprintf(s_save_base,sizeof(s_save_base),"%s",root);
   size_t n=strlen(s_save_base);
   while(n>1 && (s_save_base[n-1]=='/' || s_save_base[n-1]=='\\'))s_save_base[--n]=0;
@@ -2970,8 +3005,8 @@ const char *RtlSaveBaseRoot(void) {return s_save_base;}
 const char *RtlSaveContextRoot(void) {return s_save_context;}
 int RtlSetSaveContextRoot(const char *root) {
   if(!root || !*root)root=s_save_base;
-  if(!save_path_safe(root))return 0;
-  char copy[256];snprintf(copy,sizeof(copy),"%s",root);
+  if(!save_path_safe(root) || !save_root_fits(root,"Session save"))return 0;
+  char copy[RTL_SAVE_ROOT_MAX];snprintf(copy,sizeof(copy),"%s",root);
   snprintf(s_save_context,sizeof(s_save_context),"%s",copy);
   snprintf(s_save_root,sizeof(s_save_root),"%s",copy);
   s_quick_save_root[0]=0;
@@ -2979,15 +3014,15 @@ int RtlSetSaveContextRoot(const char *root) {
 }
 void RtlSetQuickSaveRoot(const char *root) {
   if(!root || !*root)s_quick_save_root[0]=0;
-  else resolve_save_root(root,s_quick_save_root,sizeof(s_quick_save_root));
+  else resolve_save_root(root,s_quick_save_root,sizeof(s_quick_save_root),"Quick save");
 }
 void RtlSetSaveRoot(const char *root) {
-  resolve_save_root(root,s_save_root,sizeof(s_save_root));
+  resolve_save_root(root,s_save_root,sizeof(s_save_root),"Save");
 }
 const char *RtlSaveRoot(void) { return s_save_root; }
 
 static void ensure_save_root(const char *root) {
-  char directory[256];snprintf(directory,sizeof(directory),"%s",root);
+  char directory[RTL_SAVE_ROOT_MAX];snprintf(directory,sizeof(directory),"%s",root);
   for(size_t i=1;;++i) {
     if(directory[i] && directory[i]!='/' && directory[i]!='\\')continue;
     char saved=directory[i];directory[i]=0;
@@ -3007,39 +3042,47 @@ void RtlEnsureSaveDir(void) {
 }
 
 void RtlSaveSlotPath(int slot, char *buf, size_t buflen) {
+  if (!buf || !buflen) return;
   const char *prefix = g_rtl_game_info ? g_rtl_game_info->save_name_prefix : NULL;
+  int written;
   if (slot == SNES_SAVESTATE_QUICK_SLOT) {
     const char *root = s_quick_save_root[0] ? s_quick_save_root : s_save_root;
     if (prefix)
-      snprintf(buf, buflen, "%s/%squick.sav", root, prefix);
+      written = snprintf(buf, buflen, "%s/%squick.sav", root, prefix);
     else if (g_rtl_game_info && g_rtl_game_info->title)
-      snprintf(buf, buflen, "%s/%s_quick.sav", root, g_rtl_game_info->title);
+      written = snprintf(buf, buflen, "%s/%s_quick.sav", root, g_rtl_game_info->title);
     else
-      snprintf(buf, buflen, "%s/quick.sav", root);
+      written = snprintf(buf, buflen, "%s/quick.sav", root);
+    save_path_built(written, buf, buflen, "Quick save");
     return;
   }
   if (prefix)
-    snprintf(buf, buflen, "%s/%s%d.sav", s_save_root, prefix, slot);
+    written = snprintf(buf, buflen, "%s/%s%d.sav", s_save_root, prefix, slot);
   else if (g_rtl_game_info && g_rtl_game_info->title)
-    snprintf(buf, buflen, "%s/%s_save%d.sav", s_save_root, g_rtl_game_info->title, slot);
+    written = snprintf(buf, buflen, "%s/%s_save%d.sav", s_save_root, g_rtl_game_info->title, slot);
   else
-    snprintf(buf, buflen, "%s/save%d.sav", s_save_root, slot);
+    written = snprintf(buf, buflen, "%s/save%d.sav", s_save_root, slot);
+  save_path_built(written, buf, buflen, "Save slot");
 }
 
 void RtlSramFilePath(char *buf, size_t buflen) {
-  snprintf(buf, buflen, "%s/save.srm", s_save_root);
+  if (!buf || !buflen) return;
+  save_path_built(snprintf(buf, buflen, "%s/save.srm", s_save_root),
+                  buf, buflen, "Battery save");
 }
 
 void RtlMigrateLegacySram(const char *legacy_title) {
   /* Only migrate into the main offline root — never into a netplay sandbox. */
   if (!legacy_title || !*legacy_title) return;
   if (strcmp(s_save_root, "saves") != 0) return;
-  char cur_path[128];
+  char cur_path[RTL_SAVE_PATH_MAX];
   RtlSramFilePath(cur_path, sizeof(cur_path));
+  if (!cur_path[0]) return;
   FILE *cur = fopen(cur_path, "rb");
   if (cur) { fclose(cur); return; }   /* already on the generic name */
-  char legacy[64];
-  snprintf(legacy, sizeof(legacy), "saves/%s.srm", legacy_title);
+  char legacy[RTL_SAVE_PATH_MAX];
+  if (!save_path_built(snprintf(legacy, sizeof(legacy), "saves/%s.srm", legacy_title),
+                       legacy, sizeof(legacy), "Legacy battery save")) return;
   if (strcmp(legacy, cur_path) == 0) return;
   FILE *in = fopen(legacy, "rb");
   if (!in) return;
@@ -3058,9 +3101,13 @@ void RtlMigrateLegacySram(const char *legacy_title) {
 void RtlReadSram(void) {
   if (!g_sram || g_sram_size <= 0)
     return;
-  char path[128];
+  char path[RTL_SAVE_PATH_MAX];
   RtlMigrateLegacySram(g_rtl_game_info->title);
   RtlSramFilePath(path, sizeof(path));
+  if (!path[0]) {
+    fprintf(stderr, "[saves] Battery save read FAILED\n");
+    return;
+  }
   FILE *f = fopen(path, "rb");
   if (f) {
     if (fread(g_sram, 1, g_sram_size, f) != g_sram_size)
@@ -3116,9 +3163,13 @@ int RtlWriteSramImage(const char *path, const uint8 *bytes, size_t size) {
 int RtlTryWriteSram(void) {
   if (!g_sram || g_sram_size <= 0)
     return 1;
-  char path[128];
+  char path[RTL_SAVE_PATH_MAX];
   RtlEnsureSaveDir();
   RtlSramFilePath(path, sizeof(path));
+  if (!path[0]) {
+    fprintf(stderr, "[saves] Battery save write FAILED\n");
+    return 0;
+  }
   return RtlWriteSramImage(path, g_sram, (size_t)g_sram_size);
 }
 
