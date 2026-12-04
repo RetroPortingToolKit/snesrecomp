@@ -65,8 +65,8 @@ static uint32_t read_vector(uint32_t addr) {
 }
 
 static uint32_t reset_vector(void) { return read_vector(0x00FFFCu); }
-static uint32_t nmi_vector(void) { return read_vector(0x00FFEAu); }
-static uint32_t irq_vector(void) { return read_vector(0x00FFEEu); }
+static uint32_t nmi_vector(void) { return read_vector(cpu_interrupt_vector_address(&g_cpu, 1)); }
+static uint32_t irq_vector(void) { return read_vector(cpu_interrupt_vector_address(&g_cpu, 0)); }
 
 static void update_resume_pc(void) {
   uint32_t resume = interp_bridge_lle_resume_pc();
@@ -153,12 +153,11 @@ bool snes_beam_frame_driver_exact(void) {
 static const SnesBeamFrameHooks *s_hooks;
 void snes_beam_frame_driver_set_hooks(const SnesBeamFrameHooks *hooks) { s_hooks = hooks; }
 
-/* The interrupt sequence in native mode: 2 internal cycles (6 clocks each),
- * PB, PCH, PCL and P pushed to the WRAM stack and the vector read from bank
- * $00 ROM (8 each). MesenCE takes each field's NMI 76 clocks after V=225: the
- * instruction the beam crossed it in, then these 60. */
-#define BFD_INTERRUPT_CYCLES 8u
-#define BFD_INTERRUPT_CLOCKS (2u * 6u + 4u * 8u + 2u * 8u)
+/* The interrupt sequence (cpu_interrupt_entry_clocks): a read at the resume
+ * PC, one internal cycle, PB (native mode only), PCH, PCL and P pushed and the
+ * vector read, each access priced by its region. Native mode from slow ROM or
+ * WRAM with the stack in WRAM: 62 clocks; from FastROM: 60. */
+
 /* The NMI line rises at H=6 of line 225 and the CPU sees it at the start of
  * its next cycle: the NMI follows the first instruction with a cycle starting
  * there or later. The CPU half runs on to H=12 (a 6-clock last cycle starting
@@ -222,11 +221,15 @@ static uint64_t next_refresh_stop(uint64_t now) {
   return snes_refresh_at_beam() ? snes_next_refresh(g_snes, now) + 1u : UINT64_MAX;
 }
 
-static void take_interrupt(uint32_t vector, uint64_t frame_end, bool nmi) {
+static void take_interrupt(uint64_t frame_end, bool nmi) {
   if (s_hooks && s_hooks->interrupt_entry) s_hooks->interrupt_entry(nmi);
+  const uint32_t vector_address = cpu_interrupt_vector_address(&g_cpu, nmi);
+  const uint32_t vector = read_vector(vector_address);
+  const unsigned cycles = cpu_interrupt_entry_cycles(&g_cpu);
+  const uint32_t clocks = cpu_interrupt_entry_clocks(&g_cpu, s_resume_pc, vector_address);
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
-  g_cpu.cycles += BFD_INTERRUPT_CYCLES;
-  g_cpu.master_cycles += BFD_INTERRUPT_CLOCKS;
+  g_cpu.cycles += cycles;
+  g_cpu.master_cycles += clocks;
   snes_refresh_charge(); /* a refresh point inside the sequence stalls it */
   if (nmi && s_hooks && s_hooks->nmi_taken) s_hooks->nmi_taken();
   if (nmi) {
@@ -253,7 +256,7 @@ static void take_interrupt(uint32_t vector, uint64_t frame_end, bool nmi) {
 static void take_nmi(uint64_t frame_end) {
   g_snes->inNmi = true;
   s_wai_halted = false;
-  take_interrupt(nmi_vector(), frame_end, true);
+  take_interrupt(frame_end, true);
   g_snes->inNmi = false;
 }
 
@@ -337,7 +340,7 @@ static void run_frame_exact(void) {
       break;
     if (irq_wanted()) {
       s_wai_halted = false;
-      take_interrupt(irq_vector(), frame_end, false);
+      take_interrupt(frame_end, false);
       continue;
     }
     if (beam_debt()) {

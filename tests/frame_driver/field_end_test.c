@@ -37,6 +37,7 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
 void snes_refresh_charge(void) {}
 void snes_refresh_exempt(void) {}
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
+uint32_t cpu_region_speed(uint32_t adr) { (void)adr; return 8; }
 
 /* The scripted CPU: main-line instructions of 8 clocks up to the deadline,
  * or a single WAI in "exact-wai". */
