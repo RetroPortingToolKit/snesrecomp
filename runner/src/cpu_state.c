@@ -283,13 +283,13 @@ static int is_hw_reg(uint8 bank, uint16 addr) {
 static int cpu_sram_offset(uint8 bank, uint16 addr) {
     if (g_sram_size == 0 || g_sram == NULL) return -1;
     int cart_type = g_snes && g_snes->cart ? g_snes->cart->type : 0;
-    /* LoROM SRAM: banks $70-$7D + $F0-$FD, addr $0000-$7FFF. */
-    if (cart_type == CART_LOROM &&
+    /* LoROM SRAM (LoROM DSP boards too): banks $70-$7D + $F0-$FD, addr $0000-$7FFF. */
+    if ((cart_type == CART_LOROM || cart_type == CART_DSP1) &&
         ((bank >= 0x70 && bank < 0x7E) || (bank >= 0xF0 && bank < 0xFE))
         && addr < 0x8000) {
         return (int)((((bank & 0xF) << 15) | addr) & (g_sram_size - 1));
     }
-    /* Super Mario Kart's SHVC-1K1X SRAM window. */
+    /* HiROM DSP boards: battery RAM at $20-$3F/$A0-$BF:$6000-$7FFF. */
     if (g_snes && cart_is_dsp1_sram_window(g_snes->cart, bank, addr)) {
         return (int)((addr & 0x1FFF) & (g_sram_size - 1));
     }
