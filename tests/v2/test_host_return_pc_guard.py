@@ -19,10 +19,10 @@ def test_rewritten_balanced_rts_dispatches_guest_return_pc():
                         func_name='RewriteReturn')
 
     assert 'uint32 _host_return_pc24 = 0xFFFFFFFFu;' in src, src
-    assert '_rpc24 == _host_return_pc24' in src, src
+    assert 'cpu_dispatch_pc_matches(_rpc24, _host_return_pc24)' in src, src
     assert ('if (_hrv == 2 && _ret_s == _entry_s && '
-            '_rpc24 == _host_return_pc24)') in src, src
-    assert '_rpc24 != _host_return_pc24 && !cpu_dispatch_has_entry' in src, src
+            'cpu_dispatch_pc_matches(_rpc24, _host_return_pc24))') in src, src
+    assert '!cpu_dispatch_pc_matches(_rpc24, _host_return_pc24) && !cpu_dispatch_has_entry' in src, src
     assert 'interp_tier_dispatch_rewritten_return(cpu, _rpc24' in src, src
     assert 'cpu_dispatch_pc_from(cpu, _rpc24' in src, src
 

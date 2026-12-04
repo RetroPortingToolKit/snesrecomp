@@ -57,6 +57,10 @@ int interp_bridge_has_direct_paired_bounce(void) { return 0; }
 int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc) {
   (void)cpu; (void)pc; return 0;
 }
+/* Exact compare: these fixtures map no ROM mirror. */
+int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
+  return (a & 0xFFFFFFu) == (b & 0xFFFFFFu);
+}
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 pc) {
   (void)cpu; other_exits++; other_target = pc; return 0;
 }
