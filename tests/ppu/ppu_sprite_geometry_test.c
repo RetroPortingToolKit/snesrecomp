@@ -160,6 +160,17 @@ int main(void) {
     run_line(ppu);
     f += check(px(ppu, 0) == 4, "rectangular vflip, second half");
 
+    /* The tile row wraps within the 16-row character page: character row 12
+     * plus sprite tile rows 4..7 lands on page rows 0..3. */
+    setup(ppu, pixels, 6);
+    put_obj(ppu, 0, 0, 256 - 32, true, 0xc0);
+    run_line(ppu);
+    f += check(px(ppu, 0) == 1, "tile row wraps within the character page (row 16 -> 0)");
+    setup(ppu, pixels, 6);
+    put_obj(ppu, 0, 0, 256 - 63, true, 0xc0);
+    run_line(ppu);
+    f += check(px(ppu, 0) == 4, "tile row wraps within the character page (row 19 -> 3)");
+
     /* (1) 32 normal sprites plus one at X = -256: the 33rd in OAM order is
      * dropped and the range flag is set. */
     setup(ppu, pixels, 0);

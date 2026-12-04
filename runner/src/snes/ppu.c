@@ -3448,7 +3448,8 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
             if(clipped) continue;
             tilesFound++;
             int usedCol = oam1 & 0x4000 ? spriteSize - 1 - col : col;
-      int usedTile = ((((oam1 & 0xff) >> 4) + (row >> 3)) << 4) |
+      /* The character page is 16x16 tiles: row and column wrap within it. */
+      int usedTile = (((((oam1 & 0xff) >> 4) + (row >> 3)) & 0xf) << 4) |
                      (((oam1 & 0xf) + (usedCol >> 3)) & 0xf);
             const uint16 *addr = &PpuRenderVram(ppu)[(objAdr + usedTile * 16 + (row & 0x7)) & 0x7fff];
             uint32 plane = addr[0] | addr[8] << 16;
