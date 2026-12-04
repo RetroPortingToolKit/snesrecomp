@@ -815,6 +815,14 @@ echo "=== audio delivery + console reset ==="
     -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
 "$OUT/audio_delivery_test"
 
+echo "=== master-clock APU timeline default and opt-out ==="
+"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/apu_master_clock_default_test.c" \
+    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+    -Wl,--gc-sections -lm -o "$OUT/apu_master_clock_default_test"
+for mode in default env0 env1 envempty api_false api_over_env; do
+    "$OUT/apu_master_clock_default_test" "$mode"
+done
+
 echo "=== DMA snapshot layouts ==="
 "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
     "$ROOT/runner/src/snes/dma.c" \
