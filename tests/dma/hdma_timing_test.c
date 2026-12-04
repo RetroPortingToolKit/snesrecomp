@@ -69,9 +69,13 @@ void ppu_rasterReset(void) {}
 void (*g_ppu_latch_position_hook)(uint16_t *h_dot, uint16_t *v);
 /* ppu.c's beam hook for register accesses during rendering: ppu.c is not linked here. */
 bool (*g_ppu_beam_hook)(uint16_t adr, uint16_t *h_clock, uint16_t *v);
+/* Every stub register reads back what was written, so each drives the bus. */
+bool ppu_reg_drives_bus(uint8_t adr) { (void)adr; return true; }
 #endif
 
 void RtlApuLock(void) {}
+/* The CPU's open bus (common_rtl.c): what an undriven B-bus read returns. */
+uint8_t rtl_cpu_open_bus(void) { return 0; }
 void RtlApuUnlock(void) {}
 void rtl_sync_apu_to_cpu_locked(void) {}
 void rtl_sync_apu_for_access_locked(uint16_t adr) { (void)adr; }
