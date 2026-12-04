@@ -266,6 +266,13 @@ echo "=== DSP-1 bus/core shell ==="
 
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/chip_header_test.c" \
+    "$ROOT/runner/src/snes/snes_other.c" \
+    -o "$OUT/chip_header_test"
+"$OUT/chip_header_test"
+
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/dsp1/dsp1_test.c" \
     "$ROOT/runner/src/snes/dsp1.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" \
