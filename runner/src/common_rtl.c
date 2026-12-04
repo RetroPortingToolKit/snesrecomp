@@ -362,7 +362,7 @@ static uint64_t rtl_apu_half_ticks(void) {
   uint64_t m = s_cpu_access_clock ? s_cpu_access_clock(start, lead) : start + lead;
   /* A refresh point from the instruction's start up to its access stalls
    * the access; the clock pays for it at the next charge. */
-  if (snes_refresh_at_beam() && snes_next_refresh(g_snes, start - 1u) <= start + lead) m += 40u;
+  m += snes_refresh_stall(g_snes, start, lead);
   return (m / RTL_MASTER_PER_SEC) * RTL_SMP_HALF_PER_SEC +
          (m % RTL_MASTER_PER_SEC) * RTL_SMP_HALF_PER_SEC / RTL_MASTER_PER_SEC;
 }
@@ -2069,6 +2069,16 @@ uint8 *RomPtr(uint32_t addr) {
 
 // Replay a DMA transfer into g_ppu after the emulator executed it into g_snes->ppu.
 
+/* Pay the DRAM refresh stalls the clock owes before a register access reads
+ * it. Compiled code charges its block's cycles ahead of the block's accesses
+ * and settles refresh only at the next block, so a refresh point inside the
+ * block would otherwise leave the access stamped up to 40 clocks early. The
+ * interpreter has settled by then and this adds nothing. Not inside a guest
+ * scope, whose clock the ordinary settlement leaves alone too. */
+static void rtl_settle_refresh_for_access(void) {
+  if (g_snes && !s_guest_scope_active) snes_refresh_charge();
+}
+
 static int _writereg_ppu_count = 0;
 static int _writereg_dma_count = 0;
 void WriteReg(uint16 reg, uint8 value) {
@@ -2092,6 +2102,7 @@ void WriteReg(uint16 reg, uint8 value) {
    * Syncing on every hardware touch keeps compiled and interpreted code on the
    * same clock. It is bounded work: register accesses are rare next to RAM, and
    * frequent syncing keeps each delta small. */
+  rtl_settle_refresh_for_access();
   if (g_snes)
     snes_sync_master_clock(g_snes, g_cpu.master_cycles);
   // Direct dispatch — bypass emulator bus
@@ -2156,6 +2167,7 @@ void WriteReg(uint16 reg, uint8 value) {
 
 
 uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
+  rtl_settle_refresh_for_access();
   // Direct dispatch — bypass emulator bus
   // MSU-1 ($2000-$2007). An absent device leaves the data bus undriven.
   if (g_snes && cart_has_sa1(g_snes->cart) &&
