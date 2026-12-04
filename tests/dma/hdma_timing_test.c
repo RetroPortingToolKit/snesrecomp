@@ -326,15 +326,17 @@ int main(void) {
     failures += check(snes.inIrq, "beam advance does not acknowledge pending IRQ");
 
     /* A NEW IRQ still yields at the comparator edge so hosts can service
-     * it promptly, before clocks after that edge have been consumed. */
+     * it promptly, before clocks after that edge have been consumed. The
+     * edge is the H match point, (HTIME + 1) * 4 = 404 for HTIME 100; the
+     * beam stops one clock past it. */
     snes.inIrq = false;
     snes.hIrqEnabled = true;
     snes.hTimer = 100;
     snes_advance_master_cycles(&snes, 200);
-    failures += check(snes.inIrq && snes.hPos == 401,
+    failures += check(snes.inIrq && snes.hPos == SNES_IRQ_TARGET_H(&snes) + 1,
                       "new IRQ stops at its comparator edge");
     snes_advance_master_cycles(&snes, 50);
-    failures += check(snes.hPos == 451,
+    failures += check(snes.hPos == SNES_IRQ_TARGET_H(&snes) + 1 + 50,
                       "subsequent clocks advance while IRQ remains pending");
 
     /* A terminating counter on an indirect channel still reads its address: the first byte when no later
