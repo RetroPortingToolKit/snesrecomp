@@ -83,9 +83,9 @@ def _scan(stream,label,windows,workspace,depth=0):
         return
     stream.seek(0)
     codec=None
-    if header.startswith(b'\x1f\x8b'):codec=gzip.GzipFile(fileobj=stream)
-    elif header.startswith(b'BZh'):codec=bz2.BZ2File(stream)
-    elif header.startswith(b'\xfd7zXZ\x00'):codec=lzma.LZMAFile(stream)
+    if header.startswith(b'\x1f\x8b'):codec=gzip.GzipFile(fileobj=stream,mode="rb")
+    elif header.startswith(b'BZh'):codec=bz2.BZ2File(stream,mode="rb")
+    elif header.startswith(b'\xfd7zXZ\x00'):codec=lzma.LZMAFile(stream,mode="rb")
     if codec is not None:
         with codec,expanded(codec,workspace,label+'!decompressed') as nested:
             _scan(nested,label+'!decompressed',windows,workspace,depth+1)
