@@ -86,6 +86,7 @@ def test_short_line(tmp_path, mode):
 
 @pytest.mark.parametrize('test,extra', [
     ('dma/hvbjoy_refresh_test.c', []),
+    ('dma/refresh_access_clock_test.c', []),
     ('dma/last_cycle_test.c', ['runner/src/snes/last_cycle.c']),
     ('frame_driver/exact_rules_test.c', []),
 ])
@@ -133,3 +134,30 @@ def test_refresh_charge(tmp_path, mode):
         'tests/dma/refresh_charge_test.c', str(charge), 'runner/src/snes/snes.c',
         'runner/src/snes/dma.c', 'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), mode], check=True)
+
+
+def test_register_access_settles_refresh_in_block(tmp_path):
+    cc = shutil.which('gcc') or shutil.which('cc')
+    pkg = shutil.which('pkg-config')
+    if cc is None or pkg is None:
+        pytest.skip('C compiler or pkg-config unavailable')
+    sdl = subprocess.run([pkg, '--cflags', 'sdl2'], capture_output=True, text=True)
+    if sdl.returncode:
+        pytest.skip('SDL2 headers unavailable')
+    source = (ROOT / 'runner/src/common_cpu_infra.c').read_text(encoding='utf-8')
+    start = source.index('uint64_t g_refresh_charged_upto;')
+    end = source.index('\n}\n', source.index('void snes_refresh_charge(void) {')) + 3
+    charge = tmp_path / 'refresh_charge.c'
+    charge.write_text('#include "cpu_state.h"\n#include "snes/snes.h"\nextern CpuState g_cpu;\nextern Snes *g_snes;\n'
+                      + source[start:end], encoding='utf-8')
+    exe = tmp_path / 'settle.exe'
+    subprocess.run([cc, *sdl.stdout.split(), '-Umain', '-DSDL_MAIN_HANDLED',
+        '-std=c11', '-O2', '-flto', '-fwhole-program', '-ffunction-sections',
+        '-fdata-sections', '-DSNESRECOMP_TRACE=0', '-D_POSIX_C_SOURCE=200809L',
+        '-Irunner/src/desktop', '-Irunner/src', '-Irunner/src/snes', '-Itests/dma',
+        '-Iexternal/shared-cores/recomp-persistence-core/include',
+        'tests/dma/refresh_access_settle_test.c', str(charge),
+        'runner/src/snes/snes.c', 'runner/src/snes/dma.c', 'runner/src/snes/sdd1.c',
+        'runner/src/snes/dsp.c', 'runner/src/snes/dsp_clock.c', 'runner/src/audio_trace.c',
+        '-Wl,--gc-sections', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+    subprocess.run([str(exe)], check=True)
