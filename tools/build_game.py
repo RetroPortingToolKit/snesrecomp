@@ -145,11 +145,12 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
         module_cfg.mkdir(parents=True,exist_ok=True)
         # sync_symbols globs bank*.cfg. A deleted/renamed source bank must not
         # remain a generation input from a previous incremental invocation.
-        live_banks={p.name for p in source_cfg.glob('bank*.cfg') if p.is_file()}
+        module_inputs=tracked_inputs(title,[source_cfg.relative_to(title).as_posix()])
+        live_banks={p.name for p in module_inputs if p.parent==source_cfg and p.match('bank*.cfg') and p.is_file()}
         for previous in module_cfg.glob('bank*.cfg'):
             if previous.is_symlink():raise ValueError('Module cfg must not follow links')
             if previous.name not in live_banks:previous.unlink()
-        for source in tracked_inputs(title,[source_cfg.relative_to(title).as_posix()]):
+        for source in module_inputs:
             if source.name=='funcs.h' or not source.is_file():continue
             target=module_cfg/source.relative_to(source_cfg)
             target.parent.mkdir(parents=True,exist_ok=True)

@@ -2912,43 +2912,92 @@ void RtlRenderAudio(int16 *audio_buffer, int samples, int channels) {
  * cannot overwrite personal progress. Older builds named the SRAM after the
  * game's internal title ("smw" for every title); RtlMigrateLegacySram copies
  * that forward the first time the generic name is used under the main root. */
-static char s_save_root[96] = "saves";
-static char s_quick_save_root[96];
+static char s_save_root[256] = "saves";
+static char s_save_base[256] = "saves";
+static char s_save_context[256] = "saves";
+static char s_quick_save_root[256];
 
-void RtlSetQuickSaveRoot(const char *root) {
-  snprintf(s_quick_save_root, sizeof(s_quick_save_root), "%s", root ? root : "");
-  size_t n = strlen(s_quick_save_root);
-  while (n > 1 && (s_quick_save_root[n - 1] == '/' || s_quick_save_root[n - 1] == '\\'))
-    s_quick_save_root[--n] = '\0';
-}
-
-void RtlSetSaveRoot(const char *root) {
-  if (!root || !root[0])
-    snprintf(s_save_root, sizeof(s_save_root), "saves");
-  else {
-    snprintf(s_save_root, sizeof(s_save_root), "%s", root);
-    /* Trim trailing slash */
-    size_t n = strlen(s_save_root);
-    while (n > 1 && (s_save_root[n - 1] == '/' || s_save_root[n - 1] == '\\')) {
-      s_save_root[n - 1] = '\0';
-      n--;
-    }
+static bool save_path_safe(const char *path) {
+  if (!path || !*path || strlen(path) >= sizeof(s_save_root)) return false;
+  for (const char *p=path; *p;) {
+    const char *end=p; while (*end && *end!='/' && *end!='\\') ++end;
+    if (end-p==2 && p[0]=='.' && p[1]=='.') return false;
+    p=*end?end+1:end;
   }
+  return true;
 }
-
+static bool save_path_under(const char *path, const char *base) {
+  size_t n=strlen(base);
+  return !strncmp(path,base,n) && (!path[n] || path[n]=='/' || path[n]=='\\');
+}
+static void resolve_save_root(const char *input, char *out, size_t cap) {
+  char requested[256];
+  snprintf(requested,sizeof(requested),"%s",input && *input ? input:s_save_context);
+  size_t n=strlen(requested);
+  while(n>1 && (requested[n-1]=='/' || requested[n-1]=='\\'))requested[--n]=0;
+  const char *suffix=NULL;
+  if (!save_path_safe(requested)) {
+    fprintf(stderr,"[saves] Invalid save folder; retaining the application scope\n");
+    snprintf(out,cap,"%s",s_save_context); return;
+  }
+  if (save_path_under(requested,s_save_context)) {
+    snprintf(out,cap,"%s",requested); return;
+  }
+  if (save_path_under(requested,s_save_base)) suffix=requested+strlen(s_save_base);
+  else if (save_path_under(requested,"saves")) suffix=requested+5;
+  if (suffix) {
+    if (strlen(s_save_context)+strlen(suffix)>=cap) {
+      fprintf(stderr,"[saves] Save folder is too long; retaining application scope\n");
+      snprintf(out,cap,"%s",s_save_context);
+    } else snprintf(out,cap,"%s%s",s_save_context,suffix);
+  } else if (strcmp(s_save_context,s_save_base)) {
+    fprintf(stderr,"[saves] Save folder kept inside the protected session scope\n");
+    snprintf(out,cap,"%s",s_save_context);
+  } else snprintf(out,cap,"%s",requested);
+}
+int RtlSetSaveBaseRoot(const char *root) {
+  if(!root || !*root)root="saves";
+  if(!save_path_safe(root))return 0;
+  snprintf(s_save_base,sizeof(s_save_base),"%s",root);
+  size_t n=strlen(s_save_base);
+  while(n>1 && (s_save_base[n-1]=='/' || s_save_base[n-1]=='\\'))s_save_base[--n]=0;
+  snprintf(s_save_context,sizeof(s_save_context),"%s",s_save_base);
+  snprintf(s_save_root,sizeof(s_save_root),"%s",s_save_base);
+  s_quick_save_root[0]=0;
+  return 1;
+}
+const char *RtlSaveBaseRoot(void) {return s_save_base;}
+const char *RtlSaveContextRoot(void) {return s_save_context;}
+int RtlSetSaveContextRoot(const char *root) {
+  if(!root || !*root)root=s_save_base;
+  if(!save_path_safe(root))return 0;
+  char copy[256];snprintf(copy,sizeof(copy),"%s",root);
+  snprintf(s_save_context,sizeof(s_save_context),"%s",copy);
+  snprintf(s_save_root,sizeof(s_save_root),"%s",copy);
+  s_quick_save_root[0]=0;
+  return 1;
+}
+void RtlSetQuickSaveRoot(const char *root) {
+  if(!root || !*root)s_quick_save_root[0]=0;
+  else resolve_save_root(root,s_quick_save_root,sizeof(s_quick_save_root));
+}
+void RtlSetSaveRoot(const char *root) {
+  resolve_save_root(root,s_save_root,sizeof(s_save_root));
+}
 const char *RtlSaveRoot(void) { return s_save_root; }
 
 static void ensure_save_root(const char *root) {
+  char directory[256];snprintf(directory,sizeof(directory),"%s",root);
+  for(size_t i=1;;++i) {
+    if(directory[i] && directory[i]!='/' && directory[i]!='\\')continue;
+    char saved=directory[i];directory[i]=0;
 #ifdef _WIN32
-  /* Also ensure parent "saves" when root is saves/netplay */
-  if (strncmp(root, "saves/", 6) == 0 || strncmp(root, "saves\\", 6) == 0)
-    _mkdir("saves");
-  _mkdir(root);
+    if(!(i==2 && directory[1]==':'))_mkdir(directory);
 #else
-  if (strncmp(root, "saves/", 6) == 0)
-    mkdir("saves", 0755);
-  mkdir(root, 0755);
+    mkdir(directory,0755);
 #endif
+    directory[i]=saved;if(!saved)break;
+  }
 }
 
 void RtlEnsureSaveDir(void) {

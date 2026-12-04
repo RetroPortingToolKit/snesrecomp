@@ -151,6 +151,12 @@ void snes_netplay_set_sync_byte_hooks(SnesNetplayCaptureSyncBytes capture,
     g_apply_sync_bytes = apply;
 }
 
+static int (*s_read_allowed)(void);
+static int (*s_write_allowed)(void);
+void snes_netplay_set_sram_permissions(int (*read_allowed)(void), int (*write_allowed)(void)) {
+    s_read_allowed=read_allowed;s_write_allowed=write_allowed;
+}
+
 #if !defined(SNESRECOMP_NET)
 
 int  snes_netplay_rollback_active(void) { return 0; }
@@ -268,6 +274,8 @@ typedef struct {
     int          use_ice;
     int          ice_hub;     /* adopted waiting-room ICE agents */
     int          guest_sandbox;      /* save root redirected to saves/netplay */
+    char         previous_save_root[256];
+    char         previous_save_context[256];
     int          sram_sync_sent;     /* host: SRAM blob transfer started */
     int          sram_sync_done;     /* both: initial SRAM sync finished */
     int          host_sram_applied;  /* host already has live SRAM */
@@ -1242,14 +1250,17 @@ int snes_netplay_start(const SnesNetplayConfig *cfg)
                 "wire, relay slot %u, contributing no input\n",
                 g_np.slot_count, (unsigned)rcfg.wire_slot);
 
-    /* Guest: sandbox SRAM/savestate paths so host sync never touches personal saves. */
+    snprintf(g_np.previous_save_root,sizeof(g_np.previous_save_root),"%s",RtlSaveRoot());
+    snprintf(g_np.previous_save_context,sizeof(g_np.previous_save_context),"%s",RtlSaveContextRoot());
+    /* Guest scope derives from this app/replay, never a global saves folder. */
     if (g_np.local_slot != 0) {
-        RtlSetSaveRoot("saves/netplay");
+        char sandbox[256];
+        snprintf(sandbox,sizeof(sandbox),"%s/netplay",RtlSaveContextRoot());
+        if(!RtlSetSaveContextRoot(sandbox))return -1;
         RtlEnsureSaveDir();
         g_np.guest_sandbox = 1;
         fprintf(stderr, "snes_netplay: guest save root -> %s\n", RtlSaveRoot());
     } else {
-        RtlSetSaveRoot(NULL);
         g_np.guest_sandbox = 0;
     }
 
@@ -1294,11 +1305,12 @@ void snes_netplay_shutdown(void)
          * no-op when saves/save.srm is missing — without clearing first, host
          * bytes would remain in g_sram and the game's post-shutdown
          * RtlWriteSram() would leak them into personal storage. */
-        RtlWriteSram();
-        RtlSetSaveRoot(NULL);
+        if(!s_write_allowed || s_write_allowed())RtlWriteSram();
+        RtlSetSaveContextRoot(g_np.previous_save_context);
+        RtlSetSaveRoot(g_np.previous_save_root);
         if (g_sram && g_sram_size > 0)
             memset(g_sram, 0, (size_t)g_sram_size);
-        RtlReadSram();
+        if(!s_read_allowed || s_read_allowed())RtlReadSram();
         fprintf(stderr, "snes_netplay: guest restored personal save root -> %s\n",
                 RtlSaveRoot());
     }
@@ -1466,7 +1478,7 @@ static void np_apply_sram_blob(const void *data, size_t size)
     memcpy(g_sram, data, n);
     if (n < (size_t)g_sram_size)
         memset(g_sram + n, 0, (size_t)g_sram_size - n);
-    RtlWriteSram(); /* host → main; guest → sandbox */
+    if(!s_write_allowed || s_write_allowed())RtlWriteSram(); /* host → main; guest → sandbox */
 }
 
 /* ── Synchronized pause menu ────────────────────────────────────────────
@@ -2379,7 +2391,7 @@ int snes_netplay_request_save(int slot)
 
     /* Host-immediate: persist locally now, then async-ship to guest (no sim stall). */
     RtlSaveLoad(kSaveLoad_Save, slot);
-    RtlWriteSram(); /* keep battery file continuous with host progress */
+    if(!s_write_allowed || s_write_allowed())RtlWriteSram(); /* keep battery file continuous with host progress */
 
     /* Game-owned state is part of the snapshot too. Its size need not fit
      * the historical SNES-only 512 KiB buffer (for example F-Zero VS worlds). */

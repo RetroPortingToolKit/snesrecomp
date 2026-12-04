@@ -324,6 +324,13 @@ int RtlWriteSramImage(const char *path, const uint8 *bytes, size_t size);
 /* Save-directory root for SRAM + savestate slots. Default "saves". Netplay
  * guests use "saves/netplay" so host-driven sync cannot clobber personal files.
  * Pass NULL/"" to restore the default. */
+/* Base is application data; context is a protected replay/netplay sandbox.
+ * Title-relative saves paths are rebased into that context. NULL resets to
+ * the application context, never to an unrelated app's default folder. */
+int RtlSetSaveBaseRoot(const char *root);
+const char *RtlSaveBaseRoot(void);
+int RtlSetSaveContextRoot(const char *root);
+const char *RtlSaveContextRoot(void);
 void RtlSetSaveRoot(const char *root);
 const char *RtlSaveRoot(void);
 /* Optional stable directory for the Quick slot when a host switches SRAM

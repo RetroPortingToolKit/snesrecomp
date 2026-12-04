@@ -41,6 +41,7 @@
 #endif
 
 #include "host_main.h"
+#include "content_prepare.h"
 #include "host_api.h"
 #include "hd_gpu.h"
 #include "startup.h"
@@ -2369,7 +2370,9 @@ static uint16_t PollTitleActions(void) {
         GameReset();
       }
     }
-    return 0;
+    /* The first two bits are local quick-state commands, including when
+     * unavailable online; all other title actions still reach the title. */
+    return actions & ~(uint16_t)0x3000;
   }
   return actions;
 }
@@ -3451,21 +3454,21 @@ static void host_lobby_ensure_init(void) {
 
 /* Called after validation of the selected image (including a cached initial
  * choice). NULL clears it. Never advertise the build's expected image. */
-static int HostVerifiedRomChanged(const char *path) {
-  if (!g_game->lobby_rom_fingerprint) return 1;
+static void HostVerifiedRomFingerprint(const uint8_t *image, size_t size) {
   snes_lobby_set_disc_fp(NULL);
-  if (!path || !*path) return 1;
-  size_t size = 0;
-  uint8_t *image = ReadWholeFile(path, &size);
-  if (!image || !size) { free(image); return 0; }
-  size_t header = size % 0x8000 == 512 ? 512 : 0;
-  uint8_t hash[32]; char hex[65];
-  sha256_compute(image + header, size - header, hash);
-  free(image);
-  for (unsigned i = 0; i < sizeof(hash); ++i)
-    snprintf(hex + i * 2, sizeof(hex) - i * 2, "%02x", hash[i]);
+  if(!image || !size)return;
+  size_t header=size%0x8000==512?512:0;
+  uint8_t hash[32];char hex[65];
+  sha256_compute(image+header,size-header,hash);
+  for(unsigned i=0;i<sizeof(hash);++i)snprintf(hex+i*2,sizeof(hex)-i*2,"%02x",hash[i]);
   snes_lobby_set_disc_fp(hex);
-  return 1;
+}
+static int HostVerifiedRomChanged(const char *path) {
+  if(!g_game->lobby_rom_fingerprint)return 1;
+  if(!path || !*path) {HostVerifiedRomFingerprint(NULL,0);return 1;}
+  size_t size=0;uint8_t *image=ReadWholeFile(path,&size);
+  if(!image || !size) {free(image);HostVerifiedRomFingerprint(NULL,0);return 0;}
+  HostVerifiedRomFingerprint(image,size);free(image);return 1;
 }
 
 /* Self-test evidence: the menu panel this peer shows, as a BMP. */
@@ -4492,12 +4495,25 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   /* Before after_config, so a port that wants to inspect the parsed rewind
    * settings sees the same opt-in the writer will honour. */
   if (game->rewind_settings) ConfigEnableRewindKeys();
+  char app_save_root[256]="saves";
+  if(game->save_root)snprintf(app_save_root,sizeof(app_save_root),"%s",game->save_root);
+  else if(game->sram_path) {
+    const char *last=NULL;
+    for(const char *p=game->sram_path;*p;++p)if(*p=='/' || *p=='\\')last=p;
+    if(last && last-game->sram_path>0 && (size_t)(last-game->sram_path)<sizeof(app_save_root)) {
+      memcpy(app_save_root,game->sram_path,(size_t)(last-game->sram_path));
+      app_save_root[last-game->sram_path]=0;
+    }
+  }
+  if(!RtlSetSaveBaseRoot(app_save_root))Die("Invalid application save folder");
   if (SnesReplaySessionPlaying()) {
     /* The host writes SRAM on exit even without autosave. Playback must
      * never overwrite the player's progress. */
     g_config.autosave = false;
-    RtlSetSaveRoot("replay-saves");
-    RtlSetQuickSaveRoot("replay-saves");
+    char replay_root[256];
+    const char *suffix=!strncmp(RtlSaveBaseRoot(),"saves",5)?RtlSaveBaseRoot()+5:"";
+    snprintf(replay_root,sizeof(replay_root),"replay-saves%s",suffix);
+    if(!RtlSetSaveContextRoot(replay_root))Die("Invalid replay save folder");
   }
   if (game->after_config) game->after_config();
   ApplyVolume();
@@ -4940,9 +4956,13 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   }
   host_report_breadcrumb("rom loaded: %u bytes", kRom_SIZE);
 #if defined(SNES_HAS_LOBBY_CLIENT)
-  if (game->lobby_rom_fingerprint && !HostVerifiedRomChanged(rom_path_buf))
-    Die("Unable to read the selected game image for online play");
+  if (game->lobby_rom_fingerprint)HostVerifiedRomFingerprint(kRom,kRom_SIZE);
 #endif
+  if (game->prepare_content && !SnesHostPrepareContent(
+        game->content_preparation_label, rom_path_buf, game->prepare_content)) {
+    free(kRom);
+    return 0;
+  }
   if (game->on_rom_loaded) game->on_rom_loaded(kRom, kRom_SIZE);
   if (game->prepare_rom) {
     size_t prepared_size = kRom_SIZE;
@@ -5004,6 +5024,7 @@ error_reading:;
         return 1;
       }
     }
+    snes_netplay_set_sram_permissions(game->sram_read_allowed, game->sram_write_allowed);
     int nrc = snes_netplay_start(&g_netplay_cfg);
     if (nrc != 0) {
       fprintf(stderr, "netplay: snes_netplay_start failed (%d)\n", nrc);

@@ -247,7 +247,7 @@ def bundle_notices(build_dir, stage):
         copy_payload(imgui, stage / "licenses/imgui/LICENSE.txt")
 
 
-def bundle_linux_runtime(executable, stage):
+def bundle_linux_runtime(executable, stage, *, write_launcher=True):
     # Keep the system's C runtime and graphics/audio drivers. Bundle the rest
     # of the ELF dependency closure resolved for this build, including SDL.
     system = re.compile(r"^(linux-vdso|ld-linux|lib(c|m|dl|pthread|rt|resolv|util)\.so|lib(GL|EGL|GLX|GLdispatch|vulkan|drm|asound|pulse|wayland|X11|xcb))")
@@ -266,11 +266,13 @@ def bundle_linux_runtime(executable, stage):
             destination.parent.mkdir(exist_ok=True)
             shutil.copy2(Path(match[2]).resolve(), destination)
             pending.append(destination)
-    launcher = stage / "Run.sh"
-    launcher.write_text('#!/bin/sh\nset -eu\ncd -- "$(dirname -- "$0")"\n'
-                        'export LD_LIBRARY_PATH="$PWD/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
-                        f'exec "./{executable.name}" "$@"\n', encoding="utf-8")
-    launcher.chmod(0o755)
+    if write_launcher:
+        launcher = stage / "Run.sh"
+        launcher.write_text('#!/bin/sh\nset -eu\ncd -- "$(dirname -- "$0")"\n'
+                            'export LD_LIBRARY_PATH="$PWD/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+                            f'exec "./{executable.name}" "$@"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+
 
 
 def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False, original_image=None):
@@ -336,7 +338,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     elif sys.platform.startswith("linux"):
         bundle_linux_runtime(stage / executable.name, stage)
         for name in native_helpers:
-            bundle_linux_runtime(stage / name, stage)
+            bundle_linux_runtime(stage / name, stage, write_launcher=False)
     elif sys.platform == "darwin":
         argv=[sys.executable,str(Path(__file__).parent/'release/bundle_macos_runtime.py'),str(stage),
               '--build',str(build_dir),'--notices',str(stage/'licenses'),'--executable',executable.name]
@@ -348,10 +350,15 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     else:
         raise ValueError("Unsupported release platform")
     bundle_notices(build_dir, stage)
+    # Inspect raw executables and payloads before AppImage compression.
+    if original_image is None:
+        raise ValueError('Release packaging requires the original image for the payload scan')
+    from source_image_scan import assert_no_image_bytes
+    print(f'Original-image byte scan: {assert_no_image_bytes(original_image, stage)} staged files checked')
     if appimage:
         if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
         image=stage/(metadata['name']+'.AppImage')
-        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=sys.executable,
+        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=sys.executable,SNES_RELEASE_ROM=str(original_image),
             SNES_RELEASE_COVER=str(title/metadata['cover']),
             SNES_RELEASE_NATIVE_HELPERS=' '.join(native_helpers),
             SNES_RELEASE_FROZEN_HELPERS=' '.join(item['name'] for item in metadata.get('content_helpers',[])))
@@ -366,10 +373,6 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         (stage/'Run.sh').unlink(missing_ok=True)
     assert_catalog(title, metadata, stage)
     assert_clean(stage, metadata, licensed_media)
-    if original_image is None:
-        raise ValueError('Release packaging requires the original image for the payload scan')
-    from source_image_scan import assert_no_image_bytes
-    print(f'Original-image byte scan: {assert_no_image_bytes(original_image, stage)} staged files checked')
     hashes = {p.relative_to(stage).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in sorted(stage.rglob("*")) if p.is_file()}
     if os.name != "nt":
