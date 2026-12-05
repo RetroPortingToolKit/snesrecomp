@@ -996,6 +996,9 @@ bool RtlRunFrame(uint32 inputs) {
    * is configured, keep whatever RtlSetPadState last put there. */
   joypad_set_pad(0, (uint16)(inputs & 0xfff));
   joypad_set_pad(1, (uint16)((inputs >> 12) & 0xfff));
+  /* The vblank automatic read already ran, with last frame's pads: redo it with these (a no-op when the game
+   * has automatic read disabled, whose registers then keep the stale latch). */
+  joypad_input_updated(g_snes);
 
   /* Establish the guest timestamp origin before any frame code can touch an
    * APU port. Host turbo changes how quickly frames arrive, not their guest
