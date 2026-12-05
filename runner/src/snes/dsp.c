@@ -30,23 +30,30 @@ extern int snes_frame_counter;
 uint64_t dsp_silentRefreshes(void) { return s_dsp_silent_refreshes; }
 uint64_t dsp_liveRefreshes(void) { return s_dsp_live_refreshes; }
 
-static void dsp_printBrrRecord(FILE *stream, const DspBrrRecord *r) {
+static void dsp_formatBrrRecord(char text[512], const DspBrrRecord *r) {
   const DspBrrEvent *e = &r->event;
-  fprintf(stream, "{\"sample_index\":%llu,\"frame\":%d,\"voice\":%u,\"block\":%u,"
-                  "\"groups_read\":%u,\"mode\":%u,\"envelope\":%u,"
-                  "\"flags_before\":%u,\"flags_after\":%u,\"old_bytes\":\"",
-          (unsigned long long)e->sample, r->frame, e->voice, e->block,
-          e->groupsRead, e->mode, e->envelope, e->flagsBefore, e->flagsAfter);
-  for (unsigned i = 0; i < 9; ++i) fprintf(stream, "%02x", e->oldBytes[i]);
-  fputs("\",\"new_bytes\":\"", stream);
-  for (unsigned i = 0; i < 9; ++i) fprintf(stream, "%02x", e->newBytes[i]);
-  fputs("\"}", stream);
+  char old[19], live[19];
+  static const char hex[] = "0123456789abcdef";
+  for (unsigned i = 0; i < 9; ++i) {
+    old[i * 2] = hex[e->oldBytes[i] >> 4]; old[i * 2 + 1] = hex[e->oldBytes[i] & 15];
+    live[i * 2] = hex[e->newBytes[i] >> 4]; live[i * 2 + 1] = hex[e->newBytes[i] & 15];
+  }
+  old[18] = live[18] = 0;
+  snprintf(text, 512, "{\"sample_index\":%llu,\"frame\":%d,\"voice\":%u,\"block\":%u,"
+      "\"groups_read\":%u,\"mode\":%u,\"envelope\":%u,\"flags_before\":%u,"
+      "\"flags_after\":%u,\"old_bytes\":\"%s\",\"new_bytes\":\"%s\"}",
+      (unsigned long long)e->sample, r->frame, e->voice, e->block, e->groupsRead,
+      e->mode, e->envelope, e->flagsBefore, e->flagsAfter, old, live);
+}
+static void dsp_printBrrRecord(FILE *stream, const DspBrrRecord *r) {
+  char text[512]; dsp_formatBrrRecord(text, r); fputs(text, stream);
 }
 static void dsp_publishBrrRecord(const char *kind, const DspBrrEvent *e, int frame,
                                  DspBrrRecord *records, unsigned *count) {
   if (*count >= DSP_BRR_RECORD_LIMIT) return;
   DspBrrRecord *r = &records[(*count)++]; r->event = *e; r->frame = frame;
-  fprintf(stderr, "[dsp] %s ", kind); dsp_printBrrRecord(stderr, r); fputc('\n', stderr);
+  char text[512]; dsp_formatBrrRecord(text, r);
+  fprintf(stderr, "[dsp] %s %s\n", kind, text);
   fflush(stderr);
 }
 void dsp_reportServices(FILE *stream, uint64_t reference_clocks) {
