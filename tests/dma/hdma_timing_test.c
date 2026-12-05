@@ -333,6 +333,53 @@ int main(void) {
     failures += check(snes.hPos == 451,
                       "subsequent clocks advance while IRQ remains pending");
 
+    /* A terminating counter on an indirect channel still reads its address: the first byte when no later
+     * channel is live, both when one is (bsnes hdmaReload / hdmaFinished; MiSTer HDS_INIT_IND). A direct
+     * channel reads nothing more, and a counter that does not terminate reads both bytes. Prices are the
+     * work's own: the counter slot (8) and 8 per byte on every line, + the reads of the reload. */
+    {
+        enum { kIndirect = 0x40 };
+        /* table at $7E:0300: 1 line, pointer $0400; then the terminator. Channel 1 (when armed): direct, 1 line,
+         * then a long run. */
+        for (int variant = 0; variant < 4; variant++) {
+            dma_reset(dma);
+            memset(ram, 0, sizeof ram);
+            ram[0x0300] = 0x01; ram[0x0301] = 0x00; ram[0x0302] = 0x04;
+            ram[0x0303] = (variant == 3) ? 0x05 : 0x00;     /* terminator, or a long run */
+            ram[0x0304] = 0x00; ram[0x0305] = 0x04;
+            ram[0x0400] = 0x11;
+            ram[0x0500] = 0x7f; ram[0x0501] = 0x22; ram[0x0502] = 0x33;
+            dma_write(dma, 0x4300, (variant == 1) ? 0x00 : kIndirect);   /* variant 1: direct */
+            dma_write(dma, 0x4301, 0x28);
+            dma_write(dma, 0x4302, 0x00); dma_write(dma, 0x4303, 0x03); dma_write(dma, 0x4304, 0x7e);
+            dma_write(dma, 0x4307, 0x7e);
+            uint8_t mask = 0x01;
+            if (variant == 2) {
+                dma_write(dma, 0x4310, 0x00); dma_write(dma, 0x4311, 0x29);
+                dma_write(dma, 0x4312, 0x00); dma_write(dma, 0x4313, 0x05); dma_write(dma, 0x4314, 0x7e);
+                mask = 0x03;
+            }
+            dma_startDma(dma, mask, true);
+            /* The *WithClocks totals include a fixed 18-clock set-up cost: take it off. */
+            const uint32_t init = dma_initHdmaWithClocks(dma) - 18;
+            const uint32_t line0 = dma_doHdmaWithClocks(dma) - 18;
+            if (variant == 0) {
+                failures += check(init == 8 + 16, "indirect set-up reads the counter and both address bytes");
+                failures += check(line0 == 8 + 8 + (8 + 8 - 8),
+                                  "indirect terminator, last live channel: one address byte");
+            } else if (variant == 1) {
+                failures += check(line0 == 8 + 8 + (8 - 8), "direct terminator reads nothing more");
+            } else if (variant == 2) {
+                /* channel 0: 8 + 8 + (8 + 16 - 8); channel 1: 8 + 8 on a hold line */
+                failures += check(line0 == (8 + 8 + 16) + (8 + 8),
+                                  "indirect terminator with a later live channel: both address bytes");
+            } else {
+                failures += check(line0 == 8 + 8 + (8 + 16 - 8),
+                                  "indirect reload that does not terminate: both address bytes");
+            }
+        }
+    }
+
     dma_free(dma);
     if (failures) return 1;
     puts("hdma_timing_test: ok");

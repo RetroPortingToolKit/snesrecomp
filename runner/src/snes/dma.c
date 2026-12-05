@@ -395,14 +395,34 @@ uint64_t dma_hdmaMasterEstimate(Dma* dma) {
   return any ? (18u + perLine) * 224u + 128u : 0;
 }
 
-static uint32_t dma_hdmaLoadDescriptor(Dma* dma, DmaChannel* ch) {
+/* Is a channel after `index` still taking part in HDMA? Terminated channels are out; at the field's set-up
+ * every enabled channel is (none has been read yet). */
+static bool dma_hdmaLaterChannelLive(const Dma* dma, int index, bool setup) {
+  for (int j = index + 1; j < 8; j++) {
+    const DmaChannel* c = &dma->channel[j];
+    if (c->hdmaActive && (setup || !c->terminated || (dma->hdmaPendingInit & (1u << j)))) return true;
+  }
+  return false;
+}
+
+/* A reload reads the counter byte (8); an
+ * indirect channel then reads its address, two bytes (16) -- but a terminating counter reads only the first
+ * (8) when no later channel is live, and both when one is. Same in bsnes (hdmaReload, hdmaFinished) and in the
+ * MiSTer core (HDS_INIT_IND). */
+static uint32_t dma_hdmaLoadDescriptor(Dma* dma, int index, bool setup) {
+  DmaChannel* ch = &dma->channel[index];
   uint32_t clocks = 8;
   ch->repCount = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
   ch->terminated = ch->repCount == 0;
-  if (ch->indirect && !ch->terminated) {
-    clocks += 16;
-    ch->size = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
-    ch->size |= snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8;
+  if (ch->indirect) {
+    if (!ch->terminated) {
+      clocks += 16;
+      ch->size = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
+      ch->size |= snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8;
+    } else {
+      const uint32_t reads = dma_hdmaLaterChannelLive(dma, index, setup) ? 2u : 1u;
+      clocks += 8 * reads;
+    }
   }
   ch->doTransfer = !ch->terminated;
   return clocks;
@@ -419,7 +439,7 @@ uint32_t dma_initHdmaWithClocks(Dma* dma) {
     if (!ch->hdmaActive) continue;
     dma->hdmaPendingInit &= (uint8_t)~(1u << i);
     ch->tableAdr = ch->aAdr;
-    clocks += dma_hdmaLoadDescriptor(dma, ch);
+    clocks += dma_hdmaLoadDescriptor(dma, i, true);
     ch->offIndex = 0;
   }
   /* Match the shared general-DMA clock model's fixed sync/setup cost. The
@@ -463,7 +483,7 @@ uint32_t dma_doHdmaWithClocks(Dma* dma) {
     if (dma->hdmaPendingInit & (1u << i)) {
       dma->hdmaPendingInit &= (uint8_t)~(1u << i);
       ch->tableAdr = ch->aAdr;
-      clocks += dma_hdmaLoadDescriptor(dma, ch);
+      clocks += dma_hdmaLoadDescriptor(dma, i, false);
       ch->offIndex = 0;
       continue;
     }
@@ -490,7 +510,7 @@ uint32_t dma_doHdmaWithClocks(Dma* dma) {
     ch->repCount--;
     ch->doTransfer = (ch->repCount & 0x80) != 0;
     if ((ch->repCount & 0x7f) == 0)
-      clocks += dma_hdmaLoadDescriptor(dma, ch) - 8;
+      clocks += dma_hdmaLoadDescriptor(dma, i, false) - 8;
   }
   return clocks ? clocks + 18 : 0;
 }
