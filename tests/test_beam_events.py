@@ -89,6 +89,7 @@ def test_short_line(tmp_path, mode):
     ('dma/last_cycle_test.c', ['runner/src/snes/last_cycle.c']),
     ('frame_driver/exact_rules_test.c', []),
     ('frame_driver/irq_approach_test.c', []),
+    ('frame_driver/irq_halt_test.c', []),
 ])
 def test_exact_rules(tmp_path, test, extra):
     cc = shutil.which('gcc') or shutil.which('cc')

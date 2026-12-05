@@ -211,8 +211,8 @@ echo "=== live HDMA CPU stalls and mid-field channel/table changes ==="
     $GC_SECTIONS_LINKER -o "$OUT/hdma_cpu_stall_test"
 "$OUT/hdma_cpu_stall_test"
 
-echo "=== beam frame driver: IRQ approach ==="
-for t in irq_approach_test; do
+echo "=== beam frame driver: IRQ approach and DMA subtraction ==="
+for t in irq_approach_test irq_halt_test; do
 "$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
