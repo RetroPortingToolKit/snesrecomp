@@ -95,18 +95,33 @@ static void rtl_report_execution_at_exit(void) {
   uint64_t native_dispatches, misses;
   InterpExecutionShareGet(&share);
   cpu_dispatch_found_totals(&native_dispatches, &misses);
-  uint64_t native_cycles = share.cpu_cycles > share.interp_cycles
-      ? share.cpu_cycles - share.interp_cycles : 0;
+  /* interpreted_*, native_bus_cycles: S-CPU only (g_cpu.cycles units). The
+   * SA-1 core's interpreter work is reported under sa1_*; it used to be summed
+   * into interpreted_* and clamp native_bus_cycles to 0 on SA-1 titles. */
   fprintf(stderr, "{\"snesrecomp_execution\":{\"event\":\"exit\","
       "\"frame\":%d,\"native_dispatches\":%llu,\"dispatch_misses\":%llu,"
       "\"native_bus_cycles\":%llu,\"interpreted_bus_cycles\":%llu,"
       "\"interpreted_instructions\":%llu,\"tier_downs\":%ld,"
-      "\"native_service_fallbacks\":%u}}\n",
+      "\"native_service_fallbacks\":%u,"
+      "\"scpu_interpreted_cycles\":%llu,"
+      "\"scpu_interpreted_instructions\":%llu,"
+      "\"scpu_native_cycles\":%llu,"
+      "\"scpu_idle_replayed_cycles\":%llu,"
+      "\"sa1_interpreted_cycles\":%llu,"
+      "\"sa1_interpreted_instructions\":%llu,"
+      "\"native_resumes\":%llu}}\n",
       share.frame, (unsigned long long)native_dispatches,
-      (unsigned long long)misses, (unsigned long long)native_cycles,
+      (unsigned long long)misses, (unsigned long long)share.native_cycles,
       (unsigned long long)share.interp_cycles,
       (unsigned long long)share.interp_insns, interp_tier_hit_count(),
-      snesrecomp_execution_fallback_count());
+      snesrecomp_execution_fallback_count(),
+      (unsigned long long)share.interp_cycles,
+      (unsigned long long)share.interp_insns,
+      (unsigned long long)share.native_cycles,
+      (unsigned long long)share.scpu_replayed_cycles,
+      (unsigned long long)share.sa1_interp_cycles,
+      (unsigned long long)share.sa1_interp_insns,
+      (unsigned long long)share.native_resumes);
 }
 
 void RtlRegisterGame(const RtlGameInfo *info) {
