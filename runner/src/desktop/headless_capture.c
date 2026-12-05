@@ -329,14 +329,25 @@ static bool frame_in_range(uint32_t frame) {
   return true;
 }
 
-bool HeadlessCapture_FrameWanted(uint32_t frame) {
+static bool png_wanted(uint32_t frame) {
   const long base = g_hc.from >= 0 ? g_hc.from : 1;
   return g_hc.canvas && frame_in_range(frame) && ((long)frame - base) % g_hc.every == 0;
 }
 
+/* SNESRECOMP_PPU_DUMP=1 reads back every frame into the canvas (not only the ones written as PNGs), so that
+ * HeadlessCapture_SaveLast can write the frame a checkpoint falls on. */
+static bool keep_last(void) {
+  static int keep = -1;
+  if (keep < 0) keep = getenv("SNESRECOMP_PPU_DUMP") != NULL;
+  return keep && g_hc.canvas;
+}
+
+bool HeadlessCapture_FrameWanted(uint32_t frame) { return png_wanted(frame) || keep_last(); }
+
 void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
                              int vx, int vy, int vw, int vh, uint32_t frame) {
   if (!HeadlessCapture_FrameWanted(frame)) return;
+  const bool wanted = png_wanted(frame);
   if (!bgra || w <= 0 || h <= 0) {
     fprintf(stderr, "capture: no presented pixels for frame %u\n", frame);
     g_hc.failed = true;
@@ -360,6 +371,7 @@ void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
       drow[ox * 3 + 2] = (uint8_t)p;
     }
   }
+  if (!wanted) return;
   char path[1200];
   snprintf(path, sizeof(path), "%s/frame_%06u.png", g_hc.out_dir, frame);
   if (write_png(path, g_hc.canvas, W, H)) {
@@ -368,6 +380,10 @@ void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
     fprintf(stderr, "capture: failed to write frame '%s'\n", path);
     g_hc.failed = true;
   }
+}
+
+bool HeadlessCapture_SaveLast(const char *path) {
+  return g_hc.canvas && write_png(path, g_hc.canvas, g_hc.width, g_hc.height);
 }
 
 int HeadlessCapture_AudioFramesFor(uint32_t frame) {
@@ -386,6 +402,72 @@ void HeadlessCapture_Audio(const int16_t *samples, int frames, uint32_t frame) {
   g_hc.wav_frames += (uint64_t)frames;
 }
 
+/* The script's frame numbers count host frames by default. With SNESRECOMP_INPUT_CLOCK=joypad they count game
+ * frames: host frames in which the guest read its controllers. Two builds whose timing differs by a few lag
+ * frames (the compiled tier and the interpreter) then receive every press on the same game frame. */
+/* The guest's controller-read flag (set by the joypad on every read, cleared here each host frame), wired by the
+ * host with HeadlessCapture_SetJoypadReadMark. Without it the game-frame clock does not advance. */
+static uint8_t *g_hc_joypad_mark;
+
+void HeadlessCapture_SetJoypadReadMark(uint8_t *mark) { g_hc_joypad_mark = mark; }
+static int g_hc_clock_mode = -1;      /* -1 unresolved, 0 host frames, 1 game frames */
+static uint32_t g_hc_last_host, g_hc_game_frames;
+static int g_hc_start_done;
+static FILE *g_hc_clock_log;          /* SNESRECOMP_INPUT_CLOCK_LOG: "<host frame> <game frame>" per frame */
+
+static uint32_t hc_clock(uint32_t frame, bool tick) {
+  if (g_hc_clock_mode < 0) {
+    const char *e = getenv("SNESRECOMP_INPUT_CLOCK");
+    g_hc_clock_mode = (e && strcmp(e, "joypad") == 0) ? 1 : 0;
+    const char *lp = getenv("SNESRECOMP_INPUT_CLOCK_LOG");
+    if (lp && lp[0]) g_hc_clock_log = fopen(lp, "w");
+  }
+  if (g_hc_clock_mode && !g_hc_start_done) {
+    /* SNESRECOMP_GAME_FRAME_START=N: the run starts after game frame N, e.g. from a state saved by
+     * SNESRECOMP_STATE_SAVE at N and loaded with --load-state, so the input script stays on the same frames. */
+    g_hc_start_done = 1;
+    const char *e = getenv("SNESRECOMP_GAME_FRAME_START");
+    if (e && e[0]) g_hc_game_frames = (uint32_t)strtoul(e, NULL, 10);
+  }
+  if (tick && frame != g_hc_last_host) {
+    if (g_hc_joypad_mark && *g_hc_joypad_mark) g_hc_game_frames++;
+    if (g_hc_joypad_mark) *g_hc_joypad_mark = 0;
+    g_hc_last_host = frame;
+    if (g_hc_clock_log) fprintf(g_hc_clock_log, "%u %u\n", frame, g_hc_game_frames + 1);
+  }
+  return g_hc_clock_mode ? g_hc_game_frames + 1 : frame;
+}
+
+uint32_t HeadlessCapture_GameFramesDone(void) { return g_hc_game_frames; }
+
+/* SNESRECOMP_INPUT_RECORD=FILE: write player 1's buttons as an --input-script on the game-frame clock (replay with
+ * SNESRECOMP_INPUT_CLOCK=joypad). A line is written whenever the buttons change; when several changes fall on one
+ * game frame (lag frames), the last one is what the game read, and replay applies the last one too. */
+static FILE *g_hc_rec;
+static int g_hc_rec_init;
+static uint16_t g_hc_rec_last;
+
+void HeadlessCapture_RecordInput(uint32_t frame, uint32_t word) {
+  static const char *const kNames[12] = {"B", "Y", "SELECT", "START", "UP", "DOWN", "LEFT", "RIGHT",
+                                         "A", "X", "L", "R"};
+  if (!g_hc_rec_init) {
+    g_hc_rec_init = 1;
+    const char *p = getenv("SNESRECOMP_INPUT_RECORD");
+    if (p && p[0] && !(g_hc_rec = fopen(p, "w")))
+      fprintf(stderr, "input record: cannot open %s\n", p);
+  }
+  if (!g_hc_rec) return;
+  const uint16_t b = (uint16_t)(word & 0xFFF);
+  if (b == g_hc_rec_last) return;
+  g_hc_rec_last = b;
+  fprintf(g_hc_rec, "%u ", hc_clock(frame, false));
+  if (!b) fputs("-", g_hc_rec);
+  for (int i = 0, first = 1; i < 12; i++)
+    if (b & (1u << i)) { fprintf(g_hc_rec, "%s%s", first ? "" : "+", kNames[i]); first = 0; }
+  fputc('\n', g_hc_rec);
+  fflush(g_hc_rec);
+}
+
 static void hc_advance(uint32_t frame) {
   while (g_hc.next_step < g_hc.step_count &&
          g_hc.steps[g_hc.next_step].frame <= (long)frame) {
@@ -397,12 +479,12 @@ static void hc_advance(uint32_t frame) {
 bool HeadlessCapture_HasInput(void) { return g_hc.step_count > 0; }
 
 uint16_t HeadlessCapture_Pad(unsigned seat, uint32_t frame) {
-  hc_advance(frame);
+  hc_advance(hc_clock(frame, false));
   return seat < 4 ? g_hc.held[seat] : 0;
 }
 
 uint32_t HeadlessCapture_InputWord(uint32_t frame) {
-  hc_advance(frame);
+  hc_advance(hc_clock(frame, true));
   return (uint32_t)g_hc.held[0] | ((uint32_t)g_hc.held[1] << 12);
 }
 
