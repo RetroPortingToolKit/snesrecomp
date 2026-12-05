@@ -66,7 +66,8 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode);
 /* cfg `mod_operand`: the operand bytes of the current immediate, when a mod
  * has replaced them. Set by interp816_adrImm, dropped at the next opcode. */
 static Interp816OperandOverride s_operand_override;
-static struct { Interp816 *cpu; uint32_t lo, hi; uint16_t value; } s_imm;
+typedef struct { Interp816 *cpu; uint32_t lo, hi; uint16_t value; } Interp816Imm;
+static Interp816Imm s_imm;
 
 void interp816_set_operand_override(Interp816OperandOverride fn) {
   s_operand_override = fn;
@@ -401,6 +402,33 @@ int interp816_runOpcode(Interp816* cpu) {
     g_i816_ring_head++; }
 #endif
   return cpu->cyclesUsed;
+}
+
+int interp816_replayOpcode(Interp816* cpu) {
+  const uint64_t opcodes_run = s_interp816_opcodes_run, insns = s_interp816_insns,
+                 cycles = s_interp816_cycles;
+  const uint32_t cur_pc = g_interp816_cur_pc, sample_skip = s_pc_sample_skip;
+  const unsigned page = (unsigned)((((uint32_t)cpu->k << 16) | cpu->pc) >> 8) & 0xFFFFu;
+  const uint64_t page_cycles = s_interp_page_cycles[page], page_insns = s_interp_page_insns[page];
+#ifdef SNES_COSIM
+  const uint64_t ring_head = g_i816_ring_head;
+#endif
+  const Interp816Imm imm = s_imm;
+  cpu->nmiWanted = cpu->irqWanted = false;
+  cpu->waiting = cpu->stopped = false;
+  const int used = interp816_runOpcode(cpu);
+  s_imm = imm;
+  s_interp816_opcodes_run = opcodes_run;
+  s_interp816_insns = insns;
+  s_interp816_cycles = cycles;
+  g_interp816_cur_pc = cur_pc;
+  s_pc_sample_skip = sample_skip;
+  s_interp_page_cycles[page] = page_cycles;
+  s_interp_page_insns[page] = page_insns;
+#ifdef SNES_COSIM
+  g_i816_ring_head = ring_head;
+#endif
+  return used;
 }
 
 static uint8_t interp816_readOpcode(Interp816* cpu) {

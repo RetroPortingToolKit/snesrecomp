@@ -87,6 +87,13 @@ void     interp816_reset(Interp816 *cpu);
 void     interp816_set_brk_hook_enabled(Interp816 *cpu, bool enabled);
 void     interp816_set_idle_handler(Interp816 *cpu, void (*idle)(void *mem));
 int      interp816_runOpcode(Interp816 *cpu);   /* runs one opcode; returns cycles */
+/* The same opcode run for its bus cycles only, by a caller that replays an
+ * instruction already executed elsewhere (the bridge placing a DMA edge in a
+ * compiled instruction) on a scratch context: the core's tallies, current-PC
+ * report and operand-override state stay as they were. Interrupts are not
+ * taken (the scratch's requests are cleared); the caller's handlers must not
+ * touch devices. */
+int      interp816_replayOpcode(Interp816 *cpu);
 /* cfg `mod_operand`: asked, while an immediate is fetched, whether a mod has
  * given the instruction at pc24 another operand (runner/src/mod_operand.c). */
 typedef bool (*Interp816OperandOverride)(uint32_t pc24, uint16_t *value);
