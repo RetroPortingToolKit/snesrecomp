@@ -322,7 +322,7 @@ static struct {
 // (matching the oracle ring) so cmd_vram_write_diff can walk the two
 // rings as parallel byte-pair sequences. Each $2118 STA adds one event
 // at byte_addr = (vramPointer << 1) + 0; each $2119 STA adds one event
-// at byte_addr = (vramPointer << 1) + 1; WriteVramWord adds both.
+// at byte_addr = (vramPointer << 1) + 1; a 16-bit STA $2118 is both.
 //
 // Enabled via "trace_vram <lo> <hi>" (BYTE addresses 0..$FFFF) up to
 // MAX_VRAM_TRACE_RANGES disjoint ranges; read via "get_vram_trace";

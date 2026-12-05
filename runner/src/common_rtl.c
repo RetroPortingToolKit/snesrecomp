@@ -2133,31 +2133,16 @@ uint16 ReadRegWord(uint16 reg) {
   return (uint16_t)lo | ((uint16_t)hi << 8);
 }
 
-static void WriteVramWord(Ppu *ppu, uint16 value) {
-  uint16_t adr = ppu->vramPointer;
-  ppu->vram[adr & 0x7fff] = value;
-  ppu->vramWriteCount++;
-  // Atomic 16-bit STA $2118 hits both VRAM bytes at this word; record
-  // each as a byte event so the differ can compare against the
-  // oracle's REGISTER_2118 + REGISTER_2119 byte sequence.
-  uint32_t byte_addr = (uint32_t)(adr & 0x7fff) << 1;
-  debug_server_on_vram_write(byte_addr,     (uint8_t)(value & 0xff));
-  debug_server_on_vram_write(byte_addr + 1, (uint8_t)(value >> 8));
-  WsShadowOnVramWrite((uint16_t)(adr & 0x7fff), value);
-  /* With incOnHigh=1 (VMAIN bit 7), the pointer advances after the high
-   * byte ($2119). A 16-bit STA $2118 writes both bytes atomically, so
-   * the pointer advances by one word — same as the real hardware path
-   * (case 0x18 no-increment + case 0x19 increment). With incOnHigh=0,
-   * the pointer would advance after the low byte, placing the high byte
-   * in the NEXT word — but no sane game does 16-bit STA $2118 in that
-   * mode, so we unconditionally advance by one word. */
-  ppu->vramPointer += ppu->vramIncrement;
-}
-
 void WriteRegWord(uint16 reg, uint16 value) {
   if (reg == 0x2118) {
-    // VRAM data port: atomic word write
-    WriteVramWord(g_ppu, value);
+    /* A 16-bit store to the VRAM data port is two byte writes on the bus,
+     * $2118 then $2119, which is how the interpreter performs it. WriteReg
+     * syncs the beam, applies VMAIN's increment and address remap, and goes
+     * through ppu_write, so both bytes reach the raster journal. A word
+     * written straight into VRAM reached live memory but not the field's
+     * replay: the picture showed it one field late. */
+    WriteReg(0x2118, (uint8)value);
+    WriteReg(0x2119, (uint8)(value >> 8));
     return;
   }
   if (reg >= 0x2140 && reg <= 0x217F) {
