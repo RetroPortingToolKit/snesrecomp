@@ -179,3 +179,15 @@ unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) {
   }
   return 6;
 }
+
+bool snes_idle_cycle_reads_for_interrupt(uint32_t pc24) {
+  switch (peek(pc24 >> 16, pc24 & 0xFFFF)) {
+    case 0x18: case 0xD8: case 0x58: case 0xB8: case 0x38: case 0xF8: case 0x78:   /* CLC CLD CLI CLV SEC SED SEI */
+    case 0xAA: case 0xA8: case 0x8A: case 0x9B: case 0x98: case 0xBB:               /* TAX TAY TXA TXY TYA TYX */
+    case 0x5B: case 0x1B: case 0x7B: case 0x3B: case 0xBA: case 0x9A:               /* TCD TCS TDC TSC TSX TXS */
+    case 0x1A: case 0xE8: case 0xC8: case 0x3A: case 0xCA: case 0x88:               /* INC INX INY DEC DEX DEY */
+    case 0x0A: case 0x4A: case 0x2A: case 0x6A: case 0xEA: case 0xFB:               /* ASL LSR ROL ROR NOP XCE */
+      return true;
+  }
+  return false;
+}
