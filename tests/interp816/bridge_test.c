@@ -140,6 +140,7 @@ int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
                      (a & 0x7F0000u) < 0x400000u && (a & 0xFFFFu) >= 0x8000u);
 }
 int g_recomp_yield_popped_top;
+unsigned cpu_aot_resume_count(void) { return 0; }   /* no native resume entries */
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) { (void)cpu; (void)pc24; return NULL; }
 unsigned cpu_aot_resume_count(void) { return 0; }   /* no compiled resume table */
 RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24, uint16 entry_s, uint8 hrv,
@@ -635,6 +636,11 @@ static S18Run s18_run(const uint8_t *code, int len, uint32_t declare, int i_flag
     for (uint32_t i = 0; i < 0x2000; i++) r.ram_sum = r.ram_sum * 31u + RAM[i];
     for (uint32_t i = 0; i < 0x20000; i++) r.ram_sum = r.ram_sum * 31u + RAM[0x7E0000 + i];
     return r;
+}
+/* S18: a hook that replaces the NOP at $00:8906 (redirects past it). */
+static void s18_redirect_past_nop(CpuState *cpu, uint32_t pc) {
+    (void)cpu; (void)pc;
+    interp_bridge_pre_opcode_redirect(0x008907);
 }
 static int s18_same(const S18Run *a, const S18Run *b) {
     return a->rc == b->rc && a->site == b->site && a->master == b->master &&
@@ -2019,6 +2025,23 @@ int main(int argc, char **argv) {
         g_test_irq_master = 0;
         g_test_snes.inIrq = false;
         g_test_snes.hIrqEnabled = false; }
+
+      /* A pre-opcode hook that redirects runs no opcode at its PC: inside a
+       * declared poll's cycle, that step costs nothing interpreted, and the
+       * replay must not charge it a cost some other step left in its slot. */
+      printf("[S18] a hook redirect inside the idle cycle\n");
+      { static const uint8_t redirect_cycle[] = {
+            0xA9,0xFF, 0x85,0x01,          /* LDA #$FF / STA $01 */
+            0xA5,0x01, 0xEA, 0xD0,0xFB};   /* LDA $01 / NOP (hooked) / BNE $8904 */
+        interp_bridge_set_pre_opcode_hook(0x008906, s18_redirect_past_nop);
+        const S18Run s = s18_run(redirect_cycle, sizeof redirect_cycle, 0, 1);
+        const S18Run d = s18_run(redirect_cycle, sizeof redirect_cycle, 0x008904, 1);
+        interp_bridge_set_pre_opcode_hook(0, NULL);
+        if (!s18_same(&s, &d)) { s18_print("spin", &s); s18_print("declared", &d); }
+        CHECK(s18_same(&s, &d) && s.site == INTERP_RESUME_SITE_DEADLINE,
+              "redirect in the cycle: master=%llu/%llu cycles=%llu/%llu",
+              (unsigned long long)s.master, (unsigned long long)d.master,
+              (unsigned long long)s.cycles, (unsigned long long)d.cycles); }
 
       printf("[S18] negative: a pending IRQ ends the run before any replay\n");
       g_test_snes.inIrq = true;

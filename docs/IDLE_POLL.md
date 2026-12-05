@@ -58,6 +58,10 @@ A cycle is replayed when, under a master deadline, all of the following hold:
 8. **No HDMA into the WRAM data port.** No active HDMA channel targets
    `$2180-$2183`. That is the one device that can change the polled byte
    without the CPU.
+9. **Every step ran its opcode here.** Each step records its cost slot with
+   its state: "no cost" until its opcode has run. A step that ran none (a
+   pre-opcode hook that redirects, a bounce into compiled code) has no
+   measured cost to replay, and the slot it would read holds another step's.
 
 If any guard fails, nothing changes: the run continues exactly as if nothing
 were declared. The quiescent detector keeps its own read epoch, which still
@@ -133,6 +137,7 @@ A/X/Y/S/P, open bus, APU flush count and a hash of low RAM and WRAM:
 | a `$4211` read elsewhere in the cycle | identical, every step interpreted |
 | HDMA into `$2180` / into `$2118` | interpreted / replayed, identical |
 | step cap before the deadline | both leave through the step-cap exit, identical |
+| a pre-opcode hook redirects past an instruction in the cycle | identical |
 
-Removing any one of the guards for volatile reads, IRQ, HDMA or the step cap
-makes its scenario fail.
+Removing any one of the guards for volatile reads, IRQ, HDMA, the step cap or
+steps that ran no opcode makes its scenario fail.
