@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -76,6 +77,8 @@ def collect_windows_notices(stage: Path, search_dirs, compiler: Path) -> None:
         if package is None or not source.is_file() or source.is_symlink():
             raise ValueError(f'Cannot attribute static MinGW-w64 runtime: {name}')
         components.append(('static MinGW-w64: ' + name, package))
+    reference_root = Path(__file__).with_name('licenses') / 'windows'
+    references = json.loads((reference_root / 'SOURCES.json').read_text(encoding='utf-8'))
     output = stage / 'licenses/windows'
     output.mkdir(parents=True, exist_ok=True)
     staged, rows = {}, []
@@ -95,7 +98,15 @@ def collect_windows_notices(stage: Path, search_dirs, compiler: Path) -> None:
                 staged[destination] = source
                 notices.append(destination)
         if not notices:
-            raise ValueError(f'No licence texts for bundled runtime package: {description["NAME"][0]}')
+            # Some MSYS2 packages omit upstream notices. Committed copies
+            # cover only the attributed package/version, never an unknown DLL.
+            reference = references.get(description['NAME'][0] + '=' + description['VERSION'][0])
+            if reference is None:
+                raise ValueError(f'No licence texts for bundled runtime package: {description["NAME"][0]}')
+            source = reference_root / reference['file']
+            if digest(source) != reference['sha256']:
+                raise ValueError('Windows runtime reference notice differs from its provenance')
+            staged[Path('upstream') / source.name] = source
         rows.append('\t'.join((component, description['NAME'][0], description['VERSION'][0],
             (description.get('BASE') or description['NAME'])[0], ' '.join(description.get('LICENSE', [])),
             (description.get('URL') or [''])[0])))
@@ -105,6 +116,7 @@ def collect_windows_notices(stage: Path, search_dirs, compiler: Path) -> None:
         shutil.copyfile(source, destination)
     (output / 'packages.tsv').write_text('component\tpackage\tversion\tsource_package\tlicense\turl\n' +
         '\n'.join(rows) + '\n', encoding='utf-8')
+    shutil.copyfile(reference_root / 'SOURCES.json', output / 'upstream-SOURCES.json')
     (output / 'README.txt').write_text(
         'These unmodified runtime libraries and statically linked MinGW-w64 runtime come from the\n'
         'MSYS2 toolchain packages in packages.tsv. All installed licence texts for each owning\n'
