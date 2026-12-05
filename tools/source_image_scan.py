@@ -1,8 +1,10 @@
 """Refuse original-image runs in raw staging and recursively unpacked content.
 
 Check the raw AppDir before compression. ZIP, tar, gzip/bzip2/xz and frozen
-PyInstaller payloads are opened recursively; unsupported archive formats fail
-closed. Bounds limit expanded data, members and nesting, never elapsed time.
+PyInstaller payloads are opened recursively. Recognized 7z, RAR, CAB and Zstandard
+payloads are refused. LZ4, Brotli, raw zlib and SquashFS receive only the raw-byte
+scan; their compressed contents are not checked. Bounds limit expanded data,
+members and nesting, never elapsed time.
 Padding/simple constants with fewer than eight distinct values are excluded.
 """
 import argparse

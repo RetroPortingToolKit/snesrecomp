@@ -1236,8 +1236,10 @@ void WriteConfigFile(const char *filename) {
       }
     }
     if (!matched && (StringEqualsNoCase(cur, "Video") || StringEqualsNoCase(cur, "Emulation")) &&
-        (CfgLineIsKey(line, "FrameBlend") || CfgLineIsKey(line, "Vsync")))
-      matched = 1; /* Canonical Graphics values were emitted above. */
+        (CfgLineIsKey(line, "FrameBlend") || CfgLineIsKey(line, "Vsync") ||
+         CfgLineIsKey(line, "Renderer") || CfgLineIsKey(line, "LinearFilter") ||
+         CfgLineIsKey(line, "RunAhead")))
+      matched = 1; /* Canonical Graphics/General values were emitted above. */
     if (!matched) {
       CfgBuf_Str(&out, line);
       CfgBuf_Str(&out, "\n");

@@ -4959,7 +4959,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   if (game->lobby_rom_fingerprint)HostVerifiedRomFingerprint(kRom,kRom_SIZE);
 #endif
   if (game->prepare_content && !SnesHostPrepareContent(
-        game->content_preparation_label, rom_path_buf, game->prepare_content)) {
+        game->content_preparation_label, rom_path_buf, game->prepare_content,
+        game->content_preparation_reports_progress)) {
     free(kRom);
     return 0;
   }

@@ -42,6 +42,16 @@ Optional first-Play content uses `prepare_content` and a plain shared preparatio
 window, before `prepare_rom`. The callback must leave stock content playable and
 report unavailable optional packs through the Mods provider. Shared
 `exclusive_content_lock` serializes publication across processes.
+Callbacks that set `content_preparation_reports_progress` start without a
+window. Call `SnesHostContentPreparationWorkStarted` on the worker only when
+generation or cleanup is needed. Source-built Python helpers use
+`content_progress.report_preparation_work`; pass the host notification to
+`RunContentHelper` to forward that signal. Cache validation emits no signal,
+so cached starts create no progress window. Helpers without a progress callback
+retain their existing behavior. The worker and publication lock have no
+elapsed-time cutoff. Closing the window hides it; the work finishes before the
+application exits.
+
 
 `save_root` declares an application's battery/state base (the default derives
 from `sram_path`). Replay and guest sessions create a protected context beneath

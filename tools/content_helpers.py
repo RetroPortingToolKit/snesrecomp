@@ -59,7 +59,8 @@ def source_digest(title, item):
         inputs[name] = hashlib.sha256(source.read_bytes()).hexdigest()
     if Path(item['entry']).as_posix() not in inputs:
         raise ValueError('Content helper entry must be committed')
-    for name in ('build_content_helper.py', 'content_helpers.py', 'content_lock.py'):
+    for name in ('build_content_helper.py', 'content_helpers.py', 'content_lock.py',
+                 'content_progress.py'):
         inputs['engine/' + name] = hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
     for source, destination in helper_data(title, item):
         inputs['data/' + destination.as_posix()] = hashlib.sha256(source.read_bytes()).hexdigest()
