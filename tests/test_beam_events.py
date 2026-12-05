@@ -116,6 +116,20 @@ def test_field_end_short_line(tmp_path, mode):
     subprocess.run([str(exe), mode], check=True)
 
 
+@pytest.mark.parametrize('mode', ['plain', 'exact'])
+def test_wai_wake_clock(tmp_path, mode):
+    cc = shutil.which('gcc') or shutil.which('cc')
+    if cc is None:
+        pytest.skip('C compiler unavailable')
+    exe = tmp_path / 'wai_wake.exe'
+    subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
+        '-ffunction-sections', '-fdata-sections', '-Irunner/src',
+        '-Irunner/src/snes', '-Itests/dma', 'tests/frame_driver/wai_wake_test.c',
+        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+    subprocess.run([str(exe), mode], check=True)
+
+
 @pytest.mark.parametrize('mode', ['on', 'off'])
 def test_refresh_charge(tmp_path, mode):
     cc = shutil.which('gcc') or shutil.which('cc')
