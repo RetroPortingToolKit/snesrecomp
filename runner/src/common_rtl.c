@@ -423,7 +423,9 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
  *     which is the pre-multitap two-pad machine exactly. */
 /* v12: the field parity (the short line's field) after the RDNMI latch.
  *      v11 files load with the parity of a fresh reset. */
-#define RTL_SAV_VERSION 12u /* Field parity for the short line. */
+/* v13: the multiply/divide in flight (kind, steps left, register, clock) after
+ *      the field parity. Older files load with none running. */
+#define RTL_SAV_VERSION 13u /* In-flight multiply/divide. */
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN 11u
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
