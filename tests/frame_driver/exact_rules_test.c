@@ -111,6 +111,25 @@ int main(void) {
   /* the enabling instruction, one more, then the sequence */
   assert((s_nmi_at - 60) - (f3 + 300) <= 2 * 8);
 
-  puts("exact rules: NMI after the instruction with a cycle from H=6, 60-clock sequence, late NMI in its field PASS");
+  /* The IRQ deadline with the beam synced to the match clock itself: the walk
+   * has not latched it yet (it latches on its next clock), so the match is
+   * one clock ahead, not a field away. Compiled code synced there yields at
+   * the next boundary, as the interpreter takes it. */
+  {
+    const uint64_t at = 5000000;
+    snes.inIrq = false;
+    snes.nmiEnabled = false; snes.hIrqEnabled = false; snes.vIrqEnabled = true; snes.vTimer = 36;
+    snes.vPos = 36; snes.hPos = 0; snes.beamMasterLast = at; g_cpu.master_cycles = at;
+    assert(next_irq_latch() == at + 1);   /* V only: the match is H=0 of V=36 */
+    snes.vPos = 35; snes.hPos = 1363;
+    assert(next_irq_latch() == at + 2);   /* one clock before it */
+    snes.vPos = 36; snes.hPos = 0;
+    snes_sync_master_clock(&snes, at + 1);  /* the walk agrees: latched one clock on */
+    assert(snes.inIrq);
+    assert(next_irq_latch() == 0);          /* pending: no deadline ahead */
+    snes.inIrq = false; snes.vIrqEnabled = false;
+  }
+
+  puts("exact rules: NMI after the instruction with a cycle from H=6, 60-clock sequence, late NMI in its field, IRQ deadline at the match clock PASS");
   return 0;
 }
