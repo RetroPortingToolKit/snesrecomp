@@ -98,6 +98,7 @@ typedef struct DspCoverage {
   uint8_t brr[8][9];
   uint8_t valid;
   uint8_t referenceReason; /* 0: native, 1: a prefetched BRR block changed */
+  uint8_t referenceVoice;
 } DspCoverage;
 
 struct Dsp {
@@ -105,6 +106,9 @@ struct Dsp {
   // Host publication policy, outside the guest snapshot. Speculation still
   // executes every DSP cycle but must never enter the live consumer queue.
   bool suppressOutput;
+  /* Host reporting latch, not simulation. A suppressed rollback can cross
+   * an already-reported transition again without counting/logging it twice. */
+  bool referenceReported;
   // MP2K-style verified-enhancement shadow mixer (opt-in; default off).
   // Placed BEFORE `ram` so it lies outside the dsp_saveload region
   // (which serializes from `ram` to end) — savestate layout is unchanged.
@@ -179,6 +183,10 @@ bool dsp_perClock(void);
 bool dsp_usesClock(const Dsp *dsp);
 void dsp_reportServices(FILE *stream, uint64_t reference_clocks);
 uint64_t dsp_referenceClocks(void);
+uint64_t dsp_silentRefreshes(void);
+/* Host-only committed-timeline reporting, also used when replay ends or a
+ * restored reference instance executes its first non-speculative clock. */
+void dsp_commitFallback(Dsp *dsp);
 void dsp_clock(Dsp* dsp);
 void dsp_clockReset(Dsp* dsp);
 void dsp_clockWrite(Dsp* dsp, uint8_t adr, uint8_t val);

@@ -10,6 +10,7 @@
 #include "dsp_shadow.h"
 #include "apu.h"
 #include "../audio_trace.h"
+#include "../execution_mode.h"
 
 #ifndef SNESRECOMP_DSP_NATIVE_MIX
 #define SNESRECOMP_DSP_NATIVE_MIX 0
@@ -23,14 +24,31 @@
  * diverted every sample to the per-clock reference DSP instead. */
 static uint64_t s_dsp_sample_calls;
 static uint64_t s_dsp_brr_fallbacks;
+static uint64_t s_dsp_silent_refreshes;
+uint64_t dsp_silentRefreshes(void) { return s_dsp_silent_refreshes; }
 void dsp_reportServices(FILE *stream, uint64_t reference_clocks) {
   fprintf(stream, "{\"snesrecomp_audio_services\":{\"provider\":\"%s\","
       "\"sample_calls\":%llu,\"reference_clocks\":%llu,"
-      "\"fallbacks\":{\"changed_brr_block\":%llu}}}\n",
+      "\"fallbacks\":{\"changed_brr_block\":%llu},\"silent_brr_refreshes\":%llu}}\n",
       SNESRECOMP_DSP_NATIVE_MIX ? "native-sample-mixer" : "reference-per-clock",
       (unsigned long long)s_dsp_sample_calls,
       (unsigned long long)reference_clocks,
-      (unsigned long long)s_dsp_brr_fallbacks);
+      (unsigned long long)s_dsp_brr_fallbacks,
+      (unsigned long long)s_dsp_silent_refreshes);
+}
+
+void dsp_commitFallback(Dsp *dsp) {
+  if (dsp->suppressOutput || !dsp->coverage.referenceReason || dsp->referenceReported) return;
+  dsp->referenceReported = true;
+  s_dsp_brr_fallbacks++;
+  snesrecomp_execution_note_fallback("dsp.changed_brr_block");
+  const unsigned v = dsp->coverage.referenceVoice & 7u;
+  const DspChannel *n = &dsp->channel[v];
+  fprintf(stderr, "[dsp] counted fallback: changed prefetched BRR block; "
+                  "voice=%u block=$%04X mode=%u envelope=%u flags=%u; "
+                  "native state imported into reference DSP\n",
+          v, (unsigned)(uint16_t)(n->decodeOffset - 9),
+          (unsigned)n->adsrState, (unsigned)n->gain, (unsigned)n->previousFlags);
 }
 
 bool dsp_usesClock(const Dsp *dsp) {
@@ -184,6 +202,7 @@ void dsp_free(Dsp* dsp) {
 
 void dsp_reset(Dsp* dsp) {
   dsp->suppressOutput = false;
+  dsp->referenceReported = false;
   DspOutputFilter *filter = dsp->output_filter;
   if (filter) {
     uint8_t voices = filter->voices;
@@ -288,31 +307,49 @@ void dsp_saveload(Dsp *dsp, SaveLoadInfo *sli) {
 }
 
 void dsp_set_output_suppressed(Dsp *dsp, bool suppressed) {
-  if (dsp) dsp->suppressOutput = suppressed;
+  if (dsp) {
+    dsp->suppressOutput = suppressed;
+    if (!suppressed) dsp_commitFallback(dsp);
+  }
 }
 
-static bool dsp_changedBrr(const Dsp *dsp) {
+static int dsp_changedBrr(Dsp *dsp) {
   for (unsigned v = 0; v < 8; ++v) {
     if (!(dsp->coverage.valid & (1u << v)) || dsp->konDelay[v]) continue;
     const uint16_t start = (uint16_t)(dsp->channel[v].decodeOffset - 9);
+    bool changed = false;
     for (unsigned i = 0; i < 9; ++i)
-      if (dsp->apu_ram[(uint16_t)(start + i)] != dsp->coverage.brr[v][i])
-        return true;
+      changed |= dsp->apu_ram[(uint16_t)(start + i)] != dsp->coverage.brr[v][i];
+    if (!changed) continue;
+    if (dsp->channel[v].adsrState == 4 && dsp->channel[v].gain == 0) {
+      /* Release at zero cannot become audible without key-on, which clears
+       * this coverage and history. Refresh provenance only: do NOT change
+       * decoded samples, previousFlags or endPending, so native ENDX keeps
+       * its existing behaviour. A bank upload over an idle voice is covered. */
+      for (unsigned i = 0; i < 9; ++i)
+        dsp->coverage.brr[v][i] = dsp->apu_ram[(uint16_t)(start + i)];
+      if (!dsp->suppressOutput) s_dsp_silent_refreshes++;
+      continue;
+    }
+    return (int)v;
   }
-  return false;
+  return -1;
 }
 
 void dsp_cycle(Dsp* dsp) {
-  if (!dsp->coverage.referenceReason && dsp_changedBrr(dsp)) {
-    dsp_clockImportNative(dsp);
-    DspOutputFilter *filter = dsp->output_filter;
-    if (filter) dsp_clockImportEcho(&filter->mirror);
-    dsp->coverage.referenceReason = 1;
-    s_dsp_brr_fallbacks++;
-    fprintf(stderr, "[dsp] counted fallback: changed prefetched BRR block; "
-                    "native state imported into reference DSP\n");
+  if (!dsp->coverage.referenceReason) {
+    if (!dsp->suppressOutput) dsp->referenceReported = false;
+    const int miss = dsp_changedBrr(dsp);
+    if (miss >= 0) {
+      dsp_clockImportNative(dsp);
+      DspOutputFilter *filter = dsp->output_filter;
+      if (filter) dsp_clockImportEcho(&filter->mirror);
+      dsp->coverage.referenceReason = 1;
+      dsp->coverage.referenceVoice = (uint8_t)miss;
+    }
   }
   if (dsp->coverage.referenceReason) {
+    dsp_commitFallback(dsp);
     /* A direct sample caller and the transition's due sample still owe one
      * sample, not one clock. The APU subsequently schedules single clocks.
      * Keep this sample API independent of the named build's scheduler: the

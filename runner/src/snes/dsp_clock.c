@@ -210,6 +210,13 @@ void dsp_clockImportNative(Dsp *dsp) {
         x->brrOff = (uint8_t)(1 + (group + 8) / 2);
       }
     }
+    /* Once the imported decoder passes a non-looping end block, it cannot
+     * see that block's release header again. Preserve native's terminal
+     * release instead of sustaining the imported envelope at the loop target. */
+    if ((n->previousFlags & 3) == 1 && x->brrAdr != block) {
+      x->mode = M_RELEASE;
+      x->env = x->envPrev = 0;
+    }
     /* Slots 0..7 hold history/lookahead. The first step 4 fills 8..11, then
      * rotates to zero. Fractional pitch and the next compressed group agree. */
     x->bufPos = 8;
@@ -491,6 +498,7 @@ static void voice_step(Dsp *dsp, int v, int s) {
 }
 
 void dsp_clock(Dsp *dsp) {
+  dsp_commitFallback(dsp);
   s_reference_clocks++;
   DspClock *c = &dsp->clk;
   int clock = c->step;

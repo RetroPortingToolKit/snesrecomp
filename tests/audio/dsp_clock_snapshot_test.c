@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "snes/dsp.h"
+#include "execution_mode.h"
 int snes_frame_counter;
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
@@ -45,6 +46,9 @@ static void fallback_snapshot(Dsp *dsp, uint8_t *ram) {
   ram[0] = 0x5a; ram[1] = 0xa5; ram[2] = 0x3c; ram[3] = 0xc3;
   ram[0x2001] = ram[0x2003] = 0x21;
   ram[0x2100] = 0x73; memset(ram + 0x2101, 0x77, 8);
+  ram[0x2005] = 0x22; ram[0x2007] = 0x23;
+  ram[0x2200] = 0x71; memset(ram + 0x2201, 0x66, 8); /* one-shot END, no LOOP */
+  ram[0x2300] = 0x73; memset(ram + 0x2301, 0x33, 8);
   memset(ram + 0x3000, 0x10, 0x800);
   dsp_write(dsp, 0x6c, 0x1f);
   dsp_write(dsp, 0x4d, 1); dsp_write(dsp, 0x2c, 64); dsp_write(dsp, 0x3c, 64);
@@ -60,25 +64,75 @@ static void fallback_snapshot(Dsp *dsp, uint8_t *ram) {
   dsp_write(dsp, 0x20, 16); dsp_write(dsp, 0x21, 16);
   dsp_write(dsp, 0x23, 0x08); dsp_write(dsp, 0x25, 0); dsp_write(dsp, 0x27, 0x3f);
   dsp_write(dsp, 0x3d, 4); dsp_write(dsp, 0x4c, 5);
+  dsp_write(dsp, 0x30, 32); dsp_write(dsp, 0x31, 32);
+  dsp_write(dsp, 0x33, 0x10); dsp_write(dsp, 0x34, 1);
+  dsp_write(dsp, 0x35, 0); dsp_write(dsp, 0x37, 0x7f);
   const uint64_t native_clocks = dsp_referenceClocks();
-  for (unsigned i = 0; i < 40; ++i) dsp_cycle(dsp);
+  for (unsigned i = 0; i < 22; ++i) dsp_cycle(dsp);
+  dsp_write(dsp, 0x4c, 8);
+  for (unsigned i = 0; i < 18; ++i) dsp_cycle(dsp);
   dsp_write(dsp, 0x4c, 2);
   for (unsigned i = 0; i < 3; ++i) dsp_cycle(dsp);
   assert(dsp->konDelay[1] >= 2);
   assert(dsp->firBufferL[(dsp->firBufferIndex + 7u) & 7u] != 0);
   assert(dsp->channel[2].useNoise && dsp->channel[2].gain != 0);
+  assert(dsp->channel[3].previousFlags == 1 && dsp->channel[3].gain != 0);
+  assert(dsp->channel[3].pitchCounter >= 0xc000);
   assert(!dsp_usesClock(dsp) && dsp_referenceClocks() == native_clocks);
   capture(before, dsp); memcpy(before_ram, ram, 65536);
+  /* A bank upload over a fully released voice is still native. Refresh
+   * only its provenance: do not change the cached END flags or ENDX timing. */
+  uint8_t *idle_ram = malloc(65536); assert(idle_ram);
+  Dsp *idle = dsp_init(idle_ram); assert(idle);
+  restore(before, idle); memcpy(idle_ram, before_ram, 65536);
+  dsp_write(idle, 0x5c, 8);
+  for (unsigned i = 0; i < 32; ++i) dsp_cycle(idle);
+  assert(idle->channel[3].adsrState == 4 && idle->channel[3].gain == 0);
+  assert(idle->channel[3].previousFlags == 3);
+  dsp_write(idle, 0x7c, 0);
+  const uint64_t refreshes = dsp_silentRefreshes();
+  const uint16_t idle_block = (uint16_t)(idle->channel[3].decodeOffset - 9);
+  assert(idle_block == 0x2300);
+  idle_ram[idle_block] ^= 2; /* END+LOOP -> END; native has already decoded it */
+  dsp_cycle(idle);
+  assert(!dsp_usesClock(idle) && dsp_referenceClocks() == native_clocks);
+  assert(dsp_silentRefreshes() == refreshes + 1);
+  assert(idle->coverage.brr[3][0] == idle_ram[idle_block]);
+  assert(idle->channel[3].previousFlags == 3 && idle->ram[0x7c] == 0);
+  dsp_free(idle); free(idle_ram);
+  /* Run-ahead can execute the same future miss repeatedly. Its counter and
+   * service report must stay unchanged until that transition is committed. */
+  const unsigned fallbacks = snesrecomp_execution_fallback_count();
+  for (unsigned repeat = 0; repeat < 2; ++repeat) {
+    dsp_set_output_suppressed(dsp, true);
+    restore(before, dsp); memcpy(ram, before_ram, 65536);
+    ram[0x2104] ^= 0x11; dsp_cycle(dsp);
+    assert(dsp_usesClock(dsp));
+    assert(snesrecomp_execution_fallback_count() == fallbacks);
+  }
+  restore(before, dsp); memcpy(ram, before_ram, 65536);
+  dsp_set_output_suppressed(dsp, false);
   ram[0x2104] ^= 0x11; /* real live-source change, not a force-fallback flag */
   const uint32_t samples = dsp_available(dsp);
   const uint16_t next_echo = (uint16_t)(dsp->echoBufferIndex * 4u);
   dsp_cycle(dsp);
   assert(dsp_usesClock(dsp) && dsp->coverage.referenceReason == 1);
-  assert(dsp_referenceClocks() == native_clocks + 32);
+  assert(dsp_referenceClocks() == native_clocks + 96);
+  assert(snesrecomp_execution_fallback_count() == fallbacks + 1);
   assert(dsp_available(dsp) == samples + 1);
   assert(dsp->clk.echoOff == next_echo);
   assert(ram[0] == 0x5a && ram[1] == 0xa5 && ram[2] == 0x3c && ram[3] == 0xc3);
+  assert(dsp->clk.v[3].mode == 0 && dsp->clk.v[3].env == 0 && dsp->clk.v[3].envPrev == 0);
   capture(after, dsp); memcpy(after_ram, ram, 65536);
+  /* Rollback replay may cross an already-committed miss. The host latch is
+   * not loaded with guest state, so the transition is not reported again. */
+  dsp_set_output_suppressed(dsp, true);
+  restore(before, dsp); memcpy(ram, before_ram, 65536);
+  ram[0x2104] ^= 0x11; dsp_cycle(dsp);
+  assert(snesrecomp_execution_fallback_count() == fallbacks + 1);
+  restore(after, dsp); memcpy(ram, after_ram, 65536);
+  dsp_set_output_suppressed(dsp, false);
+  assert(snesrecomp_execution_fallback_count() == fallbacks + 1);
   restore(before, dsp); memcpy(ram, before_ram, 65536);
   assert(!dsp_usesClock(dsp));
   ram[0x2104] ^= 0x11; dsp_cycle(dsp); capture(replayed, dsp);
@@ -97,6 +151,7 @@ static void fallback_snapshot(Dsp *dsp, uint8_t *ram) {
   for (unsigned i = 0; i < 11; ++i) dsp_clock(dsp);
   capture(after, dsp); memcpy(after_ram, ram, 65536);
   for (unsigned i = 0; i < 347; ++i) dsp_clock(dsp);
+  assert(dsp->clk.v[3].env == 0); /* one-shot never sustains its loop target */
   capture(expected, dsp); memcpy(expected_ram, ram, 65536);
   restore(after, dsp); memcpy(ram, after_ram, 65536);
   assert(dsp_usesClock(dsp));

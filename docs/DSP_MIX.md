@@ -22,16 +22,25 @@ old-state migration contract.
 
 Startup identifies `native-sample-mixer` or `reference-per-clock`. Normal exit
 reports sample calls and reference clocks even when diagnostic histories are
-off. It also reports fallback transitions by reason. A native build with
-reference clocks is visible in that report.
+off. It also reports committed fallback transitions by reason and silent BRR
+coverage refreshes in `silent_brr_refreshes`. DSP fallback is included in the
+shared `native_service_fallbacks` total. A native build with reference clocks
+is visible in that report.
 
 The native decoder prefetches a complete 16-sample BRR block. Its coverage
-requires those nine source bytes to stay unchanged while prefetched. A changed
-live block is an automatic, counted `changed_brr_block` miss. At the next sample
+requires those nine source bytes to stay unchanged while prefetched by a voice
+that can sound. For a voice already in release at envelope zero, a changed block
+only refreshes its coverage record and stays native. Its decoded history, END
+flags and pending ENDX timing are left untouched, preserving native behaviour.
+A later key-on clears that voice's coverage and starts the new sample. Key-on
+delay remains excluded from the poll. Other changed live blocks are automatic,
+counted `changed_brr_block` misses. At the next sample
 boundary the engine imports each voice's interpolation history, next compressed
 group, fractional cursor, envelope and remaining key-on delay into the linked
 reference DSP. It also transfers the shared rate/noise phase and FIR/echo history
-and cursor. Reference synthesis then owns that instance, including access timing
+and cursor. Passing the terminal block of a one-shot preserves its release;
+the handoff cannot sustain the envelope at the sample's loop target.
+Reference synthesis then owns that instance, including access timing
 and native APU spans, until reset. No reference clocks run alongside the native
 provider, and there is no player switch or environment override for the fallback.
 
@@ -42,11 +51,22 @@ Output suppression and the presentation-only voice/echo mask still apply. The
 handoff preserves a running voice rather than restarting it; the two provider
 schedules retain their different sample/clock timing and arithmetic.
 
+Transition counts and their stderr/service reports are published only on the
+committed timeline. Speculative execution still synthesizes reference audio
+when required, so its actual reference clocks remain visible, but it does not
+repeat the transition report. A host reporting latch outside the guest snapshot
+also prevents rollback replay from re-counting an already reported transition.
+When replay first carries a new fallback onto the live timeline, ending output
+suppression reports it once. Silent refresh counts likewise exclude discarded
+speculation. Reset clears the instance latch; normal committed execution after
+restoring a native-era state can report a new transition.
+
 `tests/audio/run_dsp_mix_test.py` is the existing ROM-free comparison of the
 two bus accumulation implementations within the sample-level DSP. It does
 not compare or qualify the sample scheduler against the per-clock scheduler.
 Source review and compilation alone do not establish audio acceptance.
 The existing DSP snapshot check also exercises a real live-block mutation,
-actual reference-clock work, replay of the handoff, a delayed second key-on,
+actual reference-clock work, a terminal one-shot, silent-source refresh with
+unchanged native ENDX, speculative/replayed reporting, a delayed second key-on,
 mid-sample reference save/load, independent instances and reset. This proves
 current-build continuation, not subjective sound quality in a title.
