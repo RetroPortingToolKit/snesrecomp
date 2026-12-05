@@ -44,13 +44,14 @@ static uint32_t read_vector(uint32_t addr) {
 }
 
 static uint32_t reset_vector(void) { return read_vector(0x00FFFCu); }
-static uint32_t nmi_vector(void)   { return read_vector(0x00FFEAu); }
-static uint32_t irq_vector(void)   { return read_vector(0x00FFEEu); }
+static uint32_t nmi_vector(void)   { return read_vector(cpu_interrupt_vector_address(&g_cpu, 1)); }
+static uint32_t irq_vector(void)   { return read_vector(cpu_interrupt_vector_address(&g_cpu, 0)); }
 
 /* Run one interrupt handler to its RTI, entered as hardware enters it: the
  * frame is pushed at the PC the guest was interrupted AT, so the handler's
  * terminal RTI returns into that instruction stream. */
 static void run_interrupt(uint32_t vector, uint64_t frame_end) {
+    interp_bridge_irq_poll_reset();
     cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
     interp_bridge_set_master_deadline(frame_end);
     (void)interp_bridge_run_interrupt(&g_cpu, vector);
@@ -110,7 +111,7 @@ void snes_generic_frame_driver_run_frame(void) {
         }
         /* A raster IRQ asserted while the guest ran: service it before
          * continuing, exactly as the CPU samples it between instructions. */
-        if (g_snes->inIrq && !g_cpu._flag_I) {
+        if (g_snes->inIrq && !interp_bridge_irq_poll_i(&g_cpu)) {
             run_interrupt(irq_vector(), frame_end);
             continue;
         }
@@ -144,6 +145,7 @@ void snes_generic_frame_driver_draw_ppu_frame(void) {
             SimpleHdma_DoLine(&hdma_chans[ch]);
         if (line == trigger) {
             g_snes->inIrq = true;
+            interp_bridge_irq_poll_reset();
             cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
             (void)interp_bridge_run_interrupt(&g_cpu, irq_vector());
             g_snes->inIrq = false;
