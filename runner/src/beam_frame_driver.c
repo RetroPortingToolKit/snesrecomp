@@ -230,7 +230,12 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
   const uint32_t vector_address = cpu_interrupt_vector_address(&g_cpu, nmi);
   const uint32_t vector = read_vector(vector_address);
   const unsigned cycles = cpu_interrupt_entry_cycles(&g_cpu);
-  const uint32_t clocks = cpu_interrupt_entry_clocks(&g_cpu, s_resume_pc, vector_address);
+  uint32_t clocks = cpu_interrupt_entry_clocks(&g_cpu, s_resume_pc, vector_address);
+  /* The interrupted instruction's last (internal) cycle read the next opcode instead: its region's speed, not 6. */
+  if (s_last_pc && snes_idle_cycle_reads_for_interrupt(s_last_pc)) {
+    const uint32_t read = cpu_region_speed(s_resume_pc);
+    if (read > 6u) clocks += read - 6u;
+  }
   interp_bridge_irq_poll_reset();
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
   g_cpu.cycles += cycles;

@@ -40,6 +40,9 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
 void snes_refresh_charge(void) {}
 void snes_refresh_exempt(void) {}
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
+/* Set by a test: the instruction just run ends in an internal cycle that an interrupt turns into an opcode read. */
+static bool s_last_is_implied;
+bool snes_idle_cycle_reads_for_interrupt(uint32_t pc24) { (void)pc24; return s_last_is_implied; }
 uint32_t cpu_region_speed(uint32_t adr) { return (uint32_t)snes_region_speed(adr, g_memsel); }
 
 /* The bridge's poll record (interp_bridge.c): the I the last instruction's
@@ -200,6 +203,21 @@ int main(void) {
   assert(s_irqs == 0);
   g_snes->inIrq = false;
   puts("IRQ after CLI one instruction later, after SEI still taken PASS");
+
+  /* The last instruction was implied (here CLI's successor): its internal cycle read the next opcode, so the
+   * entry is later by the region's speed - 6: 2 from SlowROM, none from FastROM or I/O. */
+  s_last_is_implied = true;
+  run_irq_field(0, 0x808000, 0, 1);
+  assert(s_irqs == 1 && s_irq_insns == 1 && s_irq_resume == 0x808001);
+  assert(s_irq_master - s_entry_master == 62 + 2);
+  g_memsel = 1;
+  run_irq_field(0, 0x808000, 0, 1);
+  assert(s_irqs == 1 && s_irq_master - s_entry_master == 60);   /* FastROM resume: 6 either way */
+  g_memsel = 0;
+  s_last_is_implied = false;
+  run_irq_field(0, 0x808000, 0, 1);
+  assert(s_irqs == 1 && s_irq_master - s_entry_master == 62);   /* any other instruction: unchanged */
+  puts("an interrupt after an implied instruction reads the next opcode PASS");
 
   return 0;
 }
