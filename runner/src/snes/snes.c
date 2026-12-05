@@ -138,6 +138,7 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr);
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
 
 bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
+bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
 
 /* A general DMA on the CPU's bus (bsnes CPU::dmaEdge, read for behavior):
  * from the end of the cycle after the $420B write it waits for the next
@@ -574,6 +575,25 @@ static void snes_picture_field_boundary(Snes *snes) {
   ppu_rasterFieldBoundary();
 }
 
+/* The field's HDMA set-up where the host places the CPU's bus cycles
+ * (g_snes_hdma_edge_hook): its tables load at the start of line 0, as before,
+ * but the CPU takes the request at H = 12 + (the line's start clock & 7)
+ * (bsnes CPU::scanline, hdmaSetupPosition), so its halt is charged there. The
+ * channels' clocks waiting for that point, and the point; not saved: a state
+ * saved in those few clocks loses the halt. */
+static uint32_t s_hdma_setup_work, s_hdma_setup_h;
+
+/* The CPU halt for HDMA work requested at `trigger`: placed by the host, or a
+ * fixed 18 clocks of synchronization where it cannot place it. */
+static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work) {
+  uint64_t start;
+  uint32_t preempted;
+  if (work && g_snes_hdma_edge_hook && !snes->dma->dmaBusy &&
+      g_snes_hdma_edge_hook(trigger, &start, &preempted))
+    return (uint32_t)snes_dma_halt_clocks(start, work, preempted, NULL, NULL);
+  return work ? work + 18u : 0u;
+}
+
 static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
                                 uint64_t *hdma_clocks) {
   /* One NTSC scanline is 1364 clocks (alternate field line 240: 1360). Keep
@@ -605,6 +625,9 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
     if (check_irq && !snes->hdmaBeamOff && v < 225u &&
         h < 1104u && span > 1104u - h)
       span = 1104u - h;
+    if (check_irq && s_hdma_setup_work && v == 0u && h < s_hdma_setup_h &&
+        span > s_hdma_setup_h - h)
+      span = s_hdma_setup_h - h;
 
     /* Automatic joypad polling begins at vblank and keeps HVBJOY.0 asserted
      * for roughly 4224 master clocks.  The input registers are already backed
@@ -701,7 +724,15 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
        * Their PPU journal entries and port observers need the actual line. */
       snes->hPos = (uint16_t)h;
       snes->vPos = (uint16_t)v;
-      uint32_t work = dma_doHdmaWithClocks(snes->dma);
+      /* The CPU's synchronization around the transfer, as for a general DMA
+       * (snes_dma_halt_clocks), where the host knows the CPU's bus cycles. */
+      const uint32_t work = snes_hdma_halt(snes, snes->beamMasterLast + consumed,
+                                           dma_doHdmaWork(snes->dma));
+      if (hdma_clocks) *hdma_clocks += work;
+    }
+    if (check_irq && s_hdma_setup_work && v == 0u && h == s_hdma_setup_h) {
+      const uint32_t work = snes_hdma_halt(snes, snes->beamMasterLast + consumed, s_hdma_setup_work);
+      s_hdma_setup_work = 0;
       if (hdma_clocks) *hdma_clocks += work;
     }
     if (h >= len) {
@@ -719,8 +750,14 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
         if (check_irq && !snes->hdmaBeamOff) {
           snes->hPos = (uint16_t)h;
           snes->vPos = (uint16_t)v;
-          uint32_t work = dma_initHdmaWithClocks(snes->dma);
-          if (hdma_clocks) *hdma_clocks += work;
+          if (g_snes_hdma_edge_hook) {
+            const uint64_t line0 = snes->beamMasterLast + consumed;
+            s_hdma_setup_work = dma_initHdmaWork(snes->dma);
+            s_hdma_setup_h = 12u + (uint32_t)(line0 & 7u);
+          } else {
+            uint32_t work = dma_initHdmaWithClocks(snes->dma);
+            if (hdma_clocks) *hdma_clocks += work;
+          }
         }
         /* End of field. Armed the whole way round and nothing latched means
          * the beam swept past the target without firing — a LOST interrupt,
@@ -738,6 +775,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
         ppu_runLineState(snes->ppu, (int)v);
       }
       len = snes_line_clocks(snes, v, parity);
+      if (v) s_hdma_setup_work = 0;  /* a set-up the walk could not stop at */
 
     }
   }

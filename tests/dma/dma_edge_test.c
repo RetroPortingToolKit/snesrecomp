@@ -13,7 +13,9 @@
  * off, which moved later H/V counter reads by a dot. Cases: fast ROM, slow ROM,
  * a one-byte instruction after the store (its second cycle is internal: 6
  * clocks), a word store (the $420C byte is the next cycle), and the fallback
- * when the caller cannot place the write, at every phase of the 8-clock grid. */
+ * when the caller cannot place the write, at every phase of the 8-clock grid.
+ * Also a line's HDMA and the field's HDMA set-up, placed the same way by the
+ * host (g_snes_hdma_edge_hook) at their request points. */
 #define SNES_TEST_CPU_MASTER_NOW 1
 #define main hdma_harness_main
 #include "hdma_timing_test.c"
@@ -72,6 +74,85 @@ static uint64_t run(uint64_t begin, unsigned bytes) {
   return s_charged;
 }
 
+/* HDMA: a line's transfer is requested at H=1104, the field's set-up at
+ * H = 12 + (line 0's start clock & 7); the host places the halt around the
+ * channels' clocks exactly as for a general DMA, or the old fixed 18 clocks of
+ * synchronization are charged when it cannot. */
+static uint64_t s_hdma_trigger;
+static uint64_t s_hdma_start;
+static uint32_t s_hdma_cc;
+static bool s_hdma_known;
+static bool hdma_hook(uint64_t trigger, uint64_t *start, uint32_t *preempted) {
+  s_hdma_trigger = trigger;
+  if (!s_hdma_known) return false;
+  *start = trigger + s_hdma_start;
+  *preempted = s_hdma_cc;
+  return true;
+}
+static uint64_t s_line;  /* the clock the beam's line starts at */
+static uint64_t hdma_run(unsigned v, unsigned h, uint32_t walk) {
+  memset(&s, 0, sizeof s);
+  memset(ram, 0, sizeof ram);
+  s.ram = ram;
+  s.dma = dma_init(&s);
+  assert(s.dma);
+  dma_reset(s.dma);
+  s.vPos = (uint16_t)v;
+  s.hPos = (uint16_t)h;
+  s.beamMasterLast = g_cpu.master_cycles = s_line + h;
+  ram[0x100] = 0x05; ram[0x101] = 0x44; ram[0x102] = 0x00;  /* 5 lines of one byte to $2126 */
+  dma_write(s.dma, 0x4300, 0x00);
+  dma_write(s.dma, 0x4301, 0x26);
+  dma_write(s.dma, 0x4302, 0x00);
+  dma_write(s.dma, 0x4303, 0x01);
+  dma_write(s.dma, 0x4304, 0x7e);
+  dma_startDma(s.dma, 0x01, true);
+  dma_initHdma(s.dma);
+  s_charged = 0;
+  s_hdma_trigger = 0;
+  snes_sync_master_clock(&s, g_cpu.master_cycles + walk);
+  dma_free(s.dma);
+  return s_charged;
+}
+static void hdma_cases(void) {
+  /* A visible line: the transfer at H=1104 (one channel: 8 + 8 per byte). */
+  s_line = 2000000u;
+  g_snes_hdma_edge_hook = NULL;
+  const uint64_t fixed = hdma_run(10, 1000, 200);
+  assert(fixed == 16 + 18);
+  g_snes_hdma_edge_hook = hdma_hook;
+  s_hdma_known = false;
+  assert(hdma_run(10, 1000, 200) == fixed && s_hdma_trigger == s_line + 1104u);
+  s_hdma_known = true;
+  for (uint64_t after = 0; after < 16; after += 2) {
+    for (uint32_t cc = 6; cc <= 12; cc += 2) {
+      if (cc == 10) continue;
+      s_hdma_start = after; s_hdma_cc = cc;
+      const uint64_t got = hdma_run(10, 1000, 200);
+      const uint64_t want = snes_dma_halt_clocks(s_line + 1104u + after, 16, cc, NULL, NULL);
+      assert(s_hdma_trigger == s_line + 1104u && got == want);
+    }
+  }
+  /* The field's set-up (one table load, 8): from line 261 into line 0, at
+   * each phase of line 0's start. Without a host to place it, the old charge
+   * is made at the line's start. */
+  for (unsigned phase = 0; phase < 8; phase += 2) {
+    const unsigned h = 1300u;
+    s_line = 2000000u + phase;
+    const uint64_t line0 = s_line + 1364u;
+    g_snes_hdma_edge_hook = NULL;
+    assert(hdma_run(261, h, 1364u - h + 1u) == 8 + 18);
+    g_snes_hdma_edge_hook = hdma_hook;
+    s_hdma_known = false;
+    assert(hdma_run(261, h, 1364u - h + 11u) == 0);  /* not yet at the request */
+    const uint64_t request = line0 + 12u + (line0 & 7u);
+    assert(hdma_run(261, h, (uint32_t)(request - s_line) - h) == 8 + 18 && s_hdma_trigger == request);
+    s_hdma_known = true; s_hdma_start = 6; s_hdma_cc = 8;
+    assert(hdma_run(261, h, (uint32_t)(request - s_line) - h + 40u) ==
+           snes_dma_halt_clocks(request + 6u, 8, 8, NULL, NULL));
+  }
+}
+
 int main(void) {
   snes_set_master_clock_charge_hook(charge);
   g_snes_dma_edge_hook = edge_hook;
@@ -119,8 +200,10 @@ int main(void) {
     assert(startup == 8 - (start & 7) + 8 && total == startup + 24 + tail);
     assert(tail >= 1 && tail <= 6 && total % 6 == 0);
   }
+  hdma_cases();
   g_snes_dma_edge_hook = NULL;
   snes_set_master_clock_charge_hook(NULL);
   puts("general DMA edge: PASS fast/slow ROM, one-byte next, word store, unknown placement, all phases");
+  puts("HDMA edge: PASS line transfer and field set-up placed by the host, fixed 18 without it");
   return 0;
 }

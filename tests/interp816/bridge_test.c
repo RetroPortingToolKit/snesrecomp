@@ -206,7 +206,26 @@ void RecompStackPop(void) {
     if (g_recomp_stack_top > 0) g_recomp_stack_top--;
 }
 void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
+/* DRAM refresh at the beam (snes.c): one refresh point, or none. */
+static uint64_t g_test_refresh_point = UINT64_MAX;
+bool snes_refresh_at_beam(void) { return g_test_refresh_point != UINT64_MAX; }
+uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
+    (void)snes; return g_test_refresh_point > after ? g_test_refresh_point : UINT64_MAX;
+}
+/* S32: on the first sync after an instruction, ask the bridge where a line's
+ * HDMA requested at each of these clocks would take the bus. */
+bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
+static int g_hdma_probe_n = -1;
+static uint64_t g_hdma_probe_at[8], g_hdma_probe_start[8];
+static uint32_t g_hdma_probe_cc[8];
+static bool g_hdma_probe_ok[8];
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+    if (g_hdma_probe_n > 0 && g_snes_hdma_edge_hook) {
+        for (int k = 0; k < g_hdma_probe_n; k++)
+            g_hdma_probe_ok[k] = g_snes_hdma_edge_hook(g_hdma_probe_at[k], &g_hdma_probe_start[k],
+                                                       &g_hdma_probe_cc[k]);
+        g_hdma_probe_n = 0;
+    }
     if (g_test_irq_master && master_clock >= g_test_irq_master)
         snes->inIrq = true;
 }
@@ -2120,6 +2139,45 @@ int main(int argc, char **argv) {
                 cases[k].write_end, cases[k].next, cases[k].preempted);
       }
       g_memsel = 0; }
+
+    /* S32: where a line's HDMA request inside an interpreted instruction
+     * takes the bus. STZ $7F48,X from slow ROM is fetch, two operand fetches,
+     * an index cycle and the write (8 8 8 6 8): requests are seen at the
+     * checks 4 clocks before and at a read's end and at the end of other
+     * cycles; the next cycle runs whole and the HDMA starts at its end, before
+     * the cycle after it (DEX, a one-byte opcode: its second cycle is
+     * internal). A refresh point stalls 40 clocks at the check that reaches it. */
+    { static const struct { uint64_t refresh; uint64_t at; bool ok; uint64_t start; uint32_t cc; } cases[] = {
+        { UINT64_MAX,  5, true, 16, 8 },   /* seen at the fetch's end: the lo fetch runs */
+        { UINT64_MAX, 26, true, 38, 8 },   /* seen at the index cycle's end: the write runs */
+        { UINT64_MAX, 33, true, 46, 6 },   /* seen at the write's end: DEX's fetch runs */
+        { UINT64_MAX, 39, false, 0, 0 },   /* after the instruction */
+        { 10,         26, true, 64, 6 },   /* refresh at the lo fetch's check: all later +40 */
+      };
+      printf("S32 HDMA edge inside an interpreted instruction\n");
+      g_snes_hdma_edge_hook = NULL;
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 1; cpu_mirrors_to_p(&g_c);
+          static const uint8_t code[] = {0x9E,0x48,0x7F, 0xCA, 0x60};
+          load(0x8000, code, sizeof code);
+          cpu_push_jsr_return_frame(&g_c);
+          const uint64_t base = 1000;
+          g_c.master_cycles = base;
+          g_test_refresh_point = cases[k].refresh == UINT64_MAX ? UINT64_MAX : base + cases[k].refresh;
+          g_hdma_probe_n = 1; g_hdma_probe_at[0] = base + cases[k].at;
+          g_hdma_probe_ok[0] = !cases[k].ok;
+          (void)interp_bridge_run(&g_c, 0x008000);
+          g_test_refresh_point = UINT64_MAX;
+          CHECK(g_hdma_probe_n == 0 && g_hdma_probe_ok[0] == cases[k].ok &&
+                (!cases[k].ok || (g_hdma_probe_start[0] == base + cases[k].start &&
+                                  g_hdma_probe_cc[0] == cases[k].cc)),
+                "request +%llu (refresh %s): ok=%d start=+%llu cc=%u exp %d +%llu %u",
+                (unsigned long long)cases[k].at, cases[k].refresh == UINT64_MAX ? "none" : "+10",
+                g_hdma_probe_ok[0], (unsigned long long)(g_hdma_probe_start[0] - base),
+                g_hdma_probe_cc[0], cases[k].ok, (unsigned long long)cases[k].start, cases[k].cc);
+      }
+      g_hdma_probe_n = -1; }
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
