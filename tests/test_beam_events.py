@@ -93,6 +93,7 @@ def test_short_line(tmp_path, mode):
 @pytest.mark.parametrize('test,extra', [
     ('dma/hvbjoy_refresh_test.c', []),
     ('dma/refresh_access_clock_test.c', []),
+    ('dma/irq_match_test.c', []),
     ('dma/last_cycle_test.c', ['runner/src/snes/last_cycle.c']),
     ('frame_driver/exact_rules_test.c', []),
     ('frame_driver/event_deadline_test.c', []),
