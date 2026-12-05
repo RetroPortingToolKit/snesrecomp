@@ -177,6 +177,8 @@ int g_recomp_stack_top = 0;
  * decrement contract. See the historical issue notes "shared-tail multi-level non-local
  * return" (the fish-explosion OAM wipe). */
 uint16_t g_cpu_entry_s[RECOMP_STACK_DEPTH];
+/* The variant whose code runs in the slot (compiled resume, cpu_state.h). */
+RecompReturn (*g_cpu_entry_fn[RECOMP_STACK_DEPTH])(CpuState *);
 /* HLE forwarding and interpreter attribution scopes are not generated guest
  * callers, so their entry-S must not take part in return-to-ancestor lookup. */
 static uint8_t g_cpu_entry_s_valid[RECOMP_STACK_DEPTH];
@@ -254,6 +256,12 @@ int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail) {
   *hrv = g_cpu_entry_hrv[slot];
   *tail = g_cpu_entry_tailcall[slot];
   return 1;
+}
+
+RecompReturn (*cpu_entry_frame_fn(int slot))(CpuState *) {
+  if (slot < 0 || slot >= RECOMP_STACK_DEPTH || !g_cpu_entry_s_valid[slot])
+    return NULL;
+  return g_cpu_entry_fn[slot];
 }
 
 /* Compiled resume (generate --aot-resume): the next generated
@@ -736,6 +744,7 @@ void RecompStackPush(const char *name) {
     g_cpu_entry_s[slot] = g_cpu.S;
     g_cpu_entry_hrv[slot] = g_cpu.host_return_valid;
     g_cpu_entry_s_valid[slot] = 1;
+    g_cpu_entry_fn[slot] = NULL;     /* set by a resume-capable prologue */
     g_cpu_entry_tailcall[slot] = 0;  /* set only if this prologue adopts a
                                       * tailcall return context (below) */
   } else if (getenv("SNESRECOMP_STACK_CAP_ABORT")) {
@@ -969,6 +978,7 @@ void cpu_with_host_context(CpuState *cpu, void (*host)(void *), void *argument) 
     uint16_t entry_s[RECOMP_STACK_DEPTH];
     uint8_t valid[RECOMP_STACK_DEPTH], frames[RECOMP_STACK_DEPTH];
     uint8_t tail[RECOMP_STACK_DEPTH], hrv[RECOMP_STACK_DEPTH];
+    RecompReturn (*fn[RECOMP_STACK_DEPTH])(CpuState *);
     int top, yield_top, wlog_slot;
     uint8_t tail_valid, tail_hrv, resume_hrv, host_return;
     uint16_t tail_s, resume_s;
@@ -983,6 +993,7 @@ void cpu_with_host_context(CpuState *cpu, void (*host)(void *), void *argument) 
   memcpy(saved.frames,g_cpu_entry_return_frame,sizeof saved.frames);
   memcpy(saved.tail,g_cpu_entry_tailcall,sizeof saved.tail);
   memcpy(saved.hrv,g_cpu_entry_hrv,sizeof saved.hrv);
+  memcpy(saved.fn,g_cpu_entry_fn,sizeof saved.fn);
   saved.tail_valid=g_tailcall_context_valid; saved.tail_s=g_tailcall_entry_s;
   saved.tail_hrv=g_tailcall_hrv; saved.interrupt_depth=g_interrupt_context_depth;
   saved.resume_pc=g_aot_resume_pc; saved.resume_s=g_aot_resume_entry_s;
@@ -1003,6 +1014,7 @@ void cpu_with_host_context(CpuState *cpu, void (*host)(void *), void *argument) 
   memcpy(g_cpu_entry_return_frame,saved.frames,sizeof saved.frames);
   memcpy(g_cpu_entry_tailcall,saved.tail,sizeof saved.tail);
   memcpy(g_cpu_entry_hrv,saved.hrv,sizeof saved.hrv);
+  memcpy(g_cpu_entry_fn,saved.fn,sizeof saved.fn);
   g_recomp_stack_top=saved.top; g_last_recomp_func=saved.last;
   g_recomp_yield_popped_top=saved.yield_top; g_wlog_aot_slot=saved.wlog_slot;
   g_tailcall_context_valid=saved.tail_valid; g_tailcall_entry_s=saved.tail_s;

@@ -668,9 +668,11 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24, uint8 frame_size
 
 /* Compiled resume (generate --aot-resume, region-paced code): every
  * instruction of a compiled variant is also an entry. The generated
- * g_aot_resume_table lists them, sorted by (pc24, mx); each names one variant
- * whose prologue, when a resume is armed, adopts the suspended frame's entry S
- * and return contract and jumps to that instruction. Empty without the switch. */
+ * g_aot_resume_table lists them, sorted by (pc24, mx), one entry per variant
+ * that holds the instruction (the one with the most instructions first); each
+ * names a variant whose prologue, when a resume is armed, adopts the suspended
+ * frame's entry S and return contract and jumps to that instruction. Empty
+ * without the switch. */
 typedef struct AotResumeEntry {
     uint32 pc24;
     uint8 mx;  /* ((m & 1) << 1) | (x & 1) at the instruction */
@@ -685,6 +687,17 @@ unsigned cpu_aot_resume_count(void);
 /* The variant that resumes at pc24 for the live (m,x); NULL when none (or in
  * emulation mode, or WRAM code, whose bodies are guarded per entry). */
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *);
+/* fn when that variant holds the instruction at pc24 for the live (m,x), else
+ * NULL (same exclusions). A variant's code after an instruction depends on
+ * the path from its own entry (a PLP restores the flags its entry pushed), so
+ * a suspended frame resumes only in the variant it was suspended in. */
+RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
+                                      RecompReturn (*fn)(CpuState *)))(CpuState *);
+/* The variant running in each live generated frame, by recomp-stack slot:
+ * stored by a resume-capable prologue (generate --aot-resume), NULL for any
+ * other frame. */
+extern RecompReturn (*g_cpu_entry_fn[])(CpuState *);
+RecompReturn (*cpu_entry_frame_fn(int slot))(CpuState *);
 /* Run `fn` from the instruction at pc24 as the frame (entry_s, hrv): a paired
  * call like cpu_dispatch_pc_paired, whose RTS/RTL host-returns once the
  * frame's own return frame (at entry_s + 1) is popped. */
