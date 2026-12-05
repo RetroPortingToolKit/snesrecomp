@@ -2316,6 +2316,93 @@ int main(int argc, char **argv) {
       interp_bridge_set_master_deadline(0);
       g_aot_deadline_unwind = 0; }
 
+    /* S8k: interpreted code a compiled body tiered down to (a nested gap
+     * frame), running under a whole-program run with the beam's IRQ-latch
+     * deadline armed. A top-level run stops at the master deadline; the
+     * nested one must stop at the same point and hand it outward, so the host
+     * can deliver the interrupt and resume here. Unarmed (no beam walk), the
+     * nested run completes as before. */
+    for (int armed = 1; armed >= 0; armed--) {
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0; g_abandon_called = 0;
+      g_c.emulation = 0;
+      cpu_mirrors_to_p(&g_c);
+      g_aot_gap_walks_into_wait = 1;
+      uint8_t main_line[] = {
+          0x22,0x00,0x81,0x00,                 /* $8000: JSL fake compiled root */
+          0xA9,0x5A, 0x85,0x21,                /* $8004: LDA #$5A; STA $21 */
+          0x80,0xFE                            /* $8008: BRA $8008 (quiescent) */
+      };
+      uint8_t gap[] = {
+          0xE6,0x30,                           /* $8300: INC $30 */
+          0xA5,0x30, 0xC9,0x40,                /* $8302: LDA $30; CMP #$40 */
+          0xD0,0xF8,                           /* $8306: BNE $8300 */
+          0x6B                                 /* $8308: RTL */
+      };
+      load(0x8000, main_line, sizeof main_line);
+      load(0x8300, gap, sizeof gap);
+      g_c.master_cycles = 1000;
+      g_test_irq_latch = 0;                    /* no IRQ ahead: only the deadline */
+      interp_bridge_set_master_deadline(1000 + 400);
+      interp_bridge_set_irq_deadline(armed ? test_next_irq_latch : NULL);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      const uint32_t resume = interp_bridge_lle_resume_pc();
+      printf("S8k nested gap frame stops at the deadline (%s)\n",
+             armed ? "beam latch armed" : "not armed");
+      CHECK(g_aot_called == 1 && g_abandon_called == 0,
+            "aot_called=%d abandon=%d exp 1/0", g_aot_called, g_abandon_called);
+      if (armed) {
+        CHECK(rc == 1, "rc=%d exp 1", rc);
+        CHECK(resume >= 0x008300 && resume <= 0x008308,
+              "resume=$%06X exp inside the gap loop", (unsigned)resume);
+        CHECK(RAM[0x30] > 0 && RAM[0x30] < 0x40 && RAM[0x21] == 0,
+              "count=%02X caller=%02X: stopped mid-loop, caller not run",
+              RAM[0x30], RAM[0x21]);
+        CHECK(g_c.S == 0x01FC, "S=%04X exp 01FC (JSL frame retained)", g_c.S);
+        CHECK(interp_bridge_guest_scope_idle(), "bridge scope not idle after the stop");
+        /* The host resumes there: the loop finishes, its RTL returns to the
+         * caller, exactly once. */
+        rc = interp_bridge_run_until_quiescent(&g_c, resume);
+        CHECK(RAM[0x30] == 0x40 && RAM[0x21] == 0x5A && g_c.S == 0x01FF,
+              "resumed: count=%02X caller=%02X S=%04X exp 40/5A/01FF",
+              RAM[0x30], RAM[0x21], g_c.S);
+        CHECK(g_aot_called == 1, "compiled body re-entered: %d", g_aot_called);
+      } else {
+        /* The nested run finishes the loop; the top-level run then stops at
+         * its own deadline, at the caller's next instruction. */
+        CHECK(RAM[0x30] == 0x40 && resume == 0x008004,
+              "count=%02X resume=$%06X exp 40/$008004 (nested run completed)",
+              RAM[0x30], (unsigned)resume);
+      }
+      g_aot_gap_walks_into_wait = 0;
+    }
+
+    /* S8k, first instruction: the deadline passes during the call that tiered
+     * down. The nested run stops before its first instruction, where the
+     * compiled body it stands in for would have polled. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0;
+      cpu_mirrors_to_p(&g_c);
+      g_aot_gap_walks_into_wait = 1;
+      uint8_t main_line[] = { 0x22,0x00,0x81,0x00, 0x80,0xFE }; /* JSL fake compiled root; BRA self */
+      uint8_t gap[] = { 0xE6,0x30, 0x6B };                      /* $8300: INC $30; RTL */
+      load(0x8000, main_line, sizeof main_line);
+      load(0x8300, gap, sizeof gap);
+      g_c.master_cycles = 1000;
+      g_test_irq_latch = 0;
+      interp_bridge_set_master_deadline(1001);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      printf("S8k nested gap frame stops before its first instruction\n");
+      CHECK(rc == 1 && g_aot_called == 1, "rc=%d aot_called=%d exp 1/1", rc, g_aot_called);
+      CHECK(interp_bridge_lle_resume_pc() == 0x008300 && RAM[0x30] == 0,
+            "resume=$%06X count=%02X exp $008300/00",
+            (unsigned)interp_bridge_lle_resume_pc(), RAM[0x30]);
+      g_aot_gap_walks_into_wait = 0; }
+
     /* S8i: a raster IRQ latching inside region-paced compiled code. The
      * interpreter syncs the beam after every opcode and yields at the first
      * boundary after the comparator latches; paced code must yield at that

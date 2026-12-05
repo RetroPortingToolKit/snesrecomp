@@ -1911,6 +1911,20 @@ static uint8_t irq_poll_i(const CpuState *cpu, uint8_t live_i) {
     return live_i;
 }
 
+/* The CPU's IRQ line: the H/V comparator or a cartridge coprocessor. */
+static bool bridge_irq_line_asserted(void) {
+    if (!g_snes) return false;
+    if (g_snes->inIrq) return true;
+    const Cart *cart = g_snes->cart;
+    if (!cart) return false;
+    /* The Cx4 asserts the CPU IRQ line when its program halts with interrupts
+     * enabled ($7F51 bit 0 clear). Same shape as the GSU line; omitting it
+     * would starve the handler. */
+    return (cart->superfx && cart->superfx->irq_pending) ||
+           (cart->cx4 && cx4_irq_pending(cart->cx4)) ||
+           (cart->sa1 && sa1_cpu_irq_pending(cart->sa1));
+}
+
 uint8 interp_bridge_irq_poll_i(const CpuState *cpu) {
     return irq_poll_i(cpu, cpu->_flag_I);
 }
@@ -3275,17 +3289,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * the CPU H/V comparator or a coprocessor asserts IRQ; otherwise a
          * perfectly live hardware-poll loop can monopolize the bridge and
          * starve the handler forever. */
-        if (auto_quiescent && steps && !irq_poll_i(cpu, in.i) && g_snes &&
-            (g_snes->inIrq ||
-             (g_snes->cart && g_snes->cart->superfx &&
-              g_snes->cart->superfx->irq_pending) ||
-             /* The Cx4 asserts the CPU IRQ line when its program halts with
-              * interrupts enabled ($7F51 bit 0 clear). Same shape as the GSU
-              * line above; omitting it would starve the handler. */
-             (g_snes->cart && g_snes->cart->cx4 &&
-              cx4_irq_pending(g_snes->cart->cx4)) ||
-             (g_snes->cart && g_snes->cart->sa1 &&
-              sa1_cpu_irq_pending(g_snes->cart->sa1)))) {
+        if (auto_quiescent && steps && !irq_poll_i(cpu, in.i) &&
+            bridge_irq_line_asserted()) {
             lle_resume_set(pc_before, INTERP_RESUME_SITE_IRQ_PENDING, in.sp);
             sync_interp_to_cpu(&in,cpu);
             bridge_apu_flush(cpu);
@@ -3295,6 +3300,33 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             cpu->master_cycles >= s_lle_master_deadline) {
             lle_resume_set(pc_before, INTERP_RESUME_SITE_DEADLINE, in.sp);
             sync_interp_to_cpu(&in,cpu);
+            bridge_apu_flush(cpu);
+            return 1;
+        }
+        /* A nested run (interpreted code a compiled body tiered down to) stops
+         * at the same points as a top-level one when the host walks the beam
+         * (the IRQ-latch deadline is armed): the master deadline, or the IRQ
+         * line with I clear. It cannot return to the host itself, so it raises
+         * the deadline unwind compiled code raises, which every frame passes
+         * outward until the scheduler that owns the deadline publishes this PC.
+         * Without this an interpreted wait under a compiled caller (a frame
+         * wait kept interpreted) spins past the raster IRQ's line, and the IRQ
+         * lands later in other code: Final Fantasy Mystic Quest then BRKs in
+         * its raster handlers.
+         *
+         * Unlike a top-level run, the first instruction is checked too: the
+         * host checked the IRQ line before starting a top-level run, but a
+         * nested run starts mid-slice, where a compiled body would poll before
+         * its first instruction. */
+        if (!yield_pc && !stop_on_rti && s_irq_next_latch &&
+            s_lle_sched_depth > 0 && s_interp_bridge_depth > 1 &&
+            s_interp_bounce_owner_depth > 0 && !s_lle_unwind_active &&
+            ((s_lle_master_deadline && cpu->master_cycles >= s_lle_master_deadline) ||
+             (!irq_poll_i(cpu, in.i) && bridge_irq_line_asserted()))) {
+            sync_interp_to_cpu(&in, cpu);
+            s_aot_captured = 1; /* no compiled frame to record: this one is interpreted */
+            s_lle_next_unwind_is_deadline = 1;
+            (void)interp_bridge_lle_yield_unwind(cpu, pc_before);
             bridge_apu_flush(cpu);
             return 1;
         }

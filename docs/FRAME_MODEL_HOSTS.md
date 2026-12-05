@@ -187,3 +187,32 @@ called by the bridge.
 hardware interrupt frame, for example with `cpu_push_interrupt_frame_at()`. If
 the host has not materialized that frame, use the normal resume path after
 pushing it rather than entering the interrupt body directly.
+
+### Interpreted code under a compiled caller
+
+When a compiled body tiers down to the interpreter, for example a call to a
+routine kept interpreted, that interpreted stretch runs as a nested bridge
+frame. A nested frame cannot return to the host. It used to ignore the
+deadline and the IRQ line, so an interpreted wait under a compiled caller spun
+past the raster IRQ's line, and the IRQ landed later in other code.
+
+Final Fantasy Mystic Quest showed this. With `$0C:8000` (its frame wait) kept
+interpreted and its callers compiled, 26 of the 31 sweep points BRK in the
+raster handlers (`$00:B846`, `$00:B862`) or at `$0C:D0C1`.
+
+Now, when the host walks the beam (the IRQ-latch deadline is armed), a nested
+frame stops where a top-level run stops: at the master deadline, or when the
+IRQ line asserts with I clear. It raises the same deadline unwind compiled
+code raises. Every frame passes it outward until the frame that owns the
+deadline publishes the nested frame's PC, and the host resumes there after
+the interrupt. The compiled callers above it continue interpreted after their
+callee returns.
+
+Hosts that arm no IRQ-latch deadline are unchanged. S8k in
+`tests/interp816/bridge_test.c` covers both cases.
+
+### Interrupt handlers under the beam frame driver
+
+The beam frame driver runs a handler as ordinary code from its vector, in the
+field's slices, not with `interp_bridge_run_interrupt()`. A handler can so WAI
+or CLI for a nested interrupt, or never return and become the main thread.
