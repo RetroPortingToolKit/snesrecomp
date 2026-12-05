@@ -15,6 +15,17 @@ macro(snesrecomp_configure_build_profile)
     if(NOT SNESRECOMP_ENGINE_PATH MATCHES "^(hle|lle|qa-stop)$")
         message(FATAL_ERROR "SNESRECOMP_ENGINE_PATH must be hle, lle or qa-stop")
     endif()
+    # The one device choice a native build keeps: its S-DSP. NATIVE is the
+    # sample-level mixer; LLE is the per-clock S-DSP, whose audio RAM, register
+    # and output state follow the hardware clock by clock, for titles checked
+    # against a cycle-accurate emulator (docs/DSP_MIX.md). The lle build
+    # always uses LLE.
+    set(SNESRECOMP_HLE_DSP_MIX NATIVE CACHE STRING
+        "DSP voice mixing of the hle and qa-stop builds (NATIVE or LLE)")
+    set_property(CACHE SNESRECOMP_HLE_DSP_MIX PROPERTY STRINGS NATIVE LLE)
+    if(NOT SNESRECOMP_HLE_DSP_MIX MATCHES "^(NATIVE|LLE)$")
+        message(FATAL_ERROR "SNESRECOMP_HLE_DSP_MIX must be NATIVE or LLE")
+    endif()
     if(WIN32 AND NOT MINGW)
         message(FATAL_ERROR "Windows SNES builds use MinGW. Select a MinGW GCC or Clang toolchain.")
     endif()
@@ -69,7 +80,7 @@ macro(snesrecomp_configure_build_profile)
             SUPERFX_IDLE LLE PPU_8BPP LLE DSP1 LLE)
         set(SNESRECOMP_EXECUTION_DEFAULT off)
     else()
-        set(_snes_values FRAME AUTO APU_TIME NATIVE DSP_MIX NATIVE CRC32 SLICE8
+        set(_snes_values FRAME AUTO APU_TIME NATIVE DSP_MIX ${SNESRECOMP_HLE_DSP_MIX} CRC32 SLICE8
             INTERP_READ FUSED LEGACY_MODE7 NATIVE SA1_TIMER NATIVE
             SUPERFX_IDLE NATIVE PPU_8BPP HLE DSP1 HLE)
         set(SNESRECOMP_EXECUTION_DEFAULT on)

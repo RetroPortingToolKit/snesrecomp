@@ -41,23 +41,83 @@ static void spc_pushByte(Spc* spc, uint8_t value);
 static uint16_t spc_pullWord(Spc* spc);
 static void spc_pushWord(Spc* spc, uint16_t value);
 static uint16_t spc_readWord(Spc* spc, uint16_t adrl, uint16_t adrh);
-static void spc_writeWord(Spc* spc, uint16_t adrl, uint16_t adrh, uint16_t value);
 static void spc_doOpcode(Spc* spc, uint8_t opcode);
 
 // addressing modes and opcode functions not declared, only used after defintions
 
-/* The core's access order differs from the S-SMP's in two families; map its
- * access number to the hardware cycle. dp,dp operations read the source
- * before fetching the destination operand (core: both operands first), and
- * word reads idle a cycle between the low and the high byte. */
+/* The hardware cycle of each bus access. The core runs an opcode whole and
+ * leaves out the S-SMP's idle cycles (and its dummy reads of the next opcode
+ * byte), so its n-th access of an opcode (busIdx n, the opcode fetch is 0) is
+ * on cycle n only until the first idle. Reads and writes alike look their
+ * cycle up here, so the port lookahead, the timers and the S-DSP all meet an
+ * access on the S-SMP's cycle. The core makes its accesses in the S-SMP's
+ * order; each row gives the cycle of each of them, from the documented cycle
+ * order of the opcode (cycle 0 is the opcode fetch):
+ *   1  TCALL n: dummy read, idle, push PCH 3, PCL 4, idle, vector 6, 7
+ *   2  an idle before the core's fourth access: abs+X/abs+Y loads (operands,
+ *      idle, read 4); BBS/BBC and CBNE dp,rel (dp, read 2, idle, rel 4);
+ *      ADDW/SUBW/MOVW YA,dp (low 2, idle, high 4)
+ *   3  a dummy read first: (X) and (X)+ loads, PUSH (write 2)
+ *   4  [dp+X] loads: dp, idle, pointer 3, 4, read 5
+ *   5  [dp]+Y loads (pointer 2, 3, idle, read 5); TSET1/TCLR1 (read 3, a
+ *      second read 4 the core leaves out, write 5); MOV1 m.b,C (read 3,
+ *      idle, write 5)
+ *   6  BRK: dummy read, push PCH, PCL, PSW 2-4, idle, vector 6, 7
+ *   7  dp+X/dp+Y loads: dp, idle, read 3
+ *   8  (X),(Y) operations: dummy read, (Y) 2, (X) 3, write 4
+ *   9  dp+X/dp+Y stores and read-modify-writes (read 3, write 4); PCALL
+ *      (operand, idle, push 3, 4)
+ *  10  abs+X/abs+Y stores (dummy read 4, write 5); JMP [!abs+X] (vector 4,
+ *      5); CALL (operands, idle, push 4, 5)
+ *  11  RET: dummy read, idle, pull 3, 4
+ *  12  CMP (X),(Y) (reads 2, 3); MOV (X),A (dummy read 2, write 3)
+ *  13  RETI: dummy read, idle, pull 3, 4, 5
+ *  14  one access on cycle 3: POP (pull), MOV (X)+,A (write), DBNZ Y,rel
+ *  15  MOV [dp+X],A: dp, idle, pointer 3, 4, dummy read 5, write 6
+ *  16  MOV [dp]+Y,A: pointer 2, 3, idle, dummy read 5, write 6
+ *  17  CBNE dp+X,rel: dp, idle, read 3, idle, rel 5
+ * Row 0: no idle before the last access. */
+static const uint8_t kAccessCycle[18][8] = {
+  {0, 1, 2, 3, 4, 5, 6, 7},  /*  0 */
+  {0, 3, 4, 6, 7},  /*  1 */
+  {0, 1, 2, 4},  /*  2 */
+  {0, 2},  /*  3 */
+  {0, 1, 3, 4, 5},  /*  4 */
+  {0, 1, 2, 3, 5},  /*  5 */
+  {0, 2, 3, 4, 6, 7},  /*  6 */
+  {0, 1, 3},  /*  7 */
+  {0, 2, 3, 4},  /*  8 */
+  {0, 1, 3, 4},  /*  9 */
+  {0, 1, 2, 4, 5},  /* 10 */
+  {0, 3, 4},  /* 11 */
+  {0, 2, 3},  /* 12 */
+  {0, 3, 4, 5},  /* 13 */
+  {0, 3},  /* 14 */
+  {0, 1, 3, 4, 5, 6},  /* 15 */
+  {0, 1, 2, 3, 5, 6},  /* 16 */
+  {0, 1, 3, 5},  /* 17 */
+};
+static const uint8_t kAccessRow[256] = {
+   0,  1,  0,  2,  0,  0,  3,  4,  0,  0,  0,  0,  0,  3,  5,  6,
+   0,  1,  0,  2,  7,  2,  2,  5,  0,  8,  0,  9,  0,  0,  0, 10,
+   0,  1,  0,  2,  0,  0,  3,  4,  0,  0,  0,  0,  0,  3,  2,  0,
+   0,  1,  0,  2,  7,  2,  2,  5,  0,  8,  0,  9,  0,  0,  0, 10,
+   0,  1,  0,  2,  0,  0,  3,  4,  0,  0,  0,  0,  0,  3,  5,  9,
+   0,  1,  0,  2,  7,  2,  2,  5,  0,  8,  0,  9,  0,  0,  0,  0,
+   0,  1,  0,  2,  0,  0,  3,  4,  0,  0,  0,  0,  0,  3,  0, 11,
+   0,  1,  0,  2,  7,  2,  2,  5,  0, 12,  2,  9,  0,  0,  0, 13,
+   0,  1,  0,  2,  0,  0,  3,  4,  0,  0,  0,  0,  0,  0, 14,  0,
+   0,  1,  0,  2,  7,  2,  2,  5,  0,  8,  2,  9,  0,  0,  0,  0,
+   0,  1,  0,  2,  0,  0,  3,  4,  0,  0,  0,  0,  0,  0, 14, 14,
+   0,  1,  0,  2,  7,  2,  2,  5,  0,  8,  2,  9,  0,  0,  0,  3,
+   0,  1,  0,  2,  0,  0, 12, 15,  0,  0,  5,  0,  0,  0, 14,  0,
+   0,  1,  0,  2,  9, 10, 10, 16,  0,  9,  0,  9,  0,  0, 17,  0,
+   0,  1,  0,  2,  0,  0,  3,  4,  0,  0,  0,  0,  0,  0, 14,  0,
+   0,  1,  0,  2,  7,  2,  2,  5,  0,  7,  0,  7,  0,  0, 14,  0,
+};
+
 static uint8_t spc_hwCycle(const Spc* spc, uint8_t idx) {
-  switch (spc->op) {
-    case 0x09: case 0x29: case 0x49: case 0x69: case 0x89: case 0xa9: case 0xfa:
-      return idx == 2 ? 3 : idx == 3 ? 2 : idx;
-    case 0x5a: case 0x7a: case 0x9a: case 0xba:
-      return idx == 3 ? 4 : idx;
-  }
-  return idx;
+  return idx < 8 ? kAccessCycle[kAccessRow[spc->op]][idx] : idx;
 }
 
 static uint8_t spc_read(Spc* spc, uint16_t adr) {
@@ -75,11 +135,10 @@ static uint8_t spc_read(Spc* spc, uint16_t adr) {
 }
 
 static void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
-  spc->accessCycle = spc->busIdx++;
+  spc->accessCycle = spc_hwCycle(spc, spc->busIdx++);
   if (spc->dry) {
-    if (adr >= 0xf4 && adr <= 0xf7 && spc->dryPortWrites < 4)
-      spc->dryPortWrite[spc->dryPortWrites++] = (int8_t)spc->dryWrites;
-    spc->dryWrites++;
+    if (adr >= 0xf4 && adr <= 0xf7 && (int)spc->accessCycle > spc->dryLastPort)
+      spc->dryLastPort = (int8_t)spc->accessCycle;
     return;
   }
   apu_cpuWrite(spc->apu, adr, val);
@@ -117,9 +176,6 @@ void spc_reset(Spc* spc) {
   spc->accessCycle = 0;
   spc->dry = false;
   spc->dryLastPort = -1;
-  spc->dryWrites = 0;
-  memset(spc->dryPortWrite, 0, sizeof(spc->dryPortWrite));
-  spc->dryPortWrites = 0;
 }
 
 void spc_saveload(Spc *spc, SaveLoadInfo *sli) {
@@ -140,29 +196,20 @@ static uint32_t s_spc_trace_head = 0;
 static uint32_t s_spc_trace_count = 0;
 static int s_spc_trace_on = -1;
 
-/* A store's write is its last cycle (the read before it, if any, is the
- * hardware's dummy read), a word store's two writes its last two: the n-th of
- * N writes lands on cycle cycles - N + n. Reads land on their access number. */
+/* Port reads and writes both land on their hardware cycle (spc_hwCycle). */
 int spc_probePortCycle(Spc* spc) {
   if (spc->stopped) return -1;
   Spc saved = *spc;
   spc->dry = true;
   spc->busIdx = 0;
   spc->dryLastPort = -1;
-  spc->dryWrites = 0;
-  spc->dryPortWrites = 0;
   spc->op = spc_read(spc, spc->pc);  /* spc_hwCycle needs the opcode */
   spc->busIdx = 0;
   uint8_t opcode = spc_readOpcode(spc);
   spc->cyclesUsed = cyclesPerOpcode[opcode];
   spc_doOpcode(spc, opcode);
   int last = spc->dryLastPort;
-  int cycles = spc->cyclesUsed;
-  if (last >= cycles) last = cycles - 1;
-  for (int i = 0; i < spc->dryPortWrites; i++) {
-    int c = cycles - spc->dryWrites + spc->dryPortWrite[i];
-    if (c > last) last = c;
-  }
+  if (last >= spc->cyclesUsed) last = spc->cyclesUsed - 1;
   *spc = saved;
   return last;
 }
@@ -271,11 +318,6 @@ static uint16_t spc_readWord(Spc* spc, uint16_t adrl, uint16_t adrh) {
   return value | (spc_read(spc, adrh) << 8);
 }
 
-static void spc_writeWord(Spc* spc, uint16_t adrl, uint16_t adrh, uint16_t value) {
-  spc_write(spc, adrl, value & 0xff);
-  spc_write(spc, adrh, value >> 8);
-}
-
 // adressing modes
 
 static uint16_t spc_adrDp(Spc* spc) {
@@ -321,18 +363,22 @@ static uint16_t spc_adrIdy(Spc* spc) {
   return (adr + spc->y) & 0xffff;
 }
 
-static uint16_t spc_adrDpDp(Spc* spc, uint16_t* src) {
-  *src = spc_readOpcode(spc) | (spc->p << 8);
+/* The two-operand modes read their source in the S-SMP's order: dp,dp reads
+ * the source before it fetches the destination operand, dp,#imm fetches the
+ * immediate first, and (X),(Y) reads (Y) first. They return the destination
+ * address and the source value. */
+static uint16_t spc_adrDpDp(Spc* spc, uint8_t* src) {
+  *src = spc_read(spc, spc_readOpcode(spc) | (spc->p << 8));
   return spc_readOpcode(spc) | (spc->p << 8);
 }
 
-static uint16_t spc_adrDpImm(Spc* spc, uint16_t* src) {
-  *src = spc->pc++;
+static uint16_t spc_adrDpImm(Spc* spc, uint8_t* src) {
+  *src = spc_readOpcode(spc);
   return spc_readOpcode(spc) | (spc->p << 8);
 }
 
-static uint16_t spc_adrIndInd(Spc* spc, uint16_t* src) {
-  *src = spc->y | (spc->p << 8);
+static uint16_t spc_adrIndInd(Spc* spc, uint8_t* src) {
+  *src = spc_read(spc, spc->y | (spc->p << 8));
   return spc->x | (spc->p << 8);
 }
 
@@ -352,6 +398,19 @@ static uint16_t spc_adrIndP(Spc* spc) {
   return spc->x++ | (spc->p << 8);
 }
 
+/* INCW/DECW in the S-SMP's order: read and write the low byte, then the high
+ * byte with the carry or borrow. */
+static void spc_incdecw(Spc* spc, int delta) {
+  uint16_t low = 0;
+  uint16_t high = spc_adrDpWord(spc, &low);
+  uint16_t value = (uint16_t)(spc_read(spc, low) + delta);
+  spc_write(spc, low, value & 0xff);
+  value = (uint16_t)(value + (spc_read(spc, high) << 8));
+  spc_write(spc, high, value >> 8);
+  spc->z = value == 0;
+  spc->n = value & 0x8000;
+}
+
 // opcode functions
 
 static void spc_and(Spc* spc, uint16_t adr) {
@@ -359,8 +418,8 @@ static void spc_and(Spc* spc, uint16_t adr) {
   spc_setZN(spc, spc->a);
 }
 
-static void spc_andm(Spc* spc, uint16_t dst, uint16_t src) {
-  uint8_t value = spc_read(spc, src);
+static void spc_andm(Spc* spc, uint16_t dst, uint8_t src) {
+  uint8_t value = src;
   uint8_t result = spc_read(spc, dst) & value;
   spc_write(spc, dst, result);
   spc_setZN(spc, result);
@@ -371,8 +430,8 @@ static void spc_or(Spc* spc, uint16_t adr) {
   spc_setZN(spc, spc->a);
 }
 
-static void spc_orm(Spc* spc, uint16_t dst, uint16_t src) {
-  uint8_t value = spc_read(spc, src);
+static void spc_orm(Spc* spc, uint16_t dst, uint8_t src) {
+  uint8_t value = src;
   uint8_t result = spc_read(spc, dst) | value;
   spc_write(spc, dst, result);
   spc_setZN(spc, result);
@@ -383,8 +442,8 @@ static void spc_eor(Spc* spc, uint16_t adr) {
   spc_setZN(spc, spc->a);
 }
 
-static void spc_eorm(Spc* spc, uint16_t dst, uint16_t src) {
-  uint8_t value = spc_read(spc, src);
+static void spc_eorm(Spc* spc, uint16_t dst, uint8_t src) {
+  uint8_t value = src;
   uint8_t result = spc_read(spc, dst) ^ value;
   spc_write(spc, dst, result);
   spc_setZN(spc, result);
@@ -400,8 +459,8 @@ static void spc_adc(Spc* spc, uint16_t adr) {
   spc_setZN(spc, spc->a);
 }
 
-static void spc_adcm(Spc* spc, uint16_t dst, uint16_t src) {
-  uint8_t value = spc_read(spc, src);
+static void spc_adcm(Spc* spc, uint16_t dst, uint8_t src) {
+  uint8_t value = src;
   uint8_t applyOn = spc_read(spc, dst);
   int result = applyOn + value + spc->c;
   spc->v = (applyOn & 0x80) == (value & 0x80) && (value & 0x80) != (result & 0x80);
@@ -421,8 +480,8 @@ static void spc_sbc(Spc* spc, uint16_t adr) {
   spc_setZN(spc, spc->a);
 }
 
-static void spc_sbcm(Spc* spc, uint16_t dst, uint16_t src) {
-  uint8_t value = spc_read(spc, src) ^ 0xff;
+static void spc_sbcm(Spc* spc, uint16_t dst, uint8_t src) {
+  uint8_t value = src ^ 0xff;
   uint8_t applyOn = spc_read(spc, dst);
   int result = applyOn + value + spc->c;
   spc->v = (applyOn & 0x80) == (value & 0x80) && (value & 0x80) != (result & 0x80);
@@ -453,8 +512,8 @@ static void spc_cmpy(Spc* spc, uint16_t adr) {
   spc_setZN(spc, result);
 }
 
-static void spc_cmpm(Spc* spc, uint16_t dst, uint16_t src) {
-  uint8_t value = spc_read(spc, src) ^ 0xff;
+static void spc_cmpm(Spc* spc, uint16_t dst, uint8_t src) {
+  uint8_t value = src ^ 0xff;
   int result = spc_read(spc, dst) + value + 1;
   spc->c = result > 0xff;
   spc_setZN(spc, result);
@@ -632,7 +691,7 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x09: { // orm dp, dp
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpDp(spc, &src);
       spc_orm(spc, dst, src);
       break;
@@ -692,24 +751,19 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x18: { // orm dp, imm
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpImm(spc, &src);
       spc_orm(spc, dst, src);
       break;
     }
     case 0x19: { // orm ind, ind
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrIndInd(spc, &src);
       spc_orm(spc, dst, src);
       break;
     }
     case 0x1a: { // decw dp
-      uint16_t low = 0;
-      uint16_t high = spc_adrDpWord(spc, &low);
-      uint16_t value = spc_readWord(spc, low, high) - 1;
-      spc->z = value == 0;
-      spc->n = value & 0x8000;
-      spc_writeWord(spc, low, high, value);
+      spc_incdecw(spc, -1);
       break;
     }
     case 0x1b: { // asl dpx
@@ -761,7 +815,7 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x29: { // andm dp, dp
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpDp(spc, &src);
       spc_andm(spc, dst, src);
       break;
@@ -815,24 +869,19 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x38: { // andm dp, imm
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpImm(spc, &src);
       spc_andm(spc, dst, src);
       break;
     }
     case 0x39: { // andm ind, ind
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrIndInd(spc, &src);
       spc_andm(spc, dst, src);
       break;
     }
     case 0x3a: { // incw dp
-      uint16_t low = 0;
-      uint16_t high = spc_adrDpWord(spc, &low);
-      uint16_t value = spc_readWord(spc, low, high) + 1;
-      spc->z = value == 0;
-      spc->n = value & 0x8000;
-      spc_writeWord(spc, low, high, value);
+      spc_incdecw(spc, +1);
       break;
     }
     case 0x3b: { // rol dpx
@@ -886,7 +935,7 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x49: { // eorm dp, dp
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpDp(spc, &src);
       spc_eorm(spc, dst, src);
       break;
@@ -944,13 +993,13 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x58: { // eorm dp, imm
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpImm(spc, &src);
       spc_eorm(spc, dst, src);
       break;
     }
     case 0x59: { // eorm ind, ind
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrIndInd(spc, &src);
       spc_eorm(spc, dst, src);
       break;
@@ -1014,7 +1063,7 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x69: { // cmpm dp, dp
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpDp(spc, &src);
       spc_cmpm(spc, dst, src);
       break;
@@ -1069,13 +1118,13 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x78: { // cmpm dp, imm
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpImm(spc, &src);
       spc_cmpm(spc, dst, src);
       break;
     }
     case 0x79: { // cmpm ind, ind
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrIndInd(spc, &src);
       spc_cmpm(spc, dst, src);
       break;
@@ -1145,7 +1194,7 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x89: { // adcm dp, dp
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpDp(spc, &src);
       spc_adcm(spc, dst, src);
       break;
@@ -1173,11 +1222,10 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x8f: { // movm dp, imm
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpImm(spc, &src);
-      uint8_t val = spc_read(spc, src);
       spc_read(spc, dst);
-      spc_write(spc, dst, val);
+      spc_write(spc, dst, src);
       break;
     }
     case 0x90: { // bcc rel
@@ -1201,13 +1249,13 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0x98: { // adcm dp, imm
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpImm(spc, &src);
       spc_adcm(spc, dst, src);
       break;
     }
     case 0x99: { // adcm ind, ind
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrIndInd(spc, &src);
       spc_adcm(spc, dst, src);
       break;
@@ -1289,7 +1337,7 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0xa9: { // sbcm dp, dp
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpDp(spc, &src);
       spc_sbcm(spc, dst, src);
       break;
@@ -1342,13 +1390,13 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0xb8: { // sbcm dp, imm
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpImm(spc, &src);
       spc_sbcm(spc, dst, src);
       break;
     }
     case 0xb9: { // sbcm ind, ind
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrIndInd(spc, &src);
       spc_sbcm(spc, dst, src);
       break;
@@ -1603,10 +1651,9 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
     case 0xfa: { // movm dp, dp
-      uint16_t src = 0;
+      uint8_t src = 0;
       uint16_t dst = spc_adrDpDp(spc, &src);
-      uint8_t val = spc_read(spc, src);
-      spc_write(spc, dst, val);
+      spc_write(spc, dst, src);
       break;
     }
     case 0xfb: { // movy dpx

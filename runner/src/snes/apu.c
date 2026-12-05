@@ -64,10 +64,13 @@ static void apu_timersTo(Apu* apu, uint8_t k) {
   for (int i = 0; i < 3; i++)
     while (apu->timerAhead[i] < k) { apu_timerStep(apu, i); apu->timerAhead[i]++; }
 }
-/* A $F3 access on cycle `k` of the running opcode sees the per-clock S-DSP
- * as it is there (MesenCE steps it before each bus cycle's access). */
-static void apu_dspTo(Apu* apu, uint8_t k) {
-  if (!dsp_perClock() || !apu_accessCycles()) return;
+/* Any S-SMP access on cycle `k` of the running opcode that touches state the
+ * S-DSP shares (its registers through $F3, and audio RAM: BRR samples, the
+ * sample directory, the echo buffer) meets the per-clock S-DSP as it is
+ * there: after its clocks of cycles 0 .. k-1. apu_cycle skips what was run
+ * ahead. dspAtAccess caches the two switches, so the common case is a compare. */
+static inline void apu_dspTo(Apu* apu, uint8_t k) {
+  if (!apu->dspAtAccess) return;
   while (apu->dspAhead < k) { dsp_clock(apu->dsp); apu->dspAhead++; }
 }
 /* SNESRECOMP_PORT_LOG=1: every SPC access to $F4 on stderr, "[pl] S<R|W> <val> <spc cycle>". */
@@ -111,6 +114,7 @@ Apu* apu_init(void) {
   Apu* apu = calloc(1, sizeof(Apu));  /* zero padding: saveload/co-sim hash determinism */
   apu->spc = spc_init(apu);
   apu->dsp = dsp_init(apu->ram);
+  apu->dspAtAccess = dsp_perClock() && apu_accessCycles();
   apu_clearPortQueue(apu);
   return apu;
 }
@@ -151,6 +155,7 @@ void apu_reset(Apu* apu) {
   apu->holdTarget = 0;
   memset(apu->timerAhead, 0, sizeof(apu->timerAhead));
   apu->dspAhead = 0;
+  apu->dspAtAccess = dsp_perClock() && apu_accessCycles();
   apu_clearPortQueue(apu);
 }
 
@@ -468,6 +473,9 @@ const char *apu_time_implementation(void) {
 }
 
 uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
+  /* The S-DSP shares $F3 and this RAM (its echo writes): a read on cycle k of
+   * the opcode sees what the S-DSP did up to there. A probe has no effects. */
+  if (!apu->spc->dry) apu_dspTo(apu, apu->spc->accessCycle);
   switch(adr) {
     case 0xf0:
     case 0xf1:
@@ -480,7 +488,6 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
       return apu->dspAdr;
     }
     case 0xf3: {
-      if (!apu->spc->dry) apu_dspTo(apu, apu->spc->accessCycle);
       uint8_t v = dsp_read(apu->dsp, apu->dspAdr & 0x7f);
       if (apu_dspLog() && !apu->spc->dry)
         fprintf(stderr, "[pl] SD %02X %llu %02X\n", v,
@@ -555,6 +562,10 @@ int g_spc_recent_outport_idx = 0;
 #endif
 
 void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
+  /* The S-DSP reads $F3's registers and this RAM on its own clocks (BRR
+   * samples, the directory, the echo buffer): a write on cycle k of the opcode
+   * lands after the S-DSP's clocks before it, not at the opcode's first clock. */
+  apu_dspTo(apu, apu->spc->accessCycle);
 #if SNESRECOMP_SPC_DIAGNOSTICS
   if (adr < 0x100) g_spc_write_counts[adr]++;
   if (adr >= 0xF4 && adr <= 0xF7) {
@@ -597,7 +608,6 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
       if (apu_dspLog())
         fprintf(stderr, "[pl] SE %02X %llu %02X\n", val,
                 (unsigned long long)(apu->portClock + apu->spc->accessCycle), apu->dspAdr);
-      apu_dspTo(apu, apu->spc->accessCycle);
       if(apu->dspAdr < 0x80) dsp_write(apu->dsp, apu->dspAdr, val);
       break;
     }
