@@ -233,6 +233,14 @@ static uint32_t s_idle_poll_pcs[kInterpIdlePollSlots];
 static int s_idle_poll_count;
 static int s_idle_poll_now;
 
+/* Execution accounting (see InterpExecutionShare). Cycles charged to
+ * g_cpu.cycles without running an opcode: replayed idle polls and the
+ * hand-synthesized wait loop below. They are neither interpreted nor compiled. */
+static uint64_t s_scpu_replayed_cycles;
+static uint64_t s_native_resumes;
+#define BRIDGE_CHARGE_REPLAYED(cpu_, n_) do { \
+        (cpu_)->cycles += (n_); s_scpu_replayed_cycles += (n_); } while (0)
+
 bool interp_bridge_set_idle_poll(uint32_t pc24) {
     const uint32_t key = pc24 & 0x7FFFFFu;
     for (int i = 0; i < s_idle_poll_count; i++)
@@ -2279,11 +2287,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     }
                     if (in.pc == 0x84B4u) {
                         if (in.z) {
-                            cpu->cycles += 3u;
+                            BRIDGE_CHARGE_REPLAYED(cpu, 3u);
                             cpu->master_cycles += 18u;
                             in.pc = 0x84B2u;
                         } else {
-                            cpu->cycles += 2u;
+                            BRIDGE_CHARGE_REPLAYED(cpu, 2u);
                             cpu->master_cycles += 12u;
                             in.pc = 0x84B5u;
                         }
@@ -2295,7 +2303,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         continue;
                     }
 
-                    cpu->cycles += 3u;
+                    BRIDGE_CHARGE_REPLAYED(cpu, 3u);
                     cpu->master_cycles += 18u;
                     {
                         const uint8_t v = (uint8_t)cpu->ram[0x00D9u];
@@ -2321,14 +2329,14 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         return 1;
                     }
                     if (in.z) {
-                        cpu->cycles += 3u;
+                        BRIDGE_CHARGE_REPLAYED(cpu, 3u);
                         cpu->master_cycles += 18u;
                         if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
                         if (g_snes && g_snes->cart)
                             cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
                         cpu->coprocessor_master_cycles = cpu->master_cycles;
                     } else {
-                        cpu->cycles += 2u;
+                        BRIDGE_CHARGE_REPLAYED(cpu, 2u);
                         cpu->master_cycles += 12u;
                         in.pc = 0x84B5u;
                         if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
@@ -2587,7 +2595,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                 if (cpu->master_cycles >= s_lle_master_deadline)
                                     break;
                                 g_interp_bridge_steps++;
-                                cpu->cycles += idle_cost[e].cyc;
+                                BRIDGE_CHARGE_REPLAYED(cpu, idle_cost[e].cyc);
                                 cpu->master_cycles += idle_cost[e].master;
                                 snes_refresh_charge();
                                 cpu->open_bus = idle_cost[e].open_bus;
@@ -3154,6 +3162,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                             target = pc_before;
                             resume_entry_s = r->entry_s;
                             resume_hrv = r->hrv;
+                            s_native_resumes++;
                             goto aot_bounce;
                         }
                     }
@@ -3218,6 +3227,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             uint64_t _master = s_interp_bus_master + (uint64_t)_internal * 6u;
             g_interp_bridge_steps++;
             cpu->cycles        += (uint64_t)_cyc;
+            interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)_cyc);
             cpu->master_cycles += _master;
             /* DRAM refresh tax — shared watermark with the AOT tier's
              * WatchdogCheck charge; see common_cpu_infra.c. */
@@ -4545,11 +4555,25 @@ static void tier2_emit_discoveries(FILE *f, const char *indent) {
 void InterpExecutionShareGet(InterpExecutionShare *out) {
     extern CpuState g_cpu;
     extern int snes_frame_counter;
-    out->interp_insns = interp816_insns_total();
-    out->interp_cycles = interp816_cycles_total();
+    /* The S-CPU's own terms only. The SA-1 core runs the same interpreter but
+     * on its own clock; it is reported separately and never enters the
+     * S-CPU's share. */
+    out->interp_insns = interp816_domain_insns(INTERP816_DOMAIN_SCPU);
+    out->interp_cycles = interp816_domain_cycles(INTERP816_DOMAIN_SCPU);
+    out->scpu_replayed_cycles = s_scpu_replayed_cycles;
+    out->sa1_interp_insns = interp816_domain_insns(INTERP816_DOMAIN_SA1);
+    out->sa1_interp_cycles = interp816_domain_cycles(INTERP816_DOMAIN_SA1);
+    out->native_resumes = s_native_resumes;
     out->cpu_cycles = g_cpu.cycles;
     out->master_cycles = g_cpu.master_cycles;
     out->frame = snes_frame_counter;
+    /* Every cycle charged to g_cpu.cycles is interpreted (charged per opcode
+     * above), replayed (charged without an opcode), or compiled (the rest), so
+     * the subtraction cannot go negative unless g_cpu.cycles was reset while
+     * these counters were not. Guard that one case instead of wrapping. */
+    const uint64_t not_native = out->interp_cycles + out->scpu_replayed_cycles;
+    out->native_cycles = out->cpu_cycles > not_native
+        ? out->cpu_cycles - not_native : 0;
     double pct = out->cpu_cycles
         ? 100.0 * (double)out->interp_cycles / (double)out->cpu_cycles : 0.0;
     /* The interpreter's bus-cycle rounding can put it a hair over the total;
@@ -4565,12 +4589,20 @@ void InterpExecutionShareDumpJson(FILE *f) {
     fprintf(f, "  \"execution_share\": {\"frame\": %d, \"interp_insns\": %llu, "
                "\"interp_cycles\": %llu, \"cpu_cycles\": %llu, "
                "\"master_cycles\": %llu, \"interp_cycle_pct\": %.4f, "
-               "\"aot_cycle_pct\": %.4f},\n",
+               "\"aot_cycle_pct\": %.4f, \"native_cycles\": %llu, "
+               "\"scpu_idle_replayed_cycles\": %llu, "
+               "\"sa1_interp_insns\": %llu, \"sa1_interp_cycles\": %llu, "
+               "\"native_resumes\": %llu},\n",
             s.frame, (unsigned long long)s.interp_insns,
             (unsigned long long)s.interp_cycles,
             (unsigned long long)s.cpu_cycles,
             (unsigned long long)s.master_cycles,
-            s.interp_cycle_pct, s.aot_cycle_pct);
+            s.interp_cycle_pct, s.aot_cycle_pct,
+            (unsigned long long)s.native_cycles,
+            (unsigned long long)s.scpu_replayed_cycles,
+            (unsigned long long)s.sa1_interp_insns,
+            (unsigned long long)s.sa1_interp_cycles,
+            (unsigned long long)s.native_resumes);
 }
 
 void Tier2CoverageDumpJson(FILE *f) {

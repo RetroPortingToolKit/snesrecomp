@@ -39,6 +39,7 @@
 #include "snes.h"            /* Snes storage for the bridge's APU clock hook */
 #include "apu.h"
 #include "sa1.h"
+#include "interp816.h"
 #include "snes_cycles.h"
 
 CpuState g_cpu;
@@ -580,7 +581,21 @@ typedef struct {
     int rc, site; uint64_t master, cycles; uint32_t resume;
     uint16_t a, x, y, s; uint8_t p, open_bus;
     unsigned syncs, interpreted; uint32_t ram_sum;
+    uint64_t scpu_interp, scpu_replayed;   /* counter deltas */
 } S18Run;
+/* A second interpreter core, as a coprocessor owns one: NOPs from flat memory.
+ * Like sa1.c it reports each opcode's cycles under its own domain. */
+static uint8_t g_cop_mem[0x10000];
+static uint8_t cop_read(void *m, uint32_t a) { (void)m; return g_cop_mem[a & 0xFFFF]; }
+static void cop_write(void *m, uint32_t a, uint8_t v) { (void)m; g_cop_mem[a & 0xFFFF] = v; }
+static void cop_run(unsigned n) {
+    Interp816 *c = interp816_init(NULL, cop_read, cop_write);
+    memset(g_cop_mem, 0xEA, sizeof g_cop_mem);
+    c->pc = 0x1000; c->k = 0;
+    for (unsigned i = 0; i < n; i++)
+        interp816_account(INTERP816_DOMAIN_SA1, (uint64_t)interp816_runOpcode(c));
+    interp816_free(c);
+}
 static S18Run s18_run(const uint8_t *code, int len, uint32_t declare, int i_flag) {
     S18Run r; memset(&r, 0, sizeof r);
     memset(RAM, 0, MEMSZ); init_cpu();
@@ -597,6 +612,8 @@ static S18Run s18_run(const uint8_t *code, int len, uint32_t declare, int i_flag
     interp_bridge_set_master_deadline(1000 + g_s18_span);
     const unsigned syncs0 = g_relative_syncs;
     const uint64_t ev0 = interp_bridge_resume_total();
+    InterpExecutionShare sh0, sh1;
+    InterpExecutionShareGet(&sh0);
     g_s18_steps = 0;
     g_interp_bridge_pc_hook = s18_count;
     r.rc = interp_bridge_run_until_quiescent(&g_c, 0x008900);
@@ -604,6 +621,9 @@ static S18Run s18_run(const uint8_t *code, int len, uint32_t declare, int i_flag
     interp_bridge_set_master_deadline(0);
     cpu_mirrors_to_p(&g_c);
     r.master = g_c.master_cycles; r.cycles = g_c.cycles;
+    InterpExecutionShareGet(&sh1);
+    r.scpu_interp = sh1.interp_cycles - sh0.interp_cycles;
+    r.scpu_replayed = sh1.scpu_replayed_cycles - sh0.scpu_replayed_cycles;
     r.resume = interp_bridge_lle_resume_pc();
     r.site = -1;
     { InterpResumeEvent e;
@@ -1876,6 +1896,48 @@ int main(int argc, char **argv) {
       CHECK(spin.interpreted > 1000 && replay.interpreted * 10 < spin.interpreted,
             "interpreted=%u/%u exp >1000 spinning, a tenth of that declared",
             spin.interpreted, replay.interpreted);
+
+      /* Execution accounting. Every cycle of this run is either interpreted
+       * or replayed, and a replayed cycle is not interpreted.
+       * The replayed run charges the same total as spinning. */
+      CHECK(spin.scpu_replayed == 0 && spin.scpu_interp == spin.cycles,
+            "spin: interp=%llu replayed=%llu cycles=%llu",
+            (unsigned long long)spin.scpu_interp,
+            (unsigned long long)spin.scpu_replayed, (unsigned long long)spin.cycles);
+      CHECK(replay.scpu_replayed > 0 &&
+            replay.scpu_interp + replay.scpu_replayed == replay.cycles &&
+            replay.scpu_interp < spin.scpu_interp,
+            "replay: interp=%llu replayed=%llu cycles=%llu",
+            (unsigned long long)replay.scpu_interp,
+            (unsigned long long)replay.scpu_replayed,
+            (unsigned long long)replay.cycles);
+
+      /* Coprocessor interpreter work is its own counter: it neither raises
+       * the S-CPU interpreted count nor eats the S-CPU's native cycles, even
+       * when it exceeds every S-CPU cycle (the SA-1 runs faster and rarely
+       * idles). The compiled share is whatever g_cpu.cycles charged beyond
+       * the interpreted and replayed terms. */
+      { InterpExecutionShare a, b;
+        InterpExecutionShareGet(&a);
+        /* 1000 cycles beyond the interpreted and replayed ones: compiled. */
+        g_cpu.cycles = a.interp_cycles + a.scpu_replayed_cycles + 1000u;
+        InterpExecutionShareGet(&a);
+        const uint64_t all0 = interp816_cycles_total();
+        cop_run(200000);                  /* far more cycles than the S-CPU ran */
+        CHECK(interp816_cycles_total() - all0 >= 400000u,
+              "coprocessor core did not run through the shared interpreter");
+        InterpExecutionShareGet(&b);
+        CHECK(b.interp_cycles == a.interp_cycles &&
+              b.interp_insns == a.interp_insns,
+              "SA-1 work leaked into the S-CPU interpreted counters");
+        CHECK(b.sa1_interp_cycles - a.sa1_interp_cycles >= 400000u &&
+              b.sa1_interp_insns - a.sa1_interp_insns == 200000u,
+              "SA-1 interpreted work not counted under its own name");
+        CHECK(a.native_cycles == 1000u && b.native_cycles == 1000u,
+              "native cycles clamped or skewed by coprocessor work "
+              "(native=%llu, exp 1000)", (unsigned long long)b.native_cycles);
+        g_cpu.cycles = 0;
+      }
 
       /* The FastROM mirror of the same PC is the same declaration. */
       const S18Run mirror = s18_run(wait, sizeof wait, 0x808904, 1);

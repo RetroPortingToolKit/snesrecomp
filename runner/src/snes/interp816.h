@@ -94,6 +94,20 @@ void     interp816_saveload(Interp816 *cpu, SaveLoadInfo *sli);
 uint64_t interp816_insns_total(void);
 uint64_t interp816_cycles_total(void);
 
+/* Per-core accounting. interp816_*_total() above sums every Interp816 instance
+ * (the S-CPU bridge and the SA-1 core both run interp816_runOpcode), so it
+ * cannot say whose cycles they were. Each owner reports what it charged here:
+ * the bridge for the S-CPU, sa1.c for the SA-1. Units are that core's own
+ * clock cycles (the S-CPU's are the ones charged to g_cpu.cycles). */
+typedef enum {
+    INTERP816_DOMAIN_SCPU = 0,
+    INTERP816_DOMAIN_SA1,
+    INTERP816_DOMAIN_COUNT
+} Interp816Domain;
+void     interp816_account(Interp816Domain domain, uint64_t cycles);
+uint64_t interp816_domain_cycles(Interp816Domain domain);
+uint64_t interp816_domain_insns(Interp816Domain domain);
+
 /* Always-on interpreted-execution map, indexed by guest page (pc24 >> 8):
  * which code the interpreter is actually running, so a static-coverage
  * burndown can name its dominant class from measurement instead of from a
