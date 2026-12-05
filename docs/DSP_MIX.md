@@ -22,9 +22,31 @@ old-state migration contract.
 
 Startup identifies `native-sample-mixer` or `reference-per-clock`. Normal exit
 reports sample calls and reference clocks even when diagnostic histories are
-off. A native build with reference clocks is visible in that report.
+off. It also reports fallback transitions by reason. A native build with
+reference clocks is visible in that report.
+
+The native decoder prefetches a complete 16-sample BRR block. Its coverage
+requires those nine source bytes to stay unchanged while prefetched. A changed
+live block is an automatic, counted `changed_brr_block` miss. At the next sample
+boundary the engine imports each voice's interpolation history, next compressed
+group, fractional cursor, envelope and remaining key-on delay into the linked
+reference DSP. It also transfers the shared rate/noise phase and FIR/echo history
+and cursor. Reference synthesis then owns that instance, including access timing
+and native APU spans, until reset. No reference clocks run alongside the native
+provider, and there is no player switch or environment override for the fallback.
+
+The provider, source provenance and complete imported pipeline are current-build
+snapshot state. Loading a snapshot before a miss restores native operation;
+loading one after it resumes reference operation. RTLS v13 rejects older states.
+Output suppression and the presentation-only voice/echo mask still apply. The
+handoff preserves a running voice rather than restarting it; the two provider
+schedules retain their different sample/clock timing and arithmetic.
 
 `tests/audio/run_dsp_mix_test.py` is the existing ROM-free comparison of the
 two bus accumulation implementations within the sample-level DSP. It does
 not compare or qualify the sample scheduler against the per-clock scheduler.
 Source review and compilation alone do not establish audio acceptance.
+The existing DSP snapshot check also exercises a real live-block mutation,
+actual reference-clock work, replay of the handoff, a delayed second key-on,
+mid-sample reference save/load, independent instances and reset. This proves
+current-build continuation, not subjective sound quality in a title.

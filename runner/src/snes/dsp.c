@@ -22,12 +22,19 @@
  * native mixer was compiled but a separate, default-on environment switch
  * diverted every sample to the per-clock reference DSP instead. */
 static uint64_t s_dsp_sample_calls;
+static uint64_t s_dsp_brr_fallbacks;
 void dsp_reportServices(FILE *stream, uint64_t reference_clocks) {
   fprintf(stream, "{\"snesrecomp_audio_services\":{\"provider\":\"%s\","
-      "\"sample_calls\":%llu,\"reference_clocks\":%llu}}\n",
+      "\"sample_calls\":%llu,\"reference_clocks\":%llu,"
+      "\"fallbacks\":{\"changed_brr_block\":%llu}}}\n",
       SNESRECOMP_DSP_NATIVE_MIX ? "native-sample-mixer" : "reference-per-clock",
       (unsigned long long)s_dsp_sample_calls,
-      (unsigned long long)reference_clocks);
+      (unsigned long long)reference_clocks,
+      (unsigned long long)s_dsp_brr_fallbacks);
+}
+
+bool dsp_usesClock(const Dsp *dsp) {
+  return dsp_perClock() || dsp->coverage.referenceReason != 0;
 }
 
 static const int rateValues[32] = {
@@ -239,6 +246,7 @@ void dsp_reset(Dsp* dsp) {
   memset(dsp->konDelay, 0, sizeof(dsp->konDelay));
   memset(dsp->endPending, 0, sizeof(dsp->endPending));
   dsp->rateCounter = 0;
+  memset(&dsp->coverage, 0, sizeof(dsp->coverage));
   dsp_clockReset(dsp);
   if (dsp_perClock()) dsp->ram[0x7c] = 0; // ENDX reads 0 after power-on (MesenCE)
 }
@@ -276,13 +284,42 @@ void dsp_saveload(Dsp *dsp, SaveLoadInfo *sli) {
   sli->func(sli, &dsp->rateCounter, sizeof(dsp->rateCounter));
   sli->func(sli, dsp->endPending, sizeof(dsp->endPending));
   sli->func(sli, &dsp->clk, sizeof(dsp->clk));
+  sli->func(sli, &dsp->coverage, sizeof(dsp->coverage));
 }
 
 void dsp_set_output_suppressed(Dsp *dsp, bool suppressed) {
   if (dsp) dsp->suppressOutput = suppressed;
 }
 
+static bool dsp_changedBrr(const Dsp *dsp) {
+  for (unsigned v = 0; v < 8; ++v) {
+    if (!(dsp->coverage.valid & (1u << v)) || dsp->konDelay[v]) continue;
+    const uint16_t start = (uint16_t)(dsp->channel[v].decodeOffset - 9);
+    for (unsigned i = 0; i < 9; ++i)
+      if (dsp->apu_ram[(uint16_t)(start + i)] != dsp->coverage.brr[v][i])
+        return true;
+  }
+  return false;
+}
+
 void dsp_cycle(Dsp* dsp) {
+  if (!dsp->coverage.referenceReason && dsp_changedBrr(dsp)) {
+    dsp_clockImportNative(dsp);
+    DspOutputFilter *filter = dsp->output_filter;
+    if (filter) dsp_clockImportEcho(&filter->mirror);
+    dsp->coverage.referenceReason = 1;
+    s_dsp_brr_fallbacks++;
+    fprintf(stderr, "[dsp] counted fallback: changed prefetched BRR block; "
+                    "native state imported into reference DSP\n");
+  }
+  if (dsp->coverage.referenceReason) {
+    /* A direct sample caller and the transition's due sample still owe one
+     * sample, not one clock. The APU subsequently schedules single clocks.
+     * Keep this sample API independent of the named build's scheduler: the
+     * scalar/native bus-math fixture calls it explicitly in both builds. */
+    for (unsigned clock = 0; clock < 32; ++clock) dsp_clock(dsp);
+    return;
+  }
   s_dsp_sample_calls++;
   if (--dsp->rateCounter < 0) dsp->rateCounter = 0x77ff;
   int totalL = 0;
@@ -517,6 +554,7 @@ static void dsp_cycleChannel(Dsp* dsp, int ch) {
       dsp->channel[ch].keyOn = false;
       // restart current sample
       dsp->channel[ch].previousFlags = 0;
+      dsp->coverage.valid &= (uint8_t)~(1u << ch);
       uint16_t samplePointer = dsp->dirPage + 4 * dsp->channel[ch].srcn;
       dsp->channel[ch].decodeOffset = dsp->apu_ram[samplePointer];
       dsp->channel[ch].decodeOffset |= dsp->apu_ram[(samplePointer + 1) & 0xffff] << 8;
@@ -685,6 +723,10 @@ static void dsp_decodeBrr(Dsp* dsp, int ch) {
   uint16_t _brr_blk = dsp->channel[ch].decodeOffset;
   int _brr_old = dsp->channel[ch].old, _brr_older = dsp->channel[ch].older;
 #endif
+  for (unsigned i = 0; i < 9; ++i)
+    dsp->coverage.brr[ch][i] =
+        dsp->apu_ram[(uint16_t)(dsp->channel[ch].decodeOffset + i)];
+  dsp->coverage.valid |= (uint8_t)(1u << ch);
   uint8_t header = dsp->apu_ram[dsp->channel[ch].decodeOffset++];
   int shift = header >> 4;
   int filter = (header & 0xc) >> 2;
@@ -751,8 +793,8 @@ uint8_t dsp_read(Dsp* dsp, uint8_t adr) {
 }
 
 void dsp_write(Dsp* dsp, uint8_t adr, uint8_t val) {
-  /* Both models take every write, so dsp_cycle keeps working for callers
-   * that step it directly (the audio tests); apu_cycle runs one of them. */
+  /* Native writes maintain its canonical controls. The clock state is
+   * imported only on a miss, then receives every subsequent register write. */
   const uint8_t written = val;
   audio_trace_on_reg_write(adr, val);
   int ch = adr >> 4;
@@ -880,7 +922,7 @@ void dsp_write(Dsp* dsp, uint8_t adr, uint8_t val) {
     }
   }
   dsp->ram[adr] = val;
-  if (dsp_perClock()) dsp_clockWrite(dsp, adr, written);
+  if (dsp_usesClock(dsp)) dsp_clockWrite(dsp, adr, written);
 }
 
 uint32_t dsp_available(const Dsp* dsp) {

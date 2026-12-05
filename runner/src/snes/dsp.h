@@ -86,8 +86,19 @@ typedef struct DspClock {
   uint16_t echoPtr, echoLen, echoOff;
   uint8_t echoHistPos, esa;
   bool echoOn;
+  bool importedNoise; /* native already advanced noise after its last sample */
+  bool importedEcho;  /* native already finished the preceding echo writes */
   DspClockVoice v[8];
 } DspClock;
+
+typedef struct DspCoverage {
+  /* A whole-block native decode is covered while its source stays unchanged.
+   * Unlike a host counter, these bytes and the selected provider affect the
+   * next sample and must travel with snapshots/rollback. */
+  uint8_t brr[8][9];
+  uint8_t valid;
+  uint8_t referenceReason; /* 0: native, 1: a prefetched BRR block changed */
+} DspCoverage;
 
 struct Dsp {
   uint8_t *apu_ram;
@@ -113,6 +124,7 @@ struct Dsp {
    * reaches sample `endxAt` of the block; hardware's decoder runs ahead). */
   bool endPending[8];
   DspClock clk;   /* the per-clock S-DSP (dsp_clock.c) */
+  DspCoverage coverage;
   // mirror ram
   uint8_t ram[0x80];
   // 8 channels
@@ -161,11 +173,18 @@ void dsp_reset(Dsp* dsp);
 void dsp_cycle(Dsp* dsp);
 /* Build-selected: native sample service, or the named LLE per-clock DSP. */
 bool dsp_perClock(void);
+/* The named build selection above is immutable. An HLE instance can take a
+ * counted reference fallback; scheduling must follow that instance, not a
+ * process-wide selector. Reset returns it to the build's default. */
+bool dsp_usesClock(const Dsp *dsp);
 void dsp_reportServices(FILE *stream, uint64_t reference_clocks);
 uint64_t dsp_referenceClocks(void);
 void dsp_clock(Dsp* dsp);
 void dsp_clockReset(Dsp* dsp);
 void dsp_clockWrite(Dsp* dsp, uint8_t adr, uint8_t val);
+/* Internal handoff at a native sample boundary; never runs a shadow DSP. */
+void dsp_clockImportNative(Dsp *dsp);
+void dsp_clockImportEcho(Dsp *dsp);
 /* Internal DAC-only mirror for the clocked mixer; never executes voices or
  * writes canonical APU memory. NULL means ordinary unfiltered publication. */
 Dsp *dsp_clock_output_filter(Dsp *dsp, uint8_t *voices);
