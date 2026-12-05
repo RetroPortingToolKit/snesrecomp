@@ -42,6 +42,15 @@ int main(void) {
   assert((read_at(&s, 256128 - 20) & 1) == 0);
   assert((read_at(&s, 256384 - 20) & 1) == 1);
 
+  /* Bit 6 (H-blank) at the read's clock: from H 1096 (dot 274) to H 3 of the next line. */
+  s.autoJoyRead = false;
+  s.vPos = 10; s.hPos = 0; s.beamMasterLast = 8000;
+  assert((read_at(&s, 8000 + 1095 - 20) & 0x40) == 0);
+  assert((read_at(&s, 8000 + 1096 - 20) & 0x40) == 0x40);
+  assert((read_at(&s, 8000 + 1363 - 20) & 0x40) == 0x40);
+  assert((read_at(&s, 8000 + 1364 + 3 - 20) & 0x40) == 0x40);
+  assert((read_at(&s, 8000 + 1364 + 4 - 20) & 0x40) == 0);
+
   /* Refresh points: H = 538 - (the line's start & 7). */
   s.vPos = 10; s.hPos = 0; s.beamMasterLast = 8000;          /* start & 7 = 0 */
   assert(snes_next_refresh(&s, 8000) == 8538);
