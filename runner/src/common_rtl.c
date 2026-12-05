@@ -646,7 +646,7 @@ void RtlReset(int mode) {
   ++s_state_generation;
   rtl_reset_host_pacing();
   snes_reset(g_snes, true);
-  g_snes->beamMasterLast = g_cpu.master_cycles;
+  snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   SnesEnterNativeMode();
   ppu_reset(g_ppu);
   if (!(mode & 1))
@@ -1266,7 +1266,7 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
     rtl_reset_audio_delivery();
   RtlApuUnlock();
   if (memory.error) return false;
-  g_snes->beamMasterLast = g_cpu.master_cycles;
+  snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   if(!s_rollback_load) snes_mod_audio_stop_all();
   PpuResetWidescreenOamHistory(g_snes->ppu);
   /* Every load, rollback corrections included (RtlStateGeneration ignores
@@ -1989,7 +1989,7 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
      * ArePluggedIn detection. */
     return snes_readReg(g_snes, reg);
   } else if (reg >= 0x4200 && reg < 0x4220) {
-    return recomp_read_internal_reg(reg);
+    return snes_regOpenBus(reg, recomp_read_internal_reg(reg), open_bus);
   } else if (reg >= 0x4300 && reg < 0x4380) {
     return dma_read(g_dma, reg);
   } else if (reg >= 0x4800 && reg < 0x4808 &&
@@ -2039,6 +2039,10 @@ uint16 ReadRegWord(uint16 reg) {
 
 static void WriteVramWord(Ppu *ppu, uint16 value) {
   uint16_t adr = ppu->vramPointer;
+  if (!ppu_vramWritable(ppu, 0x2118)) {
+    ppu->vramPointer += ppu->vramIncrement;
+    return;
+  }
   ppu->vram[adr & 0x7fff] = value;
   ppu->vramWriteCount++;
   // Atomic 16-bit STA $2118 hits both VRAM bytes at this word; record
