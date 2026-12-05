@@ -2382,6 +2382,11 @@ def emit_function(rom: bytes, bank: int, start: int,
     # Index by the just-pushed g_recomp_stack_top; pop is implicit (top--).
     src.append(f'  if (g_recomp_stack_top >= 1) g_cpu_entry_s[g_recomp_stack_top - 1] = _entry_s;')
     if resume:
+        # The frame's variant: a deadline unwind records it, and the frame
+        # resumes only in it (another variant holding the same instruction can
+        # continue differently, e.g. after a PLP of the flags its entry pushed).
+        src.append(f'  if (g_recomp_stack_top >= 1) g_cpu_entry_fn[g_recomp_stack_top - 1] = {func_name};')
+    if resume:
         # One case per instruction, keyed by (pc16, m, x) as the label is; the
         # trailing comment is what program_emit collects into g_aot_resume_table.
         src.append('  if (_aot_resume) {')

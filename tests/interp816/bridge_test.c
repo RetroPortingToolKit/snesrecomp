@@ -132,30 +132,50 @@ void ppudma_note_interrupt(int is_nmi) { (void)is_nmi; }
 uint32_t cpu_region_speed(uint32_t addr24) {
     return (uint32_t)snes_region_speed(addr24, g_memsel);
 }
-/* Compiled resume (cpu_state.c, common_cpu_infra.c): no compiled code here, so nothing resumes and no frame is live. */
+/* Compiled resume (cpu_state.c, common_cpu_infra.c): off (no entries, no
+ * live frame) except in S8r, which models one resumable compiled frame. */
 const unsigned g_aot_resume_count = 0;
-/* The fixture has no selected program: expose its actual resume registry. */
-unsigned cpu_aot_resume_count(void) { return g_aot_resume_count; }
+static unsigned g_test_resume_count;
+unsigned cpu_aot_resume_count(void) { return g_aot_resume_count + g_test_resume_count; }
 int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
     a &= 0xFFFFFFu; b &= 0xFFFFFFu;
     return a == b || ((a ^ b) == 0x800000u &&
                      (a & 0x7F0000u) < 0x400000u && (a & 0xFFFFu) >= 0x8000u);
 }
 int g_recomp_yield_popped_top;
+/* S8r's frame: suspended at S8R_PC in the variant s8r_variant, one recomp
+ * slot above the bounce, entered by the JSL at $8000 (S8R_ENTRY_S). */
+#define S8R_PC 0x008103u
+#define S8R_ENTRY_S 0x01FCu
+static int g_s8r_frame, g_s8r_first_poll_fired;
+static RecompReturn s8r_variant(CpuState *cpu);
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) { (void)cpu; (void)pc24; return NULL; }
+RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
+                                      RecompReturn (*fn)(CpuState *)))(CpuState *) {
+    (void)cpu;
+    return g_test_resume_count && fn == s8r_variant && (pc24 & 0xFFFFFFu) == S8R_PC ? fn : NULL;
+}
 RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24, uint16 entry_s, uint8 hrv,
                                         RecompReturn (*fn)(CpuState *)) {
-    (void)cpu; (void)pc24; (void)entry_s; (void)hrv; (void)fn;
-    abort();   /* cpu_aot_resume_fn never offers a resume */
+    if (fn != s8r_variant || (pc24 & 0xFFFFFFu) != S8R_PC || entry_s != S8R_ENTRY_S || hrv != 3)
+        abort();   /* only S8r's frame resumes */
+    cpu->host_return_valid = hrv;
+    return fn(cpu);
 }
 /* Frame records as common_cpu_infra.c keeps them: seeded at push, kept intact
  * by a pop, so the frame that just left is still readable at
  * g_recomp_yield_popped_top until the next push. */
 static uint8_t g_entry_frame_valid[64], g_entry_frame_hrv[64];
 int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail) {
+    if (g_s8r_frame && slot == g_recomp_stack_top) {
+        *entry_s = S8R_ENTRY_S; *hrv = 3; *tail = 0; return 1;
+    }
     if (slot < 0 || slot >= 64 || !g_entry_frame_valid[slot]) return 0;
     *entry_s = g_cpu_entry_s[slot]; *hrv = g_entry_frame_hrv[slot]; *tail = 0;
     return 1;
+}
+RecompReturn (*cpu_entry_frame_fn(int slot))(CpuState *) {
+    return g_s8r_frame && slot == g_recomp_stack_top ? s8r_variant : NULL;
 }
 /* As common_cpu_infra.h declares it; that header cannot be included here (its g_fail is this file's). */
 typedef struct CpuTailcallContextSave { uint8_t valid; uint16_t entry_s; uint8_t hrv; } CpuTailcallContextSave;
@@ -325,6 +345,21 @@ RecompReturn cpu_dispatch_pc(CpuState *cpu, uint32 pc24, uint16 miss_restore) {
     cpu->S = miss_restore;
     return RECOMP_RETURN_NORMAL;
 }
+/* S8r's frame resumed at S8R_PC: region-paced code reports the boundary and
+ * polls before each instruction. */
+static RecompReturn s8r_variant(CpuState *cpu) {
+    cpu_aot_instruction_boundary(cpu);
+    if (interp_bridge_lle_master_deadline_reached(cpu)) {
+        g_s8r_first_poll_fired = 1;
+        return interp_bridge_lle_yield_unwind(cpu, S8R_PC);
+    }
+    cpu->master_cycles += 12;   /* the instruction at S8R_PC */
+    cpu->A = 0x0103;
+    cpu_aot_instruction_boundary(cpu);
+    if (interp_bridge_lle_master_deadline_reached(cpu))
+        return interp_bridge_lle_yield_unwind(cpu, S8R_PC + 1);
+    abort();   /* the IRQ is due: the poll after the instruction takes it */
+}
 RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
                                     uint8 frame_size) {
     cpu->host_return_valid = frame_size;
@@ -406,6 +441,17 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
         cpu->A = 0x0100;
         cpu->S = (uint16)(cpu->S + frame_size);
         return RECOMP_RETURN_NORMAL;
+    }
+    if (g_s8r_frame && (pc24 & 0xFFFFFF) == FAKE_AOT) {
+        /* S8r: the compiled root's first instruction, then an IRQ deadline at
+         * the boundary before S8R_PC suspends it (its slot just popped). */
+        g_aot_called++;
+        cpu->master_cycles = 200;
+        cpu_aot_instruction_boundary(cpu);
+        g_recomp_yield_popped_top = g_recomp_stack_top;
+        if (interp_bridge_lle_master_deadline_reached(cpu))
+            return interp_bridge_lle_yield_unwind(cpu, S8R_PC);
+        abort();
     }
     if (g_aot_skips_root && (pc24 & 0xFFFFFF) == FAKE_AOT) {
         /* Model a compiled root whose nested helper consumes the root's guest
@@ -1430,6 +1476,37 @@ int main(int argc, char **argv) {
         g_test_snes.inIrq = false;
       }
     }
+
+    /* S8r: an IRQ deadline suspends a compiled frame; the next slice resumes
+     * it at its first instruction, with the IRQ still due. The interpreter
+     * takes no IRQ before a run's first instruction (it polls from its second
+     * step), so the resumed frame's boundary poll before that instruction
+     * must not either: the IRQ is taken after it, as when it is interpreted.
+     * The frame resumes in the variant it was suspended in. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);   /* resume is native-only */
+      g_test_resume_count = 1; g_s8r_frame = 1; g_s8r_first_poll_fired = 0;
+      g_test_irq_latch = 151;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00};   /* JSL the compiled root */
+      load(0x8000, scheduler, sizeof scheduler);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      printf("S8r resumed first instruction runs before the IRQ\n");
+      CHECK(rc == 1 && g_aot_called == 1 && interp_bridge_lle_resume_pc() == S8R_PC &&
+            g_c.S == S8R_ENTRY_S,
+            "suspend: rc=%d called=%d resume=$%06X S=%04X exp 1/1/$%06X/%04X", rc,
+            g_aot_called, (unsigned)interp_bridge_lle_resume_pc(), g_c.S,
+            (unsigned)S8R_PC, S8R_ENTRY_S);
+      rc = interp_bridge_run_until_quiescent(&g_c, S8R_PC);
+      CHECK(rc == 1 && !g_s8r_first_poll_fired && g_c.A == 0x0103 &&
+            interp_bridge_lle_resume_pc() == S8R_PC + 1,
+            "resume: rc=%d first poll fired=%d A=%04X resume=$%06X exp 1/0/0103/$%06X",
+            rc, g_s8r_first_poll_fired, g_c.A, (unsigned)interp_bridge_lle_resume_pc(),
+            (unsigned)(S8R_PC + 1));
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
 
     /* A deadline inside scheduler -> AOT -> gap -> AOT belongs to the host,
      * not the nested gap's immediate bounce owner. Retain PHP/JSL and resume

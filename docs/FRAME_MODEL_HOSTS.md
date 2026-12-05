@@ -137,7 +137,9 @@ integration points.
 
 Compiled continuation is generated with `--instruction-blocks --region-paced
 --aot-resume`. A timed unwind records the abandoned compiled frames and their
-guest return contracts; only those frames can resume in compiled code.
+guest return contracts; only those frames can resume in compiled code, each in
+the variant it was running, and no IRQ is taken before a resumed run's first
+instruction (as when it is interpreted).
 `SNESRECOMP_AOT_RESUME=0` keeps their continuations interpreted. Arbitrary
 interpreter PCs do not trigger speculative compiled entry. Loading a snapshot
 discards the host-only frame records, so execution continues through the normal

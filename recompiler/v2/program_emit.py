@@ -881,12 +881,14 @@ _RESUME_CASE = re.compile(r'/\* aot-resume \$([0-9A-F]{6}) m([01])x([01]) \*/$')
 
 def emit_aot_resume_table(sources: Iterable[pathlib.Path]) -> str:
     """g_aot_resume_table: every instruction a generated variant can resume at
-    (the resume switch emit_function writes with --aot-resume),
-    sorted by (pc24, mx). Collected from the bank sources so cached banks count
-    too. Where several variants hold an instruction (shared tails, a routine
-    entered mid-way), the one with the most instructions serves it: its CFG
-    follows the code furthest, so it leaves for the interpreter least. Empty
-    without the switch."""
+    (the resume switch emit_function writes with --aot-resume), one entry per
+    variant that holds it, sorted by (pc24, mx). Collected from the bank
+    sources so cached banks count too. Where several variants hold an
+    instruction (shared tails, a routine entered mid-way, the same routine
+    entered in another mode), the one with the most instructions comes first:
+    its CFG follows the code furthest, so it leaves for the interpreter least.
+    A suspended frame resumes in its own variant, which the others need not
+    match. Empty without the switch."""
     keys_of = defaultdict(list)
     for path in sorted(sources):
         fn = None
@@ -899,21 +901,24 @@ def emit_aot_resume_table(sources: Iterable[pathlib.Path]) -> str:
             if c and fn:
                 keys_of[fn].append(
                     (int(c.group(1), 16), (int(c.group(2)) << 1) | int(c.group(3))))
-    by_key = {}
+    by_key = defaultdict(list)
     for fn in sorted(keys_of, key=lambda f: (-len(keys_of[f]), f)):
-        for key in keys_of[fn]:
-            by_key.setdefault(key, fn)
+        for key in dict.fromkeys(keys_of[fn]):
+            by_key[key].append(fn)
     lines = ["", "/* Compiled resume entries (SNESRECOMP_AOT_RESUME). */"]
-    for fn in sorted(set(by_key.values())):
+    for fn in sorted(keys_of):
         lines.append(f"RecompReturn {fn}(CpuState *cpu);")
     lines.append("const AotResumeEntry g_aot_resume_table[] = {")
     if not by_key:
         lines.append("    { 0xFFFFFFFFu, 0, NULL },")
-    for (pc24, mx), fn in sorted(by_key.items()):
-        lines.append(f"    {{ 0x{pc24:06X}u, {mx}, {fn} }},")
+    count = 0
+    for (pc24, mx), fns in sorted(by_key.items()):
+        for fn in fns:
+            lines.append(f"    {{ 0x{pc24:06X}u, {mx}, {fn} }},")
+            count += 1
     lines.extend([
         "};",
-        f"const unsigned g_aot_resume_count = {len(by_key)}u;",
+        f"const unsigned g_aot_resume_count = {count}u;",
         "",
     ])
     return "\n".join(lines)

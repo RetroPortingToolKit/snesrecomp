@@ -11,12 +11,12 @@ from v2.emit_function import emit_function
 from v2.program_emit import emit_aot_resume_table
 
 
-def _emit(code, **options):
+def _emit(code, m=1, x=1, **options):
     old = get_rom_mapping()
     try:
         set_rom_mapping(ROM_MAP_LOROM)
         rom = make_lorom_bank0({0x8000: bytes.fromhex(code)})
-        return emit_function(rom, 0, 0x8000, 1, 1, func_name="Case",
+        return emit_function(rom, 0, 0x8000, m, x, func_name="Case",
                              instruction_blocks=True, region_paced=True, **options)
     finally:
         set_rom_mapping(old)
@@ -37,6 +37,13 @@ def test_off_by_default():
     source = _emit(_CODE)
     assert "cpu_take_aot_resume" not in source
     assert "aot-resume $" not in source
+    assert "g_cpu_entry_fn" not in source
+
+
+def test_prologue_records_its_variant():
+    # A deadline unwind records which variant each frame was running.
+    source = _emit(_CODE, aot_resume=True)
+    assert "g_cpu_entry_fn[g_recomp_stack_top - 1] = Case_M1X1;" in source
 
 
 def test_setup_host_defines_empty_resume_table(tmp_path):
@@ -122,7 +129,7 @@ def test_compiled_instructions_report_themselves():
         assert f"cpu_aot_insn_begin(cpu, 0x{pc16}u);" in source
 
 
-def test_resume_table_keeps_the_longest_variant(tmp_path):
+def test_resume_table_lists_every_variant_longest_first(tmp_path):
     a = tmp_path / "a.c"
     a.write_text("RecompReturn Short(CpuState *cpu) {\n"
                  "      case 1u: goto L;  /* aot-resume $008002 m1x1 */\n")
@@ -132,8 +139,10 @@ def test_resume_table_keeps_the_longest_variant(tmp_path):
                  "      case 2u: goto L;  /* aot-resume $008002 m1x1 */\n")
     table = emit_aot_resume_table([a, b])
     assert "{ 0x008000u, 3, Long }," in table
-    assert "{ 0x008002u, 3, Long }," in table
-    assert "Short }" not in table
+    # Every variant that holds an instruction is listed, the longest first: a
+    # suspended frame resumes in its own variant.
+    assert "{ 0x008002u, 3, Long },\n    { 0x008002u, 3, Short }," in table
+    assert "g_aot_resume_count = 3u;" in table
 
 
 @pytest.mark.parametrize("flags,message", [
@@ -166,6 +175,7 @@ def test_generated_resume_after_deadline_and_current_cpu_restore(tmp_path):
 static uint32_t g_aot_resume_pc;
 static uint16_t g_aot_resume_entry_s;
 static uint8_t g_aot_resume_hrv, g_cpu_entry_hrv[64];
+RecompReturn (*g_cpu_entry_fn[64])(CpuState *);
 '''
     helpers += _c_function(infra, "cpu_arm_aot_resume")
     helpers += _c_function(infra, "cpu_take_aot_resume")
@@ -237,6 +247,7 @@ def test_jsr_cross_bank_resume_rtl_uses_hardware_bank_and_stack(tmp_path):
 static uint32_t g_aot_resume_pc;
 static uint16_t g_aot_resume_entry_s;
 static uint8_t g_aot_resume_hrv, g_cpu_entry_hrv[64];
+RecompReturn (*g_cpu_entry_fn[64])(CpuState *);
 '''
     helpers += _c_function(infra, 'cpu_arm_aot_resume')
     helpers += _c_function(infra, 'cpu_take_aot_resume')
@@ -308,9 +319,15 @@ def test_resume_walk_binds_actual_pop_instead_of_jsr_width(tmp_path):
 #include <stdint.h>
 #include <string.h>
 #include <assert.h>
+typedef int RecompReturn;
+typedef struct CpuState CpuState;
 typedef struct AotResumeRec {
   uint32_t pc; uint16_t s, entry_s; uint8_t hrv;
+  RecompReturn (*fn)(CpuState *);
 } AotResumeRec;
+static RecompReturn (*cpu_entry_frame_fn(int slot))(CpuState *) {
+  (void)slot; return NULL;
+}
 #define AOT_RESUME_RECS 64
 static AotResumeRec s_aot_resume[64];
 static int s_aot_resume_n, s_interp_bounce_recomp_base;
@@ -352,3 +369,130 @@ int main(void) {
     exe = tmp_path / 'resume_walk.exe'
     subprocess.run([cc, '-std=c11', str(main), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+
+
+def _c_definition(source, head):
+    """The C definition that starts with `head` (a function returning a function
+    pointer, which _c_function's pattern does not cover)."""
+    start = source.index(head)
+    end = source.index("{", start) + 1
+    depth = 1
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    return source[start:end] + "\n"
+
+
+# PHP / REP #$10 / LDX #$1234 / PLP / STX $02 / RTS. Entered with x=1 and with
+# x=0 the routine has two variants that share the instruction keys after the
+# REP ($8003 and $8006, both m1x0), but the PLP restores the entry's x: the x=1
+# variant's STX is 8-bit, the x=0 one's 16-bit.
+_PLP_CODE = "08 C2 10 A2 34 12 28 86 02 60"
+
+
+def test_suspended_frame_resumes_in_its_own_variant(tmp_path):
+    """A deadline suspends the x=1 variant at an instruction the x=0 variant
+    also holds and the resume table lists first. The bridge records the frame
+    (aot_resume_walk) with the variant it ran, and the resume continues there,
+    as the uninterrupted run does; continuing in the other variant would not."""
+    from test_region_pacing import _c_function, run_region_cases
+    repo = Path(__file__).resolve().parents[2]
+    infra = (repo / "runner/src/common_cpu_infra.c").read_text(encoding="utf-8")
+    runtime = (repo / "runner/src/cpu_state.c").read_text(encoding="utf-8")
+    bridge = (repo / "runner/src/snes/interp_bridge.c").read_text(encoding="utf-8")
+    narrow = _emit(_PLP_CODE, 1, 1, aot_resume=True)
+    wide = _emit(_PLP_CODE, 1, 0, aot_resume=True)
+    assert "aot-resume $008003 m1x0" in narrow and "aot-resume $008003 m1x0" in wide
+    helpers = r"""
+static uint32_t g_aot_resume_pc;
+static uint16_t g_aot_resume_entry_s;
+static uint8_t g_aot_resume_hrv, g_cpu_entry_hrv[64];
+RecompReturn (*g_cpu_entry_fn[64])(CpuState *);
+RecompReturn (*cpu_entry_frame_fn(int slot))(CpuState *) { return g_cpu_entry_fn[slot]; }
+int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail) {
+  *entry_s = g_cpu_entry_s[slot]; *hrv = 2; *tail = 0; return slot == 0;
+}
+static int s_interp_bounce_recomp_base;
+"""
+    helpers += _c_function(infra, "cpu_arm_aot_resume")
+    helpers += _c_function(infra, "cpu_take_aot_resume")
+    helpers += _c_function(runtime, "cpu_dispatch_resume_paired")
+    helpers += r"""
+void cpu_aot_resume_miss(CpuState *cpu, uint32 key) {
+  (void)cpu; (void)key; abort();
+}
+"""
+    helpers += narrow + wide
+    # The table as the program emitter orders it: equal length, so by name.
+    helpers += r"""
+const AotResumeEntry g_aot_resume_table[] = {
+  { 0x008003u, 2, Case_M1X0 }, { 0x008003u, 2, Case_M1X1 },
+};
+const unsigned g_aot_resume_count = 2u;
+static const DispatchEntry *s_program_dispatch;
+static const AotResumeEntry *s_program_resumes;
+unsigned cpu_aot_resume_count(void) { return g_aot_resume_count; }
+static int dispatch_has_rom_mirror(uint32 pc24) { (void)pc24; return 0; }
+"""
+    rec = bridge[bridge.index("typedef struct AotResumeRec {"):]
+    helpers += rec[:rec.index("} AotResumeRec;") + len("} AotResumeRec;")] + "\n"
+    helpers += "#define AOT_RESUME_RECS 64\nstatic AotResumeRec s_aot_resume[AOT_RESUME_RECS];\n"
+    helpers += "static int s_aot_resume_n;\n"
+    helpers += "static void aot_resume_push(const AotResumeRec *chain, int k);\n"
+    helpers += _c_function(bridge, "aot_resume_walk")
+    helpers += _c_definition(bridge, "static void aot_resume_push(const AotResumeRec *chain, int k) {")
+    for head in ("static RecompReturn (*aot_resume_lookup(", "static RecompReturn (*aot_resume_find(",
+                 "RecompReturn (*cpu_aot_resume_fn(", "RecompReturn (*cpu_aot_resume_variant("):
+        helpers += _c_definition(runtime, head)
+
+    def instrument(source):
+        source = "static int resume_poll_at, resume_polls;\n" + source
+        old = "(void)cpu; return 0;\n}\nint interp_bridge_lle_unwind_pending"
+        assert old in source
+        return source.replace(old, "(void)cpu; return resume_poll_at && ++resume_polls == resume_poll_at;\n}\n"
+                              "int interp_bridge_lle_unwind_pending")
+    main = r"""
+  {
+    CpuState cpu, expected, suspended;
+    static uint8_t expected_memory[sizeof g_ram], suspended_memory[sizeof g_ram];
+    const uint8_t code[] = {0x08,0xc2,0x10,0xa2,0x34,0x12,0x28,0x86,0x02,0x60};
+    prepare(&cpu, code, sizeof code, 1, 1, 0);
+    Case_M1X1(&cpu); cpu_mirrors_to_p(&cpu); expected = cpu;
+    memcpy(expected_memory, g_ram, sizeof g_ram);
+    if (g_ram[2] != 0x34 || g_ram[3] != 0 || expected.X != 0x34) fails++;
+    /* Polls: the prologue, then $8000, $8001, $8003: suspend before LDX. */
+    prepare(&cpu, code, sizeof code, 1, 1, 0);
+    resume_poll_at = 4; resume_polls = 0;
+    Case_M1X1(&cpu);
+    resume_poll_at = 0;
+    if (g_other_exits != 1 || g_other_target != 0x008003 || g_recomp_stack_top != 0 ||
+        cpu.m_flag != 1 || cpu.x_flag != 0) fails++;
+    /* The unwind's record: the frame (popped slot 0) with its variant. */
+    s_aot_resume_n = 0;
+    AotResumeRec chain[AOT_RESUME_RECS];
+    aot_resume_walk(0, 0x008003, cpu.S, chain, 0);
+    if (s_aot_resume_n != 1 || s_aot_resume[0].pc != 0x008003 ||
+        s_aot_resume[0].fn != Case_M1X1) fails++;
+    const AotResumeRec r = s_aot_resume[0];
+    /* The instruction alone names the other variant. */
+    if (cpu_aot_resume_fn(&cpu, 0x008003) != Case_M1X0 ||
+        cpu_aot_resume_variant(&cpu, 0x008003, r.fn) != Case_M1X1 ||
+        cpu_aot_resume_variant(&cpu, 0x008006, r.fn) != NULL ||
+        cpu_aot_resume_variant(&cpu, 0x008003, NULL) != NULL) fails++;
+    suspended = cpu; memcpy(suspended_memory, g_ram, sizeof g_ram);
+    g_other_exits = 0;
+    cpu_dispatch_resume_paired(&cpu, r.pc, r.entry_s, r.hrv,
+                               cpu_aot_resume_variant(&cpu, r.pc, r.fn));
+    cpu_mirrors_to_p(&cpu);
+    if (g_other_exits || cpu.A != expected.A || cpu.S != expected.S ||
+        cpu.P != expected.P || cpu.X != expected.X || cpu.Y != expected.Y ||
+        cpu.cycles != expected.cycles || cpu.master_cycles != expected.master_cycles ||
+        memcmp(expected_memory, g_ram, sizeof g_ram)) fails++;
+    /* The fixture's point: the other variant goes on differently. */
+    cpu = suspended; memcpy(g_ram, suspended_memory, sizeof g_ram);
+    cpu_dispatch_resume_paired(&cpu, r.pc, r.entry_s, r.hrv, Case_M1X0);
+    if (cpu.cycles == expected.cycles) fails++;   /* a 16-bit STX */
+  }
+"""
+    run_region_cases(tmp_path, cases=[], extra_emitted=helpers, extra_main=main,
+                     harness_transform=instrument)
