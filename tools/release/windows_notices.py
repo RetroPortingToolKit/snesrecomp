@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import base64
+import importlib.metadata
 import json
 from pathlib import Path
 import re
 import shutil
+import sys
 
 
 def digest(path):
@@ -73,6 +76,41 @@ def verified_windows_libraries(stage: Path, search_dirs):
     """Full hashes of unmodified package-owned DLLs, for original-image scans."""
     by_name, _ = _installed_packages(search_dirs)
     return {wanted for _, _, wanted in _attributed_libraries(stage, by_name)}
+
+
+def verified_python_libraries():
+    """Exact native runtime hashes from the environment that froze a helper.
+
+    Wheel extensions must match their cryptographic RECORD entry and have
+    distribution licence texts. Core modules must come from the licensed
+    Python installation itself. Neither names nor PE/extension types exempt
+    arbitrary payloads: the scanner compares the complete frozen member hash.
+    """
+    result=set();prefix=Path(sys.prefix).resolve()
+    for distribution in importlib.metadata.distributions():
+        files=distribution.files or ()
+        if not any('license' in str(entry).lower() or 'copying' in str(entry).lower() for entry in files):
+            continue
+        for entry in files:
+            if Path(entry).suffix.lower() not in ('.pyd','.dll','.so'):
+                continue
+            record=entry.hash
+            if not record or record.mode not in ('sha256','sha384','sha512'):
+                continue
+            path=Path(distribution.locate_file(entry))
+            if path.is_symlink() or not path.resolve().is_relative_to(prefix) or not path.is_file():
+                continue
+            with path.open('rb') as stream:
+                actual=hashlib.file_digest(stream,record.mode).digest()
+            if base64.urlsafe_b64encode(actual).decode().rstrip('=')==record.value:
+                result.add(digest(path))
+    core=Path(sys.base_prefix)
+    if any((core/name).is_file() for name in ('LICENSE','LICENSE.txt')):
+        candidates=[core/'python3.dll',core/f'python{sys.version_info.major}{sys.version_info.minor}.dll']
+        if (core/'DLLs').is_dir():candidates+=list((core/'DLLs').glob('*.pyd'))
+        for path in candidates:
+            if path.is_file() and not path.is_symlink():result.add(digest(path))
+    return result
 
 
 def collect_windows_notices(stage: Path, search_dirs, compiler: Path) -> None:

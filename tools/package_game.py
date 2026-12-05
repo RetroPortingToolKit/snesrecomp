@@ -371,6 +371,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         '--rom',str(original_image),'--stage',str(stage)]
     if os.name == 'nt':
         for directory in runtime_dirs:scan_args+=['--runtime-dir',str(directory)]
+    if metadata.get('content_helpers'):scan_args+=['--python-libraries']
     subprocess.run(scan_args,check=True)
     if appimage:
         if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
