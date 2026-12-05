@@ -230,6 +230,14 @@ def bundle_notices(build_dir, stage):
     if not ui.is_dir() or not (ui / "LICENSE").is_file():
         raise ValueError("Built recomp-ui source and LICENSE are required for packaging")
     roots["recomp-ui"] = ui
+    font_notice = ui / 'assets/common/fonts/NOTICE.md'
+    if (ui / 'assets/common/fonts').is_dir():
+        if not font_notice.is_file():
+            raise ValueError('Shared font attribution notice is required')
+        copy_payload(font_notice, stage / 'licenses/fonts/NOTICE.md')
+        for source in (engine / 'tools/release/licenses/fonts').iterdir():
+            if source.is_file():
+                copy_payload(source, stage / 'licenses/fonts' / source.name)
     for key, value in cache.items():
         if key.endswith("_SOURCE_DIR") and Path(value).is_dir():
             roots.setdefault(key[:-11], Path(value))
