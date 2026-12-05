@@ -1066,6 +1066,8 @@ void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
         SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
     sa1->master_clock += clocks;
     timer_advance(sa1, clocks);
+    interp816_account(INTERP816_DOMAIN_SA1,
+                      (uint64_t)cycles + sa1->extra_cycles);
     sa1->instructions++;
     sa1->interrupt_vector_kind = 0;
   }

@@ -190,6 +190,31 @@ bool interp_bridge_run_native_pre_opcode_hooks(CpuState *cpu, uint32_t pc24,
 bool interp_bridge_set_idle_poll(uint32_t pc24);
 void interp_bridge_clear_idle_polls(void);
 
+/* Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops"). The program's
+ * table of wait loops (generated, IdleLoopTable in cpu_state.h; NULL disables). A
+ * whole-program run under a master deadline charges whole iterations of such
+ * a loop without interpreting them, up to just before the next event (the
+ * deadline, an H/V IRQ latch, an HDMA), with the same clocks, refresh and APU
+ * time as interpreting them; the rest run normally. Host configuration, like
+ * the idle polls above; selecting a program module selects its table. */
+void interp_bridge_select_idle_loops(const IdleLoopTable *table);
+/* The compiled tier's entry: `cpu` at the head of a table loop whose previous
+ * iteration it has just executed from this same state. Returns the
+ * iterations charged; execution continues at the head. */
+uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
+                                    uint64_t max_iterations);
+typedef struct InterpIdleFfStats {
+    uint64_t skips;            /* fast-forwards taken */
+    uint64_t iterations;       /* loop iterations charged without running */
+    uint64_t steps;            /* their instructions */
+    uint64_t cycles;           /* their CPU cycles (also in g_cpu.cycles) */
+    uint64_t master_clocks;    /* their master clocks, refresh included */
+    uint64_t model_mismatches; /* table cost != interpreted cost: not skipped */
+} InterpIdleFfStats;
+void interp_bridge_idle_ff_stats(InterpIdleFfStats *out);
+/* Tests only: iterations of room kept before the limit (default 1). */
+void interp_bridge_idle_ff_set_margin(int iterations);
+
 /*
  * Run the interpreter over guest code at entry_pc24, in the context of `cpu`.
  * `cpu` is updated in place. Returns:
@@ -350,14 +375,28 @@ void Tier2CoverageDumpJson(FILE *f);
 
 /* ── Interpreted vs AOT share of guest CPU execution (always-on) ───────────
  * Both tiers charge the same bus-cycle unit to g_cpu.cycles: generated C per
- * block, the interpreter per opcode (interp816_cycles_total()). Their ratio is
+ * block, the interpreter per opcode (the S-CPU bridge's interp816_domain_cycles()). Their ratio is
  * the share of guest execution the interpreter carried since boot. The master
  * clock is a different unit (DMA/HDMA/idle time advance it too) and is
  * reported only for context. One computation serves the debug server's
  * interp_stats and the post-mortem report, so a release run's exit report and
  * a live query cannot disagree about what was measured. */
 typedef struct {
+    /* S-CPU terms (the SA-1 is separate; all in g_cpu.cycles units unless
+     * noted):
+     *   interp_insns/interp_cycles  opcodes the bridge interpreted and the
+     *                               cycles charged for them;
+     *   scpu_replayed_cycles        charged without running an opcode: declared
+     *                               idle polls replayed to the deadline
+     *                               (docs/IDLE_POLL.md), table wait loops
+     *                               fast-forwarded (same doc, "Table
+     *                               loops") and a synthesized wait loop;
+     *   native_cycles               cpu_cycles - interp - replayed (compiled);
+     *   native_resumes              compiled resumes taken from a record. */
     uint64_t interp_insns, interp_cycles, cpu_cycles, master_cycles;
+    uint64_t scpu_replayed_cycles, native_cycles, native_resumes;
+    /* SA-1 core's interpreted opcodes/cycles, on the SA-1 clock. */
+    uint64_t sa1_interp_insns, sa1_interp_cycles;
     int frame;
     double interp_cycle_pct, aot_cycle_pct;
 } InterpExecutionShare;

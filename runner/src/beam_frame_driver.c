@@ -110,8 +110,11 @@ static uint64_t beam_debt(void) {
  * none is ahead: +1 because the walk stops one clock past the match, the
  * park step's rule below. The interpreter sees the latch at the first
  * boundary at or after this clock; region-paced compiled code yields there
- * too (interp_bridge_set_irq_deadline). */
+ * too (interp_bridge_set_irq_deadline). A beam synced to the match clock
+ * itself has not latched it yet, so that match is still ahead, one clock
+ * away. Polled at every compiled boundary: O(1). */
 static uint64_t next_irq_latch(void) {
+  if (snes_irq_match_at_beam(g_snes)) return g_snes->beamMasterLast + 1u;
   uint32_t to_irq = snes_master_clocks_until_irq(g_snes);
   return to_irq ? g_snes->beamMasterLast + to_irq + 1u : 0;
 }
