@@ -66,6 +66,7 @@ static int      g_aot_crosses_interp_owner;
 static int      g_aot_skips_interp_owner;
 static int      g_aot_deadline_unwind;
 static int      g_aot_paced_boundary;
+static int      g_aot_poll_i;
 static int      g_aot_nested_deadline;
 static int      g_after_nested_deadline;
 static int      g_aot_gap_walks_into_wait;
@@ -449,6 +450,9 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
          * acknowledged ($4211), before its next instruction boundary. */
         if (g_test_irq_relatch) g_test_irq_latch = g_test_irq_relatch;
         if (g_test_irq_raise) g_test_snes.inIrq = g_test_irq_raise == 1;
+        /* Generated code records the I its block's last instruction polled
+         * with (emit_function: CLI/SEI/REP/SEP/PLP ending a block). */
+        if (g_aot_poll_i) interp_bridge_irq_poll_sampled(cpu, (uint8)(g_aot_poll_i - 1));
         /* Region-paced emission reports the boundary right before its
          * deadline poll; aggregate emission polls without one. */
         if (g_aot_paced_boundary == 1) cpu_aot_instruction_boundary(cpu);
@@ -768,6 +772,117 @@ static S19Run s19_run(const uint8_t *code, int len, int x16) {
     return r;
 }
 
+/* Interrupt poll timing: the 65816 polls at the start of each instruction's
+ * last cycle, and CLI, SEI, REP, SEP and PLP write I after that poll (bsnes
+ * wdc65816/instructions-other.cpp:94-118,214-220). RTI pulls P before its
+ * last cycle (instructions-pc.cpp:105-119). One whole-program run of `code`
+ * at $00:8900, native mode; `raise_at` raises the IRQ line as the
+ * instruction there starts (so the poll after it sees the line), 0 = the
+ * line is up from the start. Returns the resume PC and the exit site. */
+static uint32_t g_irq_raise_at;
+static void irq_raise_hook(uint32_t pc24, int m, int x) {
+    (void)m; (void)x;
+    if (g_irq_raise_at && (pc24 & 0xFFFFFFu) == g_irq_raise_at) g_test_snes.inIrq = true;
+}
+static uint32_t irq_poll_run(const uint8_t *code, int len, int i_flag,
+                             uint32_t raise_at, uint8_t pulled_p, int *site) {
+    memset(RAM, 0, MEMSZ); init_cpu();
+    g_c.emulation = 0; g_c._flag_I = (uint8)(i_flag ? 1 : 0);
+    cpu_mirrors_to_p(&g_c);
+    load(0x8900, code, len);
+    /* PLP/RTI pull P from $0200; RTI then returns to $00:8A00 (NOPs). */
+    RAM[0x0200] = pulled_p; RAM[0x0201] = 0x00; RAM[0x0202] = 0x8A; RAM[0x0203] = 0x00;
+    memset(&RAM[0x8A00], 0xEA, 16);
+    interp_bridge_reset_dynamic_cache();
+    interp_bridge_clear_idle_polls();
+    interp_bridge_irq_poll_reset();
+    g_test_snes.inIrq = raise_at == 0;
+    g_irq_raise_at = raise_at;
+    g_c.master_cycles = 1000;
+    interp_bridge_set_master_deadline(1000 + 50000);
+    const uint64_t ev0 = interp_bridge_resume_total();
+    g_interp_bridge_pc_hook = irq_raise_hook;
+    (void)interp_bridge_run_until_quiescent(&g_c, 0x008900);
+    g_interp_bridge_pc_hook = NULL;
+    interp_bridge_set_master_deadline(0);
+    g_irq_raise_at = 0;
+    g_test_snes.inIrq = false;
+    *site = -1;
+    { InterpResumeEvent e;
+      const uint64_t n = interp_bridge_resume_total();
+      if (n > ev0 && interp_bridge_resume_get(n - 1, &e)) *site = e.site; }
+    return interp_bridge_lle_resume_pc();
+}
+static void irq_poll_timing_cases(void) {
+    static const struct {
+        const char *what;
+        uint8_t code[8]; int len, i_flag; uint32_t raise_at; uint8_t pulled_p;
+        uint32_t resume;   /* the IRQ is taken here (site irq_pending) */
+    } cases[] = {
+        /* NOP / x / NOP / NOP / BRA -2 */
+        {"I clear: taken after the next instruction",
+         {0xEA,0xEA,0xEA,0x80,0xFE}, 5, 0, 0, 0, 0x008901},
+        {"CLI: taken one instruction later",
+         {0xEA,0x58,0xEA,0xEA,0x80,0xFE}, 6, 1, 0, 0, 0x008903},
+        {"REP #$04: taken one instruction later",
+         {0xEA,0xC2,0x04,0xEA,0xEA,0x80,0xFE}, 7, 1, 0, 0, 0x008904},
+        {"PLP clearing I: taken one instruction later",
+         {0xEA,0x28,0xEA,0xEA,0x80,0xFE}, 6, 1, 0, 0x30, 0x008903},
+        {"SEI: an IRQ raised during it is still taken after it",
+         {0xEA,0x78,0xEA,0xEA,0x80,0xFE}, 6, 0, 0x008901, 0, 0x008902},
+        {"SEP #$04: an IRQ raised during it is still taken after it",
+         {0xEA,0xE2,0x04,0xEA,0xEA,0x80,0xFE}, 7, 0, 0x008901, 0, 0x008903},
+        {"PLP setting I: an IRQ raised during it is still taken after it",
+         {0xEA,0x28,0xEA,0xEA,0x80,0xFE}, 6, 0, 0x008901, 0x34, 0x008902},
+        {"RTI restoring I clear: taken right after it",
+         {0xEA,0x40}, 2, 1, 0, 0x30, 0x008A00},
+    };
+    printf("IRQ poll timing (CLI/SEI/REP/SEP/PLP poll before writing I)\n");
+    for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        int site;
+        const uint32_t resume = irq_poll_run(cases[k].code, cases[k].len, cases[k].i_flag,
+                                             cases[k].raise_at, cases[k].pulled_p, &site);
+        CHECK(resume == cases[k].resume && site == INTERP_RESUME_SITE_IRQ_PENDING,
+              "%s: resume=$%06X site=%d exp $%06X site=%d", cases[k].what,
+              (unsigned)resume, site, (unsigned)cases[k].resume,
+              (int)INTERP_RESUME_SITE_IRQ_PENDING);
+    }
+    /* SEI with the line still low at its poll: masked, no IRQ. */
+    { static const uint8_t code[] = {0xEA,0x78,0xEA,0xEA,0x80,0xFE};
+      int site;
+      (void)irq_poll_run(code, sizeof code, 0, 0x008902, 0, &site);
+      CHECK(site != INTERP_RESUME_SITE_IRQ_PENDING,
+            "SEI, line raised after it: site=%d exp not irq_pending", site); }
+    /* A frame driver reads the same poll after the run: after CLI, I set. */
+    { static const uint8_t code[] = {0x58,0xEA};
+      memset(RAM, 0, MEMSZ); init_cpu();
+      g_c.emulation = 0; g_c._flag_I = 1; cpu_mirrors_to_p(&g_c);
+      load(0x8900, code, sizeof code);
+      interp_bridge_reset_dynamic_cache();
+      interp_bridge_irq_poll_reset();
+      g_c.master_cycles = 1000;
+      /* The deadline stops the run at the boundary right after CLI. */
+      interp_bridge_set_master_deadline(1001);
+      g_interp_bridge_pc_hook = NULL;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008900);
+      interp_bridge_set_master_deadline(0);
+      CHECK(interp_bridge_lle_resume_pc() == 0x008901 && !g_c._flag_I &&
+            interp_bridge_irq_poll_i(&g_c) == 1,
+            "after CLI: resume=$%06X I=%d poll I=%d exp $008901 0 1",
+            (unsigned)interp_bridge_lle_resume_pc(), g_c._flag_I,
+            interp_bridge_irq_poll_i(&g_c));
+      /* An interrupt entry polls with I set itself and drops the record. */
+      interp_bridge_irq_poll_reset();
+      CHECK(interp_bridge_irq_poll_i(&g_c) == 0, "after reset: poll I=%d exp live 0",
+            interp_bridge_irq_poll_i(&g_c));
+      /* Any later instruction moves the cycle count on: the record is stale. */
+      interp_bridge_irq_poll_sampled(&g_c, 1);
+      g_c.cycles += 2;
+      CHECK(interp_bridge_irq_poll_i(&g_c) == 0, "stale record: poll I=%d exp live 0",
+            interp_bridge_irq_poll_i(&g_c));
+      interp_bridge_irq_poll_reset(); }
+}
+
 /* The paired caller resumes within PB even when the sequential PC or
  * a callee's inline argument bytes cross $FFFF. Exercise real interpreted
  * JSR, JSL and JSR (abs,X) calls against a frame-consuming paired body. */
@@ -917,6 +1032,7 @@ int main(int argc, char **argv) {
     }
 
     paired_continuation_bank_cases();
+    irq_poll_timing_cases();
 
     printf("S0 APU timeline policy remains cartridge-scoped\n");
     CHECK(!interp_bridge_use_absolute_apu_timeline(false, false, false),
@@ -1673,16 +1789,21 @@ int main(int argc, char **argv) {
          * in the body. latch/relatch: next_latch() on entry/in the body. */
         int armed, boundary, flag_i, raise, yield;
         uint64_t latch, relatch;
+        /* The body's last instruction polled with I: 0 not recorded (no
+         * CLI/SEI/REP/SEP/PLP), 1 clear (SEI), 2 set (CLI). */
+        int poll_i;
       } cases[] = {
-        {"latch reached",                 1, 1, 0, 0, 1, 151,   0},
-        {"I set",                         1, 1, 1, 0, 0, 151,   0},
-        {"comparator moved past it",      1, 1, 0, 0, 0, 151, 501},
-        {"comparator moved before it",    1, 1, 0, 0, 1, 501, 151},
-        {"IRQ already pending",           1, 1, 0, 1, 1,   0,   0},
-        {"acknowledged, next match ahead",1, 1, 0, 2, 0, 501,   0},
-        {"aggregate block",               1, 0, 0, 0, 0, 151,   0},
-        {"stale boundary",                1, 2, 0, 0, 0, 151,   0},
-        {"not armed",                     0, 1, 0, 0, 0, 151,   0},
+        {"latch reached",                 1, 1, 0, 0, 1, 151,   0, 0},
+        {"I set",                         1, 1, 1, 0, 0, 151,   0, 0},
+        {"comparator moved past it",      1, 1, 0, 0, 0, 151, 501, 0},
+        {"comparator moved before it",    1, 1, 0, 0, 1, 501, 151, 0},
+        {"IRQ already pending",           1, 1, 0, 1, 1,   0,   0, 0},
+        {"acknowledged, next match ahead",1, 1, 0, 2, 0, 501,   0, 0},
+        {"aggregate block",               1, 0, 0, 0, 0, 151,   0, 0},
+        {"stale boundary",                1, 2, 0, 0, 0, 151,   0, 0},
+        {"not armed",                     0, 1, 0, 0, 0, 151,   0, 0},
+        {"CLI ended the block",           1, 1, 0, 0, 0, 151,   0, 2},
+        {"SEI ended the block",           1, 1, 1, 0, 1, 151,   0, 1},
       };
       for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
         memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
@@ -1692,6 +1813,7 @@ int main(int argc, char **argv) {
         g_test_irq_latch = cases[k].latch;
         g_test_irq_relatch = cases[k].relatch;
         g_test_irq_raise = cases[k].raise;
+        g_aot_poll_i = cases[k].poll_i;
         interp_bridge_set_master_deadline(1000000);
         interp_bridge_set_irq_deadline(cases[k].armed ? test_next_irq_latch : NULL);
         g_c._flag_I = (uint8)cases[k].flag_i;
@@ -1720,7 +1842,7 @@ int main(int argc, char **argv) {
         }
         interp_bridge_set_irq_deadline(NULL);
         interp_bridge_set_master_deadline(0);
-        g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0;
+        g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0; g_aot_poll_i = 0;
         g_test_irq_latch = g_test_irq_relatch = 0; g_test_irq_raise = 0;
         g_test_snes.inIrq = false;
       }

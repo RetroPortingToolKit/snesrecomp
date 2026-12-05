@@ -35,6 +35,10 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
 void snes_refresh_charge(void) {}
 void snes_refresh_exempt(void) {}
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
+/* The interrupt entry's region pricing and poll (#389): the live I here. */
+uint32_t cpu_region_speed(uint32_t adr) { (void)adr; return 8; }
+uint8 interp_bridge_irq_poll_i(const CpuState *cpu) { return cpu->_flag_I; }
+void interp_bridge_irq_poll_reset(void) {}
 
 static uint64_t s_bridge_deadline, s_event_deadline, s_frame_end;
 static uint32_t s_pc = 0x808000;

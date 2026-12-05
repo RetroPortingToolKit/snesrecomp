@@ -305,6 +305,16 @@ void interp_bridge_reset_dynamic_cache(void);
  * NULL disarms. The host that owns the comparator arms it around its run. */
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void));
 
+/* The I flag the interrupt poll at this instruction boundary uses: the one
+ * recorded by interp_bridge_irq_poll_sampled (cpu_state.h) when the
+ * instruction just completed was CLI, SEI, REP, SEP or PLP, else the live I.
+ * After CLI an IRQ is therefore taken one instruction later; after SEI one
+ * already pending is still taken (bsnes: the `L` lastCycle() poll precedes
+ * the flag write). The interpreter, the region-paced IRQ deadline and the
+ * frame drivers all decide with it. Interrupt entry polls with I set: a
+ * driver that delivers one calls interp_bridge_irq_poll_reset. */
+uint8 interp_bridge_irq_poll_i(const CpuState *cpu);
+void interp_bridge_irq_poll_reset(void);
 /* True only while a paired AOT bounce is executing inside an auto-quiescent
  * scheduler whose current frame deadline has been reached. Long,
  * architecturally interruptible instructions use this at their legal byte

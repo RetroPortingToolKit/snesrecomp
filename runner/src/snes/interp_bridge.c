@@ -1176,6 +1176,43 @@ void interp_bridge_set_lle_resume_pc(uint32_t pc) {
 
 /* ── rollback state (see interp_bridge.h) ─────────────────────────────── */
 
+/* Interrupt poll timing (interp_bridge.h, interp_bridge_irq_poll_sampled).
+ * The 65816 samples IRQ/NMI at the start of each instruction's last cycle.
+ * CLI, SEI, REP, SEP and PLP change I in that last cycle, so their poll sees
+ * the I from before them: after CLI a pending IRQ waits for one more
+ * instruction, and after SEI one pending at its poll is still taken. RTI
+ * restores P before its last cycle and every other instruction leaves I
+ * alone: their poll sees the live I. The record is stamped with cpu->cycles
+ * at the end of the instruction that made it, so it applies only at the
+ * boundary right after that instruction: any later instruction or interrupt
+ * entry moves the counter on. state: 0 none, 1 the poll saw I clear, 2 set. */
+static uint64_t s_irq_poll_cycles;
+static uint8_t  s_irq_poll_state;
+
+void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i) {
+    s_irq_poll_cycles = cpu->cycles;
+    s_irq_poll_state = i ? 2u : 1u;
+}
+
+static uint8_t irq_poll_i(const CpuState *cpu, uint8_t live_i) {
+    if (s_irq_poll_state && s_irq_poll_cycles == cpu->cycles)
+        return s_irq_poll_state == 2u;
+    return live_i;
+}
+
+uint8 interp_bridge_irq_poll_i(const CpuState *cpu) {
+    return irq_poll_i(cpu, cpu->_flag_I);
+}
+
+void interp_bridge_irq_poll_reset(void) { s_irq_poll_state = 0; }
+
+/* The instructions that write I in their last cycle (bsnes: CLI/SEI are
+ * instructionClearFlag/SetFlag, REP/SEP instructionResetP/SetP, PLP
+ * instructionPullP; each polls with its `L` before the write). */
+static int irq_poll_sees_old_i(uint8_t op) {
+    return op == 0x58 || op == 0x78 || op == 0xC2 || op == 0xE2 || op == 0x28;
+}
+
 typedef struct {
     uint32_t magic;
     uint64_t apu_pending_master;
@@ -1189,6 +1226,10 @@ typedef struct {
     int      lle_wai_yield;
     uint64_t lle_master_deadline;
     BridgeDynamicValue dynamic_values[64];
+    /* The interrupt poll the last instruction made (irq_poll_i). Appended:
+     * the residue zero-fills the blob, so an older state loads as "none". */
+    uint64_t irq_poll_cycles;
+    uint32_t irq_poll_state;
 } InterpBridgeRbState;
 
 #define INTERP_BRIDGE_RB_MAGIC 0x49425253u /* 'IBRS' */
@@ -1204,7 +1245,7 @@ bool interp_bridge_rb_state_valid(const void *in, size_t size) {
         state.bus_cycles > UINT16_MAX ||
         (state.bus_timing_active != 0 && state.bus_timing_active != 1) ||
         (state.lle_wai_yield != 0 && state.lle_wai_yield != 1) ||
-        state.lle_resume_pc24 > 0xffffffu) return false;
+        state.lle_resume_pc24 > 0xffffffu || state.irq_poll_state > 2) return false;
     for (unsigned i = 0; i < 64; ++i)
         if (state.dynamic_values[i].valid > 1 ||
             (state.dynamic_values[i].valid &&
@@ -1229,6 +1270,8 @@ void interp_bridge_rb_state_save(void *out) {
     s->lle_resume_pc24        = s_lle_resume_pc24;
     s->lle_wai_yield          = s_lle_wai_yield;
     s->lle_master_deadline    = s_lle_master_deadline;
+    s->irq_poll_cycles        = s_irq_poll_cycles;
+    s->irq_poll_state         = s_irq_poll_state;
     memcpy(s->dynamic_values, s_bridge_dynamic_values,
            sizeof(s->dynamic_values));
 }
@@ -1253,6 +1296,8 @@ void interp_bridge_rb_state_load(const void *in) {
     s_lle_wai_yield               = s->lle_wai_yield;
     s_lle_master_deadline         = s->lle_master_deadline;
     s_lle_event_deadline          = 0; /* host-side: the master deadline counts */
+    s_irq_poll_cycles             = s->irq_poll_cycles;
+    s_irq_poll_state              = (uint8_t)s->irq_poll_state;
     s_aot_resume_n                = 0; /* host-side frames; the restored guest may not have them */
     memcpy(s_bridge_dynamic_values, s->dynamic_values,
            sizeof(s_bridge_dynamic_values));
@@ -1301,7 +1346,7 @@ static int irq_deadline_hit(const CpuState *cpu) {
             return 0;
         s_irq_hold = 0;
     }
-    if (!at_boundary || !g_snes || cpu->_flag_I)
+    if (!at_boundary || !g_snes || irq_poll_i(cpu, cpu->_flag_I))
         return 0;
     if (g_snes->inIrq)
         return 1;
@@ -2383,7 +2428,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * the CPU H/V comparator or a coprocessor asserts IRQ; otherwise a
          * perfectly live hardware-poll loop can monopolize the bridge and
          * starve the handler forever. */
-        if ((auto_quiescent || (stop_on_rti && s_lle_master_deadline)) && steps && !in.i && g_snes &&
+        if ((auto_quiescent || (stop_on_rti && s_lle_master_deadline)) && steps && !irq_poll_i(cpu, in.i) && g_snes &&
             (g_snes->inIrq ||
              (g_snes->cart && g_snes->cart->superfx &&
               g_snes->cart->superfx->irq_pending) ||
@@ -3476,6 +3521,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             g_interp_bridge_pc_hook(pc_before & 0xFFFFFFu,
                                     in.mf ? 1 : 0, in.xf ? 1 : 0);
         if (s_idle_poll_count) s_idle_poll_now = bridge_is_idle_poll(pc_before);
+        const uint8_t i_before = in.i;
         int _cyc = interp816_runOpcode(&in);   /* executes the opcode; pushes/pops frames */
         s_idle_poll_now = 0;
         if (s_interp_pctrace && steps < 4)
@@ -3512,6 +3558,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             cpu->cycles        += (uint64_t)_cyc;
             interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)_cyc);
             cpu->master_cycles += _master;
+            if (irq_poll_sees_old_i(op))
+                interp_bridge_irq_poll_sampled(cpu, i_before);
             /* DRAM refresh tax — shared watermark with the AOT tier's
              * WatchdogCheck charge; see common_cpu_infra.c. */
             snes_refresh_charge();

@@ -48,6 +48,7 @@ int main(void) {
   s.magic=0;assert(!interp_bridge_rb_state_valid(&s,sizeof s));s.magic=INTERP_BRIDGE_RB_MAGIC;
   s.bus_timing_active=2;assert(!interp_bridge_rb_state_valid(&s,sizeof s));s.bus_timing_active=0;
   s.lle_wai_yield=2;assert(!interp_bridge_rb_state_valid(&s,sizeof s));s.lle_wai_yield=0;
+  s.irq_poll_state=3;assert(!interp_bridge_rb_state_valid(&s,sizeof s));s.irq_poll_state=2;
   s.lle_resume_pc24=0x1000000;assert(!interp_bridge_rb_state_valid(&s,sizeof s));s.lle_resume_pc24=0xc04e43;
   s.apu_pending_master=(uint64_t)UINT32_MAX+1;assert(!interp_bridge_rb_state_valid(&s,sizeof s));s.apu_pending_master=1234;
   s.dynamic_values[63].valid=2;assert(!interp_bridge_rb_state_valid(&s,sizeof s));s.dynamic_values[63].valid=1;
