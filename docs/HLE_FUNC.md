@@ -239,17 +239,29 @@ Declare the helper's worst-case cost to fix this:
 hle_func 9776 HleTestGameFlag max_master:2048
 ```
 
-Before calling the helper, the stub asks the bridge whether a stop falls
-within the next N master clocks: the master deadline, a raster IRQ that
-latches with I clear, or an IRQ line already asserted
+Before calling the helper, the stub asks the bridge whether a stop that is an
+event falls within the next N master clocks: the host's event deadline, a
+raster IRQ that latches with I clear, or an IRQ line already asserted
 (`interp_bridge_hle_deadline_within`). If one does, the stub runs the ROM
 bytes instead (`interp_tier_run_hle_rom`). That run stops where the plain
 build stops, and the host resumes the routine there. Otherwise the helper
 runs.
 
+The exact beam driver stops the CPU far more often than events happen: at
+every line's DRAM refresh point (so most calls have under 256 clocks to the
+next slice end), and after every instruction while a late NMI is possible.
+Nothing but the CPU acts at those stops. The refresh stall is charged by the
+refresh watermark once the helper's clocks cross the point, and a watch step
+only looks for the CPU's own `$4200` write. So the driver also publishes the
+first stop that is an event, the field end (`interp_bridge_set_event_deadline`),
+and the helper may run across the stops before it. The caller stops at the
+first instruction after the helper returns. A host that does not publish an
+event deadline gets the master deadline instead.
+
 - **N must cover the helper's whole path.** Take the slowest path, including
-  its RTS/RTL, at the slowest region speed it touches. A larger N only costs
-  speed: more calls run the ROM bytes, and those runs are exact.
+  its RTS/RTL, at the slowest region speed it touches, plus 40 clocks for
+  each refresh point it can cross (one per 1,364-clock line). A larger N only
+  costs speed: more calls run the ROM bytes, and those runs are exact.
 - **It applies where a nested interpreter run can stop.** That is a host that
   walks the beam (it arms `interp_bridge_set_irq_deadline`, as the beam frame
   driver does), under a scheduler or interrupt run. Elsewhere the helper runs
@@ -261,6 +273,12 @@ runs.
 - **An I flag cleared inside the helper is not seen.** The check reads I at
   entry. A routine that runs `CLI` needs N to reach the next deadline, or no
   `max_master`.
+- **Neither is an NMI enabled inside the helper.** The helper may run across
+  the late-NMI watch, so a `$4200` write that enables NMI would be seen only
+  after it returns. A routine that writes `$4200` cannot use `max_master`.
+- **Check that the helper runs.** A gate that always answers "near" is exact
+  and silent: the ROM bytes run every time. Count the helper's calls, and
+  keep a control run with the helper deliberately wrong that must differ.
 
 Do not instead call `interp_tier_run_call_frame` from inside the helper near
 a deadline. That run is exact too, but `max_master` keeps the decision in one

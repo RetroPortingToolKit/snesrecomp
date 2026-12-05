@@ -46,6 +46,7 @@ static uint64_t s_bridge_deadline;
 static uint32_t s_pc = 0x808000;
 static bool s_wai;
 void interp_bridge_set_master_deadline(uint64_t master_clock) { s_bridge_deadline = master_clock; }
+void interp_bridge_set_event_deadline(uint64_t master_clock) { (void)master_clock; }
 void interp_bridge_set_irq_deadline(uint64_t (*hook)(void)) { (void)hook; }
 int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
   if (entry_pc24 == 0) return 0;

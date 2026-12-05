@@ -186,10 +186,16 @@ void snes_beam_frame_driver_set_hooks(const SnesBeamFrameHooks *hooks) { s_hooks
 #define BFD_MAX_LATE_NMI_STEPS 200000
 
 static uint64_t s_deadline, s_hard_deadline;
-static void set_slice_deadline(uint64_t clock, uint64_t hard) {
+/* `event` is the bridge's event deadline (interp_bridge_set_event_deadline):
+ * the first stop at which something besides the CPU's own instructions acts.
+ * An hle_func max_master helper may run across the stops before it -- a DRAM
+ * refresh point, or a late-NMI watch step, which only looks for the CPU's own
+ * $4200 write -- and never across it. */
+static void set_slice_deadline(uint64_t clock, uint64_t hard, uint64_t event) {
   s_deadline = clock;
   s_hard_deadline = hard;
   interp_bridge_set_master_deadline(clock);
+  interp_bridge_set_event_deadline(event);
 }
 void snes_beam_frame_driver_deadlines(uint64_t *deadline, uint64_t *hard) {
   if (deadline) *deadline = s_deadline;
@@ -208,16 +214,17 @@ static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
 }
 
 /* One CPU slice to `deadline`; `hard` is the first stop that is not a DRAM
- * refresh. True when the host's slice_end hook took its time back. */
-static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
+ * refresh, `event` the first that is an event (set_slice_deadline). True when
+ * the host's slice_end hook took its time back. */
+static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard, uint64_t event) {
   s_prev_pc_hook = g_interp_bridge_pc_hook;
   g_interp_bridge_pc_hook = record_pc;
   s_last_pc = 0;
-  set_slice_deadline(deadline, hard);
+  set_slice_deadline(deadline, hard, event);
   interp_bridge_set_irq_deadline(next_irq_latch);
   (void)interp_bridge_run_until_quiescent(&g_cpu, entry);
   interp_bridge_set_irq_deadline(NULL);
-  set_slice_deadline(0, 0);
+  set_slice_deadline(0, 0, 0);
   g_interp_bridge_pc_hook = s_prev_pc_hook;
   snes_refresh_charge();
   const bool taken_back = s_hooks && s_hooks->slice_end && s_hooks->slice_end();
@@ -229,8 +236,8 @@ static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
   return taken_back;
 }
 
-static bool run_slice(uint64_t deadline, uint64_t hard) {
-  return run_slice_at(s_resume_pc, deadline, hard);
+static bool run_slice(uint64_t deadline, uint64_t hard, uint64_t event) {
+  return run_slice_at(s_resume_pc, deadline, hard, event);
 }
 
 static uint64_t next_refresh_stop(uint64_t now) {
@@ -253,16 +260,17 @@ static void take_interrupt(uint32_t vector, uint64_t frame_end, bool nmi) {
     const uint64_t stop = refresh < frame_end ? refresh : frame_end;
     /* RTI may continue into the main-line code in this same slice. It needs
      * the same mutable IRQ deadline and last-instruction observer as a slice
-     * entered at the saved cursor. */
-    (void)run_slice_at(vector, stop, stop);
+     * entered at the saved cursor. Its first stop that is not a refresh is the
+     * field end, as for the main loop's slices. */
+    (void)run_slice_at(vector, stop, frame_end, frame_end);
     return;
   } else {
-    set_slice_deadline(frame_end, frame_end);
+    set_slice_deadline(frame_end, frame_end, frame_end);
     interp_bridge_set_irq_deadline(next_irq_latch); /* as in run_interrupt */
     (void)interp_bridge_run_interrupt(&g_cpu, vector);
     interp_bridge_set_irq_deadline(NULL);
   }
-  set_slice_deadline(0, 0);
+  set_slice_deadline(0, 0, 0);
   snes_refresh_charge();
   update_resume_pc();
   /* The handler stopped at a WAI (see run_interrupt): halt until the next
@@ -287,7 +295,7 @@ static void finish_nmi_approach(uint64_t frame_end) {
   const uint64_t dma = g_snes_dma_charged - s_last_dma;
   const unsigned last = snes_last_cycle_clocks(s_last_pc, s_resume_pc);
   if (g_cpu.master_cycles - dma - last >= frame_end + BFD_NMI_LINE_CLOCKS) return;
-  (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
+  (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
 }
 
 /* NMI can still fire late in this field: it is off and RDNMI is still set. */
@@ -334,8 +342,10 @@ static void run_frame_exact(void) {
       const uint64_t before = g_cpu.master_cycles;
       uint64_t deadline = watch ? before + 1u : next_refresh_stop(before);
       if (deadline > cpu_end) deadline = cpu_end;
-      /* A refresh stop before the field end: only the field end is hard. */
-      if (run_slice(deadline, watch || deadline >= frame_end ? deadline : frame_end))
+      /* A refresh stop before the field end: only the field end is hard. A
+       * watch step is hard, but only the CPU can act at it. */
+      const uint64_t hard = watch || deadline >= frame_end ? deadline : frame_end;
+      if (run_slice(deadline, hard, deadline < frame_end ? frame_end : hard))
         slices--;
       if (!s_wai_halted) finish_nmi_approach(frame_end);
       if (watch && g_cpu.master_cycles > before && g_cpu.master_cycles < frame_end) {
@@ -344,7 +354,8 @@ static void run_frame_exact(void) {
         if (g_snes->nmiEnabled && g_snes->rdnmiPending) {
           /* MesenCE ($4200 write, SnesCpu::DetectNmiSignalEdge): the NMI comes
            * after the next instruction. */
-          (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
+          (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u,
+                          g_cpu.master_cycles + 1u);
           take_nmi(frame_end);
         }
         continue;

@@ -741,6 +741,9 @@ static int      s_interp_pctrace    = 0;
 static int      s_lle_wai_yield     = 0;
 static int      s_lle_quiescent_yield = 0;
 static uint64_t s_lle_master_deadline = 0;
+/* The first master-deadline stop that is an event (interp_bridge.h); 0 =
+ * the master deadline is one. Read only by hle_func max_master. */
+static uint64_t s_lle_event_deadline = 0;
 /* H/V IRQ deadline source armed by the host (NULL = off), and the master
  * clock of the last instruction boundary region-paced code reported. */
 static uint64_t (*s_irq_next_latch)(void) = 0;
@@ -1239,6 +1242,7 @@ void interp_bridge_rb_state_load(const void *in) {
     s_lle_resume_pc24             = s->lle_resume_pc24;
     s_lle_wai_yield               = s->lle_wai_yield;
     s_lle_master_deadline         = s->lle_master_deadline;
+    s_lle_event_deadline          = 0; /* host-side: the master deadline counts */
     s_aot_resume_n                = 0; /* host-side frames; the restored guest may not have them */
     memcpy(s_bridge_dynamic_values, s->dynamic_values,
            sizeof(s_bridge_dynamic_values));
@@ -1261,6 +1265,10 @@ int interp_bridge_lle_took_quiescent(void) {
 }
 void interp_bridge_set_master_deadline(uint64_t master_clock) {
     s_lle_master_deadline = master_clock;
+    s_lle_event_deadline = 0;
+}
+void interp_bridge_set_event_deadline(uint64_t master_clock) {
+    s_lle_event_deadline = master_clock;
 }
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void)) {
     s_irq_next_latch = next_latch;
@@ -4686,13 +4694,21 @@ RecompReturn interp_tier_run_call_frame(CpuState *cpu, uint32_t target_pc24,
  * (the nested-gap rule in _interp_run_core), seen from just before one would
  * start: true when one of them comes within `clocks`. An early answer only
  * costs speed (the ROM runs, exactly); a late one would let the helper run
- * through the stop. */
+ * through the stop.
+ *
+ * A master deadline that is not an event is not one of them: the exact beam
+ * driver ends every slice at the line's DRAM refresh point, where nothing
+ * happens to the CPU but the 40-clock stall, which the refresh watermark
+ * charges just the same once the helper's clocks cross it. Crossing it inside
+ * the helper leaves the clock, and the next stop, where the ROM bytes would. */
 int interp_bridge_hle_deadline_within(const CpuState *cpu, uint32_t clocks) {
     if (!cpu || !g_snes || !s_irq_next_latch || s_interp_bridge_depth < 1 ||
         !(s_lle_sched_depth > 0 || s_lle_irq_owner_depth > 0) || s_lle_unwind_active)
         return 0;
     const uint64_t end = cpu->master_cycles + clocks;
-    if (s_lle_master_deadline && end >= s_lle_master_deadline)
+    const uint64_t stop = s_lle_event_deadline > s_lle_master_deadline
+                              ? s_lle_event_deadline : s_lle_master_deadline;
+    if (stop && end >= stop)
         return 1;
     if (cpu->_flag_I)
         return 0;
@@ -4973,7 +4989,7 @@ typedef struct OracleBridgeKeep {
     int resume_n, captured, unwind_active, unwind_owner, unwind_is_deadline, next_is_deadline;
     int redirect_valid, redirect_return, apu_driving;
     uint32_t resume_skip, unwind_pc, redirect_pc, wlog_pc;
-    uint64_t deadline;
+    uint64_t deadline, event_deadline;
     uint64_t (*latch)(void);
 } OracleBridgeKeep;
 
@@ -4988,7 +5004,8 @@ void *interp_bridge_oracle_keep(void) {
     k->redirect_valid = s_pre_opcode_redirect_valid; k->redirect_return = s_pre_opcode_redirect_is_return;
     k->redirect_pc = s_pre_opcode_redirect_pc24; k->wlog_pc = g_interp_wlog_pc24;
     k->apu_driving = g_interp_apu_driving;
-    k->deadline = s_lle_master_deadline; k->latch = s_irq_next_latch;
+    k->deadline = s_lle_master_deadline; k->event_deadline = s_lle_event_deadline;
+    k->latch = s_irq_next_latch;
     return k;
 }
 
@@ -5003,7 +5020,8 @@ void interp_bridge_oracle_restore(const void *keep) {
     s_pre_opcode_redirect_valid = k->redirect_valid; s_pre_opcode_redirect_is_return = k->redirect_return;
     s_pre_opcode_redirect_pc24 = k->redirect_pc; g_interp_wlog_pc24 = k->wlog_pc;
     g_interp_apu_driving = k->apu_driving;
-    s_lle_master_deadline = k->deadline; s_irq_next_latch = k->latch;
+    s_lle_master_deadline = k->deadline; s_lle_event_deadline = k->event_deadline;
+    s_irq_next_latch = k->latch;
 }
 
 /* Run one call to its return, interpreted alone or through its compiled
@@ -5015,6 +5033,7 @@ void interp_bridge_oracle_restore(const void *keep) {
 int interp_bridge_oracle_run_call(CpuState *cpu, uint32_t target, uint8_t frame_size,
                                   int interpreted, uint64_t budget) {
     s_lle_master_deadline = interpreted ? 0 : cpu->master_cycles + budget;
+    s_lle_event_deadline = 0;
     s_irq_next_latch = 0;
     if (interpreted) {
         s_oracle_interp_only = 1;

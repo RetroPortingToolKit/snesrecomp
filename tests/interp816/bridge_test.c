@@ -1503,15 +1503,21 @@ int main(int argc, char **argv) {
      * stub runs the ROM bytes, which stop at the deadline: the run hands the
      * routine's PC to the host, which finishes it interpreted. The jump
      * arrival used to abort on that unwind. Without the latch armed a nested
-     * run cannot stop, so the helper runs. */
+     * run cannot stop, so the helper runs. A master deadline that is only a
+     * refresh stop (the exact beam driver's slices; the event deadline lies
+     * beyond it) does not keep the helper from running: it runs across it, and
+     * the caller stops right after it returns. */
     { static const uint32_t hle_pcs[] = { FAKE_HLE };
       CHECK(snes_hle_func_register_pcs(hle_pcs, 1), "register the hle_func PC");
-      static const struct { const char *what; int jump, armed, rom; uint64_t deadline; } cases[] = {
-          { "call, deadline far away: helper",            0, 1, 0, 1000 + 100000 },
-          { "call, deadline inside: ROM, stops there",    0, 1, 1, 1000 + 300 },
-          { "call, latch not armed: helper",              0, 0, 0, 1000 + 300 },
-          { "jump, deadline far away: helper",            1, 1, 0, 1000 + 100000 },
-          { "jump, deadline inside: ROM, unwind passed",  1, 1, 1, 1000 + 300 },
+      static const struct { const char *what; int jump, armed, rom; uint64_t deadline, event; } cases[] = {
+          { "call, deadline far away: helper",            0, 1, 0, 1000 + 100000, 0 },
+          { "call, deadline inside: ROM, stops there",    0, 1, 1, 1000 + 300, 0 },
+          { "call, latch not armed: helper",              0, 0, 0, 1000 + 300, 0 },
+          { "jump, deadline far away: helper",            1, 1, 0, 1000 + 100000, 0 },
+          { "jump, deadline inside: ROM, unwind passed",  1, 1, 1, 1000 + 300, 0 },
+          { "call, refresh stop inside, event far: helper",   0, 1, 0, 1000 + 300, 1000 + 100000 },
+          { "jump, refresh stop inside, event far: helper",   1, 1, 0, 1000 + 300, 1000 + 100000 },
+          { "call, refresh stop and event inside: ROM",       0, 1, 1, 1000 + 300, 1000 + 600 },
       };
       for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
         memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0; g_hle_helper_ran = 0;
@@ -1534,6 +1540,7 @@ int main(int argc, char **argv) {
         g_c.master_cycles = 1000;
         g_test_irq_latch = 0;
         interp_bridge_set_master_deadline(cases[k].deadline);
+        if (cases[k].event) interp_bridge_set_event_deadline(cases[k].event);
         interp_bridge_set_irq_deadline(cases[k].armed ? test_next_irq_latch : NULL);
         int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
         const uint32_t resume = interp_bridge_lle_resume_pc();
@@ -1560,6 +1567,10 @@ int main(int argc, char **argv) {
           if (cases[k].deadline > 1000 + 1000)
             CHECK(RAM[0x21] == 0x5A && g_c.S == 0x01FF,
                   "%s: caller=%02X S=%04X exp 5A/01FF", cases[k].what, RAM[0x21], g_c.S);
+          if (cases[k].event)   /* the refresh stop, taken at the return */
+            CHECK(rc == 1 && resume == 0x008004 && RAM[0x21] == 0 && g_c.S == 0x01FF,
+                  "%s: rc=%d resume=$%06X caller=%02X S=%04X exp 1/$008004/00/01FF",
+                  cases[k].what, rc, (unsigned)resume, RAM[0x21], g_c.S);
         }
         interp_bridge_set_irq_deadline(NULL);
         interp_bridge_set_master_deadline(0);

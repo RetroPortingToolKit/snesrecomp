@@ -218,4 +218,7 @@ instruction.
 
 An `hle_func` helper runs straight through such stops. `max_master` makes its
 stub run the ROM bytes, as a nested frame, near one; see
-[HLE_FUNC.md](HLE_FUNC.md#deadlines).
+[HLE_FUNC.md](HLE_FUNC.md#deadlines). It only counts stops that are events:
+the exact beam driver also publishes, with each slice, the first stop that is
+not a refresh point or a late-NMI watch step
+(`interp_bridge_set_event_deadline`; `tests/frame_driver/event_deadline_test.c`).
