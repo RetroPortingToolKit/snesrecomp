@@ -2616,7 +2616,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     memset(qring, 0, sizeof qring);
     /* What each step cost, parallel to qring, for replaying a declared idle
      * poll's cycle (interp_bridge_set_idle_poll). Recorded on every step, so
-     * a poll declared while a run is live never replays a stale entry. */
+     * a poll declared while a run is live never replays a stale entry. Each
+     * step records its slot with its ring entry: `step` is -1 until the
+     * step's opcode has run, so a step that ran none here (a pre-opcode hook
+     * redirect, a bounce into compiled code) leaves "no cost", never the cost
+     * of the step that used the slot before. */
     IdleStepCost idle_cost[64];
     for (int k = 0; k < 64; k++) idle_cost[k].step = -1;
     /* The quiescent detector's candidates, bucketed by a hash of every field
@@ -3081,16 +3085,19 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         bridge_idle_replay_allowed(&in, steps - old->step)) {
                         const long first = old->step;
                         const long period = steps - old->step;
-                        int idle = 0, irq_unmasked = 0;
+                        int idle = 0, irq_unmasked = 0, ran = 1;
                         for (long j = 0; j < period; j++) {
                             const QuiescentState *state = &qring[(first + j) & 63];
                             idle |= bridge_is_idle_poll(state->pc);
                             irq_unmasked |= !state->i;
+                            /* Every step of the cycle ran its opcode here, at
+                             * the cost recorded for it. */
+                            ran &= idle_cost[(first + j) & 63].step == first + j;
                         }
                         /* Equal endpoint flags do not prove I stayed set:
                          * SEI / poll / CLI can recur at a masked phase while
                          * an armed timer is observable elsewhere in the cycle. */
-                        if (idle && !(irq_unmasked &&
+                        if (idle && ran && !(irq_unmasked &&
                             (g_snes->hIrqEnabled || g_snes->vIrqEnabled))) {
                             const int apu_pending =
                                 rtl_apu_extended_frame_timing() ||
@@ -3178,6 +3185,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 qslot_bucket[qs] = (uint8_t)qb;
             }
             qring[steps & 63]=now;
+            idle_cost[steps & 63].step = -1;   /* until its opcode's cost is in */
         }
         /* Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops"): at a
          * table loop's head, reached by a backward branch after one full interpreted
