@@ -737,6 +737,12 @@ static uint64_t s_lle_master_deadline = 0;
 static uint64_t (*s_irq_next_latch)(void) = 0;
 static uint64_t s_aot_boundary_master = 0;
 static int      s_aot_boundary_marked = 0;
+/* A run's first instruction executes before any IRQ is taken (the interpreter
+ * polls from its second step on). When compiled code resumes at that
+ * instruction, its boundary polls at this clock are before it: they leave the
+ * IRQ alone. */
+static uint64_t s_irq_hold_master = 0;
+static int      s_irq_hold = 0;
 /* Depth of nested interpreter runs and the run that owns the current paired
  * AOT bounce. A rewritten/non-local return from that AOT root must resume the
  * owning interpreter's guest call chain. */
@@ -1192,6 +1198,11 @@ static int irq_deadline_hit(const CpuState *cpu) {
     const int at_boundary = s_aot_boundary_marked &&
                             cpu->master_cycles == s_aot_boundary_master;
     s_aot_boundary_marked = 0;
+    if (s_irq_hold) {
+        if (cpu->master_cycles == s_irq_hold_master)
+            return 0;
+        s_irq_hold = 0;
+    }
     if (!at_boundary || !g_snes || cpu->_flag_I)
         return 0;
     if (g_snes->inIrq)
@@ -1218,6 +1229,11 @@ typedef struct AotResumeRec {
     uint16_t s;       /* S at which the frame continues */
     uint16_t entry_s; /* the frame's entry S: its return frame is at entry_s + 1 */
     uint8_t hrv;      /* its return contract: 2 = JSR frame, 3 = JSL frame */
+    /* The variant the frame was running: its code after an instruction
+     * follows from its own entry (a PLP restores the flags its entry pushed),
+     * so another variant holding the same (pc, m, x) can continue differently.
+     * NULL (unknown) does not resume. */
+    RecompReturn (*fn)(CpuState *);
 } AotResumeRec;
 #define AOT_RESUME_RECS 64
 static AotResumeRec s_aot_resume[AOT_RESUME_RECS];
@@ -1300,7 +1316,7 @@ static void aot_resume_walk(int slot, uint32_t pc, uint16_t at_s,
         /* A frame whose RTS/RTL already ran (S above its entry: a return to
          * the interpreter owner) continues nowhere; its caller does. */
         if (at_s <= entry_s)
-            chain[k++] = (AotResumeRec){ pc, at_s, entry_s, hrv };
+            chain[k++] = (AotResumeRec){ pc, at_s, entry_s, hrv, cpu_entry_frame_fn(slot) };
         /* A tail-entered frame shares its tail caller's guest frame, and the
          * tail caller has nothing left to run: skip to the frame that owns it. */
         while (tail && --slot >= base) {
@@ -1354,7 +1370,9 @@ static void aot_resume_capture_tail(const CpuState *cpu, uint32_t pc24,
         return;
     }
     if (hrv != 2 && hrv != 3) return;
-    chain[0] = (AotResumeRec){ pc24 & 0xFFFFFFu, cpu->S, entry_s, hrv };
+    /* The transferring variant's slot is gone: which variant it was is not
+     * known here, so the frame itself goes on interpreted (fn NULL). */
+    chain[0] = (AotResumeRec){ pc24 & 0xFFFFFFu, cpu->S, entry_s, hrv, NULL };
     aot_resume_walk(slot, 0, (uint16_t)(entry_s + hrv), chain, 1);
 }
 
@@ -3149,8 +3167,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     s_aot_resume_n--;
                     if (!r->pc || cpu_dispatch_pc_matches(r->pc, pc_before)) {
                         sync_interp_to_cpu(&in, cpu);
-                        resume_fn = cpu_aot_resume_fn(cpu, pc_before);
+                        resume_fn = cpu_aot_resume_variant(cpu, pc_before, r->fn);
                         if (resume_fn) {
+                            /* At a run's first step it is the first
+                             * instruction: no IRQ before it, as above. */
+                            s_irq_hold = !steps;
+                            s_irq_hold_master = cpu->master_cycles;
                             target = pc_before;
                             resume_entry_s = r->entry_s;
                             resume_hrv = r->hrv;
