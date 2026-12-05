@@ -1427,6 +1427,27 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
     return 1;
 }
 
+/* The next clock where the beam's walk does something a skipped run of
+ * instructions must not step over: one clock past the next H/V IRQ match,
+ * where it latches (whether or not I is set), and, when a channel may run
+ * HDMA, the next point where it stalls the CPU. UINT64_MAX when neither is
+ * ahead. An interpreted step walks the beam after every opcode, so it meets
+ * each of these at its own instruction boundary; a skip must stop short of
+ * it, or end it step by step, to do the same. */
+static uint64_t idle_beam_event(const Snes *snes, int hdma) {
+    uint64_t bound = UINT64_MAX;
+    if (snes->hIrqEnabled || snes->vIrqEnabled) {
+        uint64_t match;
+        if (snes_next_irq_master(snes, snes->beamMasterLast, &match) && match + 1u < bound)
+            bound = match + 1u;
+    }
+    if (hdma) {
+        const uint64_t stall = snes_next_beam_stall(snes);
+        if (stall < bound) bound = stall;
+    }
+    return bound;
+}
+
 /* The master clock every skipped instruction boundary must stay before, or 0
  * when nothing may be skipped: the run's deadline; one clock past the next H/V
  * IRQ match, where the beam walk latches it (whether or not I is set: the
@@ -1453,18 +1474,10 @@ static uint64_t idle_loop_limit(const CpuState *cpu) {
         }
     }
     if (snes->beamMasterLast != cpu->master_cycles) return 0;
+    if ((snes->hIrqEnabled || snes->vIrqEnabled) && snes->inIrq) return 0;
     uint64_t limit = s_lle_master_deadline;
-    if (snes->hIrqEnabled || snes->vIrqEnabled) {
-        if (snes->inIrq) return 0;
-        uint64_t match;
-        if (snes_next_irq_master(snes, snes->beamMasterLast, &match) &&
-            match + 1u < limit)
-            limit = match + 1u;
-    }
-    if (hdma) {
-        const uint64_t stall = snes_next_beam_stall(snes);
-        if (stall < limit) limit = stall;
-    }
+    const uint64_t event = idle_beam_event(snes, hdma);
+    if (event < limit) limit = event;
     return limit;
 }
 
@@ -2909,17 +2922,6 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
     return (bank << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
 }
 
-/* A declared wait must charge stalls at the same instruction boundaries as
- * its ordinary execution, even while I masks delivery of a latched IRQ. */
-static uint64_t idle_beam_event(const Snes *snes) {
-    uint64_t bound = snes_next_beam_stall(snes);
-    uint64_t match;
-    if ((snes->hIrqEnabled || snes->vIrqEnabled) &&
-        snes_next_irq_master(snes, snes->beamMasterLast, &match) && match + 1u < bound)
-        bound = match + 1u;
-    return bound;
-}
-
 /* A frameless entry (see _interp_run_core) enters with the dispatch ABI
  * (hrv 0) at entry_s = S - 1, so no generated RTS/RTL takes it for a host
  * return and nothing samples a frame from the stack. An RTS/RTL that pops the
@@ -3555,7 +3557,15 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                     cart_has_sa1(g_snes->cart), false);
                             const QuiescentState *at = &qring[first & 63];
                             int capped = 0;
-                            uint64_t beam_event = idle_beam_event(g_snes);
+                            /* The beam walk an interpreted step makes after
+                             * each opcode is made here only from the first
+                             * clock it can matter: an HDMA stall, or the IRQ
+                             * latch. From there each replayed step syncs the
+                             * beam as the interpreted one does, so the stall
+                             * lands at its instruction boundary and the clock
+                             * the loop's phase and the deadline see is the
+                             * spinning one. */
+                            uint64_t beam_event = idle_beam_event(g_snes, 1);
                             for (long j = 0;; j++) {
                                 const long e = (first + j % period) & 63;
                                 at = &qring[e];
@@ -3573,7 +3583,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                 if (cpu->master_cycles >= beam_event) {
                                     cpu->coprocessor_master_cycles = cpu->master_cycles;
                                     snes_sync_master_clock(g_snes, cpu->master_cycles);
-                                    beam_event = idle_beam_event(g_snes);
+                                    beam_event = idle_beam_event(g_snes, 1);
                                 }
                                 if (apu_pending) {
                                     s_apu_pending_master += idle_cost[e].master;
