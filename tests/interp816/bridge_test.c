@@ -133,6 +133,7 @@ uint32_t cpu_region_speed(uint32_t addr24) {
 }
 /* Compiled resume (cpu_state.c, common_cpu_infra.c): no compiled code here, so nothing resumes and no frame is live. */
 const unsigned g_aot_resume_count = 0;
+unsigned cpu_aot_resume_count(void) { return g_aot_resume_count; }
 int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
     a &= 0xFFFFFFu; b &= 0xFFFFFFu;
     return a == b || ((a ^ b) == 0x800000u &&
