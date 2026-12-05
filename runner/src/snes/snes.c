@@ -903,6 +903,18 @@ static void snes_sync_clock(Snes *snes, uint64_t master_clock, bool executing,
   snes->cpuClockSyncing = false;
 }
 
+/* The next point where the beam walk can run HDMA at all: this line's H=1104
+ * point on a visible line, else the next line start. O(1) and without looking
+ * at the channels, for a caller that checks every instruction and can afford a
+ * walk that charges nothing. */
+uint64_t snes_next_beam_point(const Snes *snes) {
+  if (snes->hdmaBeamOff) return UINT64_MAX;
+  const uint32_t h = snes->hPos;
+  if (snes->vPos < 225u && h < 1104u) return snes->beamMasterLast + (1104u - h);
+  const uint32_t len = snes_line_clocks(snes, snes->vPos, snes->fieldParity);
+  return snes->beamMasterLast + (h < len ? len - h : 0u);
+}
+
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
   snes_sync_clock(snes, master_clock, true, true);
 }

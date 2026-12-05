@@ -248,6 +248,10 @@ uint32_t snes_master_clocks_until_line(const Snes *snes, uint32_t line);
  * is snes->fieldParity from its V=225 until the beam wraps to V=0. */
 uint32_t snes_line_clocks(const Snes *snes, uint32_t v, bool parity);
 
+/* The next point where the beam walk can run HDMA (a visible line's H=1104
+ * point, else the next line start), UINT64_MAX without beam HDMA. O(1). */
+uint64_t snes_next_beam_point(const Snes *snes);
+
 /* DRAM refresh at the beam (SNESRECOMP_REFRESH_AT_BEAM): 40 master clocks at
  * a fixed H of every line, charged per point the CPU crosses. */
 bool snes_refresh_at_beam(void);

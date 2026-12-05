@@ -206,6 +206,11 @@ void RecompStackPop(void) {
     if (g_recomp_stack_top > 0) g_recomp_stack_top--;
 }
 void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
+/* A beam point whose walk stalls the CPU (an HDMA transfer): reaching it
+ * charges g_test_stall_clocks to the CPU, as the real charge hook does. */
+static uint64_t g_test_stall_at = UINT64_MAX;
+static uint32_t g_test_stall_clocks;
+uint64_t snes_next_beam_point(const Snes *snes) { (void)snes; return g_test_stall_at; }
 /* DRAM refresh at the beam (snes.c): one refresh point, or none. */
 static uint64_t g_test_refresh_point = UINT64_MAX;
 bool snes_refresh_at_beam(void) { return g_test_refresh_point != UINT64_MAX; }
@@ -225,6 +230,11 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
             g_hdma_probe_ok[k] = g_snes_hdma_edge_hook(g_hdma_probe_at[k], &g_hdma_probe_start[k],
                                                        &g_hdma_probe_cc[k]);
         g_hdma_probe_n = 0;
+    }
+    if (master_clock >= g_test_stall_at) {
+        g_c.master_cycles += g_test_stall_clocks;
+        master_clock = g_c.master_cycles;
+        g_test_stall_at = UINT64_MAX;
     }
     if (g_test_irq_master && master_clock >= g_test_irq_master)
         snes->inIrq = true;
