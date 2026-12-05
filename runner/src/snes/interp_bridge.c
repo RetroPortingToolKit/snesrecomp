@@ -707,6 +707,14 @@ int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
  * s_lle_sched_depth counts scheduler-mode (yield_pc != 0) frames on the host
  * stack; >0 is the "LLE context" the stubs test to pick unwind over fibers. */
 static int      s_lle_sched_depth   = 0;
+/* Bridge depth of a host-invoked interrupt handler run (stop_on_rti) that is
+ * the outermost bridge frame and has a master deadline, or 0. The interpreter
+ * already leaves such a run at its deadline or a pending IRQ and the host
+ * resumes the handler from the published PC (the beam frame driver's
+ * update_resume_pc), so compiled code the handler calls may yield there too:
+ * a handler that never returns (CLI, frame waits, then into the main loop)
+ * otherwise spins in a compiled wait no interrupt can reach. */
+static int      s_lle_irq_owner_depth = 0;
 /* The yield contract (PC + handshake flag) of the innermost SCHEDULER frame on
  * the host stack. A NESTED gap frame runs with yield_pc == 0 and so has no
  * contract of its own, but it can still walk into the program's cooperative
@@ -932,6 +940,7 @@ bool interp_bridge_guest_scope_idle(void) {
 }
 void interp_bridge_guest_scope_unwind(void) {
     s_interp_bridge_depth = s_lle_sched_depth = 0;
+    s_lle_irq_owner_depth = 0;
     s_interp_bounce_owner_depth = 0;
     s_interp_bounce_recomp_base = -1;
     s_interp_owner_exit_s = 0;
@@ -1294,6 +1303,7 @@ void interp_bridge_with_host_context(CpuState *cpu, void (*host)(void *), void *
      * suspended fiber's call-control metadata. Settle it, never snapshot it. */
     bridge_apu_flush(cpu);
     const int depth=s_interp_bridge_depth, sched_depth=s_lle_sched_depth;
+    const int irq_owner_depth=s_lle_irq_owner_depth;
     const int bounce_depth=s_interp_bounce_owner_depth, bounce_base=s_interp_bounce_recomp_base;
     const uint16_t owner_s=s_interp_owner_exit_s, flag_addr=s_sched_yield_flag_addr;
     const int owner_valid=s_interp_owner_exit_valid, owner_sched=s_interp_owner_is_scheduler;
@@ -1317,6 +1327,7 @@ void interp_bridge_with_host_context(CpuState *cpu, void (*host)(void *), void *
         abort();
     }
     s_interp_bridge_depth=depth; s_lle_sched_depth=sched_depth;
+    s_lle_irq_owner_depth=irq_owner_depth;
     s_interp_bounce_owner_depth=bounce_depth; s_interp_bounce_recomp_base=bounce_base;
     s_interp_owner_exit_s=owner_s; s_interp_owner_exit_valid=owner_valid;
     s_interp_owner_is_scheduler=owner_sched;
@@ -1469,7 +1480,8 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
      * from outside. Rate-limited to a handful of lines. */
     if (cpu && s_lle_master_deadline != 0 &&
         cpu->master_cycles >= s_lle_master_deadline &&
-        !(s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0)) {
+        !((s_lle_sched_depth > 0 || s_lle_irq_owner_depth > 0) &&
+          s_interp_bounce_owner_depth > 0)) {
         static int diag_n = -1;
         if (diag_n < 0) diag_n = getenv("SNESRECOMP_DEADLINE_DIAG") ? 0 : 1000;
         if (diag_n < 8) {
@@ -1484,7 +1496,8 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
         }
     }
     const int reached =
-        cpu && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 &&
+        cpu && (s_lle_sched_depth > 0 || s_lle_irq_owner_depth > 0) &&
+        s_interp_bounce_owner_depth > 0 &&
         ((s_lle_master_deadline != 0 &&
           cpu->master_cycles >= s_lle_master_deadline) ||
          irq_deadline_hit(cpu));
@@ -2320,6 +2333,34 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             cpu->master_cycles >= s_lle_master_deadline) {
             lle_resume_set(pc_before, INTERP_RESUME_SITE_DEADLINE, in.sp);
             sync_interp_to_cpu(&in,cpu);
+            bridge_apu_flush(cpu);
+            return 1;
+        }
+        /* A nested run (interpreted code a compiled body tiered down to) stops
+         * at the same points as a top-level one when the host walks the beam
+         * (the IRQ-latch deadline is armed): the master deadline, or the IRQ
+         * line with I clear. It cannot return to the host itself, so it raises
+         * the deadline unwind compiled code raises, which every frame passes
+         * outward until the frame that owns the deadline publishes this PC.
+         * Without this an interpreted wait under a compiled caller (a frame
+         * wait kept interpreted) spins past the raster IRQ's line, and the IRQ
+         * lands later in other code: Final Fantasy Mystic Quest then BRKs in
+         * its raster handlers. */
+        if (!yield_pc && !stop_on_rti && !auto_quiescent && steps && s_irq_next_latch &&
+            s_interp_bridge_depth > 1 && (s_lle_sched_depth > 0 || s_lle_irq_owner_depth > 0) &&
+            !s_lle_unwind_active && g_snes &&
+            ((s_lle_master_deadline && cpu->master_cycles >= s_lle_master_deadline) ||
+             (!in.i && (g_snes->inIrq ||
+                        (g_snes->cart && g_snes->cart->superfx &&
+                         g_snes->cart->superfx->irq_pending) ||
+                        (g_snes->cart && g_snes->cart->cx4 &&
+                         cx4_irq_pending(g_snes->cart->cx4)) ||
+                        (g_snes->cart && g_snes->cart->sa1 &&
+                         sa1_cpu_irq_pending(g_snes->cart->sa1)))))) {
+            sync_interp_to_cpu(&in, cpu);
+            s_aot_captured = 1; /* no compiled frame to record: this one is interpreted */
+            s_lle_next_unwind_is_deadline = 1;
+            (void)interp_bridge_lle_yield_unwind(cpu, pc_before);
             bridge_apu_flush(cpu);
             return 1;
         }
@@ -3588,8 +3629,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                              * nested gap lets its compiled caller continue
                              * with inner guest frames still on the stack.
                              * Preserve the sentinel through every gap; only
-                             * the scheduler publishes the suspended PC. */
-                            if (yield_pc) {
+                             * the scheduler publishes the suspended PC, or
+                             * an outermost interrupt handler run with a
+                             * deadline (s_lle_irq_owner_depth), which leaves
+                             * at its own deadline the same way. */
+                            if (yield_pc ||
+                                (stop_on_rti && s_lle_irq_owner_depth == s_interp_bridge_depth)) {
                                 lle_resume_set(s_lle_unwind_pc24,
                                                INTERP_RESUME_SITE_DEADLINE_UNWIND,
                                                in.sp);
@@ -3918,6 +3963,9 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
 #endif
     g_interp_apu_driving = 1;
     if (yield_pc) s_lle_sched_depth++;
+    const int _saved_irq_owner_depth = s_lle_irq_owner_depth;
+    if (stop_on_rti && !yield_pc && s_interp_bridge_depth == 0 && s_lle_master_deadline)
+        s_lle_irq_owner_depth = 1;
     const uint32_t _saved_sched_yield_pc    = s_sched_yield_pc;
     const uint16_t _saved_sched_flag_addr   = s_sched_yield_flag_addr;
     const uint8_t  _saved_sched_flag_value  = s_sched_yield_flag_value;
@@ -3949,6 +3997,7 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
     RecompStackPop();
     g_last_recomp_func = _saved_func;
     s_interp_bridge_depth--;
+    s_lle_irq_owner_depth = _saved_irq_owner_depth;
     s_interp_owner_exit_s = _saved_owner_exit_s;
     s_interp_owner_exit_valid = _saved_owner_exit_valid;
     s_interp_owner_is_scheduler = _saved_owner_is_scheduler;

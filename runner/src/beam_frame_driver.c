@@ -135,7 +135,11 @@ static void run_interrupt(uint32_t vector, uint64_t deadline) {
    * already starts where the real CPU would take it. */
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
   interp_bridge_set_master_deadline(deadline);
+  /* The interpreter leaves the handler when the IRQ line asserts with I clear;
+   * compiled code the handler calls polls the next latch for the same stop. */
+  interp_bridge_set_irq_deadline(next_irq_latch);
   (void)interp_bridge_run_interrupt(&g_cpu, vector);
+  interp_bridge_set_irq_deadline(NULL);
   /* A deadline left armed stays true for every AOT block prologue afterwards
    * and turns each compiled body into an immediate yield. */
   interp_bridge_set_master_deadline(0);
@@ -254,7 +258,9 @@ static void take_interrupt(uint32_t vector, uint64_t frame_end, bool nmi) {
     return;
   } else {
     set_slice_deadline(frame_end, frame_end);
+    interp_bridge_set_irq_deadline(next_irq_latch); /* as in run_interrupt */
     (void)interp_bridge_run_interrupt(&g_cpu, vector);
+    interp_bridge_set_irq_deadline(NULL);
   }
   set_slice_deadline(0, 0);
   snes_refresh_charge();
