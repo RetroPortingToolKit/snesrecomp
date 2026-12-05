@@ -39,6 +39,8 @@ void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
   (void)guards; (void)guard_count;
   s_dispatch = dispatch; s_dispatch_count = count;
 }
+/* Selecting a module also selects its idle-loop table (interp_bridge.c). */
+void interp_bridge_select_idle_loops(const IdleLoopTable *table) { (void)table; }
 static SnesGenericBootPolicy s_policy;
 static int s_policy_set, s_driver_reset;
 void snes_generic_frame_driver_set_boot_policy(const SnesGenericBootPolicy *p) {

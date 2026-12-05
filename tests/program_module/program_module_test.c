@@ -32,6 +32,8 @@ void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
   g_select_calls++;
 }
 
+/* Selecting a module also selects its idle-loop table (interp_bridge.c). */
+void interp_bridge_select_idle_loops(const IdleLoopTable *table) { (void)table; }
 static const DispatchEntry kDispatchA[1] = {{0x008000u, {NULL, NULL, NULL, NULL}, 0}};
 static const DispatchEntry kDispatchB[2] = {
     {0x008000u, {NULL, NULL, NULL, NULL}, 0},
