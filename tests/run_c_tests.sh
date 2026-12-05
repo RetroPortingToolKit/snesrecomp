@@ -254,7 +254,7 @@ echo "=== last bus cycle of an instruction (widths, straddles, branches, stack) 
     $GC_SECTIONS_LINKER -o "$OUT/last_cycle_test"
 "$OUT/last_cycle_test"
 echo "=== beam frame driver: interrupt entry cost and poll timing ==="
-for t in interrupt_entry_test exact_rules_test; do
+for t in interrupt_entry_test exact_rules_test irq_approach_test; do
 "$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
