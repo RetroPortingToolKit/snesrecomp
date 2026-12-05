@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 
-def bundle_windows_runtime(stage: Path, search_dirs) -> None:
+def bundle_windows_runtime(stage: Path, search_dirs, *, compiler: Path) -> None:
     """Stage the PE import closure and verify architecture and presence.
 
     Uses the same pure .NET reader as PowerShell release entry points. Search
@@ -22,3 +22,5 @@ def bundle_windows_runtime(stage: Path, search_dirs) -> None:
         "-StageDir", str(Path(stage).resolve()),
         "-SearchDirsJson", json.dumps([str(Path(p).resolve()) for p in search_dirs]),
     ], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    from .windows_notices import collect_windows_notices
+    collect_windows_notices(stage, search_dirs, compiler)

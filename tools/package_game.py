@@ -230,6 +230,14 @@ def bundle_notices(build_dir, stage):
     if not ui.is_dir() or not (ui / "LICENSE").is_file():
         raise ValueError("Built recomp-ui source and LICENSE are required for packaging")
     roots["recomp-ui"] = ui
+    font_notice = ui / 'assets/common/fonts/NOTICE.md'
+    if (ui / 'assets/common/fonts').is_dir():
+        if not font_notice.is_file():
+            raise ValueError('Shared font attribution notice is required')
+        copy_payload(font_notice, stage / 'licenses/fonts/NOTICE.md')
+        for source in (engine / 'tools/release/licenses/fonts').iterdir():
+            if source.is_file():
+                copy_payload(source, stage / 'licenses/fonts' / source.name)
     for key, value in cache.items():
         if key.endswith("_SOURCE_DIR") and Path(value).is_dir():
             roots.setdefault(key[:-11], Path(value))
@@ -334,7 +342,8 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     media=metadata.get('generated_content',{}).get('licensed_media',[])
     licensed_media={name for name in generated if any(fnmatch.fnmatchcase(name,p) for p in media)}
     if os.name == "nt":
-        bundle_windows_runtime(stage, [build_dir, *runtime_dirs])
+        bundle_windows_runtime(stage, [build_dir, *runtime_dirs],
+                               compiler=Path(cmake_cache(build_dir)['CMAKE_C_COMPILER']))
     elif sys.platform.startswith("linux"):
         bundle_linux_runtime(stage / executable.name, stage)
         for name in native_helpers:
@@ -358,8 +367,12 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         # Use the environment that built the frozen payload, rather than
         # requiring PyInstaller in the caller's global Python installation.
         scan_python=json.loads((build_dir/'build-python.json').read_text())['executable']
-    subprocess.run([scan_python,'-B',str(Path(__file__).with_name('source_image_scan.py')),
-        '--rom',str(original_image),'--stage',str(stage)],check=True)
+    scan_args=[scan_python,'-B',str(Path(__file__).with_name('source_image_scan.py')),
+        '--rom',str(original_image),'--stage',str(stage)]
+    if os.name == 'nt':
+        for directory in runtime_dirs:scan_args+=['--runtime-dir',str(directory)]
+    if metadata.get('content_helpers'):scan_args+=['--python-libraries']
+    subprocess.run(scan_args,check=True)
     if appimage:
         if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
         image=stage/(metadata['name']+'.AppImage')
