@@ -26,6 +26,7 @@ MAX_MEMBER=2*1024**3
 MAX_DEPTH=16
 MAX_MEMBERS=100000
 COOKIE=b'MEI\014\013\012\013\016'
+VERIFIED_WINDOWS_LIBRARIES=frozenset()
 
 # Exact upstream font, not a filename/type exemption. This unchanged SIL-OFL
 # asset contains a coincidental 64-byte run also present in a retail image.
@@ -84,6 +85,12 @@ def _scan(stream,label,windows,workspace,depth=0):
     if font and hashlib.file_digest(stream,'sha256').hexdigest() in LICENSED_FONTS:
         print('Verified exact licensed upstream font: '+label)
         return
+    stream.seek(0)
+    if VERIFIED_WINDOWS_LIBRARIES and stream.read(2)==b'MZ':
+        stream.seek(0)
+        if hashlib.file_digest(stream,'sha256').hexdigest() in VERIFIED_WINDOWS_LIBRARIES:
+            print('Verified exact MSYS2 package library: '+label)
+            return
     stream.seek(0)
     cookie=check_stream(stream,label,windows)
     stream.seek(0);header=stream.read(512);stream.seek(0)
@@ -174,5 +181,9 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rom',type=Path,required=True)
     parser.add_argument('--stage',type=Path,required=True)
+    parser.add_argument('--runtime-dir',type=Path,action='append',default=[])
     args=parser.parse_args()
+    if args.runtime_dir:
+        from release.windows_notices import verified_windows_libraries
+        VERIFIED_WINDOWS_LIBRARIES=verified_windows_libraries(args.stage,args.runtime_dir)
     print(f'Original-image byte scan: {assert_no_image_bytes(args.rom,args.stage)} staged files checked')
