@@ -28,6 +28,15 @@ MAX_MEMBERS=100000
 COOKIE=b'MEI\014\013\012\013\016'
 VERIFIED_WINDOWS_LIBRARIES=frozenset()
 
+# Exact upstream font, not a filename/type exemption. This unchanged SIL-OFL
+# asset contains a coincidental 64-byte run also present in a retail image.
+# Provenance: notofonts/symbols NotoSansSymbols2-v2.008 release archive,
+# NotoSansSymbols2/{unhinted,hinted}/ttf/NotoSansSymbols2-Regular.ttf.
+# https://github.com/notofonts/symbols/releases/tag/NotoSansSymbols2-v2.008
+LICENSED_FONTS={
+    'c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d',
+}
+
 
 def image_windows(original):
     data=Path(original).read_bytes()
@@ -70,6 +79,12 @@ def expanded(stream,workspace,label):
 
 def _scan(stream,label,windows,workspace,depth=0):
     if depth>MAX_DEPTH:raise ValueError('Archive nesting limit: '+label)
+    stream.seek(0)
+    font=stream.read(4)==b'\x00\x01\x00\x00'
+    stream.seek(0)
+    if font and hashlib.file_digest(stream,'sha256').hexdigest() in LICENSED_FONTS:
+        print('Verified exact licensed upstream font: '+label)
+        return
     stream.seek(0)
     if VERIFIED_WINDOWS_LIBRARIES and stream.read(2)==b'MZ':
         stream.seek(0)
