@@ -206,7 +206,38 @@ void RecompStackPop(void) {
     if (g_recomp_stack_top > 0) g_recomp_stack_top--;
 }
 void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
+/* A beam point whose walk stalls the CPU (an HDMA transfer): reaching it
+ * charges g_test_stall_clocks to the CPU, as the real charge hook does. */
+static uint64_t g_test_stall_at = UINT64_MAX;
+static uint32_t g_test_stall_clocks;
+uint64_t snes_next_beam_point(const Snes *snes) { (void)snes; return g_test_stall_at; }
+/* DRAM refresh at the beam (snes.c): one refresh point, or none. */
+static uint64_t g_test_refresh_point = UINT64_MAX;
+bool snes_refresh_at_beam(void) { return g_test_refresh_point != UINT64_MAX; }
+uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
+    (void)snes; return g_test_refresh_point > after ? g_test_refresh_point : UINT64_MAX;
+}
+/* S32: on the first sync after an instruction, ask the bridge where a line's
+ * HDMA requested at each of these clocks would take the bus. */
+bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
+static int g_hdma_probe_n = -1;
+static uint64_t g_hdma_probe_at[8], g_hdma_probe_start[8];
+static uint32_t g_hdma_probe_cc[8];
+static bool g_hdma_probe_ok[8];
+static uint64_t g_hdma_probe_clock;  /* the sync the probes ran at */
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+    if (g_hdma_probe_n > 0 && g_snes_hdma_edge_hook) {
+        g_hdma_probe_clock = master_clock;
+        for (int k = 0; k < g_hdma_probe_n; k++)
+            g_hdma_probe_ok[k] = g_snes_hdma_edge_hook(g_hdma_probe_at[k], &g_hdma_probe_start[k],
+                                                       &g_hdma_probe_cc[k]);
+        g_hdma_probe_n = 0;
+    }
+    if (master_clock >= g_test_stall_at) {
+        g_c.master_cycles += g_test_stall_clocks;
+        master_clock = g_c.master_cycles;
+        g_test_stall_at = UINT64_MAX;
+    }
     if (g_test_irq_master && master_clock >= g_test_irq_master)
         snes->inIrq = true;
 }
@@ -249,9 +280,16 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
 extern uint32_t g_interp_wlog_pc24;
 static uint32_t g_write_site_pc24 = 0xFFFFFFFFu;
 static uint32_t g_aot_saw_site_pc24 = 0xFFFFFFFFu;
+/* snes.c's slot for the bridge's DMA edge (not linked here), and what the
+ * bridge reported for the last $420B write (S31). */
+bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
+static SnesDmaEdge g_dma_edge;
+static int g_dma_edge_ok = -1;
 void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
     (void)cpu; RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF] = v;
     if (bank == 0 && addr == 0x0420) g_write_site_pc24 = g_interp_wlog_pc24;
+    if ((bank & 0x7F) < 0x40 && addr == 0x420B && g_snes_dma_edge_hook)
+        g_dma_edge_ok = g_snes_dma_edge_hook(0x420B, &g_dma_edge);
 }
 uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
     uint8 lo = cpu_read8(cpu, bank, addr);
@@ -2080,6 +2118,192 @@ int main(int argc, char **argv) {
         CHECK(g_c.master_cycles >= 1000 + cases[k].owed, "%s: tax not settled", cases[k].what);
       }
     }
+    /* S31: where an interpreted $420B write sits in the bus cycles: the end
+     * of its write cycle from the instruction's start, the cycle after it and
+     * the cycle the DMA preempts (the next instruction's operand fetch, or an
+     * internal cycle after a one-byte opcode). */
+    { static const struct { const char *what; uint32_t pc; uint8_t memsel, m; uint8_t code[8]; int len;
+                            uint32_t write_end, next, preempted; } cases[] = {
+        /* STY $420B ; SEP #$20 ; RTS -- slow ROM: 8+8+8 then the 6-clock write */
+        { "slow ROM, operand next", 0x008000, 0, 1, {0x8C,0x0B,0x42, 0xE2,0x20, 0x60}, 6, 30, 8, 8 },
+        /* STA $420B ; RTS -- RTS's second cycle is internal */
+        { "slow ROM, one-byte next", 0x008000, 0, 1, {0x8D,0x0B,0x42, 0x60}, 4, 30, 8, 6 },
+        /* STA $420B ; LDA #$01 ; RTS -- fast ROM ($80:8000, MEMSEL set) */
+        { "fast ROM, operand next", 0x808000, 1, 1, {0x8D,0x0B,0x42, 0xA9,0x01, 0x60}, 6, 24, 6, 6 },
+        /* STA $420B,X ; NOP ; RTS -- the index cycle comes before the write */
+        { "slow ROM, indexed store", 0x008000, 0, 1, {0x9D,0x0B,0x42, 0xEA, 0x60}, 5, 36, 8, 6 },
+        /* STA $420B (16-bit) ; LDA #$0001 ; RTS -- the $420C byte follows */
+        { "slow ROM, word store", 0x008000, 0, 0, {0x8D,0x0B,0x42, 0xA9,0x01,0x00, 0x60}, 7, 30, 6, 8 },
+      };
+      printf("S31 DMA edge of an interpreted $420B write\n");
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = cases[k].m; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c);
+          g_memsel = cases[k].memsel;
+          load(cases[k].pc, cases[k].code, cases[k].len);
+          cpu_push_jsr_return_frame(&g_c);
+          g_dma_edge_ok = -1; memset(&g_dma_edge, 0, sizeof g_dma_edge);
+          (void)interp_bridge_run(&g_c, cases[k].pc);
+          CHECK(g_dma_edge_ok == 1 && g_dma_edge.write_end == cases[k].write_end &&
+                g_dma_edge.next == cases[k].next && g_dma_edge.preempted == cases[k].preempted,
+                "%s: ok=%d edge=%u/%u/%u exp %u/%u/%u", cases[k].what, g_dma_edge_ok,
+                g_dma_edge.write_end, g_dma_edge.next, g_dma_edge.preempted,
+                cases[k].write_end, cases[k].next, cases[k].preempted);
+      }
+      g_memsel = 0; }
+
+    /* S32: where a line's HDMA request inside an interpreted instruction
+     * takes the bus. STZ $7F48,X from slow ROM is fetch, two operand fetches,
+     * an index cycle and the write (8 8 8 6 8): requests are seen at the
+     * checks 4 clocks before and at a read's end and at the end of other
+     * cycles; the next cycle runs whole and the HDMA starts at its end, before
+     * the cycle after it (DEX, a one-byte opcode: its second cycle is
+     * internal). A refresh point stalls 40 clocks at the check that reaches it. */
+    { static const struct { uint64_t refresh; uint64_t at; bool ok; uint64_t start; uint32_t cc; } cases[] = {
+        { UINT64_MAX,  5, true, 16, 8 },   /* seen at the fetch's end: the lo fetch runs */
+        { UINT64_MAX, 26, true, 38, 8 },   /* seen at the index cycle's end: the write runs */
+        { UINT64_MAX, 33, true, 46, 6 },   /* seen at the write's end: DEX's fetch runs */
+        { UINT64_MAX, 39, false, 0, 0 },   /* after the instruction */
+        { 10,         26, true, 64, 6 },   /* refresh at the lo fetch's check: all later +40 */
+      };
+      printf("S32 HDMA edge inside an interpreted instruction\n");
+      g_snes_hdma_edge_hook = NULL;
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 1; cpu_mirrors_to_p(&g_c);
+          static const uint8_t code[] = {0x9E,0x48,0x7F, 0xCA, 0x60};
+          load(0x8000, code, sizeof code);
+          cpu_push_jsr_return_frame(&g_c);
+          const uint64_t base = 1000;
+          g_c.master_cycles = base;
+          g_test_refresh_point = cases[k].refresh == UINT64_MAX ? UINT64_MAX : base + cases[k].refresh;
+          g_hdma_probe_n = 1; g_hdma_probe_at[0] = base + cases[k].at;
+          g_hdma_probe_ok[0] = !cases[k].ok;
+          (void)interp_bridge_run(&g_c, 0x008000);
+          g_test_refresh_point = UINT64_MAX;
+          CHECK(g_hdma_probe_n == 0 && g_hdma_probe_ok[0] == cases[k].ok &&
+                (!cases[k].ok || (g_hdma_probe_start[0] == base + cases[k].start &&
+                                  g_hdma_probe_cc[0] == cases[k].cc)),
+                "request +%llu (refresh %s): ok=%d start=+%llu cc=%u exp %d +%llu %u",
+                (unsigned long long)cases[k].at, cases[k].refresh == UINT64_MAX ? "none" : "+10",
+                g_hdma_probe_ok[0], (unsigned long long)(g_hdma_probe_start[0] - base),
+                g_hdma_probe_cc[0], cases[k].ok, (unsigned long long)cases[k].start, cases[k].cc);
+      }
+      g_hdma_probe_n = -1; }
+
+    /* S33: a line's HDMA inside a compiled (region-paced) instruction takes
+     * the bus where it would inside the same instruction interpreted. The
+     * fake body does what generated code does: cpu_aot_insn_begin, the
+     * instruction's work (here: the registers it leaves, S1/m1/x1/e1) and
+     * clocks, then the next instruction's boundary, whose beam walk asks for
+     * the placement. Each instruction is run both ways for every request
+     * clock across it; the compiled run charges the clocks the interpreted
+     * run reached its first sync with (with a refresh stall). A charge that
+     * does not match the instruction's cycles is not placed. */
+    { static const struct {
+          const char *what; uint32_t pc; uint8_t memsel, e, m, x;
+          uint16_t X, Y, D, S; uint8_t z; uint8_t code[8]; int len;
+          uint32_t data_at; uint8_t data[3]; int dlen;
+          uint16_t S1; uint8_t e1, m1, x1;  /* what the instruction leaves */
+      } progs[] = {
+        { "STZ abs,X", 0x008000, 0, 0, 1, 1, 1, 0, 0, 0x01FD, 0, {0x9E,0x48,0x7F, 0xCA, 0x60}, 5, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "LDA (dp),Y crossing", 0x008000, 0, 0, 1, 1, 0, 1, 0, 0x01FD, 0, {0xB1,0x10, 0xEA, 0x60}, 4, 0x10, {0xFF,0x80}, 2, 0x01FD, 0, 1, 1 },
+        { "LDA dp, D low byte set", 0x008000, 0, 0, 0, 1, 0, 0, 0x0001, 0x01FD, 0, {0xA5,0x12, 0x60}, 3, 0, {0}, 0, 0x01FD, 0, 0, 1 },
+        { "PHA 16-bit", 0x008000, 0, 0, 0, 1, 0, 0, 0, 0x01FD, 0, {0x48, 0x68, 0x60}, 3, 0, {0}, 0, 0x01FB, 0, 0, 1 },
+        { "REP #$30", 0x008000, 0, 0, 1, 1, 0, 0, 0, 0x01FD, 0, {0xC2,0x30, 0xE2,0x30, 0x60}, 5, 0, {0}, 0, 0x01FD, 0, 0, 0 },
+        { "SEP #$30", 0x008000, 0, 0, 0, 0, 0, 0, 0, 0x01FD, 0, {0xE2,0x30, 0x60}, 3, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "BNE taken", 0x008000, 0, 0, 1, 1, 0, 0, 0, 0x01FD, 0, {0xD0,0x01, 0xEA, 0x60}, 4, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "JSR abs", 0x008000, 0, 0, 1, 1, 0, 0, 0, 0x01FD, 0, {0x20,0x04,0x80, 0x60, 0x60}, 5, 0, {0}, 0, 0x01FB, 0, 1, 1 },
+        { "RTS", 0x008000, 0, 0, 1, 1, 0, 0, 0, 0x01FB, 0, {0x60, 0xEA, 0x60}, 3, 0x01FC, {0x00,0x80}, 2, 0x01FD, 0, 1, 1 },
+        { "PLP to 8-bit", 0x008000, 0, 0, 0, 0, 0, 0, 0, 0x01FC, 0, {0x28, 0xEA, 0x60}, 3, 0x01FD, {0x30}, 1, 0x01FD, 0, 1, 1 },
+        { "XCE to native", 0x008000, 0, 1, 1, 1, 0, 0, 0, 0x01FD, 0, {0xFB, 0x60}, 2, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "LDA abs,X fast ROM", 0x808000, 1, 0, 1, 0, 0x00FF, 0, 0, 0x01FD, 0, {0xBD,0x01,0x80, 0x60}, 4, 0, {0}, 0, 0x01FD, 0, 1, 0 },
+        { "INC dp emulation", 0x008000, 0, 1, 1, 1, 0, 0, 0, 0x01FD, 0, {0xE6,0x20, 0x60}, 3, 0, {0}, 0, 0x01FD, 1, 1, 1 },
+        { "PHA emulation, page wrap", 0x008000, 0, 1, 1, 1, 0, 0, 0, 0x0100, 0, {0x48, 0x60}, 2, 0, {0}, 0, 0x01FF, 1, 1, 1 },
+      };
+      static const uint64_t refresh_at[] = {UINT64_MAX, 10};
+      printf("S33 HDMA edge inside a compiled instruction agrees with the interpreter\n");
+      uint8_t *const saved_ram = g_test_snes.ram;
+      g_test_snes.ram = RAM;  /* the bridge peeks pointers in low WRAM */
+      for (unsigned p = 0; p < sizeof progs / sizeof *progs; p++)
+      for (unsigned r = 0; r < 2; r++) {
+          unsigned compared = 0, placed = 0, mismatched = 0;
+          for (uint64_t at = 1; at < 80; at++) {
+              const uint64_t base = 1000;
+              bool ok[2]; uint64_t start[2]; uint32_t cc[2]; uint64_t end = 0;
+              for (int compiled = 0; compiled < 2; compiled++) {
+                  memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+                  g_c.emulation = progs[p].e; g_c.m_flag = progs[p].m; g_c.x_flag = progs[p].x;
+                  g_c.X = progs[p].X; g_c.Y = progs[p].Y; g_c.D = progs[p].D;
+                  g_c._flag_Z = progs[p].z; cpu_mirrors_to_p(&g_c);
+                  g_memsel = progs[p].memsel;
+                  load(progs[p].pc, progs[p].code, progs[p].len);
+                  if (progs[p].dlen) load(progs[p].data_at, progs[p].data, progs[p].dlen);
+                  cpu_push_jsr_return_frame(&g_c);
+                  g_c.S = progs[p].S;
+                  g_c.master_cycles = base;
+                  g_test_refresh_point = refresh_at[r] == UINT64_MAX ? UINT64_MAX : base + refresh_at[r];
+                  g_hdma_probe_n = 1; g_hdma_probe_at[0] = base + at;
+                  g_hdma_probe_ok[0] = false; g_hdma_probe_start[0] = 0; g_hdma_probe_cc[0] = 0;
+                  if (!compiled) {
+                      (void)interp_bridge_run(&g_c, progs[p].pc);
+                      end = g_hdma_probe_clock;
+                  } else {
+                      g_c.PB = (uint8)(progs[p].pc >> 16);
+                      cpu_aot_insn_begin(&g_c, progs[p].pc & 0xFFFF);
+                      g_c.S = progs[p].S1; g_c.emulation = progs[p].e1;
+                      g_c.m_flag = progs[p].m1; g_c.x_flag = progs[p].x1; cpu_mirrors_to_p(&g_c);
+                      g_c.master_cycles = end;           /* the instruction's charge */
+                      g_test_stall_at = end;             /* the boundary walks the beam */
+                      cpu_aot_instruction_boundary(&g_c);
+                      g_test_stall_at = UINT64_MAX;
+                  }
+                  g_test_refresh_point = UINT64_MAX;
+                  ok[compiled] = g_hdma_probe_n == 0 && g_hdma_probe_ok[0];
+                  start[compiled] = g_hdma_probe_start[0]; cc[compiled] = g_hdma_probe_cc[0];
+              }
+              compared++;
+              if (ok[0]) placed++;
+              if (ok[0] != ok[1] || (ok[0] && (start[0] != start[1] || cc[0] != cc[1]))) {
+                  if (!mismatched++)
+                      CHECK(0, "%s (refresh %s) request +%llu: interpreted ok=%d +%llu/%u, compiled ok=%d +%llu/%u",
+                            progs[p].what, r ? "+10" : "none", (unsigned long long)at,
+                            ok[0], (unsigned long long)(start[0] - base), cc[0],
+                            ok[1], (unsigned long long)(start[1] - base), cc[1]);
+              }
+          }
+          CHECK(!mismatched && placed > 2, "%s (refresh %s): %u/%u requests placed alike, %u placed",
+                progs[p].what, r ? "+10" : "none", compared - mismatched, compared, placed);
+      }
+      /* A compiled charge the instruction's cycles do not account for (here
+       * two clocks more than STZ abs,X's 38) keeps the fixed charge. */
+      { memset(RAM, 0, MEMSZ); init_cpu();
+        g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 1; cpu_mirrors_to_p(&g_c);
+        static const uint8_t code[] = {0x9E,0x48,0x7F, 0xCA, 0x60};
+        load(0x8000, code, sizeof code);
+        g_c.master_cycles = 1000;
+        cpu_aot_insn_begin(&g_c, 0x8000);
+        g_c.master_cycles = 1000 + 40;
+        g_hdma_probe_n = 1; g_hdma_probe_at[0] = 1000 + 26; g_hdma_probe_ok[0] = true;
+        g_test_stall_at = g_c.master_cycles;
+        cpu_aot_instruction_boundary(&g_c);
+        g_test_stall_at = UINT64_MAX;
+        CHECK(g_hdma_probe_n == 0 && !g_hdma_probe_ok[0], "mismatched charge: ok=%d exp 0", g_hdma_probe_ok[0]);
+        /* The same charge as the cycles: placed (seen at the index cycle). */
+        g_c.master_cycles = 1000;
+        cpu_aot_insn_begin(&g_c, 0x8000);
+        g_c.master_cycles = 1000 + 38;
+        g_hdma_probe_n = 1; g_hdma_probe_ok[0] = false;
+        g_test_stall_at = g_c.master_cycles;
+        cpu_aot_instruction_boundary(&g_c);
+        g_test_stall_at = UINT64_MAX;
+        CHECK(g_hdma_probe_ok[0] && g_hdma_probe_start[0] == 1000 + 38 && g_hdma_probe_cc[0] == 8,
+              "matching charge: ok=%d start=+%llu cc=%u exp 1 +38 8", g_hdma_probe_ok[0],
+              (unsigned long long)(g_hdma_probe_start[0] - 1000), g_hdma_probe_cc[0]); }
+      g_test_snes.ram = saved_ram;
+      g_memsel = 0;
+      g_hdma_probe_n = -1; }
+
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
     tier2_capture_close();

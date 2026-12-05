@@ -16,12 +16,15 @@
 #include "tier2_capture.h"
 
 #include <limits.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum {
   SA1_IRAM_SIZE = 2048,
   SA1_MASTER_CLOCKS_PER_CPU_CYCLE = 2,
+  SA1_EVENT_LOG = 16,
 };
 
 typedef struct Sa1Io {
@@ -94,6 +97,37 @@ struct Sa1 {
   uint8_t interrupt_vector_kind; /* 1=NMI, 2=IRQ */
   uint32_t extra_cycles;
   uint32_t cpu_bus_address;
+  /* Timed models (accurate, fast): the instruction in progress. A sync that
+   * reaches the S-CPU's clock part-way through it stops before the first bus
+   * access that has not happened yet by then; the instruction is rewound and
+   * later run again from its start, the accesses already made replayed from
+   * this log (reads return what they read, writes are not repeated). Saved. */
+  struct {
+    bool partial;
+    bool interrupt;            /* the instruction is an interrupt entry */
+    bool asleep;
+    uint8_t vector_kind;
+    uint8_t count;             /* events already done */
+    uint64_t start;            /* master clock at the instruction's start */
+    uint16_t end[SA1_EVENT_LOG];  /* each event's end, clocks from start */
+    uint8_t value[SA1_EVENT_LOG]; /* each read's value */
+    /* The interrupt to take before the next instruction, as polled at the
+     * start of the last cycle of the one before (0 none, 1 NMI, 2 IRQ), and
+     * whether that poll has happened yet (it is due at or after the clock a
+     * sync stopped at, then it is made when the SA-1 next runs). */
+    uint8_t pending;
+    bool pending_polled;
+    Interp816 snapshot;        /* the CPU at the instruction's start */
+  } step;
+  /* Per run of an instruction (not saved). */
+  uint32_t ev_index;
+  uint64_t ev_clock;
+  uint64_t ev_target;
+  bool ev_stopped;
+  uint32_t ev_events;          /* bus and internal cycles, for the self-check */
+  uint64_t ev_last_start;      /* start of the latest bus or internal cycle */
+  uint8_t first_read;
+  bool first_read_seen;
   Sa1Observer observer;
   void *observer_context;
   uint32_t observer_addresses[4];
@@ -102,6 +136,93 @@ struct Sa1 {
 
 static uint8_t sa1_bus_read(void *opaque, uint32_t address);
 static void sa1_bus_write(void *opaque, uint32_t address, uint8_t data);
+
+/* SA-1 timing model, chosen by SNESRECOMP_SA1_TIMING:
+ *   accurate (default): as hardware / bsnes. Each bus cycle is timed where it
+ *     happens in the instruction: one SA-1 cycle (2 master clocks), BW-RAM
+ *     two; an access waits one more cycle (ROM) or two (BW-RAM, I-RAM) while
+ *     the S-CPU is on the same memory; a jump, call or return into ROM (and a
+ *     taken branch to an odd ROM address) costs a cycle at its end; the S-CPU
+ *     sees an SA-1 access only once the access's bus cycle is over.
+ *   fast: bsnes' delayed-sync coprocessor mode (BizHawk's FastCoprocessors):
+ *     as accurate, without the waits for the S-CPU.
+ *   hybrid: the earlier model: whole instructions at the 65816 cycle count,
+ *     BW-RAM +1, ROM +1 while the S-CPU is on ROM. */
+typedef enum { SA1_TIMING_ACCURATE, SA1_TIMING_FAST, SA1_TIMING_HYBRID } Sa1Timing;
+
+static Sa1Timing sa1_timing(void) {
+  static int mode = -1;
+  if (mode < 0) {
+    const char *v = getenv("SNESRECOMP_SA1_TIMING");
+    mode = SA1_TIMING_ACCURATE;
+    if (v && !strcmp(v, "fast")) mode = SA1_TIMING_FAST;
+    else if (v && !strcmp(v, "hybrid")) mode = SA1_TIMING_HYBRID;
+  }
+  return (Sa1Timing)mode;
+}
+
+bool sa1_timing_is_hybrid(void) { return sa1_timing() == SA1_TIMING_HYBRID; }
+
+static bool sa1_rom_address(uint32_t address) {
+  return (address & 0x408000u) == 0x008000u ||
+         (address & 0xc00000u) == 0xc00000u;
+}
+
+static bool sa1_bwram_address(uint32_t address) {
+  return (address & 0x40e000u) == 0x006000u ||
+         (address & 0xe00000u) == 0x400000u ||
+         (address & 0xf00000u) == 0x600000u;
+}
+
+static bool sa1_iram_address(uint32_t address) {
+  return (address & 0x40f800u) == 0x000000u ||
+         (address & 0x40f800u) == 0x003000u;
+}
+
+/* SA-1 cycles a bus access at `address` takes, waits for the S-CPU included. */
+static uint32_t access_cycles(const Sa1 *sa1, uint32_t address) {
+  bool waits = sa1_timing() == SA1_TIMING_ACCURATE;
+  uint32_t cpu = sa1->cpu_bus_address;
+  if (sa1_rom_address(address))
+    return 1 + (waits && sa1_rom_address(cpu));
+  if (sa1_bwram_address(address))
+    return 2 + 2 * (waits && ((cpu & 0x40e000u) == 0x006000u ||
+                              (cpu & 0xf00000u) == 0x400000u));
+  if (sa1_iram_address(address))
+    return 1 + 2 * (waits && (cpu & 0x40f800u) == 0x003000u);
+  return 1;
+}
+
+/* One bus or internal cycle of the instruction being run (timed models).
+ * Returns 0 to make the access now, 1 when it was made by an earlier run of
+ * this instruction (replay), 2 when it has to wait: it would end at or after
+ * the clock the SA-1 is being brought up to, so the S-CPU acts first. Only
+ * bus accesses wait; internal cycles are time alone. */
+static int sa1_event(Sa1 *sa1, uint32_t cycles, bool access) {
+  if (sa1->ev_stopped) return 2;
+  uint32_t i = sa1->ev_index++;
+  sa1->ev_events++;
+  if (i < sa1->step.count) {
+    sa1->ev_last_start = sa1->ev_clock;
+    sa1->ev_clock = sa1->step.start + sa1->step.end[i];
+    return 1;
+  }
+  sa1->ev_last_start = sa1->ev_clock;
+  uint64_t end = sa1->ev_clock + (uint64_t)cycles * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  if ((access && end >= sa1->ev_target) || i >= SA1_EVENT_LOG) {
+    sa1->ev_stopped = true;
+    return 2;
+  }
+  sa1->ev_clock = end;
+  sa1->step.end[i] = (uint16_t)(end - sa1->step.start);
+  sa1->step.count = (uint8_t)(i + 1);
+  return 0;
+}
+
+static void sa1_idle(void *opaque) {
+  Sa1 *sa1 = (Sa1 *)opaque;
+  if (sa1_timing() != SA1_TIMING_HYBRID) sa1_event(sa1, 1, false);
+}
 
 static bool cpu_bus_owns_rom(const Sa1 *sa1) {
   uint32_t address = sa1->cpu_bus_address;
@@ -886,8 +1007,14 @@ void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
     bwram_write_cpu(sa1, bank, address, data);
 }
 
-static uint8_t sa1_bus_read(void *opaque, uint32_t address) {
-  Sa1 *sa1 = (Sa1 *)opaque;
+static bool sa1_vector_address(const Sa1 *sa1, uint32_t address) {
+  uint16_t lo = (uint16_t)address;
+  return (address >> 16) == 0 && sa1->interrupt_vector_kind &&
+      (lo == 0xffea || lo == 0xffeb || lo == 0xffee || lo == 0xffef ||
+       lo == 0xfffa || lo == 0xfffb || lo == 0xfffe || lo == 0xffff);
+}
+
+static uint8_t sa1_bus_read_raw(Sa1 *sa1, uint32_t address) {
   uint8_t bank = (uint8_t)(address >> 16);
   uint16_t lo = (uint16_t)address;
   uint8_t canonical = bank & 0x7f;
@@ -921,8 +1048,7 @@ static uint8_t sa1_bus_read(void *opaque, uint32_t address) {
   return result;
 }
 
-static void sa1_bus_write(void *opaque, uint32_t address, uint8_t data) {
-  Sa1 *sa1 = (Sa1 *)opaque;
+static void sa1_bus_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
   uint8_t bank = (uint8_t)(address >> 16);
   uint16_t lo = (uint16_t)address;
   uint8_t canonical = bank & 0x7f;
@@ -946,6 +1072,74 @@ static void sa1_bus_write(void *opaque, uint32_t address, uint8_t data) {
              (address & 0xc00000u) == 0xc00000u) {
     if (cpu_bus_owns_rom(sa1)) sa1->extra_cycles++;
   }
+}
+
+static uint8_t sa1_bus_read(void *opaque, uint32_t address) {
+  Sa1 *sa1 = (Sa1 *)opaque;
+  uint8_t value;
+  /* The interrupt vector comes from SA-1 registers: no bus cycle. */
+  if (sa1_timing() == SA1_TIMING_HYBRID || sa1_vector_address(sa1, address)) {
+    value = sa1_bus_read_raw(sa1, address);
+  } else {
+    switch (sa1_event(sa1, access_cycles(sa1, address), true)) {
+    case 0:
+      value = sa1_bus_read_raw(sa1, address);
+      sa1->step.value[sa1->ev_index - 1] = value;
+      break;
+    case 1:
+      value = sa1->open_bus = sa1->step.value[sa1->ev_index - 1];
+      break;
+    default:
+      return sa1->open_bus;   /* not made; the instruction is rewound */
+    }
+  }
+  if (!sa1->first_read_seen) {
+    sa1->first_read_seen = true;
+    sa1->first_read = value;
+  }
+  return value;
+}
+
+static void sa1_bus_write(void *opaque, uint32_t address, uint8_t data) {
+  Sa1 *sa1 = (Sa1 *)opaque;
+  if (sa1_timing() == SA1_TIMING_HYBRID) {
+    sa1_bus_write_raw(sa1, address, data);
+    return;
+  }
+  switch (sa1_event(sa1, access_cycles(sa1, address), true)) {
+  case 0: sa1_bus_write_raw(sa1, address, data); break;
+  case 1: sa1->open_bus = data; break;
+  default: break;
+  }
+}
+
+/* Whether the instruction just run ends with bsnes' SA-1 ROM penalty cycle:
+ * a jump, call or return, or a taken branch to an odd address, when the new
+ * PC is in ROM. The SA-1's own interrupt entry (vector from its registers)
+ * has no such cycle. */
+static bool ends_in_rom_jump(const Sa1 *sa1, bool interrupt, int cycles_run) {
+  const Interp816 *cpu = sa1->cpu;
+  uint32_t pc = ((uint32_t)cpu->k << 16) | cpu->pc;
+  bool jumped = false;
+  if (!interrupt) {
+    switch (sa1->first_read) {
+    case 0x4c: case 0x5c: case 0x6c: case 0x7c: case 0xdc:  /* JMP, JML */
+    case 0x20: case 0x22: case 0xfc:                        /* JSR, JSL */
+    case 0x40: case 0x60: case 0x6b:                        /* RTI, RTS, RTL */
+      jumped = true;
+      break;
+    case 0x10: case 0x30: case 0x50: case 0x70: case 0x80:
+    case 0x90: case 0xb0: case 0xd0: case 0xf0:             /* branch taken */
+      jumped = cycles_run > 2 && (pc & 1);
+      break;
+    case 0x82:                                              /* BRL */
+      jumped = (pc & 1) != 0;
+      break;
+    default:
+      break;
+    }
+  }
+  return jumped && sa1_rom_address(pc);
 }
 
 static void sa1_request_interrupt(Sa1 *sa1) {
@@ -978,6 +1172,7 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
     return NULL;
   }
   interp816_set_brk_hook_enabled(sa1->cpu, false);
+  interp816_set_idle_handler(sa1->cpu, sa1_idle);
   sa1_reset(sa1);
   return sa1;
 }
@@ -994,6 +1189,10 @@ void sa1_reset(Sa1 *sa1) {
   memset(sa1->iram, 0, sizeof(sa1->iram));
   interp816_reset(sa1->cpu);
   interp816_set_brk_hook_enabled(sa1->cpu, false);
+  sa1->step.partial = false;
+  sa1->step.count = 0;
+  sa1->step.pending = 0;
+  sa1->step.pending_polled = false;
   sa1->io.sa1_reset = true;
   sa1->io.bank_select[0] = 0;
   sa1->io.bank_select[1] = 1;
@@ -1043,8 +1242,132 @@ static void observe_instruction(Sa1 *sa1) {
   }
 }
 
+/* Self-check of the timed models (SNESRECOMP_SA1_CYCLE_CHECK): an
+ * instruction's bus and internal cycles must add up to its 65816 count.
+ * Instructions checked and mismatches found, for tests. */
+static uint64_t s_cycle_checks, s_cycle_mismatches;
+static void check_cycles(const Sa1 *sa1, bool interrupt, int cycles) {
+  static int on = -1, reports;
+  if (on < 0) on = getenv("SNESRECOMP_SA1_CYCLE_CHECK") ? 1 : 0;
+  if (!on) return;
+  /* An interrupt entry reads no vector from the bus (2 cycles). */
+  int expected = interrupt ? cycles - 2 : cycles;
+  s_cycle_checks++;
+  if ((int)sa1->ev_events == expected) return;
+  s_cycle_mismatches++;
+  if (reports >= 64) return;
+  reports++;
+  fprintf(stderr, "[sa1-cycles] op=%02X interrupt=%d events=%u expected=%d m=%d x=%d e=%d\n",
+          sa1->first_read, (int)interrupt, (unsigned)sa1->ev_events, expected,
+          (int)sa1->cpu->mf, (int)sa1->cpu->xf, (int)sa1->cpu->e);
+}
+
+uint32_t snes_saveload_get_version(void);
+
+/* The interrupt the SA-1 takes next, with I the interrupt-disable flag it
+ * is polled with: 0 none, 1 NMI, 2 IRQ. */
+static uint8_t poll_interrupt(const Sa1 *sa1, bool i) {
+  if (sa1->io.sa1_nmi_enable && sa1->io.sa1_nmi_flag) return 1;
+  bool irq = (sa1->io.timer_irq_enable && sa1->io.timer_irq_flag)
+          || (sa1->io.dma_irq_enable && sa1->io.dma_irq_flag)
+          || (sa1->io.sa1_irq_enable && sa1->io.sa1_irq_flag);
+  return irq && !i ? 2 : 0;
+}
+
+/* The timed models (accurate, fast). */
+static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
+  while (sa1->master_clock < master_clock) {
+    if (!sa1->step.partial && (sa1->io.sa1_reset || sa1->io.sa1_ready)) {
+      sa1->master_clock += SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+      timer_advance(sa1, SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
+      continue;
+    }
+    if (!sa1->step.partial) {
+      sa1_request_interrupt(sa1);
+      if (!sa1->cpu->waiting && !sa1->cpu->stopped) {
+        /* As the 65816 (bsnes' lastCycle): the interrupt was polled at the
+         * start of the previous instruction's last cycle; one raised later
+         * waits for the next instruction. A WAI wakes as before. */
+        if (!sa1->step.pending_polled)
+          sa1->step.pending = poll_interrupt(sa1, sa1->cpu->i);
+        sa1->cpu->nmiWanted = sa1->step.pending != 0;  /* taken whatever I is now */
+        sa1->cpu->irqWanted = false;
+        sa1->interrupt_vector_kind = sa1->step.pending;
+      }
+      const Interp816 *c = sa1->cpu;
+      sa1->step.interrupt = !c->stopped && (c->nmiWanted || (!c->i && c->irqWanted));
+      sa1->step.asleep = c->stopped || (c->waiting && !c->nmiWanted && !c->irqWanted);
+      sa1->step.vector_kind = sa1->interrupt_vector_kind;
+      sa1->step.start = sa1->master_clock;
+      sa1->step.count = 0;
+      sa1->step.snapshot = *sa1->cpu;
+      if (sa1->observer) observe_instruction(sa1);
+    }
+    sa1->interrupt_vector_kind = sa1->step.vector_kind;
+    if (sa1->step.asleep) {   /* WAI / STP: one idle cycle at a time */
+      sa1->master_clock += SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+      timer_advance(sa1, SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
+      continue;
+    }
+    sa1->ev_index = 0;
+    sa1->ev_events = 0;
+    sa1->ev_clock = sa1->step.start;
+    sa1->ev_target = master_clock;
+    sa1->ev_stopped = false;
+    sa1->first_read_seen = false;
+    bool interrupt = sa1->step.interrupt;
+    uint32_t capture_pc = ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc;
+    uint8_t capture_mx = ((uint8_t)sa1->cpu->mf << 1) | (uint8_t)sa1->cpu->xf;
+    uint8_t capture_e = sa1->cpu->e;
+    if (interrupt) {
+      /* The entry reads the program counter's byte, then an internal cycle. */
+      sa1_event(sa1, access_cycles(sa1, capture_pc), false);
+      sa1_event(sa1, 1, false);
+    }
+    int cycles = interp816_runOpcode(sa1->cpu);
+    if (sa1->ev_stopped) {
+      /* Reached the S-CPU's clock: rewind to the instruction's start and
+       * finish it at a later sync. */
+      *sa1->cpu = sa1->step.snapshot;
+      sa1->step.partial = true;
+      return;
+    }
+    if (cycles < 1) cycles = 1;
+    check_cycles(sa1, interrupt, cycles);
+    /* Poll for the next instruction at this one's last cycle, with the I flag
+     * as it was then (CLI, SEI, PLP, REP and SEP change it after the poll; an
+     * interrupt entry does not poll). */
+    if (interrupt) {
+      sa1->step.pending = 0;
+      sa1->step.pending_polled = true;
+    } else if (sa1->ev_last_start < master_clock) {
+      uint8_t op = sa1->first_read;
+      bool i = (op == 0x58 || op == 0x78 || op == 0x28 || op == 0xc2 || op == 0xe2)
+             ? sa1->step.snapshot.i : sa1->cpu->i;
+      sa1->step.pending = poll_interrupt(sa1, i);
+      sa1->step.pending_polled = true;
+    } else {
+      sa1->step.pending_polled = false;
+    }
+    if (ends_in_rom_jump(sa1, interrupt, cycles))
+      sa1_event(sa1, access_cycles(sa1, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc), false);
+    sa1->step.partial = false;
+    if (g_tier2_capture_active)
+      tier2_capture_cpu_instruction(1, capture_pc, capture_mx, capture_e, (unsigned)cycles);
+    uint32_t clocks = (uint32_t)(sa1->ev_clock - sa1->step.start);
+    sa1->master_clock = sa1->ev_clock;
+    timer_advance(sa1, clocks);
+    sa1->instructions++;
+    sa1->interrupt_vector_kind = 0;
+  }
+}
+
 void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
   if (!sa1 || master_clock <= sa1->master_clock) return;
+  if (sa1_timing() != SA1_TIMING_HYBRID) {
+    sa1_sync_timed(sa1, master_clock);
+    return;
+  }
   while (sa1->master_clock < master_clock) {
     if (sa1->io.sa1_reset || sa1->io.sa1_ready) {
       sa1->master_clock += SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
@@ -1120,4 +1443,25 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
             sizeof(sa1->interrupt_vector_kind));
   sli->func(sli, &sa1->extra_cycles, sizeof(sa1->extra_cycles));
   sli->func(sli, &sa1->cpu_bus_address, sizeof(sa1->cpu_bus_address));
+  /* v13: an instruction a sync stopped part-way (timed SA-1 models). */
+  if (snes_saveload_get_version() >= 13) {
+    sli->func(sli, &sa1->step.partial, sizeof(sa1->step.partial));
+    sli->func(sli, &sa1->step.interrupt, sizeof(sa1->step.interrupt));
+    sli->func(sli, &sa1->step.asleep, sizeof(sa1->step.asleep));
+    sli->func(sli, &sa1->step.vector_kind, sizeof(sa1->step.vector_kind));
+    sli->func(sli, &sa1->step.count, sizeof(sa1->step.count));
+    sli->func(sli, &sa1->step.start, sizeof(sa1->step.start));
+    sli->func(sli, sa1->step.end, sizeof(sa1->step.end));
+    sli->func(sli, sa1->step.value, sizeof(sa1->step.value));
+    sli->func(sli, &sa1->step.pending, sizeof(sa1->step.pending));
+    sli->func(sli, &sa1->step.pending_polled, sizeof(sa1->step.pending_polled));
+    Interp816 snapshot = *sa1->cpu;   /* host fields (bus handlers) from the live CPU */
+    memcpy(&snapshot.a, &sa1->step.snapshot.a,
+           offsetof(Interp816, cyclesUsed) - offsetof(Interp816, a));
+    sli->func(sli, &snapshot.a, offsetof(Interp816, cyclesUsed) - offsetof(Interp816, a));
+    sa1->step.snapshot = snapshot;
+  } else {
+    sa1->step.partial = false;
+    sa1->step.count = 0;
+  }
 }

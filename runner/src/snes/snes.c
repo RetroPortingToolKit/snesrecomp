@@ -137,6 +137,28 @@ bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out) {
 uint8_t snes_readReg(Snes* snes, uint16_t adr);
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
 
+bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
+bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
+
+/* A general DMA on the CPU's bus (bsnes CPU::dmaEdge, read for behavior):
+ * from the end of the cycle after the $420B write it waits for the next
+ * 8-clock boundary of the master clock (1-8 clocks: a boundary already
+ * reached still costs 8), spends 8 clocks of set-up and the channels' body,
+ * then waits until a whole number of preempted-speed cycles has passed since
+ * it started (1 to `preempted` clocks), so the preempted cycle begins on its
+ * own grid again. DRAM refresh inside the transfer (40 clocks, a multiple of
+ * 8) does not count towards that tail; HDMA inside it would. */
+uint64_t snes_dma_halt_clocks(uint64_t start, uint64_t body, uint32_t preempted,
+                              uint64_t *startup_out, uint64_t *tail_out) {
+  const uint64_t align = 8u - (start & 7u);
+  const uint64_t startup = align + 8u;
+  const uint64_t t = startup + body;
+  const uint64_t tail = preempted ? preempted - t % preempted : 0u;
+  if (startup_out) *startup_out = startup;
+  if (tail_out) *tail_out = tail;
+  return t + tail;
+}
+
 #if SNESRECOMP_TRACE
 static void snes_trace_direct_wram_write(uint32_t off, uint8_t old, uint8_t val) {
   extern CpuState g_cpu;
@@ -252,10 +274,10 @@ void snes_free(Snes* snes) {
 
 /* RTLS v5 and earlier serialized beamMasterLast between vPos and
  * apuCatchupCycles (+8 bytes). v6+ keeps it host-only (before hPos). */
-static uint32_t s_saveload_version = 12;
+static uint32_t s_saveload_version = 13;
 
 void snes_saveload_set_version(uint32_t version) {
-  s_saveload_version = version ? version : 12;
+  s_saveload_version = version ? version : 13;
 }
 
 uint32_t snes_saveload_get_version(void) { return s_saveload_version; }
@@ -553,6 +575,25 @@ static void snes_picture_field_boundary(Snes *snes) {
   ppu_rasterFieldBoundary();
 }
 
+/* The field's HDMA set-up where the host places the CPU's bus cycles
+ * (g_snes_hdma_edge_hook): its tables load at the start of line 0, as before,
+ * but the CPU takes the request at H = 12 + (the line's start clock & 7)
+ * (bsnes CPU::scanline, hdmaSetupPosition), so its halt is charged there. The
+ * channels' clocks waiting for that point, and the point; not saved: a state
+ * saved in those few clocks loses the halt. */
+static uint32_t s_hdma_setup_work, s_hdma_setup_h;
+
+/* The CPU halt for HDMA work requested at `trigger`: placed by the host, or a
+ * fixed 18 clocks of synchronization where it cannot place it. */
+static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work) {
+  uint64_t start;
+  uint32_t preempted;
+  if (work && g_snes_hdma_edge_hook && !snes->dma->dmaBusy &&
+      g_snes_hdma_edge_hook(trigger, &start, &preempted))
+    return (uint32_t)snes_dma_halt_clocks(start, work, preempted, NULL, NULL);
+  return work ? work + 18u : 0u;
+}
+
 static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
                                 uint64_t *hdma_clocks) {
   /* One NTSC scanline is 1364 clocks (alternate field line 240: 1360). Keep
@@ -584,6 +625,9 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
     if (check_irq && !snes->hdmaBeamOff && v < 225u &&
         h < 1104u && span > 1104u - h)
       span = 1104u - h;
+    if (check_irq && s_hdma_setup_work && v == 0u && h < s_hdma_setup_h &&
+        span > s_hdma_setup_h - h)
+      span = s_hdma_setup_h - h;
 
     /* Automatic joypad polling begins at vblank and keeps HVBJOY.0 asserted
      * for roughly 4224 master clocks.  The input registers are already backed
@@ -680,7 +724,15 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
        * Their PPU journal entries and port observers need the actual line. */
       snes->hPos = (uint16_t)h;
       snes->vPos = (uint16_t)v;
-      uint32_t work = dma_doHdmaWithClocks(snes->dma);
+      /* The CPU's synchronization around the transfer, as for a general DMA
+       * (snes_dma_halt_clocks), where the host knows the CPU's bus cycles. */
+      const uint32_t work = snes_hdma_halt(snes, snes->beamMasterLast + consumed,
+                                           dma_doHdmaWork(snes->dma));
+      if (hdma_clocks) *hdma_clocks += work;
+    }
+    if (check_irq && s_hdma_setup_work && v == 0u && h == s_hdma_setup_h) {
+      const uint32_t work = snes_hdma_halt(snes, snes->beamMasterLast + consumed, s_hdma_setup_work);
+      s_hdma_setup_work = 0;
       if (hdma_clocks) *hdma_clocks += work;
     }
     if (h >= len) {
@@ -698,8 +750,14 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
         if (check_irq && !snes->hdmaBeamOff) {
           snes->hPos = (uint16_t)h;
           snes->vPos = (uint16_t)v;
-          uint32_t work = dma_initHdmaWithClocks(snes->dma);
-          if (hdma_clocks) *hdma_clocks += work;
+          if (g_snes_hdma_edge_hook) {
+            const uint64_t line0 = snes->beamMasterLast + consumed;
+            s_hdma_setup_work = dma_initHdmaWork(snes->dma);
+            s_hdma_setup_h = 12u + (uint32_t)(line0 & 7u);
+          } else {
+            uint32_t work = dma_initHdmaWithClocks(snes->dma);
+            if (hdma_clocks) *hdma_clocks += work;
+          }
         }
         /* End of field. Armed the whole way round and nothing latched means
          * the beam swept past the target without firing — a LOST interrupt,
@@ -717,6 +775,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
         ppu_runLineState(snes->ppu, (int)v);
       }
       len = snes_line_clocks(snes, v, parity);
+      if (v) s_hdma_setup_work = 0;  /* a set-up the walk could not stop at */
 
     }
   }
@@ -842,6 +901,18 @@ static void snes_sync_clock(Snes *snes, uint64_t master_clock, bool executing,
     delta=master_clock-snes->beamMasterLast;
   }
   snes->cpuClockSyncing = false;
+}
+
+/* The next point where the beam walk can run HDMA at all: this line's H=1104
+ * point on a visible line, else the next line start. O(1) and without looking
+ * at the channels, for a caller that checks every instruction and can afford a
+ * walk that charges nothing. */
+uint64_t snes_next_beam_point(const Snes *snes) {
+  if (snes->hdmaBeamOff) return UINT64_MAX;
+  const uint32_t h = snes->hPos;
+  if (snes->vPos < 225u && h < 1104u) return snes->beamMasterLast + (1104u - h);
+  const uint32_t len = snes_line_clocks(snes, snes->vPos, snes->fieldParity);
+  return snes->beamMasterLast + (h < len ? len - h : 0u);
 }
 
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
@@ -1142,23 +1213,19 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
        * bulk charge; beam-owned hosts advance the same real unit's slots so
        * concurrent HDMA and field cuts observe the payload in bus order. */
       {
-        /* SNESRECOMP_DMA_ALIGN (default 1): hardware alignment. The transfer
-         * starts on the next 8-clock boundary after the next opcode fetch
-         * (1-8 clocks), spends 8 clocks of setup, 8 per channel and 8 per
-         * byte, then waits to the next whole CPU cycle (speed - n % speed,
-         * n the clocks so far). A write of 0 starts nothing. 0 keeps the old
-         * flat 12 + sum(8 + 8 n).
-         * SNESRECOMP_DMA_LEAD: master clocks from the instruction's start
-         * (the clock the CPU reports here) to the point the transfer waits
-         * from, the next instruction's opcode fetch: 30 for a FastROM STA abs
-         * (24 + 6); SNESRECOMP_DMA_END_SPEED (default 6). Measured on
-         * MesenCE: every general DMA of the Evermore attract run fits. */
-        static int dma_align = -1, dma_lead = 30, dma_end_speed = 6;
+        /* SNESRECOMP_DMA_ALIGN (default 1): hardware alignment
+         * (snes_dma_halt_clocks), placed by where the write falls in the
+         * CPU's bus cycles (g_snes_dma_edge_hook). 0 keeps the old flat
+         * 12 + sum(8 + 8 n). SNESRECOMP_DMA_LEAD (master clocks from the
+         * instruction's start to the end of the bus cycle after the write)
+         * and SNESRECOMP_DMA_END_SPEED (the preempted cycle's speed) override
+         * the derived values, for experiments. */
+        static int dma_align = -1, dma_lead_env = -1, dma_end_speed_env = -1;
         if (dma_align < 0) {
           const char *e = getenv("SNESRECOMP_DMA_ALIGN");
           dma_align = !(e && e[0] == '0');
-          if ((e = getenv("SNESRECOMP_DMA_LEAD"))) dma_lead = atoi(e);
-          if ((e = getenv("SNESRECOMP_DMA_END_SPEED"))) dma_end_speed = atoi(e);
+          if ((e = getenv("SNESRECOMP_DMA_LEAD"))) dma_lead_env = atoi(e);
+          if ((e = getenv("SNESRECOMP_DMA_END_SPEED"))) dma_end_speed_env = atoi(e);
         }
         uint64_t body = 0;
         for (int ch = 0; ch < 8; ch++) {
@@ -1175,28 +1242,34 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
         } else if (dma_align) {
           extern uint64_t rtl_cpu_master_now(void);
           const uint64_t now = rtl_cpu_master_now();
-          uint64_t start = now + (uint64_t)dma_lead;
+          /* Unknown placement: a FastROM STA abs followed by a FastROM
+           * instruction with an operand (measured on MesenCE). */
+          SnesDmaEdge edge = {24u, 6u, 6u};
+          if (g_snes_dma_edge_hook && !g_snes_dma_edge_hook(0x420b, &edge))
+            edge = (SnesDmaEdge){24u, 6u, 6u};
+          uint64_t lead = (uint64_t)edge.write_end + edge.next;
+          uint32_t preempted = edge.preempted;
+          if (dma_lead_env >= 0) lead = (uint64_t)dma_lead_env;
+          if (dma_end_speed_env > 0) preempted = (uint32_t)dma_end_speed_env;
+          uint64_t start = now + lead;
           /* MesenCE's HDMA init event (line 0, H = 12 + (line start & 7))
            * takes a CPU cycle start of its own, then another for the HDMA
            * init itself, even with no HDMA channel on; a pending DMA waits
-           * for both. The write's cycle starts 12 clocks before `start` (the
-           * next opcode fetch 6, then the cycle the DMA would start in). */
+           * for both. Measured with the write's cycle and the next one 6
+           * clocks each (the next an opcode fetch). */
           {
             const uint64_t line = snes->beamMasterLast - snes->hPos;
             const uint64_t line0 = snes->vPos == 0 ? line : snes->vPos == 261 ? line + 1364u : 0;
             if (line0) {
               const uint64_t ev = line0 + 12u + (line0 & 7u);
-              const uint64_t write_cycle = start - 12u, next_fetch = start - 6u;
+              const uint64_t next_fetch = start - edge.next, write_cycle = next_fetch - 6u;
               if (ev > write_cycle - 6u && ev <= next_fetch) start += 6u;
               else if (ev > next_fetch && ev <= start) start += 12u;
             }
           }
-          /* The cycles it waits are the next instruction's own, charged as it
-           * runs; only the alignment from the later start differs. */
-          dma_startup = (8 - (start & 7)) + 8;
-          uint64_t t = dma_startup + body;
-          if (dma_end_speed > 0) dma_tail = (uint64_t)dma_end_speed - t % (uint64_t)dma_end_speed;
-          dma_master = t + dma_tail;
+          /* The cycles up to `start` are the instruction's and the next
+           * cycle's own, charged as they run; only the halt is charged here. */
+          dma_master = snes_dma_halt_clocks(start, body, preempted, &dma_startup, &dma_tail);
         }
         { static int dma_log = -1;
           if (dma_log < 0) dma_log = getenv("SNESRECOMP_DMA_LOG") != NULL;

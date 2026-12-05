@@ -178,6 +178,35 @@ static inline bool snes_set_cpu_read_clocked(Snes *snes, bool clocked) {
  * step that can jump over h=1024 and drop that line's HDMA transfer (SimCity
  * scenario view: every 4th scanline one line late, issue #63). */
 void snes_set_master_clock_charge_hook(SnesMasterClockChargeHook hook);
+
+/* Where a general DMA ($420B write) sits in the CPU's bus cycles. The DMA
+ * becomes pending at the end of the write's bus cycle, the CPU's next bus
+ * cycle still runs whole, and the DMA takes the bus before the one after it
+ * (the preempted cycle); it ends on a whole cycle of that cycle's speed. */
+typedef struct SnesDmaEdge {
+  uint32_t write_end;  /* master clocks from the instruction's start to the end of the write's bus cycle */
+  uint32_t next;       /* the bus cycle after it: master clocks */
+  uint32_t preempted;  /* the cycle the DMA takes the bus before: its speed (6, 8 or 12) */
+} SnesDmaEdge;
+/* Fills `edge` for the $420B write being made, or returns false when the
+ * caller does not know where in its instruction the write falls (then snes.c
+ * assumes a FastROM STA abs: 24, 6, 6). Installed by the interpreter bridge. */
+extern bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
+/* Master clocks a general DMA of `body` clocks (per enabled channel 8, plus 8
+ * per byte) halts the CPU for, counted from `start`, the end of the bus cycle
+ * after the $420B write: up to the next 8-clock boundary (1-8 clocks), 8 of
+ * set-up, the body, then up to the end of a whole `preempted`-speed cycle
+ * (1-`preempted` clocks, counted from the DMA's own start). `startup` and
+ * `tail` (optional) receive the parts before and after the body. */
+uint64_t snes_dma_halt_clocks(uint64_t start, uint64_t body, uint32_t preempted,
+                              uint64_t *startup, uint64_t *tail);
+/* The same placement for a line's HDMA: requested at the first CPU step
+ * boundary at or after `trigger` (H=1104), it takes the bus at `*start`, the
+ * end of the bus cycle after the one that saw the request, before a cycle of
+ * speed `*preempted`. False when the caller does not know its cycles there
+ * (then a fixed 18 clocks of synchronization are charged). Installed by the
+ * interpreter bridge; consulted only outside a general DMA. */
+extern bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
 /* Notified on every direct WRAM store that bypasses cpu_write8/16 (WMDATA
  * $2180, snes_write's WRAM and mirror stores, i.e. DMA A-bus writes). */
 void snes_set_wram_write_log_hook(SnesWramWriteLogHook hook);
@@ -218,6 +247,10 @@ uint32_t snes_master_clocks_until_line(const Snes *snes, uint32_t line);
  * or 1360 for the short line 240 (SNESRECOMP_SHORT_LINE). A field's parity
  * is snes->fieldParity from its V=225 until the beam wraps to V=0. */
 uint32_t snes_line_clocks(const Snes *snes, uint32_t v, bool parity);
+
+/* The next point where the beam walk can run HDMA (a visible line's H=1104
+ * point, else the next line start), UINT64_MAX without beam HDMA. O(1). */
+uint64_t snes_next_beam_point(const Snes *snes);
 
 /* DRAM refresh at the beam (SNESRECOMP_REFRESH_AT_BEAM): 40 master clocks at
  * a fixed H of every line, charged per point the CPU crosses. */
