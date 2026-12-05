@@ -64,6 +64,13 @@ static uint64_t stall_walk(Snes *s) {
   return execute(s, 1);
 }
 
+/* A host edge hook that cannot place the request: the walk still defers the
+ * field's set-up to its point on line 0 (a fixed 18-clock halt). */
+static bool setup_hook(uint64_t trigger, uint64_t *start, uint32_t *preempted) {
+  (void)trigger; (void)start; (void)preempted;
+  return false;
+}
+
 int main(void) {
   Snes s; Dma d;
   setup(&s, &d);
@@ -196,6 +203,28 @@ int main(void) {
   d.channel[0].hdmaActive = true;
   s.vPos = 261; s.hPos = 1360;
   CHECK(snes_next_beam_stall(&s) == s.beamMasterLast + 4, "the field's HDMA set-up at its start");
+  /* A host that places the CPU's bus cycles (the edge hook) takes the field's
+   * HDMA set-up at H = 12 + (line 0's start clock & 7), not at the line start:
+   * with the beam already on line 0, before that point, the stall is still
+   * ahead. A bound that looked at the next line's point instead would let an
+   * idle skip run across it, and the CPU would pay it at the end of the skip
+   * rather than at the instruction boundary the spinning loop pays it. */
+  g_snes_hdma_edge_hook = setup_hook;
+  setup(&s, &d);
+  s.vPos = 261; s.hPos = 1360;
+  ram[0x100] = 0x81; ram[0x101] = 0x44; ram[0x102] = 0;
+  channel(&d, 0, 0, 0x100, 0x26); dma_startDma(&d, 1, true);
+  CHECK(execute(&s, 10) == 0 && s.vPos == 0 && s.hPos == 6,
+        "the set-up is not charged before its point on line 0");
+  {
+    const uint64_t line0 = s.beamMasterLast - 6u;
+    const uint64_t point = line0 + 12u + (line0 & 7u);
+    CHECK(snes_next_beam_stall(&s) == point, "next stall: the pending set-up on line 0");
+    CHECK(snes_next_beam_point(&s) == point, "the per-instruction bound stops there too");
+    CHECK(stall_walk(&s) > 0, "the walk charges it at that clock and not before");
+    CHECK(snes_next_beam_stall(&s) > s.beamMasterLast, "once charged, the next stall is later");
+  }
+  g_snes_hdma_edge_hook = NULL;
   s.hdmaBeamOff = true;
   CHECK(snes_next_beam_stall(&s) == UINT64_MAX && snes_next_beam_point(&s) == UINT64_MAX,
         "no beam-owned HDMA: no stall ahead");

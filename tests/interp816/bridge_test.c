@@ -906,7 +906,7 @@ static void idle_loop_ff_cases(void) {
 
     printf("[S30] idle-loop fast-forward: same as spinning to each deadline\n");
     ff_entry(wait_dp, sizeof wait_dp, 3, wait_dp_steps, 2);
-    { static const uint64_t spans[] = {700, 5000, 12345, 20011, 50000, 50003};
+    { static const uint64_t spans[] = {700, 5000, 12345, 20011, 50000, 50003, 151564};
       for (unsigned k = 0; k < sizeof spans / sizeof *spans; k++) {
           char what[64]; snprintf(what, sizeof what, "deadline +%llu", (unsigned long long)spans[k]);
           g_ff.span = spans[k];
@@ -2478,6 +2478,37 @@ int main(int argc, char **argv) {
               s.master < 1000 + g_s18_span && d.interpreted * 10 < s.interpreted,
               "step cap: site=%d/%d interpreted=%u/%u", s.site, d.site,
               s.interpreted, d.interpreted); }
+      g_s18_span = 50000;
+
+      /* An HDMA stall inside the wait. Spinning pays it at the instruction
+       * boundary the beam reaches it at, which moves the wait loop's phase
+       * against the deadline: the NMI lands on another instruction of the
+       * loop. A replay that charged it after the last replayed step would end
+       * the loop a step or two off. Each run is also on the refresh grid
+       * (every ~1364 clocks), long ones across 100+ points. */
+      printf("[S18] HDMA stall and refresh inside the replayed wait: same boundary\n");
+      g_test_refresh_lines = 1;
+      { static const uint64_t spans[] = {9100, 9101, 9107, 9113, 9119, 30011, 151564};
+        static const uint64_t stalls[] = {36, 48};
+        int each_replayed = 1;
+        for (unsigned k = 0; k < sizeof spans / sizeof *spans; k++)
+          for (unsigned q = 0; q < 2; q++) {
+            g_s18_span = spans[k];
+            g_test_stall_at = 1000 + 9000; g_test_stall_clocks = (uint32_t)stalls[q];
+            g_test_refresh_upto = 0; g_test_refresh_stalls = 0;
+            const S18Run s = s18_run(wait, sizeof wait, 0, 1);
+            g_test_stall_at = 1000 + 9000; g_test_stall_clocks = (uint32_t)stalls[q];
+            g_test_refresh_upto = 0; g_test_refresh_stalls = 0;
+            const S18Run d = s18_run(wait, sizeof wait, 0x008904, 1);
+            if (!s18_same(&s, &d)) { s18_print("spin", &s); s18_print("replay", &d); }
+            CHECK(s18_same(&s, &d),
+                  "HDMA stall %llu, span %llu: replay differs from spinning",
+                  (unsigned long long)stalls[q], (unsigned long long)spans[k]);
+            if (spans[k] > 20000 && d.interpreted * 10 >= s.interpreted) each_replayed = 0;
+          }
+        CHECK(each_replayed, "the long waits were not replayed");
+        g_test_stall_at = UINT64_MAX; g_test_stall_clocks = 0; }
+      g_test_refresh_lines = 0;
       g_s18_span = 50000;
 
       /* Negative cases: each must run exactly as if nothing were declared,

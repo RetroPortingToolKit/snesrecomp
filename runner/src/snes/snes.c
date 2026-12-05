@@ -913,6 +913,15 @@ static void snes_sync_clock(Snes *snes, uint64_t master_clock, bool executing,
   snes->cpuClockSyncing = false;
 }
 
+/* The clock where the field's HDMA set-up halts the CPU, while that halt is
+ * still to come: the beam is on line 0 before the point (H = 12 + the line's
+ * start clock & 7) and the walk has loaded the channels but not yet charged the
+ * request. 0 when none is pending. */
+static uint64_t snes_hdma_setup_point(const Snes *snes) {
+  if (!s_hdma_setup_work || snes->vPos != 0u || snes->hPos > s_hdma_setup_h) return 0;
+  return snes->beamMasterLast + (s_hdma_setup_h - snes->hPos);
+}
+
 /* The next point where the beam walk can run HDMA at all: this line's H=1104
  * point on a visible line, else the next line start. Never later than
  * snes_next_beam_stall and O(1) without looking at the channels, for a caller
@@ -920,6 +929,8 @@ static void snes_sync_clock(Snes *snes, uint64_t master_clock, bool executing,
 uint64_t snes_next_beam_point(const Snes *snes) {
   if (snes->hdmaBeamOff) return UINT64_MAX;
   const uint32_t h = snes->hPos;
+  const uint64_t setup = snes_hdma_setup_point(snes);
+  if (setup) return setup;
   if (snes->vPos < 225u && h < 1104u) return snes->beamMasterLast + (1104u - h);
   const uint32_t len = snes_line_clocks(snes, snes->vPos, snes->fieldParity);
   return snes->beamMasterLast + (h < len ? len - h : 0u);
@@ -929,7 +940,9 @@ uint64_t snes_next_beam_point(const Snes *snes) {
  * that costs clocks: the H=1104 point of a visible line when a channel will
  * transfer or load there (enabled, and pending its first load or not
  * terminated), and the start of line 0 when a channel is enabled (the field's
- * set-up). Channel state changes between those points only through register
+ * set-up; where the host places the CPU's bus cycles, the set-up's halt comes
+ * at H = 12 + the line's start clock & 7 and, once the walk is on line 0, is
+ * the stall ahead until it is charged). Channel state changes between those points only through register
  * writes, which sync the beam themselves, so the answer holds until the next
  * walk or write. */
 uint64_t snes_next_beam_stall(const Snes *snes) {
@@ -943,6 +956,8 @@ uint64_t snes_next_beam_stall(const Snes *snes) {
     if (!ch->terminated || (dma->hdmaPendingInit & (1u << i))) { live = true; break; }
   }
   if (!enabled) return UINT64_MAX;
+  const uint64_t setup = snes_hdma_setup_point(snes);
+  if (setup) return setup;
   const uint32_t v = snes->vPos, h = snes->hPos;
   if (live && v < 225u && h < 1104u) return snes->beamMasterLast + (1104u - h);
   if (live && v + 1u < 225u)

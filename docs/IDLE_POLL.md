@@ -113,9 +113,17 @@ boundary:
   before the detector runs.
 
 The interpreted loop syncs the beam after every step; the replay syncs it at
-APU flushes and at the end. The CPU cannot observe the difference: the
+APU flushes and at the end, except from the first clock where the walk can
+matter: one clock past an H/V IRQ match (the latch) or an HDMA stall point
+(`snes_next_beam_stall`, including the field's set-up on line 0 while its halt
+is still ahead). From there the replay syncs after every step, as the
+interpreter does. The CPU cannot read the difference in the polled memory: the
 replayed cycle reads no MMIO (guard 3), no IRQ can be taken (guard 6), and
-HDMA cannot write the polled memory (guard 8).
+HDMA cannot write the polled memory (guard 8). But an HDMA stall delays the
+loop, and the deadline then falls on another instruction of it (the NMI
+resumes one instruction earlier or later); a replay that charged the stall
+after its last step would end the loop off by an instruction and the clock
+with it.
 
 ## Tests
 
@@ -234,9 +242,10 @@ The limit is the earliest of:
   This bound applies even with I set: the latch ends the beam's walk at that
   clock, so a skip that crossed it would sync the beam differently;
 - while any channel runs HDMA, the next point where the beam walk may stall
-  the CPU (`snes_next_beam_stall`: a visible line's HDMA point or the next
-  line start). The stall is charged at the instruction boundary where the
-  beam reaches it; a skip across it would charge it later.
+  the CPU (`snes_next_beam_stall`: the field's set-up halt while it is still
+  ahead on line 0 (H = 12 + the line's start clock & 7), a visible line's HDMA
+  point, or the next line start). The stall is charged at the instruction
+  boundary where the beam reaches it; a skip across it would charge it later.
 
 APU flush thresholds and the refresh points are not limits: the skip charges
 them step by step, at the same clocks an interpreted step would. Iterations
