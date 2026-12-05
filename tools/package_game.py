@@ -359,8 +359,11 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         # Use the environment that built the frozen payload, rather than
         # requiring PyInstaller in the caller's global Python installation.
         scan_python=json.loads((build_dir/'build-python.json').read_text())['executable']
-    subprocess.run([scan_python,'-B',str(Path(__file__).with_name('source_image_scan.py')),
-        '--rom',str(original_image),'--stage',str(stage)],check=True)
+    scan_args=[scan_python,'-B',str(Path(__file__).with_name('source_image_scan.py')),
+        '--rom',str(original_image),'--stage',str(stage)]
+    if os.name == 'nt':
+        for directory in runtime_dirs:scan_args+=['--runtime-dir',str(directory)]
+    subprocess.run(scan_args,check=True)
     if appimage:
         if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
         image=stage/(metadata['name']+'.AppImage')

@@ -26,14 +26,9 @@ def fields(path):
     return result
 
 
-def collect_windows_notices(stage: Path, search_dirs, compiler: Path) -> None:
-    """Fail on an unattributed DLL or static CRT; copy all owning-package notices.
-
-    A staged DLL must match the installed package's complete file hash. The
-    package database, rather than a fixed DLL allow-list, defines the closure.
-    """
+def _installed_packages(paths):
     roots = []
-    for path in [compiler, *map(Path, search_dirs)]:
+    for path in map(Path, paths):
         for root in (path.resolve(), *path.resolve().parents):
             if (root / 'var/lib/pacman/local').is_dir():
                 if root not in roots:
@@ -53,7 +48,10 @@ def collect_windows_notices(stage: Path, search_dirs, compiler: Path) -> None:
                     by_name.setdefault(leaf, []).append((package, relative))
                 if leaf in ('crt2.o', 'libmingw32.a', 'libmingwex.a'):
                     by_path[root / relative] = package
-    components = []
+    return by_name, by_path
+
+
+def _attributed_libraries(stage, by_name):
     for library in sorted(stage.rglob('*')):
         if library.suffix.lower() != '.dll' or not library.is_file():
             continue
@@ -68,7 +66,23 @@ def collect_windows_notices(stage: Path, search_dirs, compiler: Path) -> None:
                 break
         if package is None:
             raise ValueError(f'Cannot attribute bundled Windows runtime: {library.relative_to(stage)}')
-        components.append((library.relative_to(stage).as_posix(), package))
+        yield library.relative_to(stage).as_posix(), package, wanted
+
+
+def verified_windows_libraries(stage: Path, search_dirs):
+    """Full hashes of unmodified package-owned DLLs, for original-image scans."""
+    by_name, _ = _installed_packages(search_dirs)
+    return {wanted for _, _, wanted in _attributed_libraries(stage, by_name)}
+
+
+def collect_windows_notices(stage: Path, search_dirs, compiler: Path) -> None:
+    """Fail on an unattributed DLL or static CRT; copy all owning-package notices.
+
+    A staged DLL must match the installed package's complete file hash. The
+    package database, rather than a fixed DLL allow-list, defines the closure.
+    """
+    by_name, by_path = _installed_packages([compiler, *search_dirs])
+    components = [(name, package) for name, package, _ in _attributed_libraries(stage, by_name)]
     # These startup/runtime objects are statically linked into MinGW programs.
     prefix = compiler.resolve().parent.parent
     for name in ('crt2.o', 'libmingw32.a', 'libmingwex.a'):
