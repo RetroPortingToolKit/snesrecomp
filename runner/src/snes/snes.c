@@ -115,6 +115,15 @@ static bool snes_irq_match_blocked(uint32_t v, uint32_t h_match, uint32_t line_l
   return v == 261u && h_match + 4u == line_len;
 }
 
+/* The H match of the short line (1360 clocks, no long dots) at HTIME 339: (339 + 1) * 4 is the line's length, so
+ * the match is the clock the next line starts at (the MiSTer core's H counter compares dots, and dot 339 is the
+ * last one; bsnes reaches it through its wrapped counter), with the V comparator still on the short line. Line
+ * 241, H=0, is that clock. A normal line has no such match: its last dot ends at 1364, past HTIME 339's 1360. */
+static bool snes_irq_short_end_match(const Snes *snes, uint32_t v, bool parity) {
+  return v == 241u && snes->hIrqEnabled && SNES_IRQ_TARGET_H(snes) == 1360u &&
+         (!snes->vIrqEnabled || snes->vTimer == 240u) && snes_line_clocks(snes, 240u, parity) == 1360u;
+}
+
 bool snes_irq_line_up(const Snes *snes, uint64_t now) {
   if (!snes->inIrq) return false;
   return !snes->irqMatchMaster || now >= snes->irqMatchMaster + SNES_IRQ_LINE_DELAY;
@@ -135,6 +144,10 @@ bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out) {
   for (uint32_t scanned = 0; scanned <= 262u; scanned++) {
     const uint32_t len = snes_line_clocks(snes, v, parity);
     const bool line_matches = !snes->vIrqEnabled || v == snes->vTimer;
+    if (h == 0u && snes_irq_short_end_match(snes, v, parity)) {
+      *out = now + delta;
+      return true;
+    }
     if (line_matches && target_h >= h && target_h < len &&
         !snes_irq_match_blocked(v, target_h, len)) {
       *out = now + delta + (uint64_t)(target_h - h);
@@ -584,6 +597,25 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
   uint32_t len = snes_line_clocks(snes, v, parity);
   uint32_t consumed = 0;
   while (clocks) {
+    /* The short line's end-of-line match: the clock this line starts at. The walk stops one clock past it, as
+     * for any match. */
+    if (check_irq && !s_raster_irq_beam_off && h == 0u && snes_irq_short_end_match(snes, v, parity)) {
+      snes->irqMatchMaster = snes->beamMasterLast + consumed;
+      snes->inIrq = true;
+      snes->dbgIrqLatches++;
+      snes->dbgLatchedThisField = 1;
+      h = 1u;
+      consumed += 1u;
+      snes->hPos = (uint16_t)h;
+      snes->vPos = (uint16_t)v;
+      snes->fieldParity = parity;
+      snes->inVblank = v >= 225u;
+      if (snes->dma && snes->dma->dmaBusy) {
+        clocks -= 1u;
+        continue;
+      }
+      return consumed;
+    }
     uint32_t span = len - h;
     if (span > clocks) span = clocks;
     /* Only beam-owned HDMA needs an HBlank boundary. Frame-model hosts walk
@@ -785,9 +817,13 @@ uint32_t snes_master_clocks_until_irq(const Snes *snes) {
   if (target_h >= 1364u) return 0;                 /* unreachable H target */
 
   if (!snes->vIrqEnabled) {
-    /* H-only: fires every line — later this line, or on the next. */
-    return target_h > h ? (target_h - h)
-                        : (uint32_t)snes_clocks_to_line_ahead(snes, 1) + target_h;
+    /* H-only: fires every line — later this line, or on the next. The match at the last dot of the field's
+     * last line is dropped (snes_irq_match_blocked): the one after it. */
+    if (target_h > h && !snes_irq_match_blocked(v, target_h, snes_line_clocks(snes, v, snes->fieldParity)))
+      return target_h - h;
+    uint64_t d = snes_clocks_to_line_ahead(snes, 1) + target_h;
+    if (snes_irq_match_blocked((v + 1u) % 262u, target_h, 1364u)) d += 1364u;
+    return (uint32_t)d;
   }
 
   {
@@ -796,6 +832,7 @@ uint32_t snes_master_clocks_until_irq(const Snes *snes) {
     uint32_t lines;
     uint64_t d;
     if (target_v >= 262u) return 0;
+    if (snes_irq_match_blocked(target_v, target_h, 1364u)) return 0;   /* dropped every field */
     if (target_v > v)      lines = target_v - v;
     else if (target_v < v) lines = 262u - v + target_v;
     else                   lines = (target_h > h) ? 0u : 262u;
@@ -1033,6 +1070,9 @@ static bool snes_irq_condition(const Snes *snes, bool h_en, bool v_en, uint16_t 
   int64_t h;
   int v;
   snes_beam_at_clock(snes, at - SNES_IRQ_LINE_DELAY, &h, &v, NULL);
+  if (h == 0 && h_en && v == 241 && h_timer == 339u && (!v_en || v_timer == 240u) &&
+      snes_line_clocks(snes, 240u, snes->fieldParity) == 1360u)
+    return true;   /* the short line's end-of-line match (snes_irq_short_end_match) */
   if (v_en && v != (int)v_timer) return false;
   if (h_en && h != ((int64_t)h_timer + 1) * 4) return false;
   if (snes_irq_match_blocked((uint32_t)v, (uint32_t)h,
