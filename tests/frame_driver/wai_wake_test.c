@@ -13,7 +13,9 @@
  * Cases: the V+H IRQ comparator at four H targets (rise phases 0, 4, 2, 0
  * against the grid), with I set and clear; the field's NMI after WAIs at three
  * offsets into the field; a line already up when the WAI runs; a state saved while halted and loaded
- * into a driver that has forgotten the halt. */
+ * into a driver that has forgotten the halt. Mode "refresh" (the exact driver with DRAM refresh on):
+ * each line's refresh point stretches the idle cycle it falls in by 40 clocks, which moves the grid
+ * by 4 clocks a line, so a WAI halted across a field wakes up to 4 clocks off without it. */
 #define main hdma_harness_main
 #include "../dma/hdma_timing_test.c"
 #undef main
@@ -118,19 +120,35 @@ static const SnesBeamFrameHooks s_test_hooks = { .interrupt_entry = on_entry };
 /* WDC65816::instructionWait on the 6-clock idle grid: the line is seen when it
  * rose at or before the start of an idle cycle; that cycle completes and one
  * more follows. */
+/* With DRAM refresh on ("refresh" mode), the CPU stalls 40 clocks at the end
+ * of the idle cycle a line's refresh point falls in (CPU::step checks it after
+ * every bus cycle): H = 538 - (the line's start clock & 7), every line 1364
+ * clocks from the field's start here. */
+static bool s_refresh;
+static uint64_t s_field;
+static uint64_t idle(uint64_t t) {
+  const uint64_t e = t + 6;
+  if (s_refresh && t >= s_field) {
+    for (uint64_t line = s_field + (t - s_field) / 1364u * 1364u; line <= e; line += 1364u) {
+      const uint64_t point = line + 538u - (line & 7u);
+      if (point > t && point <= e) return e + 40;
+    }
+  }
+  return e;
+}
 static uint64_t reference_resume(uint64_t fetch_end, uint64_t rise) {
   uint64_t t = fetch_end;
   for (;;) {
     const bool seen = rise <= t; /* lastCycle() at the cycle's start */
-    t += 6;                      /* idle() */
+    t = idle(t);                 /* idle() */
     if (seen) break;
   }
-  return t + 6;                  /* the idle() after the loop */
+  return idle(t);                /* the idle() after the loop */
 }
 
 static void new_field(uint64_t f) {
   g_snes->vPos = 225; g_snes->hPos = 0; g_snes->fieldParity = false;
-  g_snes->beamMasterLast = f; g_cpu.master_cycles = f;
+  g_snes->beamMasterLast = f; g_cpu.master_cycles = f; s_field = f;
   g_snes->inIrq = false; g_snes->rdnmiPending = false;
   g_snes->hIrqEnabled = g_snes->vIrqEnabled = false; g_snes->nmiEnabled = false;
   s_resume_at = s_int_at = 0;
@@ -244,10 +262,11 @@ static void save_load_case(int pre) {
 
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "exact";
-  s_exact = strcmp(mode, "exact") == 0;
+  s_refresh = strcmp(mode, "refresh") == 0;
+  s_exact = s_refresh || strcmp(mode, "exact") == 0;
   test_enable_irq_hw_rules(1);   /* the WAI wake clock is part of the opt-in rules */
   setenv("SNESRECOMP_BEAM_EXACT", s_exact ? "1" : "0", 1);
-  setenv("SNESRECOMP_REFRESH_AT_BEAM", "0", 1);
+  setenv("SNESRECOMP_REFRESH_AT_BEAM", s_refresh ? "1" : "0", 1);
   setenv("SNESRECOMP_SHORT_LINE", "0", 1);
   static Snes snes;
   static Dma dma;
@@ -264,8 +283,10 @@ int main(int argc, char **argv) {
     irq_case(h, true);
     irq_case(h, false);
   }
-  pending_case();
+  if (!s_refresh) pending_case();
   for (int pre = 0; pre < 3; pre++) nmi_case(pre);
+  /* Long halts across many lines' refresh points, at every phase of the grid. */
+  if (s_refresh) for (int pre = 3; pre < 9; pre++) nmi_case(pre);
   for (int pre = 0; pre < 3; pre++) save_load_case(pre);
 
   printf("WAI wake (%s): the 6-clock idle grid, one cycle to see the line, one after PASS\n", mode);

@@ -164,15 +164,37 @@ static void wai_halt(void) {
   s_wai_rise = 0;
 }
 
+/* DRAM refresh inside a halted WAI: the refresh point stretches the idle
+ * cycle it falls in by the 40-clock stall, so every later cycle of the grid
+ * moves by 40 (4 clocks against the 6-clock cycle). */
+static bool wai_refresh_in(uint64_t b, uint64_t e) {
+  return snes_refresh_at_beam() && snes_next_refresh(g_snes, b) <= e;
+}
+
+/* One idle cycle from the boundary `b`: where it ends. */
+static uint64_t wai_idle_cycle(uint64_t b) {
+  const uint64_t e = b + BFD_WAI_IDLE_CLOCKS;
+  return wai_refresh_in(b, e) ? e + 40u : e;
+}
+
+/* The end of the first idle cycle from the boundary `b` that ends at or after
+ * `at`, stepping from refresh point to refresh point. */
+static uint64_t wai_idle_until(uint64_t b, uint64_t at) {
+  while (b < at) {
+    const uint64_t p = snes_refresh_at_beam() ? snes_next_refresh(g_snes, b) : UINT64_MAX;
+    const uint64_t to = p < at ? p : at;
+    b += ((to - b + BFD_WAI_IDLE_CLOCKS - 1u) / BFD_WAI_IDLE_CLOCKS) * BFD_WAI_IDLE_CLOCKS;
+    if (p <= b) b += 40u;
+  }
+  return b;
+}
+
 /* The clock a halted CPU resumes at for a line that rose at `rise` (0: up
- * before the WAI ran). */
+ * before the WAI ran): the cycle that sees it and one more. */
 static uint64_t wai_resume_clock(uint64_t done, uint64_t rise) {
   const uint64_t start = done - BFD_WAI_TAIL_CLOCKS; /* end of the fetch */
-  uint64_t seen = start;
-  if (rise > start)
-    seen += ((rise - start + BFD_WAI_IDLE_CLOCKS - 1u) / BFD_WAI_IDLE_CLOCKS) *
-            BFD_WAI_IDLE_CLOCKS;
-  return seen + BFD_WAI_TAIL_CLOCKS;
+  const uint64_t seen = rise > start ? wai_idle_until(start, rise) : start;
+  return wai_idle_cycle(wai_idle_cycle(seen));
 }
 
 /* End the halt for a line that rose at `rise`, moving the CPU clock on to

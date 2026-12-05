@@ -282,6 +282,7 @@ echo "=== WAI wake clock (6-clock idle grid, IRQ and NMI phases) ==="
     $GC_SECTIONS_LINKER -lm -o "$OUT/wai_wake_test"
 "$OUT/wai_wake_test" exact
 "$OUT/wai_wake_test" plain
+"$OUT/wai_wake_test" refresh
 
 echo "=== fiber snapshot (rewindable execution position) ==="
 # Darwin exposes the POSIX context API but marks it deprecated.
