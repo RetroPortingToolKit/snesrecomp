@@ -40,7 +40,6 @@ static void apu_native_timer(Timer *timer, uint32_t clocks, unsigned period,
 }
 
 static void apu_runCycles_native(Apu *apu, uint32_t clocks) {
-  const bool per_clock = dsp_perClock();
   while (clocks) {
     apu_drainPortQueue(apu);
     if (!apu->cpuCyclesLeft) {
@@ -52,12 +51,16 @@ static void apu_runCycles_native(Apu *apu, uint32_t clocks) {
 #endif
       apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
     }
+    const bool per_clock = dsp_usesClock(apu->dsp);
     uint32_t span = apu->cpuCyclesLeft;
     if (!per_clock) {
       const unsigned sample_phase = apu->cycles & 31u;
       if (!sample_phase) dsp_cycle(apu->dsp);
       const unsigned to_sample = 32u - sample_phase;
       if (span > to_sample) span = to_sample;
+      /* The due native sample may have imported the reference provider.
+       * That sample already consumed this clock; reselect on the next one. */
+      if (dsp_usesClock(apu->dsp)) span = 1;
     }
     if (span > clocks) span = clocks;
     if (apu->portQHead != apu->portQTail) {

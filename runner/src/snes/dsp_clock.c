@@ -1,5 +1,5 @@
 /*
- * The named LLE build's S-DSP, stepped per SPC clock.
+ * The named LLE build's S-DSP and HLE's counted coverage fallback.
  *
  * dsp.c computes a whole output sample at one clock. The hardware spreads a
  * sample over 32 clocks: each voice does its work in nine steps at fixed
@@ -97,6 +97,139 @@ static void brr_decode4(Dsp *dsp, int v) {
     p1 = out >> 1;
   }
   x->bufPos = x->bufPos >= 8 ? 0 : x->bufPos + 4;
+}
+
+static uint16_t import_loop(const Dsp *dsp, unsigned v) {
+  const uint16_t a = (uint16_t)(dsp->dirPage + dsp->channel[v].srcn * 4u + 2u);
+  return (uint16_t)(ram8(dsp, a) | ram8(dsp, (uint16_t)(a + 1)) << 8);
+}
+
+/* Decode only the groups needed to fill the handoff ring. This runs once on
+ * a real miss, not alongside native synthesis. The decoder and its seeds are
+ * the linked reference implementation's, including wrapping APU addresses. */
+static void import_group(Dsp *dsp, unsigned v) {
+  DspClock *c = &dsp->clk;
+  DspClockVoice *x = &c->v[v];
+  c->brrHeader = ram8(dsp, x->brrAdr);
+  c->brrData = ram8(dsp, (uint16_t)(x->brrAdr + x->brrOff));
+  brr_decode4(dsp, (int)v);
+  if (x->brrOff == 7) {
+    x->brrAdr = (c->brrHeader & 1) ? import_loop(dsp, v) : (uint16_t)(x->brrAdr + 9);
+    x->brrOff = 1;
+  } else x->brrOff += 2;
+}
+
+void dsp_clockImportEcho(Dsp *dsp) {
+  DspClock *c = &dsp->clk;
+  for (unsigned i = 0; i < 8; ++i) {
+    c->echoHist[i][0] = dsp->firBufferL[i];
+    c->echoHist[i][1] = dsp->firBufferR[i];
+  }
+  /* Native's index is the next slot; clock 22 increments before filling it. */
+  c->echoHistPos = (uint8_t)((dsp->firBufferIndex + 7u) & 7u);
+  c->echoOff = (uint16_t)(dsp->echoBufferIndex * 4u);
+  c->echoLen = (uint16_t)((dsp->echoBufferIndex + dsp->echoRemain) * 4u);
+  c->esa = (uint8_t)(dsp->echoBufferAdr >> 8);
+  c->echoOn = dsp->echoWrites;
+  c->importedEcho = true;
+}
+
+void dsp_clockImportNative(Dsp *dsp) {
+  DspClock *c = &dsp->clk;
+  memset(c, 0, sizeof(*c));
+  memcpy(c->regs, dsp->ram, sizeof(c->regs));
+  /* Begin just after DAC publication, before the next complete voice sweep.
+   * Voice zero's step 1/2/3a/3b straddle the preceding echo and are latched
+   * explicitly below. No partial dry mix or echo write is replayed. */
+  c->step = 28;
+  c->counter = (uint16_t)dsp->rateCounter;
+  c->noise = dsp->noiseSample & 0x7fff;
+  c->importedNoise = true;
+  c->everyOther = !dsp->evenCycle;
+  c->dir = (uint8_t)(dsp->dirPage >> 8);
+  c->non = c->regs[R_NON]; c->pmon = c->regs[R_PMON] & 0xfe;
+  c->eon = c->regs[R_EON]; c->kof = c->regs[R_KOF];
+  c->endxBuf = c->regs[R_ENDX];
+  dsp_clockImportEcho(dsp);
+  for (unsigned v = 0; v < 8; ++v) {
+    const DspChannel *n = &dsp->channel[v];
+    DspClockVoice *x = &c->v[v];
+    x->env = x->envPrev = n->gain;
+    x->envx = (uint8_t)(n->gain >> 4);
+    x->mode = n->adsrState == 4 ? M_RELEASE : n->adsrState == 0 ? M_ATTACK :
+              n->adsrState == 1 ? M_DECAY : M_SUSTAIN;
+    if (n->keyOn) c->konNew |= (uint8_t)(1u << v);
+    x->konDelay = dsp->konDelay[v];
+    if (x->konDelay) {
+      x->brrAdr = n->decodeOffset; x->brrOff = 1;
+      x->env = x->envPrev = 0;
+      /* Native hasn't decoded during its silent delay. Reconstruct just the
+       * reference's already-prefetched groups, without consuming a sample. */
+      for (unsigned groups = x->konDelay < 4 ? 4u - x->konDelay : 0; groups; --groups)
+        import_group(dsp, v);
+      continue;
+    }
+    if (!(dsp->coverage.valid & (1u << v))) {
+      x->brrAdr = n->decodeOffset; x->brrOff = 1; x->pos = 0x4000;
+      continue;
+    }
+    /* Native interpolates before advancing on the next call; the clock
+     * machine already advanced after its previous output. Put that next
+     * position in the ring, preserving the three samples of history. */
+    uint32_t pitch = n->pitch;
+    if (v && n->pitchModulation) {
+      pitch = (pitch * ((dsp->channel[v - 1].sampleOut >> 4) + 0x400)) >> 10;
+      if (pitch > 0x3fff) pitch = 0x3fff;
+    }
+    const uint32_t next = n->pitchCounter + pitch;
+    const int sample = (int)(next >> 12);
+    /* The first group starts at/before the oldest interpolation sample.
+     * -4 has one unused padding sample; only -3..-1 are ever observed. */
+    const int group = dsp_brr_group(next);
+    const uint16_t block = (uint16_t)(n->decodeOffset - 9);
+    const uint16_t following = (n->previousFlags & 1) ? import_loop(dsp, v) : (uint16_t)(block + 9);
+    if (group >= 16) {
+      x->buf[10] = (int16_t)(n->decodeBuffer[17] * 2);
+      x->buf[11] = (int16_t)(n->decodeBuffer[18] * 2);
+      x->brrAdr = following; x->brrOff = 1;
+      import_group(dsp, v); import_group(dsp, v);
+    } else {
+      unsigned i = 0;
+      for (; i < 8 && group + (int)i < 16; ++i) {
+        const int index = group + (int)i + 3;
+        x->buf[i] = index >= 0 ? (int16_t)(n->decodeBuffer[index] * 2) : 0;
+      }
+      x->bufPos = (uint8_t)i;
+      if (i < 8) {
+        x->brrAdr = following; x->brrOff = 1;
+        import_group(dsp, v);
+      } else if (group + 8 == 16) {
+        x->brrAdr = following; x->brrOff = 1;
+      } else {
+        x->brrAdr = block;
+        x->brrOff = (uint8_t)(1 + (group + 8) / 2);
+      }
+    }
+    /* Once the imported decoder passes a non-looping end block, it cannot
+     * see that block's release header again. Preserve native's terminal
+     * release instead of sustaining the imported envelope at the loop target. */
+    if ((n->previousFlags & 3) == 1 && x->brrAdr != block) {
+      x->mode = M_RELEASE;
+      x->env = x->envPrev = 0;
+    }
+    /* Slots 0..7 hold history/lookahead. The first step 4 fills 8..11, then
+     * rotates to zero. Fractional pitch and the next compressed group agree. */
+    x->bufPos = 8;
+    x->pos = ((4 + sample - 3 - group) << 12) | (int)(next & 0xfff);
+  }
+  c->srcn = vreg(c, 1, V_SRCN);
+  c->dirAdr = (uint16_t)(dsp->dirPage + dsp->channel[0].srcn * 4u);
+  const uint16_t a = (uint16_t)(c->dirAdr + (c->v[0].konDelay ? 0 : 2));
+  c->nextAdr = (uint16_t)(ram8(dsp, a) | ram8(dsp, (uint16_t)(a + 1)) << 8);
+  c->adsr1 = vreg(c, 0, V_ADSR1);
+  c->pitch = dsp->channel[0].pitch;
+  c->brrHeader = ram8(dsp, c->v[0].brrAdr);
+  c->brrData = ram8(dsp, (uint16_t)(c->v[0].brrAdr + c->v[0].brrOff));
 }
 
 static int32_t gauss4(const DspClockVoice *x) {
@@ -258,6 +391,13 @@ static void echo_write(Dsp *dsp, uint16_t a, int32_t v) {
 }
 static void echo_clock(Dsp *dsp, int clock) {
   DspClock *c = &dsp->clk;
+  /* DAC publication precedes clocks 28..30's writes on this path. Native
+   * has already completed those writes and imported the NEXT echo cursor.
+   * Do not replay a zero partial echo or advance that cursor a second time. */
+  if (c->importedEcho) {
+    if (clock == 30) c->importedEcho = false;
+    return;
+  }
   switch (clock) {
     case 22:
       c->echoHistPos = (c->echoHistPos + 1) & 7;
@@ -316,6 +456,7 @@ static void emit_sample(Dsp *dsp, Dsp *filtered) {
   }
   if (c->regs[R_FLG] & 0x40) l = r = 0;
   c->out[0] = c->out[1] = 0;
+  dsp->coverage.samples++;
   if (dsp->suppressOutput) return;
   uint32_t fill = dsp->sampleWrite - dsp->sampleRead;
   int dropped = fill >= DSP_SAMPLE_RING;
@@ -358,6 +499,7 @@ static void voice_step(Dsp *dsp, int v, int s) {
 }
 
 void dsp_clock(Dsp *dsp) {
+  dsp_commitFallback(dsp);
   s_reference_clocks++;
   DspClock *c = &dsp->clk;
   int clock = c->step;
@@ -372,8 +514,9 @@ void dsp_clock(Dsp *dsp) {
   if (clock == 30) {
     if (c->everyOther) { c->kon = c->konNew; c->kof = c->regs[R_KOF]; }
     c->counter = c->counter ? (uint16_t)(c->counter - 1) : 0x77ff;
-    if (rate_due(c, c->regs[R_FLG] & 31))
+    if (!c->importedNoise && rate_due(c, c->regs[R_FLG] & 31))
       c->noise = (((c->noise << 14) ^ (c->noise << 13)) & 0x4000) ^ (c->noise >> 1);
+    c->importedNoise = false;
   }
   for (int i = 0; i < 3; i++) {
     int v = kSchedule[clock][i][0], step = kSchedule[clock][i][1];

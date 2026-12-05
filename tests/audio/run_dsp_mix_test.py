@@ -19,7 +19,7 @@ base = [args.cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I' + str(root / 'runner/src'), '-I' + str(root / 'runner/src/snes'),
         '-ffunction-sections', '-fdata-sections']
 source = root / 'runner/src/snes/dsp.c'
-names = re.findall(r'^(?:bool|void|Dsp\*|Dsp \*|int16_t|uint32_t|uint8_t) '
+names = re.findall(r'^(?:bool|void|Dsp\*|Dsp \*|int16_t|uint64_t|uint32_t|uint8_t) '
                    r'(dsp_\w+)\(', source.read_text(), re.M)
 assert 'dsp_init' in names
 env = {key: value for key, value in os.environ.items()
@@ -36,7 +36,8 @@ binary = build / ('dsp_mix_test.exe' if os.name == 'nt' else 'dsp_mix_test')
 sources = [root / 'tests/audio/dsp_mix_test.c', build / 'reference.o',
            build / 'native.o', root / 'runner/src/snes/dsp_clock.c',
            root / 'runner/src/snes/dsp_shadow.c',
-           root / 'runner/src/snes/audio_shadow.c', root / 'runner/src/audio_trace.c']
+           root / 'runner/src/snes/audio_shadow.c', root / 'runner/src/audio_trace.c',
+           root / 'runner/src/execution_mode.c']
 gc = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
 run(base + [str(path) for path in sources] + [gc, '-lm', '-o', str(binary)])
 run([str(binary)])
