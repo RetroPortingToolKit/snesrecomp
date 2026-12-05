@@ -86,6 +86,15 @@ uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
   return line + 538u - (line & 7u);
 }
 
+/* Master clocks a DRAM refresh stall adds to an access made `lead` clocks
+ * after the instruction that started at `start`: the stall of a refresh point
+ * from the start up to the access is not yet in the clock (it is charged when
+ * the instruction ends), but the access comes after it. */
+uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
+  if (!snes_refresh_at_beam()) return 0;
+  return snes_next_refresh(snes, start - 1u) <= start + lead ? 40u : 0u;
+}
+
 /* The beam (H in master clocks, V, whether its line is the short one) at
  * master clock `at`, either side of its last sync. */
 static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,
@@ -157,7 +166,8 @@ extern bool (*g_ppu_beam_hook)(uint16_t adr, uint16_t *h_clock, uint16_t *v);
 static void snes_beam_at(uint32_t lead, int64_t *h_out, int *v_out) {
   const Snes *snes = s_latch_snes;
   extern uint64_t rtl_cpu_master_now(void);
-  const uint64_t at = rtl_cpu_master_now() + lead;
+  const uint64_t start = rtl_cpu_master_now();
+  const uint64_t at = start + lead + snes_refresh_stall(snes, start, lead);
   snes_beam_at_clock(snes, at, h_out, v_out, NULL);
 }
 
@@ -181,7 +191,8 @@ static void snes_latch_position(uint16_t *h_dot, uint16_t *v_out) {
   uint32_t lead = interp_bridge_access_lead(0x2137, 0xffffffffu);
   if (lead == 0xffffffffu) lead = interp_bridge_access_lead(0x4201, 0);
   extern uint64_t rtl_cpu_master_now(void);
-  const uint64_t at = rtl_cpu_master_now() + lead;
+  const uint64_t start = rtl_cpu_master_now();
+  const uint64_t at = start + lead + snes_refresh_stall(s_latch_snes, start, lead);
   int64_t h;
   int v;
   bool short_line;
@@ -252,10 +263,10 @@ void snes_free(Snes* snes) {
 
 /* RTLS v5 and earlier serialized beamMasterLast between vPos and
  * apuCatchupCycles (+8 bytes). v6+ keeps it host-only (before hPos). */
-static uint32_t s_saveload_version = 12;
+static uint32_t s_saveload_version = 13;
 
 void snes_saveload_set_version(uint32_t version) {
-  s_saveload_version = version ? version : 12;
+  s_saveload_version = version ? version : 13;
 }
 
 uint32_t snes_saveload_get_version(void) { return s_saveload_version; }
@@ -932,7 +943,9 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
       if (hb_exact || vj_exact) {
         extern uint64_t rtl_cpu_master_now(void);
         extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
-        const uint64_t at = rtl_cpu_master_now() + interp_bridge_access_lead(0x4212, 20);
+        const uint64_t start = rtl_cpu_master_now();
+        const uint32_t lead = interp_bridge_access_lead(0x4212, 20);
+        const uint64_t at = start + lead + snes_refresh_stall(snes, start, lead);
         int64_t h;
         int v;
         snes_beam_at_clock(snes, at, &h, &v, NULL);

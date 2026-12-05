@@ -224,6 +224,10 @@ uint32_t snes_line_clocks(const Snes *snes, uint32_t v, bool parity);
 bool snes_refresh_at_beam(void);
 /* The first refresh point after master clock `after`. */
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after);
+/* 40 when a refresh point lies from `start` to `start + lead` (an access
+ * `lead` clocks into the instruction that began at `start` follows its stall,
+ * which the clock only pays at the instruction's end), else 0. */
+uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead);
 
 /* Freeze (1) / release (0) the beam across an IRQ handler dispatch — see the
  * comment on the implementation. The host's frame loop brackets
