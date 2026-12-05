@@ -94,8 +94,11 @@ static bool irq_line_asserted(void) {
   return g_snes->inIrq || cart_irq_pending();
 }
 
+/* The IRQ is taken at this boundary: the line is asserted and the last
+ * instruction's poll saw I clear (after CLI one instruction later, after SEI
+ * still; interp_bridge_irq_poll_i). */
 static bool irq_wanted(void) {
-  return !g_cpu._flag_I && irq_line_asserted();
+  return !interp_bridge_irq_poll_i(&g_cpu) && irq_line_asserted();
 }
 
 /* Master clocks the CPU has spent that the beam has not walked yet: the walk
@@ -130,6 +133,7 @@ static void run_interrupt(uint32_t vector, uint64_t deadline) {
    * split, then waits for H-blank -- and the handler spins to the step cap.
    * The bridge yields at the instruction that latched the IRQ, so the handler
    * already starts where the real CPU would take it. */
+  interp_bridge_irq_poll_reset();
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
   interp_bridge_set_master_deadline(deadline);
   (void)interp_bridge_run_interrupt(&g_cpu, vector);
@@ -227,6 +231,7 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
   const uint32_t vector = read_vector(vector_address);
   const unsigned cycles = cpu_interrupt_entry_cycles(&g_cpu);
   const uint32_t clocks = cpu_interrupt_entry_clocks(&g_cpu, s_resume_pc, vector_address);
+  interp_bridge_irq_poll_reset();
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
   g_cpu.cycles += cycles;
   g_cpu.master_cycles += clocks;

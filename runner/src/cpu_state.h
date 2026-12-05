@@ -853,6 +853,10 @@ RecompReturn interp_tier_dispatch_bank_miss(CpuState *cpu, uint32 addr_pc24,
 #define RECOMP_RETURN_LLE_UNWIND_BASE 0x40000000
 int interp_bridge_in_lle_scheduler(void);
 int interp_bridge_lle_master_deadline_reached(const CpuState *cpu);
+/* Record the I flag an instruction's interrupt poll saw, at its end (cycles
+ * already charged): CLI, SEI, REP, SEP and PLP poll before they write I. The
+ * poll at the next boundary uses it instead of the live I (interp_bridge.h). */
+void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i);
 int interp_bridge_lle_unwind_pending(void);
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24);
 /* A compiled RTI. Under a host-delivered interrupt (interp_bridge_run_interrupt) the RTI is the host boundary:

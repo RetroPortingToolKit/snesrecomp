@@ -264,6 +264,7 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
   (void)cpu; return 0;
 }
 int interp_bridge_lle_unwind_pending(void) { return 0; }
+void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i) { (void)cpu; (void)i; }
 int interp_bridge_return_targets_owner(uint16 a, uint16 b) {
   (void)a; (void)b; return 0;
 }

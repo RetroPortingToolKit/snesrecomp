@@ -8,7 +8,10 @@
  *    cycle (6), PB (native mode only), PCH, PCL and P pushed, the two vector
  *    bytes. 8 cycles native, 7 in emulation mode, whose vectors are
  *    $FFFA/$FFFE (cpu.cpp:54,60).
- *  - The driver charges those clocks for an IRQ it takes. */
+ *  - The driver charges those clocks for an IRQ it takes.
+ *  - The driver asks the bridge which I the last instruction's interrupt poll
+ *    saw (interp_bridge_irq_poll_i): right after CLI a pending IRQ waits for
+ *    one more instruction; right after SEI a pending one is still taken. */
 #define main hdma_harness_main
 #include "../dma/hdma_timing_test.c"
 #undef main
@@ -39,9 +42,18 @@ void snes_refresh_exempt(void) {}
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
 uint32_t cpu_region_speed(uint32_t adr) { return (uint32_t)snes_region_speed(adr, g_memsel); }
 
+/* The bridge's poll record (interp_bridge.c): the I the last instruction's
+ * poll saw, valid while the cycle count has not moved on. */
+static uint64_t s_poll_cycles = UINT64_MAX;
+static uint8 s_poll_i;
+uint8 interp_bridge_irq_poll_i(const CpuState *cpu) {
+  return cpu->cycles == s_poll_cycles ? s_poll_i : cpu->_flag_I;
+}
+void interp_bridge_irq_poll_reset(void) { s_poll_cycles = UINT64_MAX; }
+
 /* The scripted CPU: 8-clock, 2-cycle instructions from the entry PC. Like the
  * bridge it stops at the first boundary (after at least one instruction) at
- * which the IRQ line is up and I is clear, or at the deadline. */
+ * which the IRQ line is up and the poll saw I clear, or at the deadline. */
 static uint64_t s_bridge_deadline;
 static uint32_t s_pc;
 static int s_insns;
@@ -56,7 +68,7 @@ int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
     cpu->cycles += 2;
     s_pc++;
     s_insns++;
-    if (g_snes->inIrq && !cpu->_flag_I) break;
+    if (g_snes->inIrq && !interp_bridge_irq_poll_i(cpu)) break;
   } while (s_bridge_deadline && cpu->master_cycles < s_bridge_deadline);
   return 0;
 }
@@ -99,8 +111,9 @@ static uint32_t entry(int emulation, uint16_t s, uint32_t pc24, int nmi) {
   return cpu_interrupt_entry_clocks(&cpu, pc24, cpu_interrupt_vector_address(&cpu, nmi));
 }
 
-/* One field from V=0 H=0 with the IRQ line up from the start. */
-static void run_irq_field(int emulation, uint32_t pc, uint8 live_i) {
+/* One field from V=0 H=0 with the IRQ line up from the start. `poll` is the
+ * I the last instruction's poll saw (-1: no record, the live I). */
+static void run_irq_field(int emulation, uint32_t pc, uint8 live_i, int poll) {
   static uint64_t clock = 1000000;
   clock += 2 * 357368;
   g_snes->vPos = 0; g_snes->hPos = 0; g_snes->beamMasterLast = clock;
@@ -109,6 +122,8 @@ static void run_irq_field(int emulation, uint32_t pc, uint8 live_i) {
   g_cpu.emulation = (uint8)emulation;
   g_cpu.S = emulation ? 0x01FF : 0x1FFF;
   g_cpu._flag_I = live_i;
+  if (poll >= 0) { s_poll_cycles = g_cpu.cycles; s_poll_i = (uint8)poll; }
+  else s_poll_cycles = UINT64_MAX;
   g_snes->nmiEnabled = false;
   g_snes->inIrq = true;
   s_irqs = 0; s_insns = 0;
@@ -155,22 +170,36 @@ int main(void) {
 
   snes_beam_frame_driver_set_hooks(&s_test_hooks);
 
-  /* I clear: the IRQ is taken before any instruction runs, and the
+  /* I clear, no record: the IRQ is taken before any instruction runs, and the
    * driver charges the priced sequence (slow ROM PC, WRAM stack: 62). */
-  run_irq_field(0, 0x808000, 0);
+  run_irq_field(0, 0x808000, 0, -1);
   assert(s_irqs == 1 && s_irq_insns == 0 && s_irq_resume == 0x808000);
   assert(s_irq_master - s_entry_master == 62 && s_irq_cycles - s_entry_cycles == 8);
   assert(s_entry_s - s_irq_s == 4);
   /* FastROM PC: 60. */
   g_memsel = 1;
-  run_irq_field(0, 0x808000, 0);
+  run_irq_field(0, 0x808000, 0, -1);
   assert(s_irqs == 1 && s_irq_master - s_entry_master == 60);
   g_memsel = 0;
   /* Emulation mode: 7 cycles, 54 clocks, PB not pushed. */
-  run_irq_field(1, 0x008000, 0);
+  run_irq_field(1, 0x008000, 0, -1);
   assert(s_irqs == 1 && s_irq_master - s_entry_master == 54 &&
          s_irq_cycles - s_entry_cycles == 7 && s_entry_s - s_irq_s == 3);
   puts("IRQ entry charged per region, native and emulation PASS");
+
+  /* The last instruction was CLI: its poll saw I set. One more instruction
+   * runs, then the IRQ is taken after it. */
+  run_irq_field(0, 0x808000, 0, 1);
+  assert(s_irqs == 1 && s_irq_insns == 1 && s_irq_resume == 0x808001);
+  /* The last instruction was SEI: its poll saw I clear, so the IRQ pending
+   * there is taken although I is now set. */
+  run_irq_field(0, 0x808000, 1, 0);
+  assert(s_irqs == 1 && s_irq_insns == 0 && s_irq_resume == 0x808000);
+  /* I set, no record: masked for the whole field. */
+  run_irq_field(0, 0x808000, 1, -1);
+  assert(s_irqs == 0);
+  g_snes->inIrq = false;
+  puts("IRQ after CLI one instruction later, after SEI still taken PASS");
 
   return 0;
 }
