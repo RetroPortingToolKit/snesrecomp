@@ -60,6 +60,7 @@ static const char kMsuId[6] = { 'S', '-', 'M', 'S', 'U', '1' };
 
 static struct {
     bool   armed;        /* env said "on" */
+    bool   opted_out;    /* env said "off": no auto-detect either */
     bool   auto_base;    /* derive base from ROM path */
     bool   have_base;
     char   base[MSU1_PATH_MAX];
@@ -76,8 +77,10 @@ static struct {
     uint16_t track_lo;   /* latched low byte of $2004, committed on $2005 */
     uint16_t selected_track;
     bool selected;
+    bool audio_busy;     /* $2000 bit 6; loads are synchronous here, so never set today */
 
     /* Data channel */
+    bool   data_busy;    /* $2000 bit 7; likewise never set today */
     FILE  *data;         /* <base>.msu, opened lazily */
     bool   data_tried;   /* attempted to open data file */
     uint8_t seek[4];     /* latched $2000-$2003, committed on $2003 */
@@ -214,7 +217,12 @@ void msu1_init(void) {
     s_mix_phase = 0; s_mix_consumed = 0; s_mix_carry_count = 0;
     g.volume = 255;  /* full unless the game says otherwise */
     const char *e = getenv("SNESRECOMP_MSU1");
-    if (!e || !*e) return;                 /* default-OFF, silent, byte-identical */
+    if (!e || !*e) return;                 /* unset: msu1_set_rom_path may still auto-detect */
+    if (ci_eq(e, "0") || ci_eq(e, "off") || ci_eq(e, "false") || ci_eq(e, "none") ||
+        ci_eq(e, "no")) {
+        g.opted_out = true;                /* explicit opt-out: never auto-detect */
+        return;
+    }
     g.armed = true;
     if (ci_eq(e, "1") || ci_eq(e, "on") || ci_eq(e, "auto") || ci_eq(e, "true")) {
         g.auto_base = true;                /* base supplied later via ROM path */
@@ -236,17 +244,40 @@ void msu1_init(void) {
     fflush(stdout);
 }
 
+static bool msu_file_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 void msu1_set_rom_path(const char *rom_path) {
-    if (!g.armed || !g.auto_base || g.have_base || !rom_path || !*rom_path)
-        return;
-    strncpy(g.base, rom_path, sizeof(g.base) - 1);
+    if (g.opted_out || g.have_base || !rom_path || !*rom_path) return;
+    if (g.armed && !g.auto_base) return;   /* an explicit pack was selected */
+    char base[MSU1_PATH_MAX];
+    strncpy(base, rom_path, sizeof(base) - 1);
+    base[sizeof(base) - 1] = '\0';
     /* Strip the extension, but only if the dot follows the last path
      * separator (don't chop "my.dir/rom"). */
-    char *dot = strrchr(g.base, '.');
-    char *sep = strrchr(g.base, '/');
-    char *bsl = strrchr(g.base, '\\');
+    char *dot = strrchr(base, '.');
+    char *sep = strrchr(base, '/');
+    char *bsl = strrchr(base, '\\');
     if (bsl > sep) sep = bsl;
     if (dot && (!sep || dot > sep)) *dot = '\0';
+    if (!g.armed) {
+        /* Nothing asked for MSU-1: turn it on by itself only when the user
+         * has put "<rom base name>.msu" beside the ROM. */
+        char data[MSU1_PATH_MAX + 8];
+        snprintf(data, sizeof(data), "%s.msu", base);
+        if (!msu_file_exists(data)) {
+            size_t n = strlen(data);   /* also accept an upper-case suffix */
+            memcpy(data + n - 4, ".MSU", 4);
+            if (!msu_file_exists(data)) return;
+        }
+        g.armed = true;
+        g.auto_base = true;
+        printf("[MSU-1] enabled: found %s beside the ROM\n", data);
+        fflush(stdout);
+    }
+    snprintf(g.base, sizeof(g.base), "%s", base);
     g.have_base = true;
 }
 
@@ -389,7 +420,82 @@ bool msu1_restore_playback(const uint8_t in[MSU1_PLAYBACK_STATE_SIZE]) {
     RtlApuUnlock();return ok;
 }
 
+
+/* ── whole-chip save state ───────────────────────────────────────────── */
+
+static void msu_open_data(void);
+
+void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) {
+    RtlApuLock();
+    memset(out, 0, MSU1_STATE_SIZE);
+    memcpy(out, "MSUS", 4);
+    out[4] = 1;
+    out[5] = (uint8_t)((g.data_busy ? MSU1_ST_DATA_BUSY : 0) |
+                       (g.audio_busy ? MSU1_ST_AUDIO_BUSY : 0));
+    out[6] = g.data != NULL;
+    memcpy(out + 8, g.seek, 4);
+    msu_put64(out + 16, g.data ? (uint64_t)(msu_tell64(g.data) < 0 ? 0 : msu_tell64(g.data)) : 0);
+    msu1_capture_playback(out + 32);
+    RtlApuUnlock();
+}
+
+bool msu1_state_valid(const uint8_t *in, size_t size) {
+    if (!in || size < MSU1_STATE_SIZE || memcmp(in, "MSUS", 4) || in[4] != 1 ||
+        (in[5] & ~0xc0) || in[6] > 1 || in[7])
+        return false;
+    for (unsigned i = 12; i < 16; ++i) if (in[i]) return false;
+    return msu1_playback_state_valid(in + 32);
+}
+
+/* A state from before this chunk existed, or one saved with MSU-1 off: the
+ * chip's guest-visible playback is unknown, so stop it rather than keep
+ * playing whatever the live run had selected. Registers are left alone. */
+void msu1_state_absent(void) {
+    RtlApuLock();
+    if (msu1_enabled()) {
+        msu_close_track();
+        g.selected = false; g.selected_track = 0;
+        g.playing = false; g.audio_error = false;
+        g.audio_busy = g.data_busy = false;
+        s_mix_carry_count = 0; s_mix_phase = 0; s_mix_consumed = 0;
+    }
+    RtlApuUnlock();
+}
+
+bool msu1_load_state(const uint8_t *in, size_t size) {
+    if (!msu1_state_valid(in, size)) return false;
+    RtlApuLock();
+    if (!msu1_enabled()) { RtlApuUnlock(); return false; }
+    g.data_busy = (in[5] & MSU1_ST_DATA_BUSY) != 0;
+    g.audio_busy = (in[5] & MSU1_ST_AUDIO_BUSY) != 0;
+    memcpy(g.seek, in + 8, 4);
+    if (g.data) { fclose(g.data); g.data = NULL; }
+    g.data_tried = false;
+    if (in[6]) {
+        msu_open_data();   /* missing file: reads return 0, as before */
+        uint64_t pos = msu_get64(in + 16);
+        if (g.data && (pos > (uint64_t)INT64_MAX || !msu_seek64(g.data, (int64_t)pos, SEEK_SET))) {
+            fclose(g.data); g.data = NULL;
+        }
+    }
+    /* A missing or short track leaves the error status the hardware shows
+     * and playback stopped; the rest of the chip still restores. */
+    msu1_restore_playback(in + 32);
+    RtlApuUnlock();
+    return true;
+}
+
 /* ── register interface (CPU thread) ─────────────────────────────────── */
+
+static void msu_open_data(void) {
+    if (g.data || g.data_tried) return;
+    g.data_tried = true;
+    char dn[MSU1_PATH_MAX + 8];
+    if (g.data_path[0]) snprintf(dn, sizeof(dn), "%s", g.data_path);
+    else snprintf(dn, sizeof(dn), "%s.msu", g.base);
+    g.data = fopen(dn, "rb");
+}
+
 
 bool msu1_seek_playback(uint64_t source_frames) {
     uint8_t state[MSU1_PLAYBACK_STATE_SIZE];
@@ -406,19 +512,15 @@ uint8_t msu1_read(uint16_t reg) {
     uint8_t out = 0;
     switch (reg & 0x7) {
         case 0x0: /* $2000 status */
-            out = (uint8_t)((g.repeat      ? MSU1_ST_AUDIO_REPEAT : 0) |
+            out = (uint8_t)((g.data_busy   ? MSU1_ST_DATA_BUSY    : 0) |
+                            (g.audio_busy  ? MSU1_ST_AUDIO_BUSY   : 0) |
+                            (g.repeat      ? MSU1_ST_AUDIO_REPEAT : 0) |
                             (g.playing     ? MSU1_ST_AUDIO_PLAY   : 0) |
                             (g.audio_error ? MSU1_ST_AUDIO_ERROR  : 0) |
                             (MSU1_REVISION & 0x07));
             break;
         case 0x1: /* $2001 data read port (auto-increment via file pos) */
-            if (!g.data && !g.data_tried) {
-                g.data_tried = true;
-                char dn[MSU1_PATH_MAX + 8];
-                if (g.data_path[0]) snprintf(dn, sizeof(dn), "%s", g.data_path);
-                else snprintf(dn, sizeof(dn), "%s.msu", g.base);
-                g.data = fopen(dn, "rb");
-            }
+            msu_open_data();
             if (g.data) {
                 int c = fgetc(g.data);
                 out = (c == EOF) ? 0 : (uint8_t)c;
@@ -443,13 +545,7 @@ void msu1_write(uint16_t reg, uint8_t val) {
             g.seek[3] = val;
             uint32_t off = (uint32_t)g.seek[0] | ((uint32_t)g.seek[1] << 8) |
                            ((uint32_t)g.seek[2] << 16) | ((uint32_t)g.seek[3] << 24);
-            if (!g.data && !g.data_tried) {
-                g.data_tried = true;
-                char dn[MSU1_PATH_MAX + 8];
-                if (g.data_path[0]) snprintf(dn, sizeof(dn), "%s", g.data_path);
-                else snprintf(dn, sizeof(dn), "%s.msu", g.base);
-                g.data = fopen(dn, "rb");
-            }
+            msu_open_data();
             if (g.data) fseek(g.data, (long)off, SEEK_SET);
             break;
         }
