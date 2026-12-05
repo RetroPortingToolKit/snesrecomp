@@ -104,7 +104,7 @@ static inline unsigned dsp_brr_groups_read(uint32_t next) {
 enum { DSP_REFERENCE_UNSUPPORTED = 1, DSP_REFERENCE_TEST = 2, DSP_REFERENCE_PENDING = 0x80 };
 enum { DSP_BRR_RECORD_LIMIT = 16 };
 typedef struct DspBrrEvent {
-  uint64_t sample, sequence;
+  uint64_t sample;
   uint16_t block, envelope;
   uint8_t voice, groupsRead, mode, flagsBefore, flagsAfter;
   uint8_t oldBytes[9], newBytes[9];
@@ -122,9 +122,8 @@ typedef struct DspCoverage {
   uint8_t valid;
   uint8_t referenceReason; /* 0: native; pending bit -> queued coverage miss */
   uint8_t referenceVoice;
-  uint64_t samples, liveRefreshes, silentRefreshes;
+  uint64_t samples;
   DspBrrEvent miss;
-  DspBrrEvent liveFirst[DSP_BRR_RECORD_LIMIT];
 } DspCoverage;
 
 struct Dsp {
@@ -135,8 +134,6 @@ struct Dsp {
   /* Host reporting latch, not simulation. A suppressed rollback can cross
    * an already-reported transition again without counting/logging it twice. */
   bool referenceReported;
-  uint64_t reportedLiveRefreshes, reportedSilentRefreshes;
-  DspBrrRecord pendingLive[DSP_BRR_RECORD_LIMIT];
   DspBrrRecord pendingMiss;
   // MP2K-style verified-enhancement shadow mixer (opt-in; default off).
   // Placed BEFORE `ram` so it lies outside the dsp_saveload region

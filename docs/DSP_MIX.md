@@ -56,7 +56,7 @@ remaining key-on delay, shared rate/noise phase and FIR/echo state. A terminal
 one-shot preserves release after its decoder passes the end block. Its bootstrap
 skips already-completed echo-tail writes. Reference owns the instance until
 reset or loading native-era state. RTLS v14 rejects older snapshots; provider,
-provenance, sample index and guest-derived event data travel with current-build
+provenance, sample index and queued miss data travel with current-build
 snapshots and the digest. Output suppression and presentation voice routing
 remain separate host policy.
 
@@ -71,14 +71,17 @@ The first sixteen live refreshes and first sixteen misses, plus totals, are
 always recorded. Existing stderr lines (flushed immediately) and exit JSON
 include sample index since reset, frame, voice, block, all nine old/new bytes,
 groups already read, mode/envelope and flags before/after. The arrays are
-bounded first records, not a running ring. Guest-derived first records and
-serials rewind with snapshots; host frames/high-water marks stay outside the
-guest digest. Discarded speculation publishes nothing. New replay-carried
-events publish once when suppression ends; already-reported replay events do
-not repeat. A record restored from another process with no local occurrence
-frame uses frame -1 rather than inventing a frame. Actual reference clocks
-still count speculative work. Reset starts a new per-instance sample/event
-epoch, while process totals remain cumulative.
+bounded first records, not a running ring. Refresh totals/records count native work only at its unsuppressed execution
+point. Suppressed run-ahead/rollback work does not increment them. A real
+execution after loading an earlier state is a new event, even if it reuses an
+old sample index; no serial high-water can hide a different change. Host
+records and frames stay outside the guest digest. The one-way handover retains
+its separate reporting latch: new reference activation carried by replay is
+reported once when it joins live state; already-reported activation is not
+repeated. A miss restored from another process without a local occurrence frame
+uses frame -1 rather than inventing one. Actual reference clocks still count
+speculative work. Reset starts a new per-instance sample epoch; process totals
+remain cumulative.
 
 The existing focused DSP snapshot fixture covers sounding unread-group data
 changes, unchanged read history/played output, all-groups-read changes, live END

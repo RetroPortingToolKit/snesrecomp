@@ -79,6 +79,19 @@ static void live_refresh(void) {
   for (unsigned i = 0; i < 7; ++i) { dsp_cycle(dsp); dsp_cycle(expected); }
   assert(dsp_available(dsp) == dsp_available(expected));
   assert(!memcmp(dsp->sampleBuffer, expected->sampleBuffer, dsp_available(dsp) * 2 * sizeof(int16_t)));
+  /* Loading a pre-event state must not hide a DIFFERENT committed change
+   * at the same sample index. Suppressed executions still count nothing. */
+  const uint64_t replay_count = dsp_liveRefreshes();
+  restore(saved, dsp); memcpy(ram, ref_ram, 65536);
+  ram[0x2103] = 0x56; ram[0x2104] = 0x78;
+  dsp_cycle(dsp);
+  assert(dsp_liveRefreshes() == replay_count + 1);
+  restore(saved, dsp); memcpy(ram, ref_ram, 65536);
+  ram[0x2103] = 0x56; ram[0x2104] = 0x78;
+  dsp_set_output_suppressed(dsp, true); dsp_cycle(dsp);
+  assert(dsp_liveRefreshes() == replay_count + 1);
+  dsp_set_output_suppressed(dsp, false);
+  assert(dsp_liveRefreshes() == replay_count + 1);
   dsp_free(dsp); dsp_free(expected); dsp_free(reference);
   /* All four groups already read: even a changed header is provenance only. */
   dsp = live_setup(ram, 0x77, 0x77); expected = live_setup(new_ram, 0x77, 0x77);

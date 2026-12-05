@@ -77,25 +77,11 @@ void dsp_reportServices(FILE *stream, uint64_t reference_clocks) {
   fputs("]}}\n", stream);
 }
 
-/* Reporting high-water marks and frames are host state, not the guest digest.
- * Canonical serials/first records rewind with the decoder. Discarded futures
- * publish nothing; new replay-carried events publish when suppression ends. */
+/* Native refresh work is counted at its unsuppressed execution point below.
+ * Reference activation is one-way, so its host latch also reports a new
+ * replay-carried provider once, without recounting an already-reported miss. */
 void dsp_commitFallback(Dsp *dsp) {
   if (dsp->suppressOutput) return;
-  if (dsp->coverage.liveRefreshes > dsp->reportedLiveRefreshes) {
-    for (uint64_t n = dsp->reportedLiveRefreshes; n < dsp->coverage.liveRefreshes && n < DSP_BRR_RECORD_LIMIT; ++n) {
-      const DspBrrEvent *e = &dsp->coverage.liveFirst[n];
-      const DspBrrRecord *pending = &dsp->pendingLive[n];
-      int frame = memcmp(e, &pending->event, sizeof(*e)) ? -1 : pending->frame;
-      dsp_publishBrrRecord("live BRR refresh", e, frame, s_live_records, &s_live_record_count);
-    }
-    s_dsp_live_refreshes += dsp->coverage.liveRefreshes - dsp->reportedLiveRefreshes;
-    dsp->reportedLiveRefreshes = dsp->coverage.liveRefreshes;
-  }
-  if (dsp->coverage.silentRefreshes > dsp->reportedSilentRefreshes) {
-    s_dsp_silent_refreshes += dsp->coverage.silentRefreshes - dsp->reportedSilentRefreshes;
-    dsp->reportedSilentRefreshes = dsp->coverage.silentRefreshes;
-  }
   if (!dsp->coverage.referenceReason || (dsp->coverage.referenceReason & DSP_REFERENCE_PENDING) || dsp->referenceReported) return;
   dsp->referenceReported = true;
   s_dsp_fallbacks++;
@@ -263,8 +249,6 @@ void dsp_free(Dsp* dsp) {
 void dsp_reset(Dsp* dsp) {
   dsp->suppressOutput = false;
   dsp->referenceReported = false;
-  dsp->reportedLiveRefreshes = dsp->reportedSilentRefreshes = 0;
-  memset(dsp->pendingLive, 0, sizeof(dsp->pendingLive));
   memset(&dsp->pendingMiss, 0, sizeof(dsp->pendingMiss));
   DspOutputFilter *filter = dsp->output_filter;
   if (filter) {
@@ -396,7 +380,7 @@ static void dsp_refreshBrr(Dsp *dsp, unsigned v, uint32_t next) {
   if (!memcmp(event.oldBytes, event.newBytes, 9)) return;
   DspChannel *n = &dsp->channel[v];
   if (n->adsrState == 4 && n->gain == 0) {
-    dsp->coverage.silentRefreshes++;
+    if (!dsp->suppressOutput) s_dsp_silent_refreshes++;
   } else {
     const unsigned first = event.groupsRead * 4u;
     if (first < 16) {
@@ -406,11 +390,10 @@ static void dsp_refreshBrr(Dsp *dsp, unsigned v, uint32_t next) {
         dsp->endPending[v] = (n->previousFlags & 1) != 0;
     }
     event.flagsAfter = n->previousFlags;
-    event.sequence = ++dsp->coverage.liveRefreshes;
-    if (event.sequence <= DSP_BRR_RECORD_LIMIT) {
-      const unsigned i = (unsigned)event.sequence - 1;
-      memcpy(&dsp->coverage.liveFirst[i], &event, sizeof(event));
-      dsp->pendingLive[i].event = event; dsp->pendingLive[i].frame = snes_frame_counter;
+    if (!dsp->suppressOutput) {
+      s_dsp_live_refreshes++;
+      dsp_publishBrrRecord("live BRR refresh", &event, snes_frame_counter,
+                          s_live_records, &s_live_record_count);
     }
   }
   /* Provenance only for read groups/silent voices; their history and ENDX
