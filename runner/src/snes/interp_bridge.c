@@ -1123,6 +1123,22 @@ static void lle_unwind_arm(uint32_t pc24, int owner_depth, int is_deadline,
     s_lle_unwind_is_deadline = is_deadline;
 }
 
+/* A deadline unwind reached a bridge frame (a bounce site or an hle_func run
+ * at an interpreted arrival). The scheduler frame publishes the suspended PC,
+ * as does an outermost interrupt handler run with a deadline
+ * (s_lle_irq_owner_depth), which leaves at its own deadline the same way.
+ * Every other frame leaves the unwind armed, and returns, so it goes on
+ * outward. */
+static void lle_deadline_unwind_end(uint32_t yield_pc, int stop_on_rti, uint16_t sp) {
+    if (!yield_pc &&
+        !(stop_on_rti && s_lle_irq_owner_depth == s_interp_bridge_depth))
+        return;
+    lle_resume_set(s_lle_unwind_pc24, INTERP_RESUME_SITE_DEADLINE_UNWIND, sp);
+    s_lle_unwind_active = 0;
+    s_lle_unwind_owner_depth = 0;
+    s_lle_unwind_is_deadline = 0;
+}
+
 int interp_bridge_in_lle_scheduler(void) { return s_lle_sched_depth > 0; }
 /* A hardware wait can be reached inside an AOT body's nested fallback, not
  * just in the outer scheduler. Preserve the guest continuation and hand it
@@ -2345,8 +2361,15 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * Without this an interpreted wait under a compiled caller (a frame
          * wait kept interpreted) spins past the raster IRQ's line, and the IRQ
          * lands later in other code: Final Fantasy Mystic Quest then BRKs in
-         * its raster handlers. */
-        if (!yield_pc && !stop_on_rti && !auto_quiescent && steps && s_irq_next_latch &&
+         * its raster handlers.
+         *
+         * Unlike a top-level run, the first instruction is checked too: the
+         * host checked the IRQ line before starting a top-level run, but a
+         * nested run starts mid-slice, where a compiled body would poll before
+         * its first instruction. Skipping it took the IRQ one instruction late
+         * whenever it latched during the call that tiered down (FFMQ, a game
+         * flag routine run as ROM from its hle_func helper). */
+        if (!yield_pc && !stop_on_rti && !auto_quiescent && s_irq_next_latch &&
             s_interp_bridge_depth > 1 && (s_lle_sched_depth > 0 || s_lle_irq_owner_depth > 0) &&
             !s_lle_unwind_active && g_snes &&
             ((s_lle_master_deadline && cpu->master_cycles >= s_lle_master_deadline) ||
@@ -2849,11 +2872,47 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             s_interp_bounce_owner_depth = saved_owner;
             s_interp_bounce_recomp_base = saved_base;
             g_interp_apu_driving = apu_driving;
+            /* The helper yielded: it ran the ROM (itself, or the stub's
+             * max_master check did) and that run stopped at the deadline, or
+             * compiled code under it yielded. Pass the unwind on as a bounce
+             * site does. The suspended PC is inside the routine, with its
+             * frame still on the stack, so the routine finishes interpreted. */
+            if (s_lle_unwind_active) {
+                if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+                sync_cpu_to_interp(cpu, &in);
+                if (s_lle_unwind_is_deadline) {
+                    lle_deadline_unwind_end(yield_pc, stop_on_rti, in.sp);
+                    sync_interp_to_cpu(&in, cpu);
+                    bridge_apu_flush(cpu);
+                    return 1;
+                }
+                if (s_lle_unwind_owner_depth == s_interp_bridge_depth) {
+                    resume_ring_note(INTERP_RESUME_SITE_YIELD_UNWIND,
+                                     INTERP_RESUME_KIND_UNWIND_CONSUME,
+                                     pc_before, s_lle_unwind_pc24, cpu->S);
+                    s_lle_unwind_active = 0;
+                    s_lle_unwind_owner_depth = 0;
+                    s_lle_unwind_is_deadline = 0;
+                    if (!yield_pc && !stop_on_rti && (uint16_t)in.sp > s_enter) {
+                        if (out_return_pc)
+                            *out_return_pc = s_lle_unwind_pc24;
+                        sync_interp_to_cpu(&in, cpu);
+                        bridge_apu_flush(cpu);
+                        return 1;
+                    }
+                    in.k = (uint8_t)((s_lle_unwind_pc24 >> 16) & 0xFF);
+                    in.pc = (uint16_t)(s_lle_unwind_pc24 & 0xFFFF);
+                    continue;
+                }
+                sync_interp_to_cpu(&in, cpu);
+                return 1;
+            }
             const uint16_t popped = (uint16_t)(cpu->S - s0);
-            if (hle_r != RECOMP_RETURN_NORMAL || s_lle_unwind_active || (popped != 2 && popped != 3)) {
-                fprintf(stderr, "[interp_bridge] hle_func $%06X reached by a jump: the helper returned %d "
-                        "and popped %u bytes; there only a normal return popping an RTS (2) or RTL (3) "
-                        "frame is supported\n", (unsigned)pc_before, (int)hle_r, (unsigned)popped);
+            if (hle_r != RECOMP_RETURN_NORMAL || (popped != 2 && popped != 3)) {
+                fprintf(stderr, "[interp_bridge] hle_func $%06X at an interpreted arrival: the helper "
+                        "returned %d and popped %u bytes; there only a yield or a normal return popping "
+                        "an RTS (2) or RTL (3) frame is supported\n",
+                        (unsigned)pc_before, (int)hle_r, (unsigned)popped);
                 abort();
             }
             if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
@@ -3629,19 +3688,9 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                              * nested gap lets its compiled caller continue
                              * with inner guest frames still on the stack.
                              * Preserve the sentinel through every gap; only
-                             * the scheduler publishes the suspended PC, or
-                             * an outermost interrupt handler run with a
-                             * deadline (s_lle_irq_owner_depth), which leaves
-                             * at its own deadline the same way. */
-                            if (yield_pc ||
-                                (stop_on_rti && s_lle_irq_owner_depth == s_interp_bridge_depth)) {
-                                lle_resume_set(s_lle_unwind_pc24,
-                                               INTERP_RESUME_SITE_DEADLINE_UNWIND,
-                                               in.sp);
-                                s_lle_unwind_active = 0;
-                                s_lle_unwind_owner_depth = 0;
-                                s_lle_unwind_is_deadline = 0;
-                            }
+                             * the frame that owns the deadline publishes the
+                             * suspended PC (lle_deadline_unwind_end). */
+                            lle_deadline_unwind_end(yield_pc, stop_on_rti, in.sp);
                             sync_interp_to_cpu(&in, cpu);
                             bridge_apu_flush(cpu);
                             return 1;
@@ -4631,6 +4680,58 @@ RecompReturn interp_tier_run_call_frame(CpuState *cpu, uint32_t target_pc24,
         return (RecompReturn)skip;
     }
     return RECOMP_RETURN_NORMAL;
+}
+
+/* hle_func max_master:N (cpu_state.h). The same stops a nested run takes
+ * (the nested-gap rule in _interp_run_core), seen from just before one would
+ * start: true when one of them comes within `clocks`. An early answer only
+ * costs speed (the ROM runs, exactly); a late one would let the helper run
+ * through the stop. */
+int interp_bridge_hle_deadline_within(const CpuState *cpu, uint32_t clocks) {
+    if (!cpu || !g_snes || !s_irq_next_latch || s_interp_bridge_depth < 1 ||
+        !(s_lle_sched_depth > 0 || s_lle_irq_owner_depth > 0) || s_lle_unwind_active)
+        return 0;
+    const uint64_t end = cpu->master_cycles + clocks;
+    if (s_lle_master_deadline && end >= s_lle_master_deadline)
+        return 1;
+    if (cpu->_flag_I)
+        return 0;
+    if (g_snes->inIrq ||
+        (g_snes->cart && g_snes->cart->superfx && g_snes->cart->superfx->irq_pending) ||
+        (g_snes->cart && g_snes->cart->cx4 && cx4_irq_pending(g_snes->cart->cx4)) ||
+        (g_snes->cart && g_snes->cart->sa1 && sa1_cpu_irq_pending(g_snes->cart->sa1)))
+        return 1;
+    const uint64_t latch = s_irq_next_latch();
+    return latch != 0 && end >= latch;
+}
+
+/* The ROM bytes of an hle_func routine, from its stub: a nested run from the
+ * routine's entry with its return frame on the stack. The run starts at the
+ * hle PC, so the interpreter runs the bytes there rather than the helper. */
+RecompReturn interp_tier_run_hle_rom(CpuState *cpu, uint32_t pc24) {
+    pc24 &= 0xFFFFFFu;
+    const uint16_t entry_s = cpu->S;
+    uint32_t landing = pc24;
+    const int ok = interp_bridge_run_ex2(cpu, pc24, entry_s, &landing,
+                                         NULL, 0, 0, 0, 0, NULL, 0, 0);
+    if (s_lle_unwind_active)   /* it stopped at a deadline, or code under it yielded */
+        return (RecompReturn)RECOMP_RETURN_LLE_UNWIND_BASE;
+    RecompReturn propagated;
+    if (interp_run_propagated_return(ok, &propagated))
+        return propagated;
+    if (!ok) {
+        /* A routine short enough for max_master never reaches the step cap:
+         * there is no frame size here to rebalance S with, so stop. */
+        fprintf(stderr, "[interp_bridge] hle_func $%06X: the ROM run for max_master hit the "
+                "step cap\n", (unsigned)pc24);
+        abort();
+    }
+    const uint16_t popped = (uint16_t)(cpu->S - entry_s);
+    if (popped == 2 || popped == 3)
+        return RECOMP_RETURN_NORMAL;
+    int skip = cpu_resolve_post_return_skip(cpu->S);
+    if (skip < 1) skip = 1;
+    return (RecompReturn)skip;
 }
 
 RecompReturn interp_tier_run_call(CpuState *cpu, uint32_t target_pc24,

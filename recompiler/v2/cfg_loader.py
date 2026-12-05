@@ -240,6 +240,11 @@ class BankCfg:
     # declares another exit. Map: pc16 -> c_function_name. Full contract:
     # docs/HLE_FUNC.md.
     hle_func: dict = field(default_factory=dict)
+    # `hle_func <pc16> <name> max_master:N` -- the helper's worst-case cost in
+    # master clocks. The stub runs the ROM bytes instead of the helper when a
+    # bridge stop (deadline, IRQ) falls within N clocks (docs/HLE_FUNC.md,
+    # "Deadlines"). Map: pc16 -> N.
+    hle_func_max_master: dict = field(default_factory=dict)
     # `hle_dispatch <site_pc16> <c_function_name>` — at the named indirect
     # JMP/JML/JSR site, replace the unresolved-dispatch trap with a
     # tail-call to the named C helper. Used when the asm dispatcher at
@@ -509,10 +514,10 @@ def load_bank_cfg(path: str) -> BankCfg:
             # <pc> with a forwarding stub per (m,x) variant (all four).
             # See BankCfg.hle_func and docs/HLE_FUNC.md.
             if head == 'hle_func':
-                if len(tokens) != 3:
+                if len(tokens) not in (3, 4):
                     raise ValueError(
-                        f"{path}: hle_func needs <pc> <c_function_name>, "
-                        f"got: {stripped!r}")
+                        f"{path}: hle_func needs <pc> <c_function_name> "
+                        f"[max_master:N], got: {stripped!r}")
                 try:
                     pc16 = _parse_hex(tokens[1]) & 0xFFFF
                 except ValueError as e:
@@ -524,6 +529,13 @@ def load_bank_cfg(path: str) -> BankCfg:
                         f"{path}: hle_func c_function_name must be a valid "
                         f"C identifier, got: {c_name!r}")
                 cfg.hle_func[pc16] = c_name
+                if len(tokens) == 4:
+                    key, _, value = tokens[3].partition(':')
+                    if key != 'max_master' or not value.isdigit() or int(value) <= 0:
+                        raise ValueError(
+                            f"{path}: hle_func option must be max_master:N "
+                            f"(N > 0 master clocks), got: {tokens[3]!r}")
+                    cfg.hle_func_max_master[pc16] = int(value)
                 continue
 
             # force_lle <pc24> — retain this executable function boundary on

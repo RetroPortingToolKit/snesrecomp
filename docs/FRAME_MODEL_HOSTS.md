@@ -204,5 +204,18 @@ deadline publishes the nested frame's PC, and the host resumes there after
 the interrupt. The compiled callers above it continue interpreted after their
 callee returns.
 
+Unlike a top-level run, a nested frame checks before its first instruction
+too. The host checks the IRQ line before it starts a top-level run, but a
+nested frame starts mid-slice, where compiled code would poll before the
+callee's first instruction. Skipping that check took an IRQ that latched
+during the call one instruction late. On FFMQ, a game-flag routine run as ROM
+from its `hle_func` helper drifted from the plain build at 3 of 7 test points
+this way.
+
 Hosts that arm no IRQ-latch deadline are unchanged. S8k in
-`tests/interp816/bridge_test.c` covers both cases.
+`tests/interp816/bridge_test.c` covers both cases, and S8l the first
+instruction.
+
+An `hle_func` helper runs straight through such stops. `max_master` makes its
+stub run the ROM bytes, as a nested frame, near one; see
+[HLE_FUNC.md](HLE_FUNC.md#deadlines).

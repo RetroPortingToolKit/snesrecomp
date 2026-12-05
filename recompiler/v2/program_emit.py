@@ -1204,6 +1204,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                                 if enable_hle and cfg is not None else None),
                 hle_func=(getattr(cfg, "hle_func", None)
                           if enable_hle and cfg is not None else None),
+                hle_func_max_master=(getattr(cfg, "hle_func_max_master", None)
+                                     if enable_hle and cfg is not None else None),
                 hle_dispatch=(getattr(cfg, "hle_dispatch", None)
                               if enable_hle and cfg is not None else None),
                 inline_arg_map=dict(inline_arg_map) or None,
