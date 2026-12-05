@@ -88,6 +88,12 @@ The bridge then leaves exactly where the interpreted loop would:
 The beam and coprocessors are synced to the final clock, the CPU state is
 written back and the APU flushed.
 
+## Counter attribution
+
+Replayed cycles are added to `g_cpu.cycles` but no opcode runs, so they are
+reported as `scpu_idle_replayed_cycles`: not interpreted, not native
+([EXECUTION_COUNTERS.md](EXECUTION_COUNTERS.md)).
+
 ## Deadline and event boundaries
 
 Under a master deadline the bridge samples one kind of event between
