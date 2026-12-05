@@ -27,6 +27,11 @@ MAX_DEPTH=16
 MAX_MEMBERS=100000
 COOKIE=b'MEI\014\013\012\013\016'
 VERIFIED_WINDOWS_LIBRARIES=frozenset()
+# Dear ImGui v1.91.9b's complete MIT-licensed embedded ProggyClean font.
+# Verify the entire blob before excluding only its byte range; the rest of
+# the executable remains scanned. See release/licenses/fonts provenance.
+LICENSED_BLOBS=((bytes.fromhex('57bc0000000000000000a0f800040000'),9583,
+    '2bb5a3ede77c1188bdc68ca6a7cd12d4fdb32bd7293ef16e2cac288fc3813853'),)
 
 # Exact upstream font, not a filename/type exemption. This unchanged SIL-OFL
 # asset contains a coincidental 64-byte run also present in a retail image.
@@ -48,7 +53,25 @@ def image_windows(original):
     return windows
 
 
-def check_stream(stream,label,windows):
+def licensed_blob_ranges(stream):
+    ranges=[];tail=b'';consumed=0
+    stream.seek(0)
+    while block:=stream.read(CHUNK):
+        data=tail+block
+        for signature,size,expected in LICENSED_BLOBS:
+            offset=data.find(signature)
+            while offset>=0:
+                start=consumed-len(tail)+offset;resume=stream.tell()
+                stream.seek(start);blob=stream.read(size);stream.seek(resume)
+                if len(blob)==size and hashlib.sha256(blob).hexdigest()==expected:
+                    ranges.append((start,start+size))
+                offset=data.find(signature,offset+1)
+        tail=data[-max(len(x[0])-1 for x in LICENSED_BLOBS):];consumed+=len(block)
+    stream.seek(0)
+    return ranges
+
+
+def check_stream(stream,label,windows,licensed_ranges=()):
     tail=b'';consumed=0;cookie=False
     while True:
         block=stream.read(CHUNK)
@@ -58,6 +81,9 @@ def check_stream(stream,label,windows):
         for offset in range(max(0,len(data)-RUN+1)):
             source=windows.get(data[offset:offset+RUN])
             if source is not None:
+                position=consumed-len(tail)+offset
+                if any(start<=position and position+RUN<=end for start,end in licensed_ranges):
+                    continue
                 raise ValueError(f'Original-image bytes in release file {label} '
                     f'at {consumed-len(tail)+offset:#x} (image offset {source:#x}, run >= {RUN} bytes)')
         tail=data[-(RUN-1):];consumed+=len(block)
@@ -92,7 +118,8 @@ def _scan(stream,label,windows,workspace,depth=0):
             print('Verified exact MSYS2 package library: '+label)
             return
     stream.seek(0)
-    cookie=check_stream(stream,label,windows)
+    licensed_ranges=licensed_blob_ranges(stream)
+    cookie=check_stream(stream,label,windows,licensed_ranges)
     stream.seek(0);header=stream.read(512);stream.seek(0)
     if header.startswith((b'7z\xbc\xaf\x27\x1c',b'Rar!',b'MSCF',b'\x28\xb5\x2f\xfd')):
         raise ValueError('Unsupported compressed release payload: '+label)
