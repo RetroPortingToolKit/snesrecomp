@@ -255,6 +255,33 @@ def bundle_notices(build_dir, stage):
         copy_payload(imgui, stage / "licenses/imgui/LICENSE.txt")
 
 
+def stage_content_helpers(title, build_dir, stage, metadata):
+    """Stage each verified frozen helper with its recorded and attributed notices."""
+    for source, relative in built_helpers(title, build_dir, metadata):
+        if len(relative.parts) == 1:
+            assert_no_build_paths(source, (title, build_dir, Path(__file__).resolve().parents[1]))
+        copy_payload(source, stage / relative)
+    stage_helper_notices(build_dir, stage, metadata)
+
+
+def stage_helper_notices(build_dir, stage, metadata):
+    """Attribute every native module inside each frozen helper; fail closed.
+
+    Runs in the environment that froze the helpers, after the helper and its
+    recorded notices are staged. Package-time only: the helper build record
+    and its source digest stay unchanged.
+    """
+    helpers = metadata.get('content_helpers', [])
+    if not helpers:
+        return
+    python = json.loads((build_dir / 'build-python.json').read_text())['executable']
+    for item in helpers:
+        leaf = item['name'] + ('.exe' if os.name == 'nt' else '')
+        subprocess.run([python, '-B', str(Path(__file__).with_name('release') / 'helper_notices.py'),
+                        '--helper', str(stage / leaf),
+                        '--notices', str(stage / 'licenses/content-helpers' / item['name'])], check=True)
+
+
 def bundle_linux_runtime(executable, stage, *, write_launcher=True):
     # Keep the system's C runtime and graphics/audio drivers. Bundle the rest
     # of the ELF dependency closure resolved for this build, including SDL.
@@ -323,10 +350,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
                 raise ValueError(f'Native helper differs from its source build: {leaf}')
             assert_no_build_paths(source, (title, build_dir, Path(__file__).resolve().parents[1]))
             copy_payload(source, stage / leaf)
-    for source, relative in built_helpers(title, build_dir, metadata):
-        if len(relative.parts) == 1:
-            assert_no_build_paths(source, (title, build_dir, Path(__file__).resolve().parents[1]))
-        copy_payload(source, stage / relative)
+    stage_content_helpers(title, build_dir, stage, metadata)
     stage_assets(title, build_dir, stage, metadata)
     stage_catalog(title, build_dir, stage, metadata)
     for name in ("config.ini", "logging.ini", "keybinds.ini", "README.md", "LICENSE", "LICENSE.md", "COPYING"):

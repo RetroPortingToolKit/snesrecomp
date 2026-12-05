@@ -1,0 +1,18 @@
+{
+  "tinyfiledialogs": {
+    "component": "tinyfiledialogs",
+    "version": "3.21.3",
+    "license": "Zlib",
+    "markers": ["tiny file dialogs on Windows needs", "tinyfd_query"],
+    "evidence": ["\\x003\\.21\\.3\\x00"],
+    "notices": [
+      {
+        "file": "tinyfiledialogs-3.21.3-notice.txt",
+        "sha256": "dc4db0367e18812bf862e1c41ea60481d5189fe023c7e9132b829dd8a0a26561",
+        "upstream": "https://sourceforge.net/p/tinyfiledialogs/code/ci/4a8dbdaab18b65dda28ee7bf1f06ec9e9520e73f/tree/tinyfiledialogs.c",
+        "excerpt": "lines 1-50 (copyright and licence header) of tinyfiledialogs.c at commit 4a8dbdaab18b65dda28ee7bf1f06ec9e9520e73f (v3.21.3); upstream has no standalone licence file",
+        "source_sha256": "f794cd712e3554e263068bebe60a75cb450ddbd72135906ed8fc4a9c2ede5288"
+      }
+    ]
+  }
+}
