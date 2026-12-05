@@ -50,9 +50,28 @@ bool msu1_restore_playback(const uint8_t state[MSU1_PLAYBACK_STATE_SIZE]);
  * Useful when a shared state came from a peer using native music. */
 bool msu1_seek_playback(uint64_t source_frames);
 
+/* Whole-chip save-state image, written by the save-state code only when MSU-1
+ * is enabled, and only to user save files (never rollback, replay or rewind
+ * blobs). Fixed little-endian, 64 bytes, no pointers or paths:
+ *   "MSUS"[4], version[1]=1, busy bits[1] ($2000 bit7 data, bit6 audio),
+ *   data file open[1], reserved zero[1], data seek latch[4], reserved zero[4],
+ *   data read position LE64, reserved zero[8], then the 32-byte playback
+ *   image below (track, flags, volume, repeat, source-frame position).
+ * Loading reopens the data file and track through the current path and
+ * resolver. A missing track leaves the error status the hardware shows. */
+enum { MSU1_STATE_SIZE = 64 };
+void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]);
+bool msu1_state_valid(const uint8_t *state, size_t size);
+bool msu1_load_state(const uint8_t *state, size_t size);
+/* The loaded state carries no MSU-1 chunk: stop playback. */
+void msu1_state_absent(void);
+
 /* Read the SNESRECOMP_MSU1 environment variable and arm the chip.
  *
- *   SNESRECOMP_MSU1 unset/empty  -> disabled (default; byte-identical).
+ *   SNESRECOMP_MSU1 unset/empty  -> disabled, unless msu1_set_rom_path() finds
+ *                               "<rom base name>.msu" beside the ROM, which
+ *                               enables it with that base (auto-detect).
+ *   SNESRECOMP_MSU1=0|off|false|no|none -> disabled, no auto-detect.
  *   SNESRECOMP_MSU1=<file.msu> -> explicit pack file; tracks resolve beside it
  *                               as <file>-<N>.pcm. The data port reads that file.
  *   SNESRECOMP_MSU1=<path-prefix> -> pack base; tracks resolve as
@@ -69,8 +88,9 @@ void msu1_init(void);
 bool msu1_enabled(void);
 
 /* Supply the loaded ROM's path so an "auto" base can be derived (strips
- * the directory-preserving extension: foo/zelda.sfc -> foo/zelda).
- * Ignored when an explicit base path was given to the env var. Optional —
+ * the directory-preserving extension: foo/game.sfc -> foo/game). Also
+ * auto-detects: with the env var unset, an existing foo/game.msu enables MSU-1.
+ * Ignored when an explicit base path was given to the env var, or on opt-out. Optional —
  * lets a game's main.c enable MSU with zero per-pack configuration. */
 void msu1_set_rom_path(const char *rom_path);
 

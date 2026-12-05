@@ -1102,6 +1102,42 @@ bool RtlRunFrame(uint32 inputs) {
   return false;
 }
 
+/* MSU-1 chunk: an optional trailer at the very end of a user save state,
+ *   [msu1 image][u32 image size][u32 'MSUT']
+ * after the game's own chunk. At the end, so every offset the guest layout and
+ * title chunks rely on is unchanged, and a v15 state without it loads as
+ * before. Written only when MSU-1 is on and only to save files (never rewind,
+ * rollback, netplay or replay blobs, which must stay deterministic). */
+#define RTL_MSU1_TRAILER_MAGIC 0x5455534du /* 'MSUT' */
+#define RTL_MSU1_TRAILER_MAX 4096u
+
+static void rtl_write_msu1_trailer(SaveLoadInfo *sli) {
+  if (!msu1_enabled()) return;
+  uint8 image[MSU1_STATE_SIZE];
+  uint32 size = MSU1_STATE_SIZE, magic = RTL_MSU1_TRAILER_MAGIC;
+  msu1_save_state(image);
+  sli->func(sli, image, sizeof image);
+  sli->func(sli, &size, sizeof size);
+  sli->func(sli, &magic, sizeof magic);
+}
+
+/* Detach a trailer from the end of `*size`; returns its image or NULL. */
+static const uint8 *rtl_split_msu1_trailer(const void *data, size_t *size, size_t *image_size) {
+  const uint8 *bytes = (const uint8 *)data;
+  uint32 magic, n;
+  if (*size < sizeof(uint32) * 4) return NULL;
+  memcpy(&magic, bytes + *size - 4, 4);
+  memcpy(&n, bytes + *size - 8, 4);
+  if (magic != RTL_MSU1_TRAILER_MAGIC || n == 0 || n > RTL_MSU1_TRAILER_MAX ||
+      n > *size - 8 - sizeof(uint32) * 2)
+    return NULL;
+  *size -= (size_t)n + 8;
+  *image_size = n;
+  return bytes + *size;
+}
+
+static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1);
+
 bool RtlSaveSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return false;
@@ -1109,11 +1145,11 @@ bool RtlSaveSnapshot(const char *filename) {
    * Count first: game extensions may contain a runtime-sized actor roster. */
   if (g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity &&
       g_rtl_game_info->snapshot_guard_identity()) {
-    size_t capacity=RtlSaveSnapshotToMemory(NULL,0);
+    size_t capacity=rtl_save_snapshot_memory(NULL,0,true);
     if (!capacity) return false;
     void *bytes=malloc(capacity);
     if (!bytes) return false;
-    size_t size=RtlSaveSnapshotToMemory(bytes,capacity);
+    size_t size=rtl_save_snapshot_memory(bytes,capacity,true);
     bool ok=false;
     if (size) {
       FILE *out=fopen(filename,"wb");
@@ -1139,11 +1175,14 @@ bool RtlSaveSnapshot(const char *filename) {
    * through the same FileSli so the format stays one linear blob. */
   if (g_rtl_game_info && g_rtl_game_info->state_save_extra)
     g_rtl_game_info->state_save_extra(&fs.base);
+  if (header_ok) rtl_write_msu1_trailer(&fs.base);
   RtlApuUnlock();
   if (fs.error) printf("Save write error: %s\n", filename);
   bool close_ok = fclose(f) == 0;
   return !fs.error && close_ok;
 }
+
+static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file);
 
 bool RtlLoadSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
@@ -1159,7 +1198,7 @@ bool RtlLoadSnapshot(const char *filename) {
   if (!bytes) { fclose(f); return false; }
   bool ok = fread(bytes, 1, (size_t)end, f) == (size_t)end;
   if (fclose(f)) ok = false;
-  if (ok) ok = RtlLoadSnapshotFromMemory(bytes, (size_t)end);
+  if (ok) ok = rtl_load_snapshot_memory(bytes, (size_t)end, true);
   free(bytes);
   return ok;
 }
@@ -1190,6 +1229,10 @@ size_t RtlSnapshotGuestSize(uint32 *version_out) {
 }
 
 size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
+  return rtl_save_snapshot_memory(data, capacity, false);
+}
+
+static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return 0;
   const char *guard=g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
@@ -1207,6 +1250,7 @@ size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
   snes_saveload(g_snes, &memory.base);
   if (g_rtl_game_info && g_rtl_game_info->state_save_extra)
     g_rtl_game_info->state_save_extra(&memory.base);
+  if (with_msu1) rtl_write_msu1_trailer(&memory.base);
   RtlApuUnlock();
   if (memory.error) return 0;
   return guard ? snes_snapshot_guard_finish(data,capacity,memory.position-prefix,guard)
@@ -1219,6 +1263,10 @@ static bool s_rollback_save;
 bool RtlIsRollbackSave(void) {return s_rollback_save;}
 
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
+  return rtl_load_snapshot_memory(data, size, false);
+}
+
+static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file) {
   if (!data || size > RTL_SAV_MAX_SIZE) return false;
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return false;
@@ -1232,6 +1280,9 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
       hdr[1] > RTL_SAV_VERSION ||
       (g_rtl_game_info && hdr[1] < g_rtl_game_info->minimum_state_version))
     return false;
+  /* Drop an MSU-1 trailer before anything measures the payload. */
+  size_t msu1_size = 0;
+  const uint8 *msu1_image = rtl_split_msu1_trailer(data, &size, &msu1_size);
 
   /* Keep the title preflight outside the APU lock: existing hooks use the
    * public guest-layout query, which acquires that lock itself. */
@@ -1266,6 +1317,13 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
     rtl_reset_audio_delivery();
   RtlApuUnlock();
   if (memory.error) return false;
+  if (user_file && !s_rollback_load) {
+    if (msu1_image) {
+      if (!msu1_load_state(msu1_image, msu1_size)) msu1_state_absent();
+    } else {
+      msu1_state_absent();
+    }
+  }
   g_snes->beamMasterLast = g_cpu.master_cycles;
   if(!s_rollback_load) snes_mod_audio_stop_all();
   PpuResetWidescreenOamHistory(g_snes->ppu);
