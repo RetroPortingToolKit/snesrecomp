@@ -329,14 +329,25 @@ static bool frame_in_range(uint32_t frame) {
   return true;
 }
 
-bool HeadlessCapture_FrameWanted(uint32_t frame) {
+static bool png_wanted(uint32_t frame) {
   const long base = g_hc.from >= 0 ? g_hc.from : 1;
   return g_hc.canvas && frame_in_range(frame) && ((long)frame - base) % g_hc.every == 0;
 }
 
+/* SNESRECOMP_PPU_DUMP=1 reads back every frame into the canvas (not only the ones written as PNGs), so that
+ * HeadlessCapture_SaveLast can write the frame a checkpoint falls on. */
+static bool keep_last(void) {
+  static int keep = -1;
+  if (keep < 0) keep = getenv("SNESRECOMP_PPU_DUMP") != NULL;
+  return keep && g_hc.canvas;
+}
+
+bool HeadlessCapture_FrameWanted(uint32_t frame) { return png_wanted(frame) || keep_last(); }
+
 void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
                              int vx, int vy, int vw, int vh, uint32_t frame) {
   if (!HeadlessCapture_FrameWanted(frame)) return;
+  const bool wanted = png_wanted(frame);
   if (!bgra || w <= 0 || h <= 0) {
     fprintf(stderr, "capture: no presented pixels for frame %u\n", frame);
     g_hc.failed = true;
@@ -360,6 +371,7 @@ void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
       drow[ox * 3 + 2] = (uint8_t)p;
     }
   }
+  if (!wanted) return;
   char path[1200];
   snprintf(path, sizeof(path), "%s/frame_%06u.png", g_hc.out_dir, frame);
   if (write_png(path, g_hc.canvas, W, H)) {
@@ -368,6 +380,10 @@ void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
     fprintf(stderr, "capture: failed to write frame '%s'\n", path);
     g_hc.failed = true;
   }
+}
+
+bool HeadlessCapture_SaveLast(const char *path) {
+  return g_hc.canvas && write_png(path, g_hc.canvas, g_hc.width, g_hc.height);
 }
 
 int HeadlessCapture_AudioFramesFor(uint32_t frame) {

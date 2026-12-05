@@ -49,6 +49,9 @@ bool HeadlessCapture_AudioEnabled(void);
 /* True when a PNG was requested for this 1-based simulated frame. */
 bool HeadlessCapture_FrameWanted(uint32_t frame);
 
+/* Write the latest presented frame (kept when SNESRECOMP_PPU_DUMP is set) to PATH as a PNG. */
+bool HeadlessCapture_SaveLast(const char *path);
+
 /* Present one frame: BGRA source `w`x`h` placed in the viewport (vx,vy,vw,vh)
  * of the output canvas (nearest sampling, black elsewhere), written as PNG. */
 void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
