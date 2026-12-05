@@ -36,6 +36,7 @@ from .decoder import (
     set_decode_cache_enabled,
 )
 from .emit_bank import BankEntry, emit_bank, _default_file_header
+from .idle_loops import emit_idle_loop_table
 from .link_closure import assert_closed
 from .program_analysis import NodeDisposition, ProgramManifest, VariantKey
 from .translation_units import (_TOP_LEVEL_CPU_FN_RE,
@@ -67,6 +68,7 @@ _MODULE_GLOBAL_SYMBOLS = (
     "g_ram_routine_guard_count",
     "g_aot_resume_table",
     "g_aot_resume_count",
+    "g_idle_loops",
     "g_program_module",
     "snes_program_module_register_generated",
 )
@@ -190,6 +192,7 @@ def emit_module_descriptor(module_id: str, module_prefix: str | None,
         "extern const unsigned g_ram_routine_guard_count;",
         "extern const AotResumeEntry g_aot_resume_table[];",
         "extern const unsigned g_aot_resume_count;",
+        "extern const IdleLoopTable g_idle_loops;",
         "",
         "SnesProgramModule g_program_module;",
         "",
@@ -205,6 +208,7 @@ def emit_module_descriptor(module_id: str, module_prefix: str | None,
         "  g_program_module.guard_count = g_ram_routine_guard_count;",
         "  g_program_module.resumes = g_aot_resume_table;",
         "  g_program_module.resume_count = g_aot_resume_count;",
+        "  g_program_module.idle_loops = &g_idle_loops;",
         f"  g_program_module.rom_size = {rom_size}u;",
         "  {",
         "    static const uint8_t digest[32] = {",
@@ -1252,7 +1256,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
             emit_dispatch_table(manifest, emitted, name_for_pc, inline_arg_map,
                                 ram_routines=_collect_ram_routines(parsed),
                                 module_prefix=module_prefix) +
-            emit_aot_resume_table(staging / name for name in planned_bank_outputs))
+            emit_aot_resume_table(staging / name for name in planned_bank_outputs) +
+            emit_idle_loop_table(rom[:rom_size]))
         if mod_hook_decls:
             write_if_changed(staging / MOD_HOOK_SOURCE,
                              emit_mod_hook_table(mod_hook_decls, module_prefix))
