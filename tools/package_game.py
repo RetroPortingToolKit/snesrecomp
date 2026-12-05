@@ -334,7 +334,8 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     media=metadata.get('generated_content',{}).get('licensed_media',[])
     licensed_media={name for name in generated if any(fnmatch.fnmatchcase(name,p) for p in media)}
     if os.name == "nt":
-        bundle_windows_runtime(stage, [build_dir, *runtime_dirs])
+        bundle_windows_runtime(stage, [build_dir, *runtime_dirs],
+                               compiler=Path(cmake_cache(build_dir)['CMAKE_C_COMPILER']))
     elif sys.platform.startswith("linux"):
         bundle_linux_runtime(stage / executable.name, stage)
         for name in native_helpers:
