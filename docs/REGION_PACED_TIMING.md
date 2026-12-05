@@ -72,8 +72,13 @@ It falls back before charging the current instruction for:
 - Emulation-mode entry and `XCE`, which can change emulation mode mid-body.
 - Indirect dispatches, `PEI`, software interrupts/`RTI`, block moves,
   waits/stops, live operands, or an unrecognized bus recipe.
-- Effective addresses in system-bank MMIO windows, unusual stack windows,
-  and word accesses crossing a bank boundary.
+- Word accesses whose high byte would cross a bank boundary (`$xx:FFFF`):
+  absolute, indexed and long modes carry into the next bank there, which the
+  compiled accessors do not.
+- Stack operations while the stack may reach `$2000-$5FFF`, and a 16-bit
+  read-modify-write that may reach that window (the interpreter writes the
+  high byte of a modified word first).
+- Any of these when no interpreter bridge owns the code (see I/O window).
 
 The optional cached-pointer recipe supports load/store and accumulator ALU
 operations through `(dp)`, `(dp,X)`, `(dp),Y`, `[dp]`, `[dp],Y` and `(sr,S),Y`.
@@ -100,6 +105,44 @@ During a pending LLE yield/deadline unwind it preserves the live resume bank
 through every ancestor. `interp_bridge_lle_unwind_pending()` identifies that
 ownership state directly; the emitter does not guess from a sentinel value
 that decreases as host frames unwind.
+
+## I/O window
+
+Other data accesses that may reach `$2000-$5FFF` of a system bank stay
+compiled. The guard is still a pure address predicate. When it holds, the
+generated code asks the owning bridge to open an I/O window
+(`interp_bridge_aot_io_begin`) before the instruction's charge, and closes it
+after the body (`interp_bridge_aot_io_end`). Inside the window the paced
+helpers access the bus through `g_cpu_aot_io`, which is the interpreter's own
+bus: each byte is noted with the clocks the interpreter would have spent on
+the instruction before it (its fetch bytes, then the earlier data bytes), so a
+PPU, APU or `$4212` read samples the same clock in either tier. A word is
+claimed and split as `interp816_readWord`/`_writeWord` do it. Credits made in
+the window are deferred and charged at its end, and the bridge drives the APU
+inside it as it does for an interpreted opcode. Internal cycles count after
+the data accesses in both tiers (on a 65816 an indexed page cross, a nonzero
+`DL` or a read-modify-write's modify cycle comes before the data access or the
+write-back), so the window reproduces the interpreter's timing, not finer
+hardware timing.
+
+A compiled I/O read counts in the bridge's poll heuristics (volatile,
+continuous and idle-live read epochs, the dynamic-value cache, the write
+epoch) exactly as the interpreted read does, so a poll loop looks the same to
+stable-poll and idle detection in either tier.
+
+`_begin` returns 0 when no bridge runs the code (a host that calls
+region-paced bodies directly). The bridge's APU and clock bookkeeping is not
+live there, so the instruction falls back as described above.
+
+Resolved `JMP (abs,X)`/`JSR (abs,X)` jump tables (`dispatch_entries`) are
+paced: their two table bytes are charged at `abs+X` unless the main path
+already reads them, and `JSR (abs,X)` keeps the stack guard for its pushed
+frame. Terminal or live-operand dispatches stay unpaced.
+
+The prologue falls back before any charge only when the paired host-return
+frame it samples (`_hrv` 2 or 3 bytes above the entry S) may reach the I/O
+window. A dispatch-ABI entry (`_hrv` 0) samples nothing; its stack
+instructions keep their own guards.
 
 ## Evidence and limits
 

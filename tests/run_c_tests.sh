@@ -248,6 +248,20 @@ echo "=== interpreter and bridge ==="
     "$ROOT/runner/src/snes/cx4.c" \
     -lm -o "$OUT/bridge_test"
 "$OUT/bridge_test"
+# Frameless entry (build option SNESRECOMP_AOT_FRAMELESS): one resumable variant, on and off.
+for frameless in 1 0; do
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+    -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 -DBRIDGE_TEST_FRAMELESS=1 \
+    -DSNESRECOMP_AOT_FRAMELESS=$frameless \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/bridge_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp_bridge.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/bridge_test_frameless_$frameless"
+"$OUT/bridge_test_frameless_$frameless" --frameless
+done
 
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
