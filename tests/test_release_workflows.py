@@ -51,9 +51,12 @@ def test_transitive_closure_is_complete_without_toolchain_on_path(tmp_path):
 
 
 def test_python_entrypoint_preserves_multiple_search_directories(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / 'tools/release'))
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     monkeypatch.setenv('PATH', str(POWERSHELL.parent))
-    from runtime_dependencies import bundle_windows_runtime
+    from release import windows_notices
+    from release.runtime_dependencies import bundle_windows_runtime
+    notices = []
+    monkeypatch.setattr(windows_notices, 'collect_windows_notices', lambda *args: notices.append(args))
     stage = tmp_path / 'runtime with spaces'
     first = tmp_path / 'producer with spaces'
     second = tmp_path / 'dependency with spaces'
@@ -62,8 +65,10 @@ def test_python_entrypoint_preserves_multiple_search_directories(tmp_path, monke
     pe(stage / 'game.exe', ['first.dll'])
     pe(first / 'first.dll', ['second.dll'])
     pe(second / 'second.dll')
-    bundle_windows_runtime(stage, [first, second])
+    compiler = tmp_path / 'gcc.exe'
+    bundle_windows_runtime(stage, [first, second], compiler=compiler)
     assert {p.name for p in stage.iterdir()} == {'game.exe', 'first.dll', 'second.dll'}
+    assert notices == [(stage, [first, second], compiler)]
 
 
 @pytest.mark.parametrize('bad_arch', [False, True])
