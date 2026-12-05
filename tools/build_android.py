@@ -90,7 +90,7 @@ def main():
     if project.exists():
         for previous in sorted(project.rglob('*'),reverse=True):
             relative=previous.relative_to(project)
-            if '.gradle' in relative.parts or 'build' in relative.parts:continue
+            if any(name in relative.parts for name in ('.gradle','build','.cxx')):continue
             if previous.is_symlink() or getattr(previous,'is_junction',lambda:False)():
                 raise ValueError('Copied Android project must not follow links')
             if previous.is_file() and relative.as_posix() not in live:

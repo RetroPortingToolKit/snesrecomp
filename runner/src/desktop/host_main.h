@@ -361,6 +361,8 @@ typedef struct SnesDesktopHostGame {
    * stock playable. Runs on a worker, before prepare_rom, with shared UI. */
   void (*prepare_content)(const char *original_path);
   const char *content_preparation_label;
+  /* A reporting callback requests the window only when actual work starts. */
+  int content_preparation_reports_progress;
   /* App battery/state base; NULL derives it from sram_path, then saves. */
   const char *save_root;
 } SnesDesktopHostGame;

@@ -93,6 +93,8 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
           jobs=2, cmake="cmake", definitions=(), metadata_file=None, generate_only=False, content_inputs=(), content_variant=None):
     title, rom, build_dir, cache = (Path(p).expanduser().resolve()
                                    for p in (title, rom, build_dir, cache))
+    if title.is_relative_to(build_dir):
+        raise ValueError("The build directory must not be the title checkout or contain it")
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (build_dir, cache)):
         raise ValueError("Choose build and cache directories outside C:")
     metadata_path = (title / (metadata_file or "title.json")).resolve()

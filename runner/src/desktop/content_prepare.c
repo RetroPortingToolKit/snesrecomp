@@ -17,11 +17,20 @@ typedef struct {
   const char *path;
   void (*prepare)(const char *);
   PrepareAtomic done;
+  PrepareAtomic needed;
 } PrepareWork;
+
+static _Thread_local PrepareWork *s_work;
+
+void SnesHostContentPreparationWorkStarted(void) {
+  if (s_work) PrepareSet(&s_work->needed, 1);
+}
 
 static int PrepareThread(void *opaque) {
   PrepareWork *work = opaque;
+  s_work = work;
   work->prepare(work->path);
+  s_work = NULL;
   PrepareSet(&work->done, 1);
   return 0;
 }
@@ -37,30 +46,40 @@ static int PrepareWithoutWindow(const char *label, const char *path,
 }
 
 int SnesHostPrepareContent(const char *label, const char *path,
-                          void (*prepare)(const char *)) {
+                          void (*prepare)(const char *), int reports_progress) {
   if (!prepare) return 1;
   if (!label || !*label) label = "Preparing content";
   unsigned flags = getenv("SNESRECOMP_WINDOW_HIDDEN") ? SDL_WINDOW_HIDDEN : 0;
-  SDL_Window *window = snesrecomp_sdl_create_window(label, 480, 112, flags);
-  if (!window) return PrepareWithoutWindow(label, path, prepare);
-#if SNESRECOMP_SDL3
-  SDL_Renderer *renderer = SDL_CreateRenderer(window, NULL);
-#else
-  SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
-#endif
+  SDL_Window *window = NULL;
+  SDL_Renderer *renderer = NULL;
   PrepareWork work = {.path=path, .prepare=prepare};
   PrepareSet(&work.done, 0);
+  PrepareSet(&work.needed, !reports_progress);
   SDL_Thread *thread = SDL_CreateThread(PrepareThread, "content-preparation", &work);
   if (!thread) {
-    if (renderer) SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
     return PrepareWithoutWindow(label, path, prepare);
   }
-  fprintf(stderr, "[content] %s\n", label);
-  int closed = 0;
+  int closed = 0, attempted = 0;
   while (!PrepareGet(&work.done)) {
+    if (!attempted && PrepareGet(&work.needed)) {
+      attempted = 1;
+      char caption[512];
+      snprintf(caption, sizeof(caption), "%s - work finishes before exit if closed", label);
+      window = snesrecomp_sdl_create_window(caption, 480, 112, flags);
+      if (window) {
+#if SNESRECOMP_SDL3
+        renderer = SDL_CreateRenderer(window, NULL);
+#else
+        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+#endif
+        fprintf(stderr, "[content] showing preparation window: %s\n", label);
+      } else {
+        fprintf(stderr, "[content] preparation window unavailable (%s); continuing without it\n",
+                SDL_GetError());
+      }
+    }
     SDL_Event event;
-    while (SDL_PollEvent(&event)) {
+    while (window && SDL_PollEvent(&event)) {
 #if SNESRECOMP_SDL3
       if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
 #else
@@ -74,6 +93,8 @@ int SnesHostPrepareContent(const char *label, const char *path,
 #if SNESRECOMP_SDL3 && SDL_VERSION_ATLEAST(3, 2, 0)
       SDL_SetRenderDrawColor(renderer, 235, 235, 245, 255);
       SDL_RenderDebugText(renderer, 24, 48, label);
+      SDL_RenderDebugText(renderer, 24, 80,
+                         "Closing hides this window; work finishes before exit.");
 #endif
       SDL_RenderPresent(renderer);
     }
@@ -81,6 +102,8 @@ int SnesHostPrepareContent(const char *label, const char *path,
   }
   SDL_WaitThread(thread, NULL);
   if (renderer) SDL_DestroyRenderer(renderer);
-  SDL_DestroyWindow(window);
+  if (window) SDL_DestroyWindow(window);
+  if (!attempted)
+    fprintf(stderr, "[content] preparation completed without a window\n");
   return !closed;
 }
