@@ -28,6 +28,7 @@ MAX_DEPTH=16
 MAX_MEMBERS=100000
 COOKIE=b'MEI\014\013\012\013\016'
 VERIFIED_WINDOWS_LIBRARIES=frozenset()
+VERIFIED_PYTHON_LIBRARIES=frozenset()
 # Dear ImGui v1.91.9b's complete MIT-licensed embedded ProggyClean font.
 # Verify the entire blob before excluding only its byte range; the rest of
 # the executable remains scanned. See release/licenses/fonts provenance.
@@ -127,6 +128,12 @@ def _scan(stream,label,windows,workspace,depth=0):
         print('Verified exact licensed upstream font: '+label)
         return
     stream.seek(0)
+    if VERIFIED_PYTHON_LIBRARIES and stream.read(4) in (b'MZ\x90\x00',b'\x7fELF'):
+        stream.seek(0)
+        if hashlib.file_digest(stream,'sha256').hexdigest() in VERIFIED_PYTHON_LIBRARIES:
+            print('Verified exact installed Python runtime library: '+label)
+            return
+    stream.seek(0)
     if VERIFIED_WINDOWS_LIBRARIES and stream.read(2)==b'MZ':
         stream.seek(0)
         if hashlib.file_digest(stream,'sha256').hexdigest() in VERIFIED_WINDOWS_LIBRARIES:
@@ -224,8 +231,12 @@ if __name__=='__main__':
     parser.add_argument('--rom',type=Path,required=True)
     parser.add_argument('--stage',type=Path,required=True)
     parser.add_argument('--runtime-dir',type=Path,action='append',default=[])
+    parser.add_argument('--python-libraries',action='store_true')
     args=parser.parse_args()
     if args.runtime_dir:
         from release.windows_notices import verified_windows_libraries
         VERIFIED_WINDOWS_LIBRARIES=verified_windows_libraries(args.stage,args.runtime_dir)
+    if args.python_libraries:
+        from release.windows_notices import verified_python_libraries
+        VERIFIED_PYTHON_LIBRARIES=verified_python_libraries()
     print(f'Original-image byte scan: {assert_no_image_bytes(args.rom,args.stage)} staged files checked')
