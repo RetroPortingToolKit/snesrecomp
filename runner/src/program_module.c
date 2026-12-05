@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "sha256.h"
+#include "snes/interp_bridge.h"
 
 static const SnesProgramModule *s_modules[SNES_PROGRAM_MODULE_MAX];
 static unsigned s_module_count;
@@ -73,10 +74,14 @@ void snes_program_module_select(const SnesProgramModule *module) {
     s_active = module;
     if (!module) {
         cpu_select_program(NULL, 0, NULL, 0);
+        /* The generated default program is the module registered as "main". */
+        const SnesProgramModule *main_module = snes_program_module_find("main");
+        interp_bridge_select_idle_loops(main_module ? main_module->idle_loops : NULL);
     } else {
         cpu_select_program(module->dispatch, module->dispatch_count,
                            module->guards, module->guard_count);
         cpu_select_program_resumes(module->resumes,module->resume_count);
+        interp_bridge_select_idle_loops(module->idle_loops);
     }
     for (unsigned i = 0; i < s_listener_count; ++i) s_listeners[i](module);
 }

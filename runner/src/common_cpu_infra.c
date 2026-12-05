@@ -171,6 +171,17 @@ static void rtl_report_execution_at_exit(void) {
       (unsigned long long)share.native_resumes,
       longest_run, step_cap, cap_bails);
   rtl_report_processors(stderr, &share);
+  /* Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops"): the detail
+   * behind scpu_idle_replayed_cycles above. */
+  InterpIdleFfStats ff;
+  interp_bridge_idle_ff_stats(&ff);
+  fprintf(stderr, "{\"snesrecomp_idle_ff\":{\"skips\":%llu,\"iterations\":%llu,"
+      "\"instructions\":%llu,\"cycles\":%llu,\"master_clocks\":%llu,"
+      "\"model_mismatches\":%llu}}\n",
+      (unsigned long long)ff.skips, (unsigned long long)ff.iterations,
+      (unsigned long long)ff.steps, (unsigned long long)ff.cycles,
+      (unsigned long long)ff.master_clocks,
+      (unsigned long long)ff.model_mismatches);
 }
 
 void RtlRegisterGame(const RtlGameInfo *info) {
@@ -1382,6 +1393,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
           module ? module->program_digest : "",
           type < sizeof mappers/sizeof *mappers ? mappers[type] : "unknown");
       tier2_capture_set_build_digest(module ? module->build_digest : "");
+      interp_bridge_select_idle_loops(module ? module->idle_loops : NULL);
     }
 
     assert(g_rtl_game_info && "RtlRegisterGame must be called before SnesInit");

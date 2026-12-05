@@ -49,6 +49,9 @@ typedef struct SnesProgramModule {
     const char *build_digest; /* generator/config/manifest identity */
     const AotResumeEntry *resumes;
     unsigned resume_count;
+    /* Wait loops the runtime may fast-forward (docs/IDLE_POLL.md, "Table
+     * loops"); NULL for older trees. */
+    const IdleLoopTable *idle_loops;
 } SnesProgramModule;
 
 #define SNES_PROGRAM_MODULE_MAX 16
