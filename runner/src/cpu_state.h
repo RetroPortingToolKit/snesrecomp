@@ -711,6 +711,38 @@ typedef struct AotResumeEntry {
 } AotResumeEntry;
 extern const AotResumeEntry g_aot_resume_table[];
 extern const unsigned g_aot_resume_count;
+/* Wait loops the runtime may fast-forward (docs/IDLE_POLL.md, "Table
+ * loops"). The recompiler finds them in the ROM bytes (recompiler/v2/idle_loops.py) and
+ * emits one IdleLoopTable per program, entries sorted by (rom_offset, mx). A
+ * step is one instruction of the loop path, in order from the head. */
+#define IDLE_STEP_DP      0x01u  /* +1 cycle when D.l != 0 */
+#define IDLE_STEP_XCROSS  0x02u  /* +1 cycle when an 8-bit index crosses a page */
+#define IDLE_STEP_INDEX_X 0x04u  /* data read indexed by X */
+#define IDLE_STEP_INDEX_Y 0x08u  /* data read indexed by Y */
+#define IDLE_STEP_CLOSING 0x10u  /* the branch back to the head, taken */
+typedef struct IdleLoopStep {
+    uint8 off;      /* bytes from the head */
+    uint8 op;
+    uint8 len;      /* instruction bytes */
+    uint8 cyc;      /* CPU cycles on the loop path, before the D.l/page-cross adds */
+    uint8 flags;    /* IDLE_STEP_* */
+    uint8 width;    /* data bytes read: 0 (none), 1 or 2 */
+    uint8 mode;     /* addressing mode of the read (SNES_MODE_*), 255 none */
+    uint32 operand; /* direct-page offset, 16-bit absolute or 24-bit long */
+} IdleLoopStep;
+typedef struct IdleLoopEntry {
+    uint32 rom_offset;  /* head, as an offset into the ROM image */
+    uint32 hash;        /* FNV-1a of the loop's `len` bytes */
+    uint32 first_step;  /* index into IdleLoopTable.steps */
+    uint8 mx;           /* ((m & 1) << 1) | (x & 1) the bytes were decoded with */
+    uint8 len;          /* bytes from the head through the closing branch */
+    uint8 n_steps;
+} IdleLoopEntry;
+typedef struct IdleLoopTable {
+    const IdleLoopEntry *entries;
+    unsigned count;
+    const IdleLoopStep *steps;
+} IdleLoopTable;
 /* Selected program's compiled instruction entries. NULL/zero is deliberate
  * for an older module; NULL program dispatch continues to use stock entries. */
 void cpu_select_program_resumes(const AotResumeEntry *entries,unsigned count);

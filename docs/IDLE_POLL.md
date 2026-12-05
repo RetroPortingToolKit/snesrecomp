@@ -141,3 +141,166 @@ A/X/Y/S/P, open bus, APU flush count and a hash of low RAM and WRAM:
 
 Removing any one of the guards for volatile reads, IRQ, HDMA, the step cap or
 steps that ran no opcode makes its scenario fail.
+
+## Table loops: fast-forward without a declaration
+
+A declaration covers the loops a host knows about. Most wait loops are not
+declared: an `LDA dp / BEQ` vblank wait, a `LDA abs / CMP dp / BNE` frame
+counter wait, in functions the recompiler compiles, refuses or never reaches.
+The recompiler finds these loops in the ROM bytes and emits a table of them;
+a whole-program run then charges whole iterations of such a loop without
+interpreting them, up to just before the next event, and runs the rest
+normally. The result is the same as spinning: the same instruction boundary,
+master clock, cycle count, refresh stalls, APU time and registers at every
+event the loop meets.
+
+### Detection (recompiler)
+
+`recompiler/v2/idle_loops.py` scans every conditional branch and `BRA` in the
+ROM whose target lies at most 32 bytes back in the same 32 KiB window, and
+decodes the cycle from the target to the branch with each of the four M/X
+widths. A cycle is a table loop when:
+
+- every instruction is a read (`LDA LDX LDY CMP CPX CPY BIT AND ORA EOR`,
+  immediate, direct page, absolute or long, plain or X/Y-indexed), a register
+  transfer, `CLC SEC CLV NOP`, or a conditional branch the loop path falls
+  through (an exit);
+- it has at most 8 instructions and at least one memory read;
+- nothing in it stores, pushes or pulls, calls, returns, jumps through
+  memory, moves a block, waits, changes M/X/E/I/D, D or DB, or counts
+  (`INC DEC INX ...`);
+- no indexed read follows, within the iteration, an instruction that writes
+  its index register, so every read address is a function of the registers at
+  the head.
+
+Each entry is keyed by ROM offset and M/X, carries an FNV-1a hash of the loop
+bytes, and lists the steps: offset, opcode, length, base cycles (the closing
+branch counted taken), the direct-page and page-cross penalties that apply,
+read width, addressing mode and operand. `program_emit` writes the table into
+`dispatch_v2.c` as `g_idle_loops`, and the program module selects it with
+`interp_bridge_select_idle_loops`. There are no per-game lists: the table is a
+function of the ROM bytes.
+
+### Runtime guards
+
+Before a skip, for the head state at hand:
+
+1. **Same bytes.** The head maps to the entry's ROM offset with the whole loop
+   contiguous, and the bytes hash to the entry's hash.
+2. **Stable reads.** Every byte every step reads, from the head's D, DB, X,
+   Y, is WRAM or ROM (`bridge_read_is_stable`): no MMIO, APU port,
+   coprocessor window, cartridge RAM or open bus. A loop that polls a device
+   is never skipped.
+3. **One normal iteration just ran.** On the interpreter's side, the last
+   `n_steps` interpreted steps were this loop's path from the same
+   architectural state, with no write and no volatile read, and their measured
+   per-step cycles and master clocks equal the table's model (a disagreement
+   refuses the skip and counts in `model_mismatches`). Each step records its
+   ring entry and its cost slot together: the slot says "no cost" until the
+   step's opcode has run, so a step that ran none here (a skip's own step, a
+   hook redirect, a bounce into compiled code) never passes with a cost left
+   by an earlier step that used the slot (after a step reset, one with the
+   same step number). No step on the path has
+   a pre-opcode hook or is a declared idle poll (the replay above keeps those).
+4. **The quiescent detector owns loops it would end.** At least one read in
+   the iteration must be one the detector counts as live (low WRAM in a system
+   bank). A loop that reads only memory the detector does not count would
+   make the detector yield; the skip leaves that decision unchanged.
+5. **No coprocessor cart.** Super FX, Cx4, SA-1, DSP-1 and S-DD1 carts are
+   never skipped in this version: their clocks run beside the CPU's and a
+   skip would have to model them too.
+6. **No DMA in progress, no HDMA into `$2180-$2183`**, the beam synced to the
+   CPU clock, and no IRQ already latched while one is armed.
+7. **Not under observation.** Trace and co-simulation builds and emulation
+   mode interpret every instruction.
+Compiled-resume records (`aot_resume`) need no guard. A suspended compiled
+frame waits in a record keyed by S and is resumed (or dropped) at the first
+interpreted instruction whose S reaches it; records below that S are dropped
+there too. Every instruction of a wait loop runs at the same S, so a record
+at or below it is gone after the loop's first step, before an iteration can
+be observed, and records above it stay pending through a skip exactly as
+through spinning.
+
+Whatever fails, the run continues as if there were no table.
+
+### Limit
+
+The limit is the earliest of:
+
+- the run's master deadline (the frame driver puts NMI, scheduler ticks and
+  the slice end there);
+- one clock past the next H or V IRQ match, where the beam walk latches it
+  (`snes_next_irq_master`, the rule the frame driver's IRQ deadline uses).
+  This bound applies even with I set: the latch ends the beam's walk at that
+  clock, so a skip that crossed it would sync the beam differently;
+- while any channel runs HDMA, the next point where the beam walk may stall
+  the CPU (`snes_next_beam_stall`: a visible line's HDMA point or the next
+  line start). The stall is charged at the instruction boundary where the
+  beam reaches it; a skip across it would charge it later.
+
+APU flush thresholds and the refresh points are not limits: the skip charges
+them step by step, at the same clocks an interpreted step would. Iterations
+are charged only while the clock plus `margin + 1` iterations (each with one
+refresh stall) stays before the limit; `margin` is 1. The iterations left
+before the event run normally, so the event is met at the instruction
+boundary the spinning loop meets it at. If no whole iteration fits, the head
+is not tried again until the clock reaches that limit.
+
+### Where it runs
+
+- **Interpreter.** At the head of a table loop reached by a backward branch,
+  inside `interp_bridge_run_until_quiescent` under a master deadline. The step
+  counter advances by the skipped steps, so the step cap is hit at the same
+  instruction. The quiescent detector's live-read epochs advance as the
+  iterations would have advanced them.
+- **Compiled tier.** `interp_bridge_idle_loop_ff(cpu, head_pc24, max)` is the
+  same skip for compiled code standing at a loop head after one iteration. It
+  applies guards 1, 2, 5 and 6 and the limit; guard 3 is the caller's. The
+  recompiler does not emit calls to it yet: that is a follow-up, and the call
+  belongs in the instruction-boundary hook after its beam walk, so a stall
+  already reached is charged before the limit is taken.
+
+### Counters
+
+Skipped work is neither interpreted nor compiled. The exit report prints it
+on its own line:
+
+```
+{"snesrecomp_idle_ff":{"skips":...,"iterations":...,"instructions":...,
+ "cycles":...,"master_clocks":...,"model_mismatches":...}}
+```
+
+The skipped cycles are counted in `scpu_idle_replayed_cycles` of the
+`snesrecomp_execution` line, with the declared-poll replay, not in the native
+or interpreted terms.
+
+### Tests
+
+`tests/interp816/bridge_test.c`, scenario S30, runs each case to a master
+deadline spinning (no table) and with a table entry, and compares exit,
+resume site and PC, master clock, cycles, registers, open bus, refresh
+stalls, APU flushes and APU time, and memory:
+
+| Case | Expected |
+|---|---|
+| `LDA dp / BEQ`, deadlines at several clocks | identical, skipped |
+| H-IRQ armed, I clear, latch at several clocks | identical IRQ exit and clock |
+| H-IRQ armed, I set | identical, skipped up to the latch |
+| HDMA stall during the wait; one longer than the margin, then an H-IRQ at four clocks | identical |
+| step cap before the deadline | identical step-cap exit |
+| 16-bit read, D.l != 0, abs,X crossing a page into ROM | identical |
+| margin 0 | identical |
+| margin -1 (a skip may end past the limit) | must differ, at four deadlines and at an IRQ latch |
+| APU port read, high-WRAM-only poll, store in the body | identical, nothing skipped |
+| other bytes or widths at the head, a model that disagrees | nothing skipped; mismatch counted |
+| declared idle poll | the replay alone |
+| compiled entry from the head; on a device poll | identical; refused |
+| `aot_resume` record pending above the loop's S; at its S | identical, skipped (a refusal on any pending record fails the first) |
+
+Removing the IRQ-latch bound, the HDMA bound, the stable-read check, the
+live-read check, the per-step refresh charge or the per-step APU credit makes
+S30 fail.
+`tests/v2/test_idle_loops.py` covers detection: accepted shapes, rejected
+ones (store, read-modify-write, push/pull, width change, counter, call, I
+change, `WAI`, index hazard, stack-relative and pointer reads, no memory read,
+32 KiB window), and that the emitted table compiles against `cpu_state.h`.

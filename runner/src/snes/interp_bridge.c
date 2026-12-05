@@ -13,6 +13,7 @@
 #include "interp816.h"
 #include "tier2_capture.h"
 #include "snes.h"   /* Snes, apuCatchupCycles, snes_catchupApu */
+#include "snes_cycles.h"  /* SNES_MODE_* (idle-loop fast-forward) */
 #include "apu.h"
 #include "superfx.h"
 #include "cx4.h"
@@ -946,6 +947,371 @@ static uint32_t s_lle_bounce_exclusions[16];
 static size_t   s_lle_bounce_exclusion_count;
 
 static int s_aot_resume_n; /* compiled-resume records pending (AotResumeRec, below) */
+
+/* ── Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops") ─────────────
+ * A wait loop that only reads memory nothing can change before the next event
+ * is charged whole iterations up to just before that event, and then runs on
+ * normally, so the event is taken at the instruction boundary the spinning
+ * loop would reach. The recompiler proves the loop's shape from the ROM bytes
+ * (IdleLoopTable); everything that depends on the machine's state is checked
+ * here before each skip. */
+static const IdleLoopTable *s_idle_loops;
+/* Loop heads by the low 15 bits of their PC (= of their ROM offset under
+ * every mapping): a one-bit test keeps the lookup off the common path. */
+static uint8_t s_idle_loop_heads[0x8000u >> 3];
+/* Iterations of room kept between a skip's end and the limit. One is the
+ * design (docs/IDLE_POLL.md, "Limit"); tests lower it to prove they see a
+ * skip that runs late. */
+static int s_idle_ff_margin = 1;
+static InterpIdleFfStats s_idle_ff_stats;
+/* The DRAM refresh stall (common_cpu_infra.c snes_refresh_charge). */
+#define IDLE_FF_REFRESH_CLOCKS 40u
+#define IDLE_FF_MAX_STEPS 8
+
+void interp_bridge_select_idle_loops(const IdleLoopTable *table) {
+    s_idle_loops = table && table->count ? table : NULL;
+    memset(s_idle_loop_heads, 0, sizeof s_idle_loop_heads);
+    if (!s_idle_loops) return;
+    for (unsigned i = 0; i < table->count; i++) {
+        const uint32_t k = table->entries[i].rom_offset & 0x7FFFu;
+        s_idle_loop_heads[k >> 3] |= (uint8_t)(1u << (k & 7));
+    }
+}
+void interp_bridge_idle_ff_stats(InterpIdleFfStats *out) {
+    if (out) *out = s_idle_ff_stats;
+}
+void interp_bridge_idle_ff_set_margin(int iterations) {
+    s_idle_ff_margin = iterations;
+}
+
+static inline int idle_loop_head_bit(uint32_t pc24) {
+    const uint32_t k = pc24 & 0x7FFFu;
+    return (s_idle_loop_heads[k >> 3] >> (k & 7)) & 1u;
+}
+
+/* The ROM offset of pc24 with `len` bytes mapped contiguously after it, or
+ * -1 (not ROM, or the bytes cross a mapping window). */
+static int64_t idle_loop_rom_offset(uint32_t pc24, unsigned len) {
+    if (!g_snes || !g_snes->cart || !g_snes->cart->rom) return -1;
+    Cart *cart = g_snes->cart;
+    const uint8_t bank = (uint8_t)(pc24 >> 16);
+    const uint16_t a = (uint16_t)pc24;
+    if ((uint32_t)a + len > 0x10000u) return -1;
+    const uint8_t *p = cart_getRomPtr(cart, bank, a);
+    if (!p || cart_getRomPtr(cart, bank, (uint16_t)(a + len - 1)) != p + len - 1)
+        return -1;
+    return (int64_t)(p - cart->rom);
+}
+
+static uint32_t idle_loop_hash(const uint8_t *p, unsigned len) {
+    uint32_t h = 0x811C9DC5u;
+    for (unsigned i = 0; i < len; i++) h = (h ^ p[i]) * 0x01000193u;
+    return h;
+}
+
+/* The table entries for the loop at pc24 decoded with (m, x), as [*first,
+ * *first + count); 0 when there are none or the bytes differ. */
+static unsigned idle_loop_find(uint32_t pc24, uint8_t mx,
+                               const IdleLoopEntry **first) {
+    const IdleLoopTable *t = s_idle_loops;
+    if (!t) return 0;
+    const int64_t off = idle_loop_rom_offset(pc24, 1);
+    if (off < 0) return 0;
+    unsigned lo = 0, hi = t->count;
+    while (lo < hi) {
+        const unsigned mid = (lo + hi) / 2;
+        const IdleLoopEntry *e = &t->entries[mid];
+        if (e->rom_offset < (uint32_t)off ||
+            (e->rom_offset == (uint32_t)off && e->mx < mx)) lo = mid + 1;
+        else hi = mid;
+    }
+    unsigned n = 0;
+    while (lo + n < t->count && t->entries[lo + n].rom_offset == (uint32_t)off &&
+           t->entries[lo + n].mx == mx)
+        n++;
+    *first = &t->entries[lo];
+    return n;
+}
+
+/* What one iteration costs from the head state, step by step, and whether
+ * every byte it reads is WRAM or ROM (bridge_read_is_stable). */
+typedef struct IdleLoopRegs {
+    uint8_t pb, db, m, xf;
+    uint16_t pc, d, x, y;
+} IdleLoopRegs;
+typedef struct IdleLoopCost {
+    int n;
+    uint8_t cyc[IDLE_FF_MAX_STEPS];
+    uint32_t master[IDLE_FF_MAX_STEPS];
+    uint64_t iter_cycles, iter_master;
+} IdleLoopCost;
+static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
+                          IdleLoopCost *c) {
+    const IdleLoopTable *t = s_idle_loops;
+    if (e->n_steps == 0 || e->n_steps > IDLE_FF_MAX_STEPS) return 0;
+    const int64_t off = idle_loop_rom_offset(((uint32_t)r->pb << 16) | r->pc, e->len);
+    if (off < 0 || (uint32_t)off != e->rom_offset ||
+        idle_loop_hash(g_snes->cart->rom + off, e->len) != e->hash)
+        return 0;
+    memset(c, 0, sizeof *c);
+    c->n = e->n_steps;
+    for (int i = 0; i < c->n; i++) {
+        const IdleLoopStep *s = &t->steps[e->first_step + (unsigned)i];
+        unsigned cyc = s->cyc;
+        uint32_t master = 0;
+        const uint16_t pc = (uint16_t)(r->pc + s->off);
+        for (unsigned b = 0; b < s->len; b++)
+            master += cpu_region_speed(((uint32_t)r->pb << 16) | (uint16_t)(pc + b));
+        if ((s->flags & IDLE_STEP_DP) && (r->d & 0xFFu)) cyc++;
+        if (s->width) {
+            uint32_t index = (s->flags & IDLE_STEP_INDEX_X) ? r->x
+                           : (s->flags & IDLE_STEP_INDEX_Y) ? r->y : 0;
+            if (r->xf) index &= 0xFFu;
+            for (unsigned j = 0; j < s->width; j++) {
+                uint32_t adr;
+                switch (s->mode) {
+                case SNES_MODE_DP: case SNES_MODE_DP_X: case SNES_MODE_DP_Y:
+                    adr = (uint16_t)(r->d + s->operand + index + j);
+                    break;
+                case SNES_MODE_ABS: case SNES_MODE_ABS_X: case SNES_MODE_ABS_Y:
+                    adr = ((((uint32_t)r->db << 16) | (uint16_t)s->operand) +
+                           index + j) & 0xFFFFFFu;
+                    break;
+                case SNES_MODE_LONG: case SNES_MODE_LONG_X:
+                    adr = (s->operand + index + j) & 0xFFFFFFu;
+                    break;
+                default:
+                    return 0;
+                }
+                if (!bridge_read_is_stable(adr)) return 0;
+                master += cpu_region_speed(adr);
+            }
+            if ((s->flags & IDLE_STEP_XCROSS) && r->xf &&
+                (((uint16_t)s->operand & 0xFFu) + index) > 0xFFu)
+                cyc++;
+        }
+        const unsigned bus = (unsigned)s->len + s->width;
+        if (cyc < bus) return 0;
+        master += (uint32_t)(cyc - bus) * 6u;
+        c->cyc[i] = (uint8_t)cyc;
+        c->master[i] = master;
+        c->iter_cycles += cyc;
+        c->iter_master += master;
+    }
+    return 1;
+}
+
+/* The master clock every skipped instruction boundary must stay before, or 0
+ * when nothing may be skipped: the run's deadline; one clock past the next H/V
+ * IRQ match, where the beam walk latches it (whether or not I is set: the
+ * latch ends the walk there; snes_next_irq_master, as the frame driver's
+ * next_irq_latch); and the next point where the beam walk may stall the CPU
+ * for HDMA (snes_next_beam_stall), unless no channel runs HDMA. NMI is the
+ * driver's: its deadline already sits at the field's end. Refused outright:
+ * carts with any coprocessor, DMA in progress, HDMA into the WRAM port, an
+ * IRQ already latched, a beam the CPU clock is not synced to. */
+static uint64_t idle_loop_limit(const CpuState *cpu) {
+    Snes *snes = g_snes;
+    if (!snes || !snes->cart || !s_lle_master_deadline) return 0;
+    const Cart *cart = snes->cart;
+    if (cart->superfx || cart->cx4 || cart->sa1 || cart->dsp1 || cart->sdd1)
+        return 0;
+    int hdma = !snes->dma;           /* unknown: assume it may run */
+    if (snes->dma) {
+        if (snes->dma->dmaBusy) return 0;
+        for (int c = 0; c < 8; c++) {
+            const DmaChannel *ch = &snes->dma->channel[c];
+            if (!ch->hdmaActive) continue;
+            hdma = 1;
+            if (ch->bAdr >= 0x7D && ch->bAdr <= 0x83) return 0;
+        }
+    }
+    if (snes->beamMasterLast != cpu->master_cycles) return 0;
+    uint64_t limit = s_lle_master_deadline;
+    if (snes->hIrqEnabled || snes->vIrqEnabled) {
+        if (snes->inIrq) return 0;
+        uint64_t match;
+        if (snes_next_irq_master(snes, snes->beamMasterLast, &match) &&
+            match + 1u < limit)
+            limit = match + 1u;
+    }
+    if (hdma) {
+        const uint64_t stall = snes_next_beam_stall(snes);
+        if (stall < limit) limit = stall;
+    }
+    return limit;
+}
+
+/* Charge whole iterations of `c` while every instruction boundary of the
+ * iteration, and of `s_idle_ff_margin` more, stays before `limit`: per step
+ * the cycles, the master clocks, the refresh stall and the APU's pending time
+ * with its flush at the same threshold as an interpreted step. The CPU ends
+ * where it began, at the loop head. Returns the iterations charged. */
+static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
+                                 uint64_t limit, uint64_t max_iterations) {
+    const uint64_t room = s_idle_ff_margin < 0 ? 0 :
+        (uint64_t)(s_idle_ff_margin + 1) * (c->iter_master + IDLE_FF_REFRESH_CLOCKS);
+    const int apu_pending =
+        rtl_apu_extended_frame_timing() ||
+        !interp_bridge_use_absolute_apu_timeline(
+            rtl_apu_frame_timeline_active(), cart_has_sa1(g_snes->cart), false);
+    const uint64_t master0 = cpu->master_cycles;
+    uint64_t n = 0;
+    while (n < max_iterations && cpu->master_cycles + room < limit) {
+        for (int i = 0; i < c->n; i++) {
+            BRIDGE_CHARGE_REPLAYED(cpu, c->cyc[i]);
+            cpu->master_cycles += c->master[i];
+            snes_refresh_charge();
+            if (apu_pending) {
+                s_apu_pending_master += c->master[i];
+                if (s_apu_pending_master >= bridge_bounce_flush_thresh()) {
+                    cpu->coprocessor_master_cycles = cpu->master_cycles;
+                    snes_sync_master_clock(g_snes, cpu->master_cycles);
+                    bridge_apu_flush(cpu);
+                }
+            }
+        }
+        n++;
+    }
+    if (n) {
+        cpu->coprocessor_master_cycles = cpu->master_cycles;
+        snes_sync_master_clock(g_snes, cpu->master_cycles);
+        cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
+        s_idle_ff_stats.skips++;
+        s_idle_ff_stats.iterations += n;
+        s_idle_ff_stats.steps += n * (uint64_t)c->n;
+        s_idle_ff_stats.cycles += n * c->iter_cycles;
+        s_idle_ff_stats.master_clocks += cpu->master_cycles - master0;
+    }
+    return n;
+}
+
+/* The compiled tier's entry (docs/IDLE_POLL.md, "Where it runs"): `cpu`
+ * stands at the head of a table loop whose previous iteration it has just
+ * executed from this same state. Skips what may be skipped and returns the
+ * iterations charged; execution continues at the head. */
+uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
+                                    uint64_t max_iterations) {
+    if (!s_idle_loops || cpu->emulation || !idle_loop_head_bit(head_pc24))
+        return 0;
+    const IdleLoopEntry *first;
+    const unsigned n = idle_loop_find(head_pc24,
+        (uint8_t)(((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u)), &first);
+    const IdleLoopRegs r = { cpu->PB, cpu->DB, (uint8_t)(cpu->m_flag & 1u),
+                             (uint8_t)(cpu->x_flag & 1u), (uint16_t)head_pc24,
+                             cpu->D, cpu->X, cpu->Y };
+    for (unsigned k = 0; k < n; k++) {
+        IdleLoopCost c;
+        if (!idle_loop_cost(&first[k], &r, &c)) continue;
+        const uint64_t limit = idle_loop_limit(cpu);
+        return limit ? idle_loop_charge(cpu, &c, limit, max_iterations) : 0;
+    }
+    return 0;
+}
+
+/* The interpreter's run-state ring (the quiescent detector's) and per-step
+ * costs, kept for the last 64 steps of a whole-program run. */
+typedef struct QuiescentState {
+    uint32_t pc;
+    uint16_t a, x, y, sp, dp;
+    uint8_t db, k, c, z, v, n, i, d, mf, xf, e;
+    uint64_t write_epoch;
+    uint64_t continuous_read_epoch;
+    uint64_t idle_live_epoch, volatile_read_epoch;
+    long step;
+    unsigned repeats, idle_repeats;
+} QuiescentState;
+/* What step `step` cost when it ran its opcode here. Every step records its
+ * slot with its ring entry: -1 until the opcode's cost is in, so a step that
+ * ran none here (a skip, a hook redirect, a bounce into compiled code) leaves
+ * "no cost", never the cost of the step that used the slot before. */
+typedef struct IdleStepCost { uint64_t master; long step; uint8_t cyc, open_bus; } IdleStepCost;
+
+static int quiescent_same_regs(const QuiescentState *a, const QuiescentState *b) {
+    return a->pc == b->pc && a->a == b->a && a->x == b->x && a->y == b->y &&
+           a->sp == b->sp && a->dp == b->dp && a->db == b->db && a->k == b->k &&
+           a->c == b->c && a->z == b->z && a->v == b->v && a->n == b->n &&
+           a->i == b->i && a->d == b->d && a->mf == b->mf && a->xf == b->xf &&
+           a->e == b->e;
+}
+
+/* The interpreter's side. `steps` is the step about to run, at `pc`, a table
+ * loop head reached by a backward branch; ring[steps & 63] holds its state.
+ * The previous `period` steps must be one full interpreted iteration of the
+ * table loop from the same state: same PCs, same per-step clocks as the
+ * table's model, no write, no device read, at least one read the quiescent
+ * detector counts as live (else that detector, not this, owns the loop) and no
+ * declared idle poll or pre-opcode hook on the path. Returns the steps
+ * skipped (whole iterations); 0 leaves the step to run normally. A skip whose
+ * limit is too close sets *retry_at to that limit. */
+static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
+                                  uint32_t pc, long steps, long step_cap,
+                                  const QuiescentState *ring,
+                                  const IdleStepCost *cost, uint64_t *retry_at) {
+    /* Compiled-resume records need no check (docs/IDLE_POLL.md, "Runtime
+     * guards"): those above the loop's S wait until S reaches them, which a
+     * wait loop never changes; one at or below it was taken or dropped at the
+     * first step the loop ran at this S, before any iteration was seen. */
+    if (in->e) return 0;
+    /* Builds that observe every instruction (beam trace, debug server,
+     * co-simulation) keep interpreting it. */
+#if SNESRECOMP_TRACE || defined(SNES_COSIM)
+    return 0;
+#endif
+    const QuiescentState *now = &ring[steps & 63];
+    if (now->step != steps || now->pc != pc) return 0;
+    const IdleLoopEntry *first;
+    const unsigned n = idle_loop_find(pc, (uint8_t)((in->mf << 1) | in->xf), &first);
+    for (unsigned k = 0; k < n; k++) {
+        const IdleLoopEntry *e = &first[k];
+        const long period = e->n_steps;
+        if (steps < period || period > 63) continue;
+        const QuiescentState *old = &ring[(steps - period) & 63];
+        if (old->step != steps - period || !quiescent_same_regs(old, now) ||
+            old->write_epoch != now->write_epoch ||
+            old->volatile_read_epoch != now->volatile_read_epoch)
+            continue;
+        const uint64_t live = now->continuous_read_epoch - old->continuous_read_epoch;
+        const uint64_t idle_live = now->idle_live_epoch - old->idle_live_epoch;
+        if (!live) continue;
+        const IdleLoopRegs r = { in->k, in->db, in->mf, in->xf, (uint16_t)pc,
+                                 in->dp, in->x, in->y };
+        IdleLoopCost c;
+        if (!idle_loop_cost(e, &r, &c)) continue;
+        int same = 1;
+        for (long j = 0; j < period && same; j++) {
+            const IdleLoopStep *st = &s_idle_loops->steps[e->first_step + (unsigned)j];
+            const uint32_t at = (pc & 0xFF0000u) | (uint16_t)(pc + st->off);
+            const QuiescentState *q = &ring[(steps - period + j) & 63];
+            const IdleStepCost *sc = &cost[(steps - period + j) & 63];
+            if (q->step != steps - period + j || q->pc != at ||
+                sc->step != q->step)
+                same = 0;     /* not one interpreted iteration */
+            else if (sc->cyc != c.cyc[j] || sc->master != c.master[j]) {
+                s_idle_ff_stats.model_mismatches++;
+                same = 0;
+            } else if (s_pre_opcode_hook_count &&
+                       (s_pre_opcode_hook_bits[(at & 0xFFFFu) >> 3] >> (at & 7)) & 1u)
+                same = 0;
+            else if (s_idle_poll_count && bridge_is_idle_poll(at))
+                same = 0;
+        }
+        if (!same) continue;
+        const uint64_t limit = idle_loop_limit(cpu);
+        if (!limit) return 0;
+        const long left = step_cap - steps - period - 1;
+        if (left < period) return 0;
+        const uint64_t it = idle_loop_charge(cpu, &c, limit, (uint64_t)(left / period));
+        if (!it) {
+            *retry_at = limit;
+            return 0;
+        }
+        s_interp_continuous_read_epoch += it * live;
+        s_interp_idle_live_epoch += it * idle_live;
+        return (long)(it * (uint64_t)period);
+    }
+    return 0;
+}
 
 bool interp_bridge_guest_scope_idle(void) {
     return !s_interp_bridge_depth && !s_lle_sched_depth &&
@@ -2274,16 +2640,6 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     uint8_t edge_op = 0;
     interp_edge_note(0, entry_pc24, INTERP_EDGE_ENTRY, 0, (uint16_t)cpu->S);
 
-    typedef struct QuiescentState {
-        uint32_t pc;
-        uint16_t a, x, y, sp, dp;
-        uint8_t db, k, c, z, v, n, i, d, mf, xf, e;
-        uint64_t write_epoch;
-        uint64_t continuous_read_epoch;
-        uint64_t idle_live_epoch, volatile_read_epoch;
-        long step;
-        unsigned repeats, idle_repeats;
-    } QuiescentState;
     QuiescentState qring[64];
     memset(qring, 0, sizeof qring);
     /* What each step cost, parallel to qring, for replaying a declared idle
@@ -2293,7 +2649,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
      * step's opcode has run, so a step that ran none here (a pre-opcode hook
      * redirect, a bounce into compiled code) leaves "no cost", never the cost
      * of the step that used the slot before. */
-    struct { uint64_t master; long step; uint8_t cyc, open_bus; } idle_cost[64];
+    IdleStepCost idle_cost[64];
     for (int k = 0; k < 64; k++) idle_cost[k].step = -1;
     /* The quiescent detector's candidates, bucketed by a hash of every field
      * both matchers compare (PC, registers, flags, widths, write epoch and
@@ -2325,6 +2681,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     PollHeadState poll_heads[4];
     memset(poll_heads, 0, sizeof poll_heads);
     unsigned poll_head_next = 0;
+    uint64_t idle_ff_retry = 0;   /* no fast-forward before this clock */
 
     const long step_cap = interp_step_cap();
     long steps = 0;
@@ -2771,6 +3128,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             now.c=in.c; now.z=in.z; now.v=in.v; now.n=in.n; now.i=in.i;
             now.d=in.d; now.mf=in.mf; now.xf=in.xf; now.e=in.e;
             now.write_epoch=g_interp_bridge_write_epoch; now.step=steps;
+            idle_cost[steps & 63].step = -1;   /* until its opcode's cost is in */
             now.continuous_read_epoch=s_interp_continuous_read_epoch;
             now.idle_live_epoch=s_interp_idle_live_epoch;
             now.volatile_read_epoch=s_interp_volatile_read_epoch;
@@ -2918,6 +3276,24 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             }
             qring[steps & 63]=now;
             idle_cost[steps & 63].step = -1;   /* until its opcode's cost is in */
+        }
+        /* Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops"): at a
+         * table loop's head, reached by a backward branch after one full interpreted
+         * iteration from the same state, charge the iterations that end
+         * before the next event and come back here, at the head, to run the
+         * rest normally. */
+        if (auto_quiescent && s_idle_loops && steps > 0 &&
+            ((pc_before ^ edge_from) & 0xFF0000u) == 0 &&
+            (uint16_t)pc_before < (uint16_t)edge_from &&
+            (uint16_t)((uint16_t)edge_from - (uint16_t)pc_before) < 64u &&
+            idle_loop_head_bit(pc_before) && cpu->master_cycles >= idle_ff_retry) {
+            const long skipped = bridge_idle_ff_interp(cpu, &in, pc_before, steps,
+                                                       step_cap, qring, idle_cost,
+                                                       &idle_ff_retry);
+            if (skipped > 0) {
+                steps += skipped - 1;   /* the loop's increment adds the last */
+                continue;
+            }
         }
         if (s_pre_opcode_hook_count > 0) {
             const uint32_t key = pc_before & 0x7FFFFFu;
