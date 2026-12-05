@@ -6,6 +6,15 @@ path actually calls the sample-level DSP and its fused voice mixer. Previously
 the native mixer was compiled while a default-on per-clock switch bypassed it.
 The retired `SNESRECOMP_DSP_PER_CLOCK` environment override is an error.
 
+A native build can still choose the per-clock S-DSP at configure time:
+`-DSNESRECOMP_HLE_DSP_MIX=LLE` gives the `hle` (and `qa-stop`) build the
+`lle` build's DSP scheduling and mixing while every other selector stays
+native. That is for a title compared against a cycle-accurate emulator: the
+sample-level DSP computes a sample at one clock, so audio RAM, the S-DSP
+registers (ENDX, ENVX, OUTX) and the output differ from the hardware within
+each sample, and a game that reads them back can take another path. The
+default stays `NATIVE`.
+
 The native pass computes each voice's scaled stereo contribution once and
 accumulates dry and enabled echo buses in voice order, saturating after each
 voice. The optional output-voice mirror uses the same fusion. BRR decoding,
