@@ -67,6 +67,14 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_INTERP_FUSED_ROM_READ=$<STREQUAL:${SNESRECOMP_INTERP_READ_IMPL},FUSED>)
 message(STATUS "SNES interpreter ROM read decoding: ${SNESRECOMP_INTERP_READ_IMPL}")
+# Frameless entry into compiled resume variants (docs/FRAME_MODEL_HOSTS.md):
+# a title whose region-paced host slices often turns it on.
+option(SNESRECOMP_AOT_FRAMELESS
+    "Enter compiled resume variants where no frame was recorded" OFF)
+set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SNESRECOMP_AOT_FRAMELESS=$<BOOL:${SNESRECOMP_AOT_FRAMELESS}>)
+message(STATUS "SNES frameless compiled entry: ${SNESRECOMP_AOT_FRAMELESS}")
 set(SNESRECOMP_LEGACY_MODE7_IMPL "NATIVE" CACHE STRING
     "Legacy Mode 7 line image service (REFERENCE or NATIVE)")
 set_property(CACHE SNESRECOMP_LEGACY_MODE7_IMPL PROPERTY STRINGS REFERENCE NATIVE)

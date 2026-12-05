@@ -2338,7 +2338,13 @@ def emit_function(rom: bytes, bank: int, start: int,
             f'cpu, {_transfer_target_expr(fn_entry_pc, False)}, 0x{fn_entry_pc:06X}u, _entry_s, _hrv, false); }}')
     src.append(f'  uint32 _host_return_pc24 = 0xFFFFFFFFu;')
     if region_paced:
-        src.append('  if (cpu->emulation || (cpu->S >= 0x1FFBu && cpu->S < 0x6005u)) { RecompStackPop();')
+        # The prologue samples the paired return frame (_entry_s + 1 up to
+        # + _hrv) with plain, unpaced reads: fall back only when those bytes
+        # reach the I/O window. Every compiled instruction that touches the
+        # stack carries its own guard (region_pacing.mmio_guard), so a stack
+        # near $1FFF alone does not send the whole body to the interpreter.
+        src.append('  if (cpu->emulation || ((_hrv == 2 || _hrv == 3) && (uint16)(_entry_s + _hrv) >= 0x2000u && '
+                   '(uint16)(_entry_s + 1u) < 0x6000u)) { RecompStackPop();')
         if resume:
             # A resumed frame goes on at the instruction it stopped at, not at
             # the variant's entry, which it has already run past.
@@ -2463,6 +2469,7 @@ def emit_function(rom: bytes, bank: int, start: int,
         # code-region speed) into cpu->master_cycles, which paces the SPC700.
         _cyc_const = _block_cycle_const(block_per_insn_ir.get(key, []))
         _paced_plan = None
+        _io = None
         if region_paced:
             from v2.region_pacing import plan, mmio_guard
             _pairs = block_per_insn_ir.get(key, [])
@@ -2483,6 +2490,21 @@ def emit_function(rom: bytes, bank: int, start: int,
                 src.append('    ' + _prefix_line.replace('@FALLBACK@', _pointer_fallback))
             _guard = mmio_guard(_insn)
             if _guard:
+                from v2.region_pacing import io_fetch, mmio_guards
+                _wrap, _io_terms = mmio_guards(_insn)
+                _fetch = io_fetch(_insn, _paced_plan[1]) if _io_terms else None
+                if _fetch is not None:
+                    # A word whose high byte crosses $xx:FFFF keeps the
+                    # interpreter (the accessors form it inside the bank);
+                    # only the I/O window runs compiled, on the bridge's bus,
+                    # and only while a bridge owns this code (_begin says so).
+                    _io = f'_io_{_label_for(key)}'
+                    if _wrap:
+                        src.append(f'    if ({_wrap}) {{ {_pointer_fallback} }} /* word crosses a bank: LLE */')
+                    src.append(f'    const int {_io} = {_io_terms};')
+                    src.append(f'    if ({_io} && !interp_bridge_aot_io_begin(cpu, {_fetch}, {_insn.length}u)) {{ '
+                               f'{_pointer_fallback} }} /* I/O: timed as interpreted, else LLE */')
+            if _guard and _io is None:
                 src.append(f'    if ({_guard}) {{ RecompStackPop();')
                 src.append(f'      return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(block_pc24, False)}, '
                            f'0x{block_pc24:06X}u, _entry_s, _hrv); }} /* MMIO remains authoritative LLE */')
@@ -2500,7 +2522,11 @@ def emit_function(rom: bytes, bank: int, start: int,
                 src.append(f'    cpu->master_cycles += {_cyc_const * _spd_const};')
             else:
                 src.append(f'    cpu->master_cycles += {_cyc_const} * {_spd_expr};')
+        _io_open = _paced_plan is not None and _io is not None
         for ln in (_paced_plan[1] if _paced_plan is not None else block_lines[key]):
+            if _io_open and ln.strip().startswith('goto '):
+                src.append(f'    if ({_io}) interp_bridge_aot_io_end(cpu);')
+                _io_open = False
             # Inject a stack-auditor pop before any return so the shadow
             # stack stays balanced. An LLE yield unwind is NOT a return: the
             # bounce site resumes the interpreter mid-routine with pushed
@@ -2513,6 +2539,8 @@ def emit_function(rom: bytes, bank: int, start: int,
                         else "RecompStackPop")
                 src.append(f"    {_pop}();")
             src.append(f"    {ln}")
+        if _io_open:
+            src.append(f'    if ({_io}) interp_bridge_aot_io_end(cpu);')
     # Defensive trailing return so a missing terminator doesn't fall off
     # the end of the function in the C compiler's view.
     src.append("  RecompStackPop();")

@@ -210,3 +210,58 @@ void cpu_aot_resume_miss(CpuState *cpu, uint32 key) {
 '''
     run_region_cases(tmp_path, cases=[], extra_emitted=helpers, extra_main=main,
                      harness_transform=instrument)
+
+
+def test_frameless_entry_is_opt_in_and_reads_no_stale_frame(tmp_path):
+    """Frameless entry (build option SNESRECOMP_AOT_FRAMELESS) is off by default. It
+    enters with hrv 0, so an RTS/RTL hands its popped PC back through the LLE
+    unwind; a NORMAL return is cpu_dispatch_pc_from's miss restore (S = entry_s
+    + frame size, PB = the popped bank), whose frame starts at entry_s + 1."""
+    from test_hle_func_seam import _compiler
+    from test_region_pacing import _c_function
+    cc = _compiler()
+    if not cc:
+        pytest.skip('C compiler required')
+    repo = Path(__file__).resolve().parents[2]
+    bridge = (repo / 'runner/src/snes/interp_bridge.c').read_text(encoding='utf-8')
+    source = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+typedef struct { uint8_t *ram; uint16_t S; uint8_t PB; } CpuState;
+#ifndef SNESRECOMP_AOT_FRAMELESS
+#define SNESRECOMP_AOT_FRAMELESS 0
+#endif
+#ifndef EXPECT_ON
+#define EXPECT_ON 0
+#endif
+'''
+    source += _c_function(bridge, 'aot_resume_frameless_on')
+    source += _c_function(bridge, 'aot_frameless_return_pc')
+    source += r'''
+int main(int argc, char **argv) {
+  (void)argc; (void)argv;
+  assert(aot_resume_frameless_on() == EXPECT_ON);
+  static uint8_t ram[0x2000];
+  CpuState cpu = { ram, 0, 0x8F };
+  /* Entered at S=$1F00 as entry_s $1EFF; the RTS/RTL popped from $1F00 on. */
+  ram[0x1F00] = 0x11; ram[0x1F01] = 0x22; ram[0x1F02] = 0x33;
+  cpu.S = 0x1F01;   /* RTS miss restore: entry_s + 2, bank stays */
+  assert(aot_frameless_return_pc(&cpu, 0x1F00, 0x1EFF) == 0x8F2212);
+  cpu.S = 0x1F02; cpu.PB = 0x33;   /* RTL miss restore: entry_s + 3, PB popped */
+  assert(aot_frameless_return_pc(&cpu, 0x1F00, 0x1EFF) == 0x332212);
+  cpu.S = 0x1F05;   /* not a miss restore: reported, same frame */
+  assert(aot_frameless_return_pc(&cpu, 0x1F00, 0x1EFF) == 0x332212);
+  return 0;
+}
+'''
+    main = tmp_path / 'frameless.c'; main.write_text(source)
+    exe = tmp_path / 'frameless.exe'
+    subprocess.run([cc, '-std=c11', str(main), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+    exe_on = tmp_path / 'frameless_on.exe'
+    subprocess.run([cc, '-std=c11', '-DSNESRECOMP_AOT_FRAMELESS=1', '-DEXPECT_ON=1',
+                    str(main), '-o', str(exe_on)], check=True)
+    run = subprocess.run([str(exe_on)], check=True, capture_output=True, text=True)
+    assert run.stderr.count('[aot_frameless]') == 1
