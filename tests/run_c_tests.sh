@@ -827,6 +827,14 @@ echo "=== audio delivery + console reset ==="
     -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
 "$OUT/audio_delivery_test"
 
+echo "=== SA-1 window access after a DRAM refresh stall ==="
+"$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
+    "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
+    "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+    -Wl,--gc-sections -lm -o "$OUT/sa1_access_refresh_test"
+"$OUT/sa1_access_refresh_test"
+
 echo "=== DMA snapshot layouts ==="
 "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
     "$ROOT/runner/src/snes/dma.c" \

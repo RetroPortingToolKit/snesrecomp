@@ -1867,13 +1867,18 @@ static int _writereg_dma_count = 0;
  * 6-clock bus cycles) meets the SA-1 at: a read 2 clocks into its bus cycle,
  * a write at its end, as on hardware (bsnes syncs the coprocessors at those
  * points). The interpreter knows where in the instruction the access falls;
- * elsewhere, and in the hybrid SA-1 model, the CPU's clock as it stands. */
+ * elsewhere, and in the hybrid SA-1 model, the CPU's clock as it stands.
+ * A DRAM refresh point from the instruction's start up to the access stalls
+ * the CPU before the access, so the SA-1 sees it 40 clocks later; the CPU's
+ * clock pays for that stall only when the instruction ends. */
 static uint64_t sa1_cpu_access_clock(uint16 reg, bool write) {
   extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
   if (sa1_timing_is_hybrid()) return g_cpu.master_cycles;
   uint32_t lead = interp_bridge_access_lead(reg, 0xffffffffu);
   if (lead == 0xffffffffu) return g_cpu.master_cycles;
-  return g_cpu.master_cycles + lead + (write ? 4u : 0u);
+  if (write) lead += 4u;
+  const uint64_t start = g_cpu.master_cycles;
+  return start + lead + snes_refresh_stall(g_snes, start, lead);
 }
 
 void WriteReg(uint16 reg, uint8 value) {
