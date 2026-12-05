@@ -640,8 +640,19 @@ void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai) {
   *wai = s_wai_halted;
 }
 
+void snes_beam_frame_driver_get_wai_clocks(uint64_t *done, uint64_t *rise) {
+  *done = s_wai_halted ? s_wai_done : 0;
+  *rise = s_wai_halted ? s_wai_rise : 0;
+}
+
+void snes_beam_frame_driver_set_wai_clocks(uint64_t done, uint64_t rise) {
+  s_wai_done = s_wai_halted ? done : 0;
+  s_wai_rise = s_wai_halted ? rise : 0;
+}
+
 void snes_beam_frame_driver_set_position(uint32_t pc, bool wai) {
   s_resume_pc = pc;
   s_wai_halted = wai;
-  s_wai_done = 0; /* the halt clock is not part of the saved state */
+  s_wai_done = 0; /* the halt clocks follow in set_wai_clocks */
+  s_wai_rise = 0;
 }
