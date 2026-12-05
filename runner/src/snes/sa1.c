@@ -1357,6 +1357,8 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
     uint32_t clocks = (uint32_t)(sa1->ev_clock - sa1->step.start);
     sa1->master_clock = sa1->ev_clock;
     timer_advance(sa1, clocks);
+    interp816_account(INTERP816_DOMAIN_SA1,
+                      clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
     sa1->instructions++;
     sa1->interrupt_vector_kind = 0;
   }
