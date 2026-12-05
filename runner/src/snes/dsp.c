@@ -23,37 +23,90 @@
  * native mixer was compiled but a separate, default-on environment switch
  * diverted every sample to the per-clock reference DSP instead. */
 static uint64_t s_dsp_sample_calls;
-static uint64_t s_dsp_brr_fallbacks;
-static uint64_t s_dsp_silent_refreshes;
+static uint64_t s_dsp_fallbacks, s_dsp_silent_refreshes, s_dsp_live_refreshes;
+static DspBrrRecord s_live_records[DSP_BRR_RECORD_LIMIT], s_miss_records[DSP_BRR_RECORD_LIMIT];
+static unsigned s_live_record_count, s_miss_record_count;
+extern int snes_frame_counter;
 uint64_t dsp_silentRefreshes(void) { return s_dsp_silent_refreshes; }
+uint64_t dsp_liveRefreshes(void) { return s_dsp_live_refreshes; }
+
+static void dsp_printBrrRecord(FILE *stream, const DspBrrRecord *r) {
+  const DspBrrEvent *e = &r->event;
+  fprintf(stream, "{\"sample_index\":%llu,\"frame\":%d,\"voice\":%u,\"block\":%u,"
+                  "\"groups_read\":%u,\"mode\":%u,\"envelope\":%u,"
+                  "\"flags_before\":%u,\"flags_after\":%u,\"old_bytes\":\"",
+          (unsigned long long)e->sample, r->frame, e->voice, e->block,
+          e->groupsRead, e->mode, e->envelope, e->flagsBefore, e->flagsAfter);
+  for (unsigned i = 0; i < 9; ++i) fprintf(stream, "%02x", e->oldBytes[i]);
+  fputs("\",\"new_bytes\":\"", stream);
+  for (unsigned i = 0; i < 9; ++i) fprintf(stream, "%02x", e->newBytes[i]);
+  fputs("\"}", stream);
+}
+static void dsp_publishBrrRecord(const char *kind, const DspBrrEvent *e, int frame,
+                                 DspBrrRecord *records, unsigned *count) {
+  if (*count >= DSP_BRR_RECORD_LIMIT) return;
+  DspBrrRecord *r = &records[(*count)++]; r->event = *e; r->frame = frame;
+  fprintf(stderr, "[dsp] %s ", kind); dsp_printBrrRecord(stderr, r); fputc('\n', stderr);
+  fflush(stderr);
+}
 void dsp_reportServices(FILE *stream, uint64_t reference_clocks) {
   fprintf(stream, "{\"snesrecomp_audio_services\":{\"provider\":\"%s\","
-      "\"sample_calls\":%llu,\"reference_clocks\":%llu,"
-      "\"fallbacks\":{\"changed_brr_block\":%llu},\"silent_brr_refreshes\":%llu}}\n",
+      "\"sample_calls\":%llu,\"reference_clocks\":%llu,\"transitions\":%llu,"
+      "\"fallbacks\":{\"native_coverage_miss\":%llu},\"silent_brr_refreshes\":%llu,"
+      "\"live_brr_refreshes\":%llu,\"live_brr_records\":[",
       SNESRECOMP_DSP_NATIVE_MIX ? "native-sample-mixer" : "reference-per-clock",
-      (unsigned long long)s_dsp_sample_calls,
-      (unsigned long long)reference_clocks,
-      (unsigned long long)s_dsp_brr_fallbacks,
-      (unsigned long long)s_dsp_silent_refreshes);
+      (unsigned long long)s_dsp_sample_calls, (unsigned long long)reference_clocks,
+      (unsigned long long)s_dsp_fallbacks, (unsigned long long)s_dsp_fallbacks,
+      (unsigned long long)s_dsp_silent_refreshes, (unsigned long long)s_dsp_live_refreshes);
+  for (unsigned i = 0; i < s_live_record_count; ++i) {
+    if (i) fputc(',', stream);
+    dsp_printBrrRecord(stream, &s_live_records[i]);
+  }
+  fputs("],\"miss_records\":[", stream);
+  for (unsigned i = 0; i < s_miss_record_count; ++i) {
+    if (i) fputc(',', stream);
+    dsp_printBrrRecord(stream, &s_miss_records[i]);
+  }
+  fputs("]}}\n", stream);
 }
 
+/* Reporting high-water marks and frames are host state, not the guest digest.
+ * Canonical serials/first records rewind with the decoder. Discarded futures
+ * publish nothing; new replay-carried events publish when suppression ends. */
 void dsp_commitFallback(Dsp *dsp) {
-  if (dsp->suppressOutput || !dsp->coverage.referenceReason || dsp->referenceReported) return;
+  if (dsp->suppressOutput) return;
+  if (dsp->coverage.liveRefreshes > dsp->reportedLiveRefreshes) {
+    for (uint64_t n = dsp->reportedLiveRefreshes; n < dsp->coverage.liveRefreshes && n < DSP_BRR_RECORD_LIMIT; ++n) {
+      const DspBrrEvent *e = &dsp->coverage.liveFirst[n];
+      const DspBrrRecord *pending = &dsp->pendingLive[n];
+      int frame = memcmp(e, &pending->event, sizeof(*e)) ? -1 : pending->frame;
+      dsp_publishBrrRecord("live BRR refresh", e, frame, s_live_records, &s_live_record_count);
+    }
+    s_dsp_live_refreshes += dsp->coverage.liveRefreshes - dsp->reportedLiveRefreshes;
+    dsp->reportedLiveRefreshes = dsp->coverage.liveRefreshes;
+  }
+  if (dsp->coverage.silentRefreshes > dsp->reportedSilentRefreshes) {
+    s_dsp_silent_refreshes += dsp->coverage.silentRefreshes - dsp->reportedSilentRefreshes;
+    dsp->reportedSilentRefreshes = dsp->coverage.silentRefreshes;
+  }
+  if (!dsp->coverage.referenceReason || (dsp->coverage.referenceReason & DSP_REFERENCE_PENDING) || dsp->referenceReported) return;
   dsp->referenceReported = true;
-  s_dsp_brr_fallbacks++;
-  snesrecomp_execution_note_fallback("dsp.changed_brr_block");
-  const unsigned v = dsp->coverage.referenceVoice & 7u;
-  const DspChannel *n = &dsp->channel[v];
-  fprintf(stderr, "[dsp] counted fallback: changed prefetched BRR block; "
-                  "voice=%u block=$%04X mode=%u envelope=%u flags=%u; "
-                  "native state imported into reference DSP\n",
-          v, (unsigned)(uint16_t)(n->decodeOffset - 9),
-          (unsigned)n->adsrState, (unsigned)n->gain, (unsigned)n->previousFlags);
+  s_dsp_fallbacks++;
+  snesrecomp_execution_note_fallback("dsp.native_coverage_miss");
+  const DspBrrEvent *e = &dsp->coverage.miss;
+  int frame = memcmp(e, &dsp->pendingMiss.event, sizeof(*e)) ? -1 : dsp->pendingMiss.frame;
+  dsp_publishBrrRecord("coverage miss", e, frame, s_miss_records, &s_miss_record_count);
 }
 
 bool dsp_usesClock(const Dsp *dsp) {
-  return dsp_perClock() || dsp->coverage.referenceReason != 0;
+  return dsp_perClock() || (dsp->coverage.referenceReason && !(dsp->coverage.referenceReason & DSP_REFERENCE_PENDING));
 }
+#ifdef SNESRECOMP_DSP_TESTING
+void dsp_test_forceFallback(Dsp *dsp, unsigned voice) {
+  dsp->coverage.referenceVoice = (uint8_t)(voice & 7u);
+  dsp->coverage.referenceReason = DSP_REFERENCE_PENDING | DSP_REFERENCE_TEST;
+}
+#endif
 
 static const int rateValues[32] = {
   0, 2048, 1536, 1280, 1024, 768, 640, 512,
@@ -203,6 +256,9 @@ void dsp_free(Dsp* dsp) {
 void dsp_reset(Dsp* dsp) {
   dsp->suppressOutput = false;
   dsp->referenceReported = false;
+  dsp->reportedLiveRefreshes = dsp->reportedSilentRefreshes = 0;
+  memset(dsp->pendingLive, 0, sizeof(dsp->pendingLive));
+  memset(&dsp->pendingMiss, 0, sizeof(dsp->pendingMiss));
   DspOutputFilter *filter = dsp->output_filter;
   if (filter) {
     uint8_t voices = filter->voices;
@@ -313,50 +369,74 @@ void dsp_set_output_suppressed(Dsp *dsp, bool suppressed) {
   }
 }
 
-static int dsp_changedBrr(Dsp *dsp) {
-  for (unsigned v = 0; v < 8; ++v) {
-    if (!(dsp->coverage.valid & (1u << v)) || dsp->konDelay[v]) continue;
-    const uint16_t start = (uint16_t)(dsp->channel[v].decodeOffset - 9);
-    bool changed = false;
-    for (unsigned i = 0; i < 9; ++i)
-      changed |= dsp->apu_ram[(uint16_t)(start + i)] != dsp->coverage.brr[v][i];
-    if (!changed) continue;
-    if (dsp->channel[v].adsrState == 4 && dsp->channel[v].gain == 0) {
-      /* Release at zero cannot become audible without key-on, which clears
-       * this coverage and history. Refresh provenance only: do NOT change
-       * decoded samples, previousFlags or endPending, so native ENDX keeps
-       * its existing behaviour. A bank upload over an idle voice is covered. */
-      for (unsigned i = 0; i < 9; ++i)
-        dsp->coverage.brr[v][i] = dsp->apu_ram[(uint16_t)(start + i)];
-      if (!dsp->suppressOutput) s_dsp_silent_refreshes++;
-      continue;
+static void dsp_captureBrr(Dsp *dsp, unsigned v, unsigned groups, DspBrrEvent *e) {
+  const DspChannel *n = &dsp->channel[v];
+  memset(e, 0, sizeof(*e));
+  e->sample = dsp->coverage.samples; e->voice = (uint8_t)v;
+  e->block = (uint16_t)(n->decodeOffset - 9); e->groupsRead = (uint8_t)groups;
+  e->mode = n->adsrState; e->envelope = n->gain;
+  e->flagsBefore = e->flagsAfter = n->previousFlags;
+  memcpy(e->oldBytes, dsp->coverage.brr[v], 9);
+  for (unsigned i = 0; i < 9; ++i) e->newBytes[i] = dsp->apu_ram[(uint16_t)(e->block + i)];
+}
+static void dsp_decodeBrrTail(Dsp *dsp, unsigned ch, uint16_t block,
+                              unsigned first, uint8_t header);
+static int dsp_endxAt(void);
+
+static void dsp_refreshBrr(Dsp *dsp, unsigned v, uint32_t next) {
+  if (!(dsp->coverage.valid & (1u << v))) return;
+  DspBrrEvent event; dsp_captureBrr(dsp, v, dsp_brr_groups_read(next), &event);
+  if (!memcmp(event.oldBytes, event.newBytes, 9)) return;
+  DspChannel *n = &dsp->channel[v];
+  if (n->adsrState == 4 && n->gain == 0) {
+    dsp->coverage.silentRefreshes++;
+  } else {
+    const unsigned first = event.groupsRead * 4u;
+    if (first < 16) {
+      dsp_decodeBrrTail(dsp, v, event.block, first, event.newBytes[0]);
+      n->previousFlags = event.newBytes[0] & 3;
+      if (dsp_endxAt() >= 0 && ((event.flagsBefore ^ n->previousFlags) & 1))
+        dsp->endPending[v] = (n->previousFlags & 1) != 0;
     }
-    return (int)v;
+    event.flagsAfter = n->previousFlags;
+    event.sequence = ++dsp->coverage.liveRefreshes;
+    if (event.sequence <= DSP_BRR_RECORD_LIMIT) {
+      const unsigned i = (unsigned)event.sequence - 1;
+      memcpy(&dsp->coverage.liveFirst[i], &event, sizeof(event));
+      dsp->pendingLive[i].event = event; dsp->pendingLive[i].frame = snes_frame_counter;
+    }
   }
-  return -1;
+  /* Provenance only for read groups/silent voices; their history and ENDX
+   * stay untouched. Every unconsumed tail was decoded from current memory. */
+  memcpy(dsp->coverage.brr[v], event.newBytes, 9);
 }
 
 void dsp_cycle(Dsp* dsp) {
-  if (!dsp->coverage.referenceReason) {
-    if (!dsp->suppressOutput) dsp->referenceReported = false;
-    const int miss = dsp_changedBrr(dsp);
-    if (miss >= 0) {
-      dsp_clockImportNative(dsp);
-      DspOutputFilter *filter = dsp->output_filter;
-      if (filter) dsp_clockImportEcho(&filter->mirror);
-      dsp->coverage.referenceReason = 1;
-      dsp->coverage.referenceVoice = (uint8_t)miss;
+  if (!dsp->suppressOutput && (!dsp->coverage.referenceReason || (dsp->coverage.referenceReason & DSP_REFERENCE_PENDING)))
+    dsp->referenceReported = false;
+  if (dsp->coverage.referenceReason & DSP_REFERENCE_PENDING) {
+    const unsigned v = dsp->coverage.referenceVoice & 7u;
+    const DspChannel *n = &dsp->channel[v];
+    uint32_t pitch = n->pitch;
+    if (v && n->pitchModulation) {
+      pitch = (pitch * ((dsp->channel[v - 1].sampleOut >> 4) + 0x400)) >> 10;
+      if (pitch > 0x3fff) pitch = 0x3fff;
     }
+    dsp_captureBrr(dsp, v, dsp_brr_groups_read(n->pitchCounter + pitch), &dsp->coverage.miss);
+    dsp->coverage.miss.sample++; /* the sample the queued handover will produce */
+    dsp->pendingMiss.event = dsp->coverage.miss; dsp->pendingMiss.frame = snes_frame_counter;
+    dsp_clockImportNative(dsp);
+    DspOutputFilter *filter = dsp->output_filter;
+    if (filter) dsp_clockImportEcho(&filter->mirror);
+    dsp->coverage.referenceReason &= (uint8_t)~DSP_REFERENCE_PENDING;
   }
   if (dsp->coverage.referenceReason) {
     dsp_commitFallback(dsp);
-    /* A direct sample caller and the transition's due sample still owe one
-     * sample, not one clock. The APU subsequently schedules single clocks.
-     * Keep this sample API independent of the named build's scheduler: the
-     * scalar/native bus-math fixture calls it explicitly in both builds. */
     for (unsigned clock = 0; clock < 32; ++clock) dsp_clock(dsp);
     return;
   }
+  if (!dsp->suppressOutput) dsp->referenceReported = false;
+  dsp->coverage.samples++;
   s_dsp_sample_calls++;
   if (--dsp->rateCounter < 0) dsp->rateCounter = 0x77ff;
   int totalL = 0;
@@ -426,6 +506,7 @@ void dsp_cycle(Dsp* dsp) {
                           dropped ? fill : fill + 1);
   }
   dsp->evenCycle = !dsp->evenCycle;
+  dsp_commitFallback(dsp);
 }
 
 static void dsp_handleEcho(Dsp* dsp, int* outputL, int* outputR, bool audit,
@@ -558,6 +639,7 @@ static void dsp_cycleChannel(Dsp* dsp, int ch) {
     if(pitch > 0x3fff) pitch = 0x3fff;
   }
   int newCounter = dsp->channel[ch].pitchCounter + pitch;
+  dsp_refreshBrr(dsp, (unsigned)ch, (uint32_t)newCounter);
   if(newCounter > 0xffff) {
     // next sample
     dsp_decodeBrr(dsp, ch);
@@ -764,49 +846,44 @@ static void dsp_decodeBrr(Dsp* dsp, int ch) {
     dsp->coverage.brr[ch][i] =
         dsp->apu_ram[(uint16_t)(dsp->channel[ch].decodeOffset + i)];
   dsp->coverage.valid |= (uint8_t)(1u << ch);
-  uint8_t header = dsp->apu_ram[dsp->channel[ch].decodeOffset++];
-  int shift = header >> 4;
-  int filter = (header & 0xc) >> 2;
-  dsp->channel[ch].previousFlags = header & 0x3;
+  const uint16_t block = dsp->channel[ch].decodeOffset;
+  const uint8_t header = dsp->apu_ram[block];
+  dsp->channel[ch].previousFlags = header & 3;
   if (dsp_endxAt() >= 0 && (header & 1)) dsp->endPending[ch] = true;
-  uint8_t curByte = 0;
-  int old = dsp->channel[ch].old;
-  int older = dsp->channel[ch].older;
-  for(int i = 0; i < 16; i++) {
-    int s = 0;
-    if(i & 1) {
-      s = curByte & 0xf;
-    } else {
-      curByte = dsp->apu_ram[dsp->channel[ch].decodeOffset++];
-      s = curByte >> 4;
-    }
-    if(s > 7) s -= 16;
-    if(shift <= 0xc) {
-      s = (s << shift) >> 1;
-    } else {
-      /* Invalid/high BRR shifts (13-15) preserve only the sign contribution.
-       * This is the hardware/blargg operation in canon's half-scale domain:
-       * negative nybbles become -2048 and nonnegative nybbles become 0 before
-       * filtering. The old expression produced -4096, doubling these samples. */
-      s &= ~0x7ff;
-    }
-    switch(filter) {
-      case 1: s += old + (-old >> 4); break;
-      case 2: s += 2 * old + ((3 * -old) >> 5) - older + (older >> 4); break;
-      case 3: s += 2 * old + ((13 * -old) >> 6) - older + ((3 * older) >> 4); break;
-    }
-    s = s < -0x8000 ? -0x8000 : (s > 0x7fff ? 0x7fff : s); // clamp 16-bit
-    s = ((int16_t) ((s & 0x7fff) << 1)) >> 1; // clip 15-bit
-    older = old;
-    old = s;
-    dsp->channel[ch].decodeBuffer[i + 3] = s;
-  }
-  dsp->channel[ch].older = older;
-  dsp->channel[ch].old = old;
+  dsp_decodeBrrTail(dsp, (unsigned)ch, block, 0, header);
+  dsp->channel[ch].decodeOffset = (uint16_t)(block + 9);
 #if SNESRECOMP_DSP_FORENSICS
   dsp_shadow_verify_brr(dsp->apu_ram, _brr_blk, _brr_old, _brr_older,
                         &dsp->channel[ch].decodeBuffer[3]);
 #endif
+}
+
+/* Native half-scale BRR arithmetic, shared by first decode and live tails.
+ * The last two decoded samples equal old/older after an ordinary full decode.
+ * A tail seeds from its own preceding stored samples, so even a key-on whose
+ * cleared interpolation prefix differs from its predictor seeds is covered. */
+static void dsp_decodeBrrTail(Dsp *dsp, unsigned ch, uint16_t block,
+                              unsigned first, uint8_t header) {
+  DspChannel *n = &dsp->channel[ch];
+  int old = first ? n->decodeBuffer[first + 2] : n->old;
+  int older = first ? n->decodeBuffer[first + 1] : n->older;
+  const int shift = header >> 4, filter = (header >> 2) & 3;
+  for (unsigned i = first; i < 16; ++i) {
+    const uint8_t byte = dsp->apu_ram[(uint16_t)(block + 1 + i / 2)];
+    int s = (i & 1) ? byte & 15 : byte >> 4;
+    if (s > 7) s -= 16;
+    if (shift <= 12) s = (s * (1 << shift)) >> 1;
+    else s &= ~0x7ff;
+    switch (filter) {
+      case 1: s += old + (-old >> 4); break;
+      case 2: s += 2 * old + ((3 * -old) >> 5) - older + (older >> 4); break;
+      case 3: s += 2 * old + ((13 * -old) >> 6) - older + ((3 * older) >> 4); break;
+    }
+    s = s < -0x8000 ? -0x8000 : s > 0x7fff ? 0x7fff : s;
+    s = ((int16_t)((s & 0x7fff) << 1)) >> 1;
+    older = old; old = s; n->decodeBuffer[i + 3] = (int16_t)s;
+  }
+  n->old = (int16_t)old; n->older = (int16_t)older;
 }
 
 static void dsp_handleNoise(Dsp* dsp) {

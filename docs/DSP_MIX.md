@@ -1,72 +1,91 @@
 # DSP scheduling and mixing
 
 The named `hle` build selects `SNESRECOMP_DSP_MIX_IMPL=NATIVE` by default on
-every host. Both `dsp.c` and `dsp_clock.c` receive that selection: the normal
-path actually calls the sample-level DSP and its fused voice mixer. Previously
-the native mixer was compiled while a default-on per-clock switch bypassed it.
-The retired `SNESRECOMP_DSP_PER_CLOCK` environment override is an error.
+every host. Both DSP implementations receive the same build selection. Native
+synthesis computes each output sample and its fused dry/echo buses directly;
+the linked reference DSP does not run alongside it. The retired
+`SNESRECOMP_DSP_PER_CLOCK` environment override is an error. The named `lle`
+build deliberately selects reference clock scheduling and synthesis.
 
-The native pass computes each voice's scaled stereo contribution once and
-accumulates dry and enabled echo buses in voice order, saturating after each
-voice. The optional output-voice mirror uses the same fusion. BRR decoding,
-interpolation, envelopes, register/status updates, FIR, echo RAM writes and PCM
-publication occur through the sample-level DSP. SPC700 execution, CPU/SPC port
-ordering, output-rate conversion and host audio consumption remain separate.
+## Live BRR changes in the native mixer
 
-The named `lle` build selects per-clock reference DSP scheduling and reference
-mixing together. It retains the hardware register-read schedule within each
-sample. The sample and per-clock schedules need not have identical cycles,
-internal bytes or PCM to satisfy the native path's player-facing contract.
-Current-build state/load, rewind and rollback remain required. There is no
-old-state migration contract.
+Native predecodes a sixteen-sample block, while the reference decoder fetches
+four samples at a time. At each voice's consume point, after its actual pitch
+(including the current PMON source voice) is known, native polls the current
+block's nine bytes. The reference import uses the same group arithmetic:
+`g = floor((next_sample - 3) / 4) * 4`; groups already read are
+`clamp((g + 8) / 4, 0, 4)`. Key-on delay is excluded.
 
-Startup identifies `native-sample-mixer` or `reference-per-clock`. Normal exit
-reports sample calls and reference clocks even when diagnostic histories are
-off. It also reports committed fallback transitions by reason and silent BRR
-coverage refreshes in `silent_brr_refreshes`. DSP fallback is included in the
-shared `native_service_fallbacks` total. A native build with reference clocks
-is visible in that report.
+A release-mode voice with envelope zero refreshes provenance only. Its cached
+history, end/loop flags and pending ENDX are left untouched, retaining native
+behaviour. Other changed blocks stay native too: re-decode exactly the unread
+four-sample groups from live bytes and the live header, preserving every
+already-read/played sample. The two samples preceding the tail seed the same
+native BRR arithmetic used for initial block decode. After an ordinary decode,
+`old`/`older` equal history samples 15/14. Key-on can clear the interpolation
+prefix without clearing those predictors, but the first current-block group is
+already read at this poll; every unread tail therefore has valid seeds inside
+the current block. No extra per-group seed state is needed.
 
-The native decoder prefetches a complete 16-sample BRR block. Its coverage
-requires those nine source bytes to stay unchanged while prefetched by a voice
-that can sound. For a voice already in release at envelope zero, a changed block
-only refreshes its coverage record and stays native. Its decoded history, END
-flags and pending ENDX timing are left untouched, preserving native behaviour.
-A later key-on clears that voice's coverage and starts the new sample. Key-on
-delay remains excluded from the poll. Other changed live blocks are automatic,
-counted `changed_brr_block` misses. At the next sample
-boundary the engine imports each voice's interpolation history, next compressed
-group, fractional cursor, envelope and remaining key-on delay into the linked
-reference DSP. It also transfers the shared rate/noise phase and FIR/echo history
-and cursor. Passing the terminal block of a one-shot preserves its release;
-the handoff cannot sustain the envelope at the sample's loop target.
-Reference synthesis then owns that instance, including access timing
-and native APU spans, until reset. No reference clocks run alongside the native
-provider, and there is no player switch or environment override for the fallback.
+Re-latch end/loop flags only if a group remained unread. An END bit change
+updates pending ENDX without clearing a bit the SPC already observed or
+re-arming an unchanged END flag. Once all four groups were read, only refresh
+provenance: output, predictors and flags are unchanged.
 
-The provider, source provenance and complete imported pipeline are current-build
-snapshot state. Loading a snapshot before a miss restores native operation;
-loading one after it resumes reference operation. RTLS v13 rejects older states.
-Output suppression and the presentation-only voice/echo mask still apply. The
-handoff preserves a running voice rather than restarting it; the two provider
-schedules retain their different sample/clock timing and arithmetic.
+Native is exact for these live current-block sample changes at its own
+**one-sample granularity**. A write and a decode inside the same sample are
+ordered as the native scheduler orders them today. This is not a hardware
+cycle/PCM equality promise. A known remaining limit is the reverse window:
+hardware may read the first groups of the **next** block before native enters
+it. A write after that early hardware read but before native entry is seen by
+native. This change documents that window; it does not implement it.
 
-Transition counts and their stderr/service reports are published only on the
-committed timeline. Speculative execution still synthesizes reference audio
-when required, so its actual reference clocks remain visible, but it does not
-repeat the transition report. A host reporting latch outside the guest snapshot
-also prevents rollback replay from re-counting an already reported transition.
-When replay first carries a new fallback onto the live timeline, ending output
-suppression reports it once. Silent refresh counts likewise exclude discarded
-speculation. Reset clears the instance latch; normal committed execution after
-restoring a native-era state can report a new transition.
+## Counted reference handover
 
-`tests/audio/run_dsp_mix_test.py` is the existing ROM-free comparison of the
-two bus accumulation implementations within the sample-level DSP. It does
-not compare or qualify the sample scheduler against the per-clock scheduler.
-Source review and compilation alone do not establish audio acceptance.
-The existing DSP snapshot check also exercises a real live-block mutation,
-actual reference-clock work, a terminal one-shot, silent-source refresh with
-unchanged native ENDX, speculative/replayed reporting, a delayed second key-on,
-mid-sample reference save/load, independent instances and reset. This proves
-current-build continuation, not subjective sound quality in a title.
+No current-block live-BRR case remains undetermined: checking per voice after
+PMON resolves its group position. Such changes do not request handover. The
+general queued unsupported-coverage path remains in sample dispatch, with its
+linked state import, both APU schedulers, timed register access and real clock
+synthesis. A fixture-only forced reason exercises it; `SNESRECOMP_DSP_TESTING`
+is defined only by the test compiler command, not by player build options,
+CLI, configuration or environment. No player switch or return-to-native path
+is provided. A future unsupported provider can use the queued coverage state.
+
+The import preserves interpolation history/cursor/next group, envelope and
+remaining key-on delay, shared rate/noise phase and FIR/echo state. A terminal
+one-shot preserves release after its decoder passes the end block. Its bootstrap
+skips already-completed echo-tail writes. Reference owns the instance until
+reset or loading native-era state. RTLS v14 rejects older snapshots; provider,
+provenance, sample index and guest-derived event data travel with current-build
+snapshots and the digest. Output suppression and presentation voice routing
+remain separate host policy.
+
+## Reports and focused qualification
+
+Normal exit reports native sample calls, actual reference clocks, committed
+`transitions`, `silent_brr_refreshes` and `live_brr_refreshes`. Live refresh is
+native work and never increments `native_service_fallbacks`. An actual coverage
+handover does increment that shared service total.
+
+The first sixteen live refreshes and first sixteen misses, plus totals, are
+always recorded. Existing stderr lines (flushed immediately) and exit JSON
+include sample index since reset, frame, voice, block, all nine old/new bytes,
+groups already read, mode/envelope and flags before/after. The arrays are
+bounded first records, not a running ring. Guest-derived first records and
+serials rewind with snapshots; host frames/high-water marks stay outside the
+guest digest. Discarded speculation publishes nothing. New replay-carried
+events publish once when suppression ends; already-reported replay events do
+not repeat. A record restored from another process with no local occurrence
+frame uses frame -1 rather than inventing a frame. Actual reference clocks
+still count speculative work. Reset starts a new per-instance sample/event
+epoch, while process totals remain cumulative.
+
+The existing focused DSP snapshot fixture covers sounding unread-group data
+changes, unchanged read history/played output, all-groups-read changes, live END
+behaviour and native output against a full decode of the new bytes. A cheap
+same-state reference import actually fetches/decodes the first changed group
+and compares those four decoded samples. It also retains the real forced
+handover/one-shot, echo/noise, suppressed/replayed reporting, mid-sample snapshot,
+independent-instance and reset checks. This is current-build continuation and
+requested group-data qualification, not a native-versus-LLE cycle or full-PCM
+equality gate. Source/fixture checks do not grant subjective title audio acceptance.

@@ -185,7 +185,7 @@ void dsp_clockImportNative(Dsp *dsp) {
     const int sample = (int)(next >> 12);
     /* The first group starts at/before the oldest interpolation sample.
      * -4 has one unused padding sample; only -3..-1 are ever observed. */
-    const int group = (sample - 3) & ~3;
+    const int group = dsp_brr_group(next);
     const uint16_t block = (uint16_t)(n->decodeOffset - 9);
     const uint16_t following = (n->previousFlags & 1) ? import_loop(dsp, v) : (uint16_t)(block + 9);
     if (group >= 16) {
@@ -456,6 +456,7 @@ static void emit_sample(Dsp *dsp, Dsp *filtered) {
   }
   if (c->regs[R_FLG] & 0x40) l = r = 0;
   c->out[0] = c->out[1] = 0;
+  dsp->coverage.samples++;
   if (dsp->suppressOutput) return;
   uint32_t fill = dsp->sampleWrite - dsp->sampleRead;
   int dropped = fill >= DSP_SAMPLE_RING;

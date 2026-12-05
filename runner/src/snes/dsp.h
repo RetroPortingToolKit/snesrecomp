@@ -91,14 +91,40 @@ typedef struct DspClock {
   DspClockVoice v[8];
 } DspClock;
 
+/* Decoder lookahead, shared with the reference import. `next` is the native
+ * interpolation position for the sample about to be consumed. */
+static inline int dsp_brr_group(uint32_t next) {
+  return (((int)(next >> 12) - 3) & ~3);
+}
+static inline unsigned dsp_brr_groups_read(uint32_t next) {
+  int groups = (dsp_brr_group(next) + 8) / 4;
+  return groups < 0 ? 0u : groups > 4 ? 4u : (unsigned)groups;
+}
+
+enum { DSP_REFERENCE_UNSUPPORTED = 1, DSP_REFERENCE_TEST = 2, DSP_REFERENCE_PENDING = 0x80 };
+enum { DSP_BRR_RECORD_LIMIT = 16 };
+typedef struct DspBrrEvent {
+  uint64_t sample, sequence;
+  uint16_t block, envelope;
+  uint8_t voice, groupsRead, mode, flagsBefore, flagsAfter;
+  uint8_t oldBytes[9], newBytes[9];
+} DspBrrEvent;
+typedef struct DspBrrRecord {
+  DspBrrEvent event;
+  int frame; /* host frame is deliberately outside snapshots/netplay digest */
+} DspBrrRecord;
+
 typedef struct DspCoverage {
   /* A whole-block native decode is covered while its source stays unchanged.
    * Unlike a host counter, these bytes and the selected provider affect the
    * next sample and must travel with snapshots/rollback. */
   uint8_t brr[8][9];
   uint8_t valid;
-  uint8_t referenceReason; /* 0: native, 1: a prefetched BRR block changed */
+  uint8_t referenceReason; /* 0: native; pending bit -> queued coverage miss */
   uint8_t referenceVoice;
+  uint64_t samples, liveRefreshes, silentRefreshes;
+  DspBrrEvent miss;
+  DspBrrEvent liveFirst[DSP_BRR_RECORD_LIMIT];
 } DspCoverage;
 
 struct Dsp {
@@ -109,6 +135,9 @@ struct Dsp {
   /* Host reporting latch, not simulation. A suppressed rollback can cross
    * an already-reported transition again without counting/logging it twice. */
   bool referenceReported;
+  uint64_t reportedLiveRefreshes, reportedSilentRefreshes;
+  DspBrrRecord pendingLive[DSP_BRR_RECORD_LIMIT];
+  DspBrrRecord pendingMiss;
   // MP2K-style verified-enhancement shadow mixer (opt-in; default off).
   // Placed BEFORE `ram` so it lies outside the dsp_saveload region
   // (which serializes from `ram` to end) — savestate layout is unchanged.
@@ -184,7 +213,12 @@ bool dsp_usesClock(const Dsp *dsp);
 void dsp_reportServices(FILE *stream, uint64_t reference_clocks);
 uint64_t dsp_referenceClocks(void);
 uint64_t dsp_silentRefreshes(void);
-/* Host-only committed-timeline reporting, also used when replay ends or a
+uint64_t dsp_liveRefreshes(void);
+#ifdef SNESRECOMP_DSP_TESTING
+/* Fixture-only entry: no player build option, CLI or environment override. */
+void dsp_test_forceFallback(Dsp *dsp, unsigned voice);
+#endif
+/* Commit native refresh records and fallback reporting, also when replay ends or a
  * restored reference instance executes its first non-speculative clock. */
 void dsp_commitFallback(Dsp *dsp);
 void dsp_clock(Dsp* dsp);

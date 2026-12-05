@@ -32,6 +32,80 @@ static void restore(Snapshot *s, Dsp *dsp) {
   dsp_saveload(dsp, &s->base);
 }
 
+static Dsp *live_setup(uint8_t *ram, uint8_t first, uint8_t second) {
+  memset(ram, 0, 65536);
+  ram[0x2001] = ram[0x2003] = 0x21;
+  ram[0x2100] = 0x74; memset(ram + 0x2101, 0x77, 8);
+  ram[0x2103] = first; ram[0x2104] = second;
+  ram[0x2109] = 0x73; memset(ram + 0x210a, 0x55, 8);
+  Dsp *dsp = dsp_init(ram); assert(dsp); dsp_reset(dsp);
+  dsp_write(dsp, 0x6c, 0x20); dsp_write(dsp, 0x5d, 0x20);
+  dsp_write(dsp, 0x00, 127); dsp_write(dsp, 0x01, 127);
+  dsp_write(dsp, 0x0c, 127); dsp_write(dsp, 0x1c, 127);
+  dsp_write(dsp, 0x03, 0x10); dsp_write(dsp, 0x05, 0); dsp_write(dsp, 0x07, 0x7f);
+  dsp_write(dsp, 0x4c, 1);
+  for (unsigned i = 0; i < 8; ++i) dsp_cycle(dsp);
+  assert(dsp->channel[0].pitchCounter == 0x1000 && dsp->channel[0].gain);
+  return dsp;
+}
+static void live_refresh(void) {
+  if (dsp_perClock()) return;
+  uint8_t *ram = malloc(65536), *new_ram = malloc(65536), *ref_ram = malloc(65536);
+  Snapshot *saved = calloc(1, sizeof(*saved)); assert(ram && new_ram && ref_ram && saved);
+  Dsp *dsp = live_setup(ram, 0x77, 0x77);
+  Dsp *expected = live_setup(new_ram, 0x12, 0x34);
+  Dsp *reference = dsp_init(ref_ram); assert(reference);
+  capture(saved, dsp); restore(saved, reference); memcpy(ref_ram, ram, 65536);
+  int16_t prefix[7], played[16];
+  memcpy(prefix, dsp->channel[0].decodeBuffer, sizeof(prefix));
+  memcpy(played, dsp->sampleBuffer, sizeof(played));
+  const uint64_t count = dsp_liveRefreshes(), clocks = dsp_referenceClocks();
+  const unsigned fallbacks = snesrecomp_execution_fallback_count();
+  ram[0x2103] = ref_ram[0x2103] = 0x12;
+  ram[0x2104] = ref_ram[0x2104] = 0x34;
+  dsp_cycle(dsp); dsp_cycle(expected);
+  assert(!dsp_usesClock(dsp) && dsp_liveRefreshes() == count + 1);
+  assert(dsp_referenceClocks() == clocks && snesrecomp_execution_fallback_count() == fallbacks);
+  assert(!memcmp(prefix, dsp->channel[0].decodeBuffer, sizeof(prefix)));
+  assert(!memcmp(played, dsp->sampleBuffer, sizeof(played)));
+  assert(!memcmp(dsp->channel[0].decodeBuffer, expected->channel[0].decodeBuffer, sizeof(dsp->channel[0].decodeBuffer)));
+  assert(dsp->channel[0].old == dsp->channel[0].decodeBuffer[18]);
+  assert(dsp->channel[0].older == dsp->channel[0].decodeBuffer[17]);
+  /* Cheap same-state reference check: import the unchanged read prefix, then
+   * let its real step4 fetch/decode the first changed group from live RAM. */
+  dsp_test_forceFallback(reference, 0); dsp_cycle(reference);
+  for (unsigned i = 0; i < 4; ++i)
+    assert(reference->clk.v[0].buf[8 + i] == dsp->channel[0].decodeBuffer[7 + i] * 2);
+  for (unsigned i = 0; i < 7; ++i) { dsp_cycle(dsp); dsp_cycle(expected); }
+  assert(dsp_available(dsp) == dsp_available(expected));
+  assert(!memcmp(dsp->sampleBuffer, expected->sampleBuffer, dsp_available(dsp) * 2 * sizeof(int16_t)));
+  dsp_free(dsp); dsp_free(expected); dsp_free(reference);
+  /* All four groups already read: even a changed header is provenance only. */
+  dsp = live_setup(ram, 0x77, 0x77); expected = live_setup(new_ram, 0x77, 0x77);
+  for (unsigned i = 0; i < 10; ++i) { dsp_cycle(dsp); dsp_cycle(expected); }
+  assert(dsp_brr_groups_read(dsp->channel[0].pitchCounter + dsp->channel[0].pitch) == 4);
+  int16_t history[19]; memcpy(history, dsp->channel[0].decodeBuffer, sizeof(history));
+  ram[0x2100] |= 1; ram[0x2103] ^= 0x55;
+  const uint64_t read_count = dsp_liveRefreshes();
+  for (unsigned i = 0; i < 4; ++i) { dsp_cycle(dsp); dsp_cycle(expected); }
+  assert(!dsp_usesClock(dsp) && dsp_liveRefreshes() == read_count + 1);
+  assert(!memcmp(history, dsp->channel[0].decodeBuffer, sizeof(history)));
+  assert(dsp->channel[0].previousFlags == 0 && !dsp->endPending[0]);
+  assert(dsp->coverage.brr[0][0] == ram[0x2100]);
+  assert(!memcmp(dsp->sampleBuffer, expected->sampleBuffer, dsp_available(dsp) * 2 * sizeof(int16_t)));
+  dsp_free(dsp); dsp_free(expected);
+  /* A live END on an unread group is latched and releases at the block end. */
+  dsp = live_setup(ram, 0x77, 0x77); dsp_write(dsp, 0x7c, 0); ram[0x2100] |= 1;
+  const uint64_t end_count = dsp_liveRefreshes(), end_clocks = dsp_referenceClocks();
+  dsp_cycle(dsp);
+  assert(dsp->channel[0].previousFlags == 1 && dsp->endPending[0]);
+  assert(dsp_liveRefreshes() == end_count + 1 && !dsp_usesClock(dsp));
+  for (unsigned i = 0; i < 20; ++i) dsp_cycle(dsp);
+  assert(dsp->channel[0].adsrState == 4 && dsp->channel[0].gain == 0);
+  assert(dsp->ram[0x7c] & 1); assert(dsp_referenceClocks() == end_clocks);
+  dsp_free(dsp); free(saved); free(ram); free(new_ram); free(ref_ram);
+}
+
 static void fallback_snapshot(Dsp *dsp, uint8_t *ram) {
   if (dsp_perClock()) return;
   Snapshot *before = calloc(1, sizeof(*before));
@@ -106,17 +180,18 @@ static void fallback_snapshot(Dsp *dsp, uint8_t *ram) {
   for (unsigned repeat = 0; repeat < 2; ++repeat) {
     dsp_set_output_suppressed(dsp, true);
     restore(before, dsp); memcpy(ram, before_ram, 65536);
-    ram[0x2104] ^= 0x11; dsp_cycle(dsp);
+    ram[0x2104] ^= 0x11; dsp_test_forceFallback(dsp, 0); dsp_cycle(dsp);
     assert(dsp_usesClock(dsp));
     assert(snesrecomp_execution_fallback_count() == fallbacks);
   }
   restore(before, dsp); memcpy(ram, before_ram, 65536);
   dsp_set_output_suppressed(dsp, false);
-  ram[0x2104] ^= 0x11; /* real live-source change, not a force-fallback flag */
+  ram[0x2104] ^= 0x11; /* exercise linked handover through a fixture-only reason */
+  dsp_test_forceFallback(dsp, 0);
   const uint32_t samples = dsp_available(dsp);
   const uint16_t next_echo = (uint16_t)(dsp->echoBufferIndex * 4u);
   dsp_cycle(dsp);
-  assert(dsp_usesClock(dsp) && dsp->coverage.referenceReason == 1);
+  assert(dsp_usesClock(dsp) && dsp->coverage.referenceReason == DSP_REFERENCE_TEST);
   assert(dsp_referenceClocks() == native_clocks + 96);
   assert(snesrecomp_execution_fallback_count() == fallbacks + 1);
   assert(dsp_available(dsp) == samples + 1);
@@ -128,14 +203,14 @@ static void fallback_snapshot(Dsp *dsp, uint8_t *ram) {
    * not loaded with guest state, so the transition is not reported again. */
   dsp_set_output_suppressed(dsp, true);
   restore(before, dsp); memcpy(ram, before_ram, 65536);
-  ram[0x2104] ^= 0x11; dsp_cycle(dsp);
+  ram[0x2104] ^= 0x11; dsp_test_forceFallback(dsp, 0); dsp_cycle(dsp);
   assert(snesrecomp_execution_fallback_count() == fallbacks + 1);
   restore(after, dsp); memcpy(ram, after_ram, 65536);
   dsp_set_output_suppressed(dsp, false);
   assert(snesrecomp_execution_fallback_count() == fallbacks + 1);
   restore(before, dsp); memcpy(ram, before_ram, 65536);
   assert(!dsp_usesClock(dsp));
-  ram[0x2104] ^= 0x11; dsp_cycle(dsp); capture(replayed, dsp);
+  ram[0x2104] ^= 0x11; dsp_test_forceFallback(dsp, 0); dsp_cycle(dsp); capture(replayed, dsp);
   assert(after->position == replayed->position);
   assert(!memcmp(after->data, replayed->data, after->position));
   assert(!memcmp(after_ram, ram, 65536));
@@ -282,7 +357,9 @@ int main(void) {
     int16_t l, r; dsp_peek(dsp, i, &l, &r); unfiltered_audible |= l || r;
   }
   assert(unfiltered_audible); free(saved_ram); free(masked_ram);
+  live_refresh();
   fallback_snapshot(dsp, ram);
+  dsp_reportServices(stdout, dsp_referenceClocks());
   dsp_free(dsp); free(ram); free(snapshot);
   puts("per-clock DSP snapshot and continuation PASS");
   return 0;
