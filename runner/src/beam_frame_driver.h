@@ -75,6 +75,12 @@ void snes_beam_frame_driver_reset(void);
 /* Execution position is host state, separate from the Snes device blob. */
 void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai);
 void snes_beam_frame_driver_set_position(uint32_t pc, bool wai);
+/* The clocks a halted WAI resumes from (beam_frame_driver.c, wai_wake): the
+ * master clock the WAI completed at and the clock the waking IRQ matched,
+ * both 0 when unknown or not halted. Part of the saved state: the resume clock
+ * is a function of them. set_position clears them; set after it. */
+void snes_beam_frame_driver_get_wai_clocks(uint64_t *done, uint64_t *rise);
+void snes_beam_frame_driver_set_wai_clocks(uint64_t done, uint64_t rise);
 struct SaveLoadInfo;
 /* Wire all of these hooks into a whole-program host's RtlGameInfo. The
  * guarded, build-specific chunk includes CPU registers/clocks and bridge

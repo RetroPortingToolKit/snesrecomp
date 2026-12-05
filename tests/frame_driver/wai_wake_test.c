@@ -12,7 +12,8 @@
  *
  * Cases: the V+H IRQ comparator at four H targets (rise phases 0, 4, 2, 0
  * against the grid), with I set and clear; the field's NMI after WAIs at three
- * offsets into the field; a line already up when the WAI runs. */
+ * offsets into the field; a line already up when the WAI runs; a state saved while halted and loaded
+ * into a driver that has forgotten the halt. */
 #define main hdma_harness_main
 #include "../dma/hdma_timing_test.c"
 #undef main
@@ -27,8 +28,10 @@ uint32_t cpu_region_speed(uint32_t adr) { (void)adr; return 8; }
 uint8 interp_bridge_irq_poll_i(const CpuState *cpu) { return cpu->_flag_I; }
 void interp_bridge_irq_poll_reset(void) {}
 bool snes_idle_cycle_reads_for_interrupt(uint32_t pc24) { (void)pc24; return false; }
+#include "../../runner/src/beam_frame_driver_state.c"
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 Snes *g_snes;
 void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
@@ -49,14 +52,20 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
 void snes_refresh_charge(void) {}
 void snes_refresh_exempt(void) {}
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
-/* The frame driver's save-state and render entry points are linked in with it
- * but not exercised here. */
 bool PpuPixelsRequested(void) { return false; }
-void snes_beam_frame_driver_state_save(struct SaveLoadInfo *sli) { (void)sli; }
-void snes_beam_frame_driver_state_load(struct SaveLoadInfo *sli, uint32_t version) { (void)sli; (void)version; }
-void snes_beam_frame_driver_state_loaded(uint32_t version) { (void)version; }
-const char *snes_beam_frame_driver_state_identity(void) { return ""; }
-bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) { (void)data; (void)size; return true; }
+/* The driver's own state chunk is linked in (beam_frame_driver_state.c); what
+ * it wraps besides the driver's cursor is not exercised here. */
+size_t ppu_rasterStateSize(void) { return 0; }
+bool ppu_rasterStateValid(const void *in, size_t size) { (void)in; return size == 0; }
+bool ppu_rasterStateSave(SaveLoadInfo *s) { (void)s; return true; }
+bool ppu_rasterStateLoad(SaveLoadInfo *s) { (void)s; return true; }
+size_t RtlSnapshotGuestSize(uint32 *version) { *version = 10; return 8; }
+size_t RtlExecutionStateSize(void) { return 0; }
+bool RtlExecutionStateValid(const void *in, size_t size) { (void)in; return size == 0; }
+void RtlSaveExecutionState(SaveLoadInfo *s) { (void)s; }
+bool RtlLoadExecutionState(SaveLoadInfo *s) { (void)s; return true; }
+void RtlApplyExecutionState(void) {}
+void RtlStateStreamFail(SaveLoadInfo *s) { (void)s; assert(!"state stream failed"); }
 
 /* WAI is its fetch and two idle cycles. */
 #define WAI_TAIL_CLOCKS 12u
@@ -130,6 +139,15 @@ static void new_field(uint64_t f) {
 
 static uint64_t s_clock = 1000000;
 
+typedef struct { SaveLoadInfo base; uint8_t bytes[256]; size_t position; bool save; } Stream;
+static void transfer(SaveLoadInfo *base, void *data, size_t size) {
+  Stream *s = (Stream *)base;
+  assert(s->position + size <= sizeof s->bytes);
+  if (s->save) memcpy(s->bytes + s->position, data, size);
+  else memcpy(data, s->bytes + s->position, size);
+  s->position += size;
+}
+
 static void irq_case(uint16_t htime, bool i_flag) {
   new_field(s_clock);
   g_cpu._flag_I = i_flag;
@@ -180,6 +198,50 @@ static void nmi_case(int pre) {
   s_clock = f1 + 357368;
 }
 
+/* A state taken at a field boundary with the CPU halted in WAI, resumed in a
+ * driver that has forgotten everything: the interrupt entry must start where
+ * the continuous run's does. The beam and CPU clocks are what the generic
+ * loader restores; the driver's own chunk is saved and loaded for real. */
+static void save_load_case(int pre) {
+  new_field(s_clock);
+  s_pre = pre; s_wai = true;
+  snes_beam_frame_driver_run_frame();            /* halts, parks to V=225 */
+  const uint64_t f1 = s_clock + 357368;
+  assert(s_fetch_end && g_snes->beamMasterLast == f1);
+  g_cpu._flag_I = true;
+
+  Stream st = {0};
+  st.base.func = transfer; st.save = true;
+  uint32_t header[2] = {0x534c5452, 10};
+  memcpy(st.bytes, header, sizeof header); st.position = sizeof header;
+  snes_beam_frame_driver_state_save(&st.base);
+  assert(snes_beam_frame_driver_state_preflight(st.bytes, st.position));
+  const Snes snes_saved = *g_snes;
+  const CpuState cpu_saved = g_cpu;
+  const uint64_t fetch_saved = s_fetch_end;
+  const uint32_t pc_saved = s_pc;
+
+  g_snes->nmiEnabled = true;                     /* continuous run */
+  s_int_at = 0;
+  snes_beam_frame_driver_run_frame();
+  const uint64_t continuous = s_int_at;
+  assert(continuous == reference_resume(fetch_saved, f1 + BFD_NMI_LINE_CLOCKS));
+
+  *g_snes = snes_saved; g_cpu = cpu_saved; s_pc = pc_saved;   /* the generic loader */
+  snes_beam_frame_driver_set_position(0x123456, false);        /* a fresh driver */
+  st.save = false; st.position = sizeof header;
+  snes_beam_frame_driver_state_load(&st.base, 10);
+  snes_beam_frame_driver_state_loaded(10);
+  g_snes->nmiEnabled = true;
+  s_int_at = 0;
+  snes_beam_frame_driver_run_frame();
+  fflush(stdout);
+  printf("%s save/load pre=%d: continuous enters %llu, loaded %llu\n", s_exact ? "exact" : "plain",
+         pre, (unsigned long long)continuous, (unsigned long long)s_int_at);
+  assert(s_int_at == continuous);
+  s_clock = f1 + 357368;
+}
+
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "exact";
   s_exact = strcmp(mode, "exact") == 0;
@@ -204,6 +266,7 @@ int main(int argc, char **argv) {
   }
   pending_case();
   for (int pre = 0; pre < 3; pre++) nmi_case(pre);
+  for (int pre = 0; pre < 3; pre++) save_load_case(pre);
 
   printf("WAI wake (%s): the 6-clock idle grid, one cycle to see the line, one after PASS\n", mode);
   return 0;
