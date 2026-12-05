@@ -932,9 +932,10 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
       uint8_t val = (snes->autoJoyTimer > 0);
       /* SNESRECOMP_HBLANK_EXACT (default: on with the master-clock APU
        * timeline, RtlApuUseMasterClock): bit 6 is H-blank at the read's
-       * own clock (2 clocks into its bus cycle), H >= 1097 or H < 4, as
-       * MesenCE reads it (16,671 reads measured). 0: hPos >= 1024 at the
-       * beam's last sync. */
+       * own clock (2 clocks into its bus cycle), H >= 1096 or H < 4. 1096 is
+       * dot 274, where bsnes sets the flag; MesenCE's 1097 made a wait loop
+       * polling $4212 exit one iteration late against bsnes-recorded movies.
+       * 0: hPos >= 1024 at the beam's last sync. */
       static int hb_env = -2;
       if (hb_env == -2) { const char *e = getenv("SNESRECOMP_HBLANK_EXACT"); hb_env = e ? e[0] != '0' : -1; }
       extern bool rtl_apu_master_clock(void);
@@ -956,7 +957,7 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
         int64_t h;
         int v;
         snes_beam_at_clock(snes, at, &h, &v, NULL);
-        if (hb_exact) val |= (h >= 1097 || h < 4) << 6;
+        if (hb_exact) val |= (h >= 1096 || h < 4) << 6;
         else val |= (snes->hPos >= 1024) << 6;
         if (vj_exact) {
           bool busy = false;
