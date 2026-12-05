@@ -64,6 +64,8 @@ unsigned snesrecomp_execution_optimization_count(void) {
 static unsigned s_fallbacks;
 
 unsigned snesrecomp_execution_note_fallback(const char *what) {
+  /* Callers report on the committed timeline; speculative/rollback work
+   * must not re-count a service transition already visible to the player. */
   s_fallbacks++;
   /* Loud, but not unbounded: the first few name themselves, then the running
    * total is what matters. A miss storm must not become the log. */

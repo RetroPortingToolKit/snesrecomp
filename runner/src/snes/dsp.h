@@ -25,6 +25,7 @@ typedef struct DspChannel {
   // pitch
   uint16_t pitch;
   uint16_t pitchCounter;
+  uint16_t lastPitch; // effective pitch added on the previous sample (0 in key-on delay)
   bool pitchModulation;
   // brr decoding
   int16_t decodeBuffer[19]; // 16 samples per brr-block, +3 for interpolation
@@ -86,14 +87,67 @@ typedef struct DspClock {
   uint16_t echoPtr, echoLen, echoOff;
   uint8_t echoHistPos, esa;
   bool echoOn;
+  bool importedNoise; /* native already advanced noise after its last sample */
+  bool importedEcho;  /* native already finished the preceding echo writes */
   DspClockVoice v[8];
 } DspClock;
+
+/* Decoder lookahead, shared with the reference import. `next` is the native
+ * interpolation position for the sample about to be consumed. */
+static inline int dsp_brr_group(uint32_t next) {
+  return (((int)(next >> 12) - 3) & ~3);
+}
+static inline unsigned dsp_brr_groups_read(uint32_t next) {
+  int groups = (dsp_brr_group(next) + 8) / 4;
+  return groups < 0 ? 0u : groups > 4 ? 4u : (unsigned)groups;
+}
+/* Groups of the current block the hardware decoder has fetched before this
+ * sample's step 4. Native interpolates samples s-3..s; key-on-aligned
+ * hardware interpolates x..x+3 with x = s - pitch, because it adds pitch
+ * after interpolating. Each step 4 leaves its ring at floor4(x)..floor4(x)+11,
+ * so the count follows the PREVIOUS sample's x. This also gives the three
+ * groups the key-on delay prefetches (counter 0, last pitch 0). */
+static inline unsigned dsp_brr_groups_fetched(uint16_t counter, uint16_t last_pitch) {
+  const int pos = (int)counter - (int)last_pitch;          /* > -0x4000 */
+  const int x = pos >= 0 ? pos >> 12 : -((0xfff - pos) >> 12); /* floor */
+  const int groups = ((x & ~3) + 12) / 4;
+  return groups < 0 ? 0u : groups > 4 ? 4u : (unsigned)groups;
+}
+
+enum { DSP_REFERENCE_UNSUPPORTED = 1, DSP_REFERENCE_TEST = 2, DSP_REFERENCE_PENDING = 0x80 };
+enum { DSP_BRR_RECORD_LIMIT = 16 };
+typedef struct DspBrrEvent {
+  uint64_t sample;
+  uint16_t block, envelope;
+  uint8_t voice, groupsRead, mode, flagsBefore, flagsAfter;
+  uint8_t oldBytes[9], newBytes[9];
+} DspBrrEvent;
+typedef struct DspBrrRecord {
+  DspBrrEvent event;
+  int frame; /* host frame is deliberately outside snapshots/netplay digest */
+} DspBrrRecord;
+
+typedef struct DspCoverage {
+  /* A whole-block native decode is covered while its source stays unchanged.
+   * Unlike a host counter, these bytes and the selected provider affect the
+   * next sample and must travel with snapshots/rollback. */
+  uint8_t brr[8][9];
+  uint8_t valid;
+  uint8_t referenceReason; /* 0: native; pending bit -> queued coverage miss */
+  uint8_t referenceVoice;
+  uint64_t samples;
+  DspBrrEvent miss;
+} DspCoverage;
 
 struct Dsp {
   uint8_t *apu_ram;
   // Host publication policy, outside the guest snapshot. Speculation still
   // executes every DSP cycle but must never enter the live consumer queue.
   bool suppressOutput;
+  /* Host reporting latch, not simulation. A suppressed rollback can cross
+   * an already-reported transition again without counting/logging it twice. */
+  bool referenceReported;
+  DspBrrRecord pendingMiss;
   // MP2K-style verified-enhancement shadow mixer (opt-in; default off).
   // Placed BEFORE `ram` so it lies outside the dsp_saveload region
   // (which serializes from `ram` to end) — savestate layout is unchanged.
@@ -113,6 +167,7 @@ struct Dsp {
    * reaches sample `endxAt` of the block; hardware's decoder runs ahead). */
   bool endPending[8];
   DspClock clk;   /* the per-clock S-DSP (dsp_clock.c) */
+  DspCoverage coverage;
   // mirror ram
   uint8_t ram[0x80];
   // 8 channels
@@ -161,11 +216,27 @@ void dsp_reset(Dsp* dsp);
 void dsp_cycle(Dsp* dsp);
 /* Build-selected: native sample service, or the named LLE per-clock DSP. */
 bool dsp_perClock(void);
+/* The named build selection above is immutable. An HLE instance can take a
+ * counted reference fallback; scheduling must follow that instance, not a
+ * process-wide selector. Reset returns it to the build's default. */
+bool dsp_usesClock(const Dsp *dsp);
 void dsp_reportServices(FILE *stream, uint64_t reference_clocks);
 uint64_t dsp_referenceClocks(void);
+uint64_t dsp_silentRefreshes(void);
+uint64_t dsp_liveRefreshes(void);
+#ifdef SNESRECOMP_DSP_TESTING
+/* Fixture-only entry: no player build option, CLI or environment override. */
+void dsp_test_forceFallback(Dsp *dsp, unsigned voice);
+#endif
+/* Commit native refresh records and fallback reporting, also when replay ends or a
+ * restored reference instance executes its first non-speculative clock. */
+void dsp_commitFallback(Dsp *dsp);
 void dsp_clock(Dsp* dsp);
 void dsp_clockReset(Dsp* dsp);
 void dsp_clockWrite(Dsp* dsp, uint8_t adr, uint8_t val);
+/* Internal handoff at a native sample boundary; never runs a shadow DSP. */
+void dsp_clockImportNative(Dsp *dsp);
+void dsp_clockImportEcho(Dsp *dsp);
 /* Internal DAC-only mirror for the clocked mixer; never executes voices or
  * writes canonical APU memory. NULL means ordinary unfiltered publication. */
 Dsp *dsp_clock_output_filter(Dsp *dsp, uint8_t *voices);

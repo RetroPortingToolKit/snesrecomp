@@ -423,9 +423,11 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
  *     which is the pre-multitap two-pad machine exactly. */
 /* v12: the field parity (the short line's field) after the RDNMI latch.
  *      v11 files load with the parity of a fresh reset. */
-#define RTL_SAV_VERSION 12u /* Field parity for the short line. */
+/* v14: native live-BRR sample index and queued miss record. */
+/* v15: per-voice previous effective pitch (hardware BRR fetch position). */
+#define RTL_SAV_VERSION 15u
 /* States are build-specific. Older blobs lack required live DSP phases. */
-#define RTL_SAV_VERSION_MIN 11u
+#define RTL_SAV_VERSION_MIN 15u
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
 #define RTL_SAV_MAX_SIZE (16u * 1024u * 1024u)
 

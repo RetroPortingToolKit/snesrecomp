@@ -67,7 +67,7 @@ static void apu_timersTo(Apu* apu, uint8_t k) {
 /* A $F3 access on cycle `k` of the running opcode sees the per-clock S-DSP
  * as it is there (MesenCE steps it before each bus cycle's access). */
 static void apu_dspTo(Apu* apu, uint8_t k) {
-  if (!dsp_perClock() || !apu_accessCycles()) return;
+  if (!dsp_usesClock(apu->dsp) || !apu_accessCycles()) return;
   while (apu->dspAhead < k) { dsp_clock(apu->dsp); apu->dspAhead++; }
 }
 /* SNESRECOMP_PORT_LOG=1: every SPC access to $F4 on stderr, "[pl] S<R|W> <val> <spc cycle>". */
@@ -417,7 +417,7 @@ void apu_cycle(Apu* apu) {
   }
   apu->cpuCyclesLeft--;
 
-  if (dsp_perClock()) {
+  if (dsp_usesClock(apu->dsp)) {
     if (apu->dspAhead) apu->dspAhead--;
     else dsp_clock(apu->dsp);
   } else if((apu->cycles & 0x1f) == 0) {
