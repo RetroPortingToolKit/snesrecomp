@@ -5,7 +5,8 @@ PyInstaller payloads are opened recursively. Recognized 7z, RAR, CAB and Zstanda
 payloads are refused. LZ4, Brotli, raw zlib and SquashFS receive only the raw-byte
 scan; their compressed contents are not checked. Bounds limit expanded data,
 members and nesting, never elapsed time.
-Padding/simple constants with fewer than eight distinct values are excluded.
+Padding/simple constants with fewer than eight distinct values and complete
+unit/double-step integer ramps (compiler lane offsets) are excluded.
 """
 import argparse
 import bz2
@@ -71,6 +72,18 @@ def licensed_blob_ranges(stream):
     return ranges
 
 
+def arithmetic_constants(window):
+    """A complete 64-byte lane-offset ramp is common compiler data."""
+    for width in (1,2,4):
+        mask=(1<<(8*width))-1
+        for order in ('little','big'):
+            values=[int.from_bytes(window[i:i+width],order) for i in range(0,len(window),width)]
+            step=(values[1]-values[0])&mask
+            if step in (1,2,mask,mask-1) and all(((b-a)&mask)==step for a,b in zip(values,values[1:])):
+                return True
+    return False
+
+
 def check_stream(stream,label,windows,licensed_ranges=()):
     tail=b'';consumed=0;cookie=False
     while True:
@@ -83,6 +96,8 @@ def check_stream(stream,label,windows,licensed_ranges=()):
             if source is not None:
                 position=consumed-len(tail)+offset
                 if any(start<=position and position+RUN<=end for start,end in licensed_ranges):
+                    continue
+                if arithmetic_constants(data[offset:offset+RUN]):
                     continue
                 raise ValueError(f'Original-image bytes in release file {label} '
                     f'at {consumed-len(tail)+offset:#x} (image offset {source:#x}, run >= {RUN} bytes)')
