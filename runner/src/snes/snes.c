@@ -810,6 +810,16 @@ uint32_t snes_master_clocks_until_irq(const Snes *snes) {
   }
 }
 
+/* The H/V comparator matches at the beam's own position: the walk has not
+ * latched it yet (it latches on its next clock), and
+ * snes_master_clocks_until_irq reports the match after it instead. */
+bool snes_irq_match_at_beam(const Snes *snes) {
+  if (!snes || snes->inIrq || (!snes->hIrqEnabled && !snes->vIrqEnabled)) return false;
+  const uint32_t target_h = snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
+  if (snes->hPos != target_h) return false;
+  return !snes->vIrqEnabled || snes->vPos == snes->vTimer;
+}
+
 /* ── beam hold ─────────────────────────────────────────────────────────────
  * While set, snes_sync_master_clock is a no-op: the beam stays where it is and
  * the CPU-time delta simply accumulates, to be walked on the first sync after
@@ -862,6 +872,43 @@ static void snes_sync_clock(Snes *snes, uint64_t master_clock, bool executing,
     delta=master_clock-snes->beamMasterLast;
   }
   snes->cpuClockSyncing = false;
+}
+
+/* The next point where the beam walk can run HDMA at all: this line's H=1104
+ * point on a visible line, else the next line start. Never later than
+ * snes_next_beam_stall and O(1) without looking at the channels, for a caller
+ * that checks every instruction and can afford a walk that charges nothing. */
+uint64_t snes_next_beam_point(const Snes *snes) {
+  if (snes->hdmaBeamOff) return UINT64_MAX;
+  const uint32_t h = snes->hPos;
+  if (snes->vPos < 225u && h < 1104u) return snes->beamMasterLast + (1104u - h);
+  const uint32_t len = snes_line_clocks(snes, snes->vPos, snes->fieldParity);
+  return snes->beamMasterLast + (h < len ? len - h : 0u);
+}
+
+/* The beam walk stalls the CPU only where snes_advance_beam runs HDMA work
+ * that costs clocks: the H=1104 point of a visible line when a channel will
+ * transfer or load there (enabled, and pending its first load or not
+ * terminated), and the start of line 0 when a channel is enabled (the field's
+ * set-up). Channel state changes between those points only through register
+ * writes, which sync the beam themselves, so the answer holds until the next
+ * walk or write. */
+uint64_t snes_next_beam_stall(const Snes *snes) {
+  const Dma *dma = snes->dma;
+  if (snes->hdmaBeamOff || !dma) return UINT64_MAX;
+  bool enabled = false, live = false;
+  for (int i = 0; i < 8; i++) {
+    const DmaChannel *ch = &dma->channel[i];
+    if (!ch->hdmaActive) continue;
+    enabled = true;
+    if (!ch->terminated || (dma->hdmaPendingInit & (1u << i))) { live = true; break; }
+  }
+  if (!enabled) return UINT64_MAX;
+  const uint32_t v = snes->vPos, h = snes->hPos;
+  if (live && v < 225u && h < 1104u) return snes->beamMasterLast + (1104u - h);
+  if (live && v + 1u < 225u)
+    return snes->beamMasterLast + snes_clocks_to_line_ahead(snes, 1) + 1104u;
+  return snes->beamMasterLast + snes_clocks_to_line_ahead(snes, 262u - v);
 }
 
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {

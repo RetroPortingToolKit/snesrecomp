@@ -209,6 +209,9 @@ bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out);
  * than a late one — and a split scheduled two scanlines after the one that
  * scheduled it, as Gundam Wing does at $00:888E, is lost outright. */
 uint32_t snes_master_clocks_until_irq(const Snes *snes);
+/* True when the H/V comparator matches at the beam's own position, not yet
+ * latched: the walk latches it on its next clock. */
+bool snes_irq_match_at_beam(const Snes *snes);
 
 /* Clocks to the start of scanline `line`, for a host that needs to place its
  * frame boundary on the PPU's field boundary. See the implementation. */
@@ -218,6 +221,16 @@ uint32_t snes_master_clocks_until_line(const Snes *snes, uint32_t line);
  * or 1360 for the short line 240 (SNESRECOMP_SHORT_LINE). A field's parity
  * is snes->fieldParity from its V=225 until the beam wraps to V=0. */
 uint32_t snes_line_clocks(const Snes *snes, uint32_t v, bool parity);
+
+/* The next point where the beam walk can run HDMA (a visible line's H=1104
+ * point, else the next line start), UINT64_MAX without beam HDMA. O(1) and
+ * never later than snes_next_beam_stall. */
+uint64_t snes_next_beam_point(const Snes *snes);
+/* The next master clock at which the beam walk charges the CPU (an HDMA
+ * transfer point of a visible line that transfers, or the field's HDMA set-up
+ * at the start of line 0), UINT64_MAX when none can (no HDMA channel enabled,
+ * or the beam runs no HDMA). A walk to an earlier clock charges nothing. */
+uint64_t snes_next_beam_stall(const Snes *snes);
 
 /* DRAM refresh at the beam (SNESRECOMP_REFRESH_AT_BEAM): 40 master clocks at
  * a fixed H of every line, charged per point the CPU crosses. */

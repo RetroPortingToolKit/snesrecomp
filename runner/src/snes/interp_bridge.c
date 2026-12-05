@@ -788,8 +788,21 @@ static void bridge_aot_instruction_boundary(CpuState *cpu) {
 }
 /* Region-paced code reports each boundary immediately before it polls
  * interp_bridge_lle_master_deadline_reached. Mark its clock for the H/V IRQ
- * deadline, which only such a poll may take. */
+ * deadline, which only such a poll may take.
+ *
+ * The interpreter walks the beam after every opcode, and a walk that crosses
+ * an HDMA point charges that transfer's stall to the CPU there, before the
+ * next instruction and its IRQ poll. Compiled code walks the beam only at its
+ * own syncs (a register access, an APU flush), so a stall that fell inside a
+ * run of plain instructions was paid at the next sync instead: the clocks of
+ * the instructions in between, and the IRQ poll that judges them, were early.
+ * Walk here as well once the clock has reached a point where the walk can
+ * stall (refresh is already settled, as after an interpreted opcode). The
+ * check is snes_next_beam_point, not the exact snes_next_beam_stall: it runs
+ * at every compiled instruction, and a walk that charges nothing is harmless. */
 static void bridge_aot_boundary_hook(CpuState *cpu) {
+    if (g_snes && cpu->master_cycles >= snes_next_beam_point(g_snes))
+        snes_sync_master_clock(g_snes, cpu->master_cycles);
     bridge_aot_instruction_boundary(cpu);
     if (s_irq_next_latch) {
         s_aot_boundary_master = cpu->master_cycles;

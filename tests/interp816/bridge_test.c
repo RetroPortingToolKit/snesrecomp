@@ -227,7 +227,17 @@ void RecompStackPop(void) {
     if (g_recomp_stack_top > 0) g_recomp_stack_top--;
 }
 void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
+/* A beam point whose walk stalls the CPU (an HDMA transfer): reaching it
+ * charges g_test_stall_clocks to the CPU, as the real charge hook does. */
+static uint64_t g_test_stall_at = UINT64_MAX;
+static uint32_t g_test_stall_clocks;
+uint64_t snes_next_beam_point(const Snes *snes) { (void)snes; return g_test_stall_at; }
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+    if (master_clock >= g_test_stall_at) {
+        g_c.master_cycles += g_test_stall_clocks;
+        master_clock = g_c.master_cycles;
+        g_test_stall_at = UINT64_MAX;
+    }
     if (g_test_irq_master && master_clock >= g_test_irq_master)
         snes->inIrq = true;
 }
@@ -1491,6 +1501,58 @@ int main(int argc, char **argv) {
       interp_bridge_set_irq_deadline(NULL);
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
+
+    /* S8s: a beam stall (HDMA) inside region-paced compiled code. The
+     * interpreter walks the beam after every opcode, so a stall point crossed
+     * by an instruction is charged before the next boundary's IRQ poll. Paced
+     * code must charge it at that same boundary: the body runs to master 200
+     * past a stall point at 180 that costs 42, and the IRQ latches at 230, so
+     * the poll at 242 takes it. A stall point not yet reached charges nothing
+     * and the IRQ stays ahead. */
+    {
+      static const struct { const char *what; uint64_t stall_at; int yield; uint64_t master; } cases[] = {
+        {"stall point crossed", 180, 1, 242},
+        {"stall point ahead",   210, 0, 200},
+      };
+      for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        g_aot_deadline_unwind = 1; g_aot_paced_boundary = 1;
+        g_test_irq_latch = 230;
+        g_test_stall_at = cases[k].stall_at; g_test_stall_clocks = 42;
+        interp_bridge_set_master_deadline(1000000);
+        interp_bridge_set_irq_deadline(test_next_irq_latch);
+        g_c._flag_I = 0;
+        cpu_mirrors_to_p(&g_c);
+        uint8_t scheduler[] = {
+            0x22,0x00,0x81,0x00,               /* JSL fake compiled root */
+            0xA9,0x5A,                         /* runs only without a yield */
+            0xAD,0x20,0x00, 0xD0,0xFB          /* cooperative wait loop */
+        };
+        load(0x8000, scheduler, sizeof scheduler);
+        RAM[0x20] = 0;
+        int rc = interp_bridge_run_loop(&g_c, 0x008000, 0x008006, 0x0020, 0);
+        printf("S8s paced boundary charges a beam stall: %s\n", cases[k].what);
+        CHECK(g_aot_called == 1, "%s: aot_called=%d exp 1", cases[k].what, g_aot_called);
+        if (cases[k].yield) {
+          CHECK(rc == 1 && interp_bridge_lle_resume_pc() == 0x008100 &&
+                g_c.master_cycles == cases[k].master,
+                "%s: rc=%d resume=$%06X master=%llu exp 1/$008100/%llu (IRQ taken "
+                "at the boundary after the stall)", cases[k].what, rc,
+                (unsigned)interp_bridge_lle_resume_pc(),
+                (unsigned long long)g_c.master_cycles,
+                (unsigned long long)cases[k].master);
+        } else {
+          CHECK((g_c.A & 0xFFFF) == 0x015A,
+                "%s: A=%04X exp 015A (no stall at the boundary, no IRQ)",
+                cases[k].what, g_c.A & 0xFFFF);
+        }
+        interp_bridge_set_irq_deadline(NULL);
+        interp_bridge_set_master_deadline(0);
+        g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0;
+        g_test_irq_latch = 0; g_test_stall_at = UINT64_MAX;
+        g_test_snes.inIrq = false;
+      }
+    }
 
     /* A deadline inside scheduler -> AOT -> gap -> AOT belongs to the host,
      * not the nested gap's immediate bounce owner. Retain PHP/JSL and resume
