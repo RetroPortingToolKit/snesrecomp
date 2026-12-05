@@ -210,6 +210,18 @@ static void bridge_timing_bus(uint32_t adr) {
  * interpreter is making. Valid while s_interp_bus_timing_active. */
 static uint16_t s_access_adr;
 static uint32_t s_access_lead_lo, s_access_lead_hi;
+/* Internal cycles of the running instruction so far (6 master clocks each,
+ * reported in bus order by interp816), and how many of them preceded the
+ * access noted last; whether that access was a claimed word. The access leads
+ * above count bus transfers only; the DMA edge below needs the whole time. */
+static uint32_t s_interp_idle_master, s_access_idle;
+static uint32_t s_access_speed_lo, s_access_speed_hi;
+/* The interpreter context whose instruction is running (for the next PC). */
+static const Interp816 *s_interp_running;
+static void bridge_idle(void *mem) {
+    (void)mem;
+    if (s_interp_bus_timing_active) s_interp_idle_master += 6u;
+}
 static void bridge_note_access(uint32_t adrl, int word) {
     if (!s_interp_bus_timing_active) { s_access_adr = 0; return; }
     const unsigned sl = bridge_region_speed(adrl);
@@ -217,6 +229,59 @@ static void bridge_note_access(uint32_t adrl, int word) {
     s_access_adr = (uint16_t)adrl;
     s_access_lead_lo = (uint32_t)(s_interp_bus_master - sl - sh + 2);
     s_access_lead_hi = s_access_lead_lo + sl;
+    s_access_idle = s_interp_idle_master;
+    s_access_speed_lo = sl;
+    s_access_speed_hi = sh;
+}
+/* An instruction byte for timing only: ROM or WRAM, read without a bus
+ * access. False elsewhere (I/O, cartridge RAM), where the bytes are not
+ * needed to be known exactly. */
+static bool bridge_code_byte(uint32_t adr, uint8_t *out) {
+    const uint8_t bank = (uint8_t)(adr >> 16);
+    const uint16_t a = (uint16_t)adr;
+    if (!g_snes) return false;
+    if (!g_snes->ram && (bank == 0x7e || bank == 0x7f || a < 0x2000)) return false;
+    if (bank == 0x7e || bank == 0x7f) { *out = g_snes->ram[((uint32_t)(bank & 1) << 16) | a]; return true; }
+    if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) && a < 0x2000) { *out = g_snes->ram[a]; return true; }
+    const uint8_t *rom = g_snes->cart ? cart_getRomPtr(g_snes->cart, bank, a) : NULL;
+    if (!rom) return false;
+    *out = *rom;
+    return true;
+}
+/* The 65816's one-byte instructions: their second cycle is internal (the
+ * implied operations, pushes, pulls and returns); every other instruction's
+ * is the fetch of its first operand byte. */
+static bool bridge_one_byte_opcode(uint8_t op) {
+    const uint8_t lo = op & 0x0f;
+    return lo == 0x08 || lo == 0x0a || lo == 0x0b || op == 0x40 || op == 0x60;
+}
+/* g_snes_dma_edge_hook: where the $420B write the running instruction makes
+ * falls in its bus cycles, and the two cycles after it. A store's write is its
+ * last cycle, except the low byte of a word store, whose high byte follows;
+ * then comes the next instruction: its opcode fetch, and its operand fetch or,
+ * for a one-byte instruction, an internal cycle (6 clocks). */
+static bool bridge_dma_edge(uint16_t adr, SnesDmaEdge *edge) {
+    if (!s_interp_bus_timing_active || !s_access_adr || !s_interp_running) return false;
+    uint32_t after[3];
+    unsigned n = 0;
+    if (adr == s_access_adr) {
+        edge->write_end = s_access_lead_lo - 2u + s_access_speed_lo + s_access_idle;
+        if (s_access_speed_hi) after[n++] = s_access_speed_hi;
+    } else if (s_access_speed_hi && adr == (uint16_t)(s_access_adr + 1)) {
+        edge->write_end = s_access_lead_hi - 2u + s_access_speed_hi + s_access_idle;
+    } else {
+        return false;
+    }
+    const uint32_t pc = ((uint32_t)s_interp_running->k << 16) | s_interp_running->pc;
+    after[n++] = bridge_region_speed(pc);
+    if (n < 2) {
+        uint8_t op;
+        const bool one_byte = bridge_code_byte(pc, &op) && bridge_one_byte_opcode(op);
+        after[n++] = one_byte ? 6u : bridge_region_speed((pc & 0xff0000u) | (uint16_t)(pc + 1u));
+    }
+    edge->next = after[0];
+    edge->preempted = after[1];
+    return true;
 }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
     if (!s_interp_bus_timing_active || !s_access_adr) return fallback;
@@ -2031,7 +2096,9 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     in.write = bridge_bus_write;
     in.read_word = bridge_bus_read_word;
     in.write_word = bridge_bus_write_word;
+    in.idle = bridge_idle;
     in.brkHookEnabled = true;
+    g_snes_dma_edge_hook = bridge_dma_edge;
     const int wlog_state_sync = getenv("SNESRECOMP_WLOG_STATE") != NULL;
 
     sync_cpu_to_interp(cpu, &in);
@@ -3166,6 +3233,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         const uint16_t sp_before = in.sp;
         s_interp_bus_master=0;
         s_interp_bus_cycles=0;
+        s_interp_idle_master=0;
         s_interp_bus_timing_active=1;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only
@@ -3184,7 +3252,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             g_interp_bridge_pc_hook(pc_before & 0xFFFFFFu,
                                     in.mf ? 1 : 0, in.xf ? 1 : 0);
         if (s_idle_poll_count) s_idle_poll_now = bridge_is_idle_poll(pc_before);
+        const Interp816 *running_before = s_interp_running;
+        s_interp_running = &in;
         int _cyc = interp816_runOpcode(&in);   /* executes the opcode; pushes/pops frames */
+        s_interp_running = running_before;
         s_idle_poll_now = 0;
         if (s_interp_pctrace && steps < 4)
             fprintf(stderr, "[pctrace] step=%ld post-runOpcode cyc=%d pc=%02X:%04X\n",

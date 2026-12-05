@@ -211,6 +211,16 @@ echo "=== live HDMA CPU stalls and mid-field channel/table changes ==="
     $GC_SECTIONS_LINKER -o "$OUT/hdma_cpu_stall_test"
 "$OUT/hdma_cpu_stall_test"
 
+echo "=== general DMA halt from the write's bus cycles (fast/slow ROM, one-byte next, word store) ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dma/dma_edge_test.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/dma_edge_test"
+"$OUT/dma_edge_test"
+
 echo "=== fiber snapshot (rewindable execution position) ==="
 # Darwin exposes the POSIX context API but marks it deprecated.
 "$CC" $FIBER_PLATFORM_FLAGS -std=c11 -Wall -Wextra -Werror -O1 \
@@ -333,6 +343,18 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
     "$ROOT/runner/src/snes/interp816.c" \
     -o "$OUT/sa1_timer_span_test"
 "$OUT/sa1_timer_span_test"
+
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_timing_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_timing_test"
+SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_timing_test"
+SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_timing_test"
+for mode in fast hybrid; do
+  SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_test"
+done
 
 echo "=== manual joypad serial protocol ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
