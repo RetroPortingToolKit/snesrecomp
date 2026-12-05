@@ -10,11 +10,16 @@ build deliberately selects reference clock scheduling and synthesis.
 ## Live BRR changes in the native mixer
 
 Native predecodes a sixteen-sample block, while the reference decoder fetches
-four samples at a time. At each voice's consume point, after its actual pitch
-(including the current PMON source voice) is known, native polls the current
-block's nine bytes. The reference import uses the same group arithmetic:
-`g = floor((next_sample - 3) / 4) * 4`; groups already read are
-`clamp((g + 8) / 4, 0, 4)`. Key-on delay is excluded.
+four samples at a time. At each voice's consume point native first compares
+the current block's nine bytes against its provenance. Only a mismatch builds
+a report event. Hardware's step 4 fetch follows the previous interpolation
+position, not the native import's phase. With saved previous effective pitch
+`lastPitch`, let `g = 4 * floor((pitchCounter - lastPitch) / 0x4000)` in decoded
+samples; groups already fetched are `clamp((g + 12) / 4, 0, 4)`. The previous
+pitch includes PMON. During key-on delay `lastPitch` is zero; at its end the
+counter is zero and hardware has already prefetched three groups. The refresh
+does not run during the delay itself. The miss record uses this same hardware
+fetch position; the fixture-only handover import retains its own output phase.
 
 A release-mode voice with envelope zero refreshes provenance only. Its cached
 history, end/loop flags and pending ENDX are left untouched, retaining native
@@ -32,8 +37,9 @@ updates pending ENDX without clearing a bit the SPC already observed or
 re-arming an unchanged END flag. Once all four groups were read, only refresh
 provenance: output, predictors and flags are unchanged.
 
-Native is exact for these live current-block sample changes at its own
-**one-sample granularity**. A write and a decode inside the same sample are
+Native is exact against the reference fetch schedule for these live
+current-block sample changes at **one-sample granularity**, except the reverse
+window below. A write and a decode inside the same sample are
 ordered as the native scheduler orders them today. This is not a hardware
 cycle/PCM equality promise. A known remaining limit is the reverse window:
 hardware may read the first groups of the **next** block before native enters
@@ -55,26 +61,31 @@ The import preserves interpolation history/cursor/next group, envelope and
 remaining key-on delay, shared rate/noise phase and FIR/echo state. A terminal
 one-shot preserves release after its decoder passes the end block. Its bootstrap
 skips already-completed echo-tail writes. Reference owns the instance until
-reset or loading native-era state. RTLS v14 rejects older snapshots; provider,
-provenance, sample index and queued miss data travel with current-build
+reset or loading native-era state. RTLS v15 rejects older snapshots; provider,
+provenance, sample index, previous effective pitch and queued miss data travel with current-build
 snapshots and the digest. Output suppression and presentation voice routing
 remain separate host policy.
 
 ## Reports and focused qualification
 
-Normal exit reports native sample calls, actual reference clocks, committed
-`transitions`, `silent_brr_refreshes` and `live_brr_refreshes`. Live refresh is
-native work and never increments `native_service_fallbacks`. An actual coverage
+Normal exit reports native sample calls, actual reference clocks,
+`transitions`, `silent_brr_refreshes` and `live_brr_refreshes`. Live refreshes
+include provenance-only changes after all groups were fetched; the total is
+not a count of changed audible samples. Live refresh is native work and never
+increments `native_service_fallbacks`. An actual coverage
 handover does increment that shared service total.
 
 The first sixteen live refreshes and first sixteen misses, plus totals, are
 always recorded. Existing stderr lines (flushed immediately) and exit JSON
 include sample index since reset, frame, voice, block, all nine old/new bytes,
 groups already read, mode/envelope and flags before/after. The arrays are
-bounded first records, not a running ring. Refresh totals/records count native work only at its unsuppressed execution
-point. Suppressed run-ahead/rollback work does not increment them. A real
-execution after loading an earlier state is a new event, even if it reuses an
-old sample index; no serial high-water can hide a different change. Host
+bounded first records, not a running ring. Refresh totals/records count native
+work at its unsuppressed execution point. Suppressed run-ahead work does not
+increment them. Netplay resimulation, command-line replay, rewind and state
+loads re-execute unsuppressed: their refresh counters and sixteen record slots
+count executions, including repeated work. A real execution after loading an
+earlier state is a new event, even if it reuses an old sample index; no serial
+high-water can hide a different change. Host
 records and frames stay outside the guest digest. The one-way handover retains
 its separate reporting latch: new reference activation carried by replay is
 reported once when it joins live state; already-reported activation is not
@@ -83,11 +94,22 @@ uses frame -1 rather than inventing one. Actual reference clocks still count
 speculative work. Reset starts a new per-instance sample epoch; process totals
 remain cumulative.
 
-The existing focused DSP snapshot fixture covers sounding unread-group data
-changes, unchanged read history/played output, all-groups-read changes, live END
-behaviour and native output against a full decode of the new bytes. A cheap
-same-state reference import actually fetches/decodes the first changed group
-and compares those four decoded samples. It also retains the real forced
+The existing focused DSP snapshot fixture sweeps pitches 0x0400, 0x0800,
+0x1000, 0x1800, 0x2000, 0x3000 and 0x3FFF: each of the current block's nine
+bytes is written at each output-sample position across one block. Header
+variants cover filter/shift, END and loop decisions. Native and reference
+start independently from the same RAM/register setup and genuine key-on;
+their first post-delay consume points are aligned. The fixture observes the
+reference's actual step-4 ring writes, without the import or native's group
+arithmetic as an oracle. It preserves all four observed groups as the
+reference ring rotates, compares fetched samples after each sample through
+block exit (normalizing the half-scale representation), and compares the
+successor, latched flags, ENDX and final release outcome. This does not assert
+equal one-shot release timing, a separate pre-existing difference. Immediate
+post-key-on writes are included, plus a nonzero constant-source PMON case;
+time-varying PMON-source equivalence is not claimed. The retained guard one
+sample after key-on preserves already-fetched groups and played output.
+The fixture also retains the real forced
 handover/one-shot, echo/noise, suppressed/replayed reporting, mid-sample snapshot,
 independent-instance and reset checks. This is current-build continuation and
 requested group-data qualification, not a native-versus-LLE cycle or full-PCM

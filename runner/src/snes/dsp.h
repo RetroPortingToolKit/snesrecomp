@@ -25,6 +25,7 @@ typedef struct DspChannel {
   // pitch
   uint16_t pitch;
   uint16_t pitchCounter;
+  uint16_t lastPitch; // effective pitch added on the previous sample (0 in key-on delay)
   bool pitchModulation;
   // brr decoding
   int16_t decodeBuffer[19]; // 16 samples per brr-block, +3 for interpolation
@@ -98,6 +99,18 @@ static inline int dsp_brr_group(uint32_t next) {
 }
 static inline unsigned dsp_brr_groups_read(uint32_t next) {
   int groups = (dsp_brr_group(next) + 8) / 4;
+  return groups < 0 ? 0u : groups > 4 ? 4u : (unsigned)groups;
+}
+/* Groups of the current block the hardware decoder has fetched before this
+ * sample's step 4. Native interpolates samples s-3..s; key-on-aligned
+ * hardware interpolates x..x+3 with x = s - pitch, because it adds pitch
+ * after interpolating. Each step 4 leaves its ring at floor4(x)..floor4(x)+11,
+ * so the count follows the PREVIOUS sample's x. This also gives the three
+ * groups the key-on delay prefetches (counter 0, last pitch 0). */
+static inline unsigned dsp_brr_groups_fetched(uint16_t counter, uint16_t last_pitch) {
+  const int pos = (int)counter - (int)last_pitch;          /* > -0x4000 */
+  const int x = pos >= 0 ? pos >> 12 : -((0xfff - pos) >> 12); /* floor */
+  const int groups = ((x & ~3) + 12) / 4;
   return groups < 0 ? 0u : groups > 4 ? 4u : (unsigned)groups;
 }
 

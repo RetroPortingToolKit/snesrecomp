@@ -35,6 +35,7 @@ def test_dsp_clock_snapshot(tmp_path, native):
     assert len(report["live_brr_records"]) <= 16
     assert len(report["miss_records"]) <= 16
     if native:
+        assert "BRR reference fetch sweep PASS" in run.stdout
         assert report["live_brr_refreshes"] >= 3
         assert report["transitions"] > 0  # fixture-only requests execute real reference clocks
         for record in report["live_brr_records"] + report["miss_records"]:

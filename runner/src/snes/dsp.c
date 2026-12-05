@@ -261,6 +261,7 @@ void dsp_reset(Dsp* dsp) {
   for(int i = 0; i < 8; i++) {
     dsp->channel[i].pitch = 0;
     dsp->channel[i].pitchCounter = 0;
+    dsp->channel[i].lastPitch = 0;
     dsp->channel[i].pitchModulation = false;
     memset(dsp->channel[i].decodeBuffer, 0, sizeof(dsp->channel[i].decodeBuffer));
     dsp->channel[i].srcn = 0;
@@ -374,10 +375,15 @@ static void dsp_decodeBrrTail(Dsp *dsp, unsigned ch, uint16_t block,
                               unsigned first, uint8_t header);
 static int dsp_endxAt(void);
 
-static void dsp_refreshBrr(Dsp *dsp, unsigned v, uint32_t next) {
+static void dsp_refreshBrr(Dsp *dsp, unsigned v) {
   if (!(dsp->coverage.valid & (1u << v))) return;
-  DspBrrEvent event; dsp_captureBrr(dsp, v, dsp_brr_groups_read(next), &event);
-  if (!memcmp(event.oldBytes, event.newBytes, 9)) return;
+  const DspChannel *c = &dsp->channel[v];
+  const uint16_t block = (uint16_t)(c->decodeOffset - 9);
+  unsigned i = 0;
+  while (i < 9 && dsp->coverage.brr[v][i] == dsp->apu_ram[(uint16_t)(block + i)]) ++i;
+  if (i == 9) return;
+  DspBrrEvent event;
+  dsp_captureBrr(dsp, v, dsp_brr_groups_fetched(c->pitchCounter, c->lastPitch), &event);
   DspChannel *n = &dsp->channel[v];
   if (n->adsrState == 4 && n->gain == 0) {
     if (!dsp->suppressOutput) s_dsp_silent_refreshes++;
@@ -407,12 +413,7 @@ void dsp_cycle(Dsp* dsp) {
   if (dsp->coverage.referenceReason & DSP_REFERENCE_PENDING) {
     const unsigned v = dsp->coverage.referenceVoice & 7u;
     const DspChannel *n = &dsp->channel[v];
-    uint32_t pitch = n->pitch;
-    if (v && n->pitchModulation) {
-      pitch = (pitch * ((dsp->channel[v - 1].sampleOut >> 4) + 0x400)) >> 10;
-      if (pitch > 0x3fff) pitch = 0x3fff;
-    }
-    dsp_captureBrr(dsp, v, dsp_brr_groups_read(n->pitchCounter + pitch), &dsp->coverage.miss);
+    dsp_captureBrr(dsp, v, dsp_brr_groups_fetched(n->pitchCounter, n->lastPitch), &dsp->coverage.miss);
     dsp->coverage.miss.sample++; /* the sample the queued handover will produce */
     dsp->pendingMiss.event = dsp->coverage.miss; dsp->pendingMiss.frame = snes_frame_counter;
     dsp_clockImportNative(dsp);
@@ -615,6 +616,7 @@ static void dsp_cycleChannel(Dsp* dsp, int ch) {
   if (dsp->konDelay[ch]) {
     dsp->channel[ch].sampleOut = 0;
     dsp->channel[ch].gain = 0;
+    dsp->channel[ch].lastPitch = 0; // hardware adds no pitch during key-on
     if (--dsp->konDelay[ch] == 0) {
       dsp->channel[ch].pitchCounter = 0;
       dsp_decodeBrr(dsp, ch);
@@ -629,7 +631,8 @@ static void dsp_cycleChannel(Dsp* dsp, int ch) {
     if(pitch > 0x3fff) pitch = 0x3fff;
   }
   int newCounter = dsp->channel[ch].pitchCounter + pitch;
-  dsp_refreshBrr(dsp, (unsigned)ch, (uint32_t)newCounter);
+  dsp_refreshBrr(dsp, (unsigned)ch);
+  dsp->channel[ch].lastPitch = pitch;
   if(newCounter > 0xffff) {
     // next sample
     dsp_decodeBrr(dsp, ch);
