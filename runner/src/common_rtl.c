@@ -2066,17 +2066,22 @@ void WriteRegWord(uint16 reg, uint16 value) {
     WriteVramWord(g_ppu, value);
     return;
   }
-  // APU port quirk: 16-bit STA $2140 transfers data via $2141 (hi)
-  // and the ack-trigger via $2140 (lo). On real hardware both bytes
-  // hit the bus together; SMW's SPC IPL upload protocol reads $2141
-  // the moment it sees $2140 change. If we write lo first the IPL
-  // latches stale $2141. Order hi-then-lo so $2141 is in place
-  // before $2140 fires the trigger.
-  if (reg >= 0x2140 && reg <= 0x217F) {
-    WriteReg(reg + 1, value >> 8);
-    WriteReg(reg, (uint8)value);
-    return;
-  }
+  /* APU ports: a 16-bit STA $2140-$217F puts the LOW byte on the bus
+   * first and the HIGH byte second, exactly like every other 16-bit store
+   * on the 65816. This branch used to invert that order (hi then lo) as a
+   * workaround for SMW's SPC IPL upload, which reads $2141 as soon as
+   * $2140 changes.
+   *
+   * The machine does not do that. Measured against a Mesen trace of Star
+   * Ocean, every 16-bit port store arrived swapped: 11,810 inverted
+   * ($2143/$2142) pairs in the first 900 frames, against the same 11,810
+   * hardware-order pairs in the oracle. Same bytes, same volume, wrong bus
+   * order -- and the intermediate state the SPC is entitled to see (low
+   * byte written, high byte not yet) never existed.
+   *
+   * The reference oracle orders both bytes the way the bus does, and the
+   * IPL handshake still converges there, so the workaround is not needed
+   * once each store reaches the APU in hardware order. */
   WriteReg(reg, (uint8)value);
   WriteReg(reg + 1, value >> 8);
 }
