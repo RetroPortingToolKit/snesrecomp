@@ -358,6 +358,36 @@ static uint64_t next_refresh_stop(uint64_t now) {
 /* NMI can still fire late in this field: it is off and RDNMI is still set. */
 static bool late_nmi_possible(void) { return !g_snes->nmiEnabled && g_snes->rdnmiPending; }
 
+static void take_nmi(uint64_t frame_end);
+
+/* Late-NMI event stop (beam_frame_driver.h). */
+static bool s_late_nmi_event_host;
+void snes_beam_frame_driver_set_late_nmi_event(bool on) { s_late_nmi_event_host = on; }
+static bool late_nmi_event_on(void) {
+  static int env = -2;
+  if (env == -2) {
+    const char *e = getenv("SNESRECOMP_LATE_NMI_EVENT");
+    env = e && e[0] ? e[0] != '0' : -1;
+  }
+  return env >= 0 ? env : s_late_nmi_event_host;
+}
+/* The enabling write's instruction is running: end the slice at the next
+ * instruction boundary, in either tier. */
+static void stop_after_nmi_enable(void) {
+  const uint64_t now = g_cpu.master_cycles;
+  if (s_deadline && now < s_deadline)
+    set_slice_deadline(now, now < s_hard_deadline ? now : s_hard_deadline);
+}
+/* A slice that began while a late NMI was possible has ended. MesenCE ($4200
+ * write, SnesCpu::DetectNmiSignalEdge): an NMI it enabled comes after the
+ * next instruction. */
+static bool take_late_nmi(uint64_t frame_end) {
+  if (!g_snes->nmiEnabled || !g_snes->rdnmiPending || g_cpu.master_cycles >= frame_end) return false;
+  (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
+  take_nmi(frame_end);
+  return true;
+}
+
 static void take_interrupt(uint64_t frame_end, bool nmi) {
   if (s_hooks && s_hooks->interrupt_entry) s_hooks->interrupt_entry(nmi);
   const uint32_t vector_address = cpu_interrupt_vector_address(&g_cpu, nmi);
@@ -381,14 +411,18 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
    * rather than running whole to its RTI with its refresh charged afterwards.
    * So it may WAI or CLI for a nested interrupt, or never return (see
    * run_interrupt). While a late NMI is possible it runs one instruction, and
-   * the field's slices watch the rest. */
+   * the field's slices watch the rest; with the event stop it runs on. */
   const uint64_t refresh = next_refresh_stop(g_cpu.master_cycles);
   uint64_t stop = refresh < frame_end ? refresh : frame_end;
-  if (!nmi && late_nmi_possible()) stop = g_cpu.master_cycles + 1u;
+  const bool late = !nmi && late_nmi_possible(), event = late && late_nmi_event_on();
+  if (late && !event) stop = g_cpu.master_cycles + 1u;
+  if (event) g_snes_late_nmi_hook = stop_after_nmi_enable;
   /* RTI may continue into the main-line code in this same slice. It needs
    * the same mutable IRQ deadline and last-instruction observer as a slice
    * entered at the saved cursor. */
   (void)run_slice_at(vector, stop, stop);
+  g_snes_late_nmi_hook = NULL;
+  if (late) (void)take_late_nmi(frame_end);
 }
 
 static void take_nmi(uint64_t frame_end) {
@@ -490,24 +524,28 @@ static void run_frame_exact(void) {
     if (s_wai_halted && irq_line_asserted())
       wai_wake(wai_irq_rise());
     if (!s_wai_halted && !irq_wanted()) {
-      /* While a late NMI is possible, one instruction per slice. */
-      const bool watch = !booting && late_nmi_possible() && late_steps < BFD_MAX_LATE_NMI_STEPS;
+      /* While a late NMI is possible, one instruction per slice, or (event
+       * stop) ordinary slices that the enabling write ends. */
+      const bool late = !booting && late_nmi_possible();
+      const bool event = late && late_nmi_event_on();
+      const bool watch = late && !event && late_steps < BFD_MAX_LATE_NMI_STEPS;
       const uint64_t before = g_cpu.master_cycles;
       uint64_t deadline = watch ? before + 1u : next_refresh_stop(before);
       if (deadline > cpu_end) deadline = cpu_end;
       /* A refresh stop before the field end: only the field end is hard. */
+      if (event) g_snes_late_nmi_hook = stop_after_nmi_enable;
       if (run_slice(deadline, watch || deadline >= frame_end ? deadline : frame_end))
         slices--;
+      g_snes_late_nmi_hook = NULL;
       if (!s_wai_halted) finish_nmi_approach(frame_end);
       if (watch && g_cpu.master_cycles > before && g_cpu.master_cycles < frame_end) {
         late_steps++;
         slices--;
-        if (g_snes->nmiEnabled && g_snes->rdnmiPending) {
-          /* MesenCE ($4200 write, SnesCpu::DetectNmiSignalEdge): the NMI comes
-           * after the next instruction. */
-          (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
-          take_nmi(frame_end);
-        }
+        (void)take_late_nmi(frame_end);
+        continue;
+      }
+      if (event && g_cpu.master_cycles > before && take_late_nmi(frame_end)) {
+        slices--;
         continue;
       }
       if (!watch && deadline < cpu_end && g_cpu.master_cycles > before && g_cpu.master_cycles < cpu_end) {

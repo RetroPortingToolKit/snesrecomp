@@ -127,6 +127,16 @@ has its own switch (`=0` turns it off, `=1` on regardless of the timeline):
 | `SNESRECOMP_REFRESH_AT_BEAM` | runtime | DRAM refresh: 40 clocks at H = 538 - (line start & 7) of every line, per point the CPU crosses, also in front of an APU port access |
 | `SNESRECOMP_BEAM_EXACT` | driver | The interrupt sequence (8 cycles, 60 clocks); the field's NMI after the first instruction with a cycle from V=225 H=6 (`snes/last_cycle.h`); an NMI enabled inside vblank fires after the next instruction; slices end at each refresh point; the beam follows the CPU after each slice |
 
+While an NMI enabled inside vblank could still fire, the exact driver runs one
+instruction per slice to find the instruction that enables it. Compiled code
+yields at once in such a slice, so on a game that keeps NMI off into vblank
+most of that window runs interpreted. The late-NMI event stop
+(`snes_beam_frame_driver_set_late_nmi_event`, or `SNESRECOMP_LATE_NMI_EVENT=1`
+to try it; off by default) runs ordinary slices there and lets the `$4200`
+write that raises NMITIMEN.7, the only CPU action that can fire the late NMI,
+end the slice at the next instruction boundary. The NMI still follows one
+instruction later (`tests/frame_driver/late_nmi_event_test.c`).
+
 No host needs to walk the beam ahead of the CPU or move it after a field for
 these. A host adds its own work through `SnesBeamFrameHooks` (field start,
 interrupt entry, NMI taken, a field NMI it takes itself, slice end) and reads
