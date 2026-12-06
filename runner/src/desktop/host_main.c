@@ -46,6 +46,8 @@
 #include "hd_gpu.h"
 #include "startup.h"
 #include "host_clock.h"
+#include "host_frame.h"
+#include "host_startup.h"
 #include "host_pad_binding.h"
 #ifdef __ANDROID__
 #include "android_host.h"
@@ -1521,6 +1523,40 @@ static void NetplayReplayFrame(uint32_t inputs, uint32_t tick) {
   g_host_replaying_frame = was_replaying;
 }
 #endif
+
+/* The ordered guest-frame transaction is shared with native mobile
+ * hosts. Window events, pacing, audio-device management and presentation
+ * remain in the platform loop; these hooks only bracket deterministic guest
+ * work and its existing run-ahead path. */
+static void SharedFrameBefore(void *context) {
+  (void)context;
+  if (g_game->before_run_frame) g_game->before_run_frame();
+}
+static uint32_t SharedFrameBegin(void *context, uint32_t input, uint32_t active_mask) {
+  (void)context;
+  return lua_bridge_frame_start(input | active_mask |
+                                debug_server_get_controller_active_mask());
+}
+static int SharedFrameRun(void *context, uint32_t word) {
+  (void)context;
+  if (g_turbo || !snes_runahead_run_frame(word)) {
+    RtlRunFrame(word);
+    return 0;
+  }
+  return 1;
+}
+static void SharedFrameEnd(void *context) {
+  (void)context;
+  lua_bridge_frame_end();
+  ApplyScriptForcePokes();
+  snes_osd_note_frame();
+}
+static const SnesHostFrameOps kSharedFrameOps = {
+  .before = SharedFrameBefore,
+  .begin = SharedFrameBegin,
+  .run = SharedFrameRun,
+  .end = SharedFrameEnd,
+};
 
 /* Run-ahead's view of the capture above. It calls this after its last
  * speculative frame and before rewinding, so the picture the player sees is
@@ -4349,6 +4385,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     fprintf(stderr, "snesrecomp_desktop_main: descriptor needs display_name and game_info\n");
     return 2;
   }
+  SnesHostStartupInfo startup;
+  if (!snesrecomp_host_startup_prepare(game, &startup)) {
+    fprintf(stderr, "snesrecomp_desktop_main: unable to prepare host startup descriptor\\n");
+    return 2;
+  }
   g_game = game;
   snes_runahead_set_supported(!game->run_ahead_unsupported);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
@@ -4356,21 +4397,15 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   snesrecomp_opengl_set_hd_observer(game->hd_presented);
 #endif
   ConfigEnableInputActions(game->input_action_count);
-  if (game->window_title && game->window_title[0])
-    snprintf(g_window_title, sizeof(g_window_title), "%s", game->window_title);
-  else
-    snprintf(g_window_title, sizeof(g_window_title), "%s (Recompiled)", game->display_name);
-  if (game->launcher_title && game->launcher_title[0])
-    snprintf(g_launcher_title, sizeof(g_launcher_title), "%s", game->launcher_title);
-  else
-    snprintf(g_launcher_title, sizeof(g_launcher_title), "%s \xE2\x80\x94 Launcher", game->display_name);
-  g_simulation_hz = game->simulation_hz > 0 ? game->simulation_hz : SNES_HOST_NTSC_HZ;
-  g_snes_width = game->frame_width > 0 ? game->frame_width : 256;
-  g_snes_height = game->frame_height > 0 ? game->frame_height : 224;
+  snprintf(g_window_title, sizeof(g_window_title), "%s", startup.window_title);
+  snprintf(g_launcher_title, sizeof(g_launcher_title), "%s", startup.launcher_title);
+  g_simulation_hz = startup.simulation_hz;
+  g_snes_width = startup.frame_width;
+  g_snes_height = startup.frame_height;
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   snesrecomp_opengl_set_viewport(game->compute_viewport);
 #endif
-  const char *build_version = game->build_version ? game->build_version : "dev";
+  const char *build_version = startup.build_version;
 
 #ifndef _WIN32
   /* On Windows, do NOT install a SIGSEGV handler: the CRT's signal shim
@@ -5791,25 +5826,13 @@ error_reading:;
     HostProfileToken profile_start = ProfileStart();
     double guest_start = MonotonicSeconds();
     PushExtraSeats(frameCtr + 1);
-    if (game->before_run_frame) game->before_run_frame();
     g_audio_producer_active = paced_realtime && g_audio_device != 0;
-    /* Run-ahead owns the whole frame when it is on: it advances the guest
-     * once and speculates N further, so calling RtlRunFrame as well would
-     * double-advance. It declines (returns 0) during netplay and whenever
-     * the machine cannot snapshot, which is why this is a fallback rather
-     * than a branch. Never during turbo: speculating about frames that are
-     * being skipped costs work for a picture nobody is reading. */
-    bool runahead_captured = false;
-    {
-      const uint32 word = lua_bridge_frame_start(inputs | GetActiveControllers() | debug_server_get_controller_active_mask());
-      if (g_turbo || !snes_runahead_run_frame(word))
-        RtlRunFrame(word);
-      else
-        runahead_captured = true;   /* it rasterised the speculated frame */
-    }
-    lua_bridge_frame_end();
-    ApplyScriptForcePokes();
-    snes_osd_note_frame();
+    /* One shared forward-frame transaction for desktop and mobile hosts.
+     * Run-ahead still owns the complete transaction when it captures a
+     * speculative picture; otherwise the guest advances exactly once. */
+    bool runahead_captured =
+        snesrecomp_host_frame_execute(&kSharedFrameOps, NULL, inputs,
+                                      GetActiveControllers()) > 0;
     ProfileEnd(kProfileGuest, profile_start);
     frameCtr++;
     g_present_frame = frameCtr;
