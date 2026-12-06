@@ -253,6 +253,21 @@ static void bridge_note_access(uint32_t adrl, int word) {
     s_access_speed_lo = sl;
     s_access_speed_hi = sh;
 }
+/* The ROM byte a Super FX board maps at `bank`:`a` for the S-CPU (cart_read's ROM view: LoROM below $40, linear
+ * from $40), without the access and without the bus ownership override: cart_getRomPtr has no Super FX case and
+ * answers NULL for every address, which made the replay of a compiled instruction read zeros (a BRK) and refuse to
+ * place an HDMA or IRQ inside it. NULL for the GSU registers and the Game Pak RAM views. */
+static const uint8_t *bridge_superfx_code_ptr(const Cart *cart, uint8_t bank, uint16_t a) {
+    if (!cart->rom || !cart->romSize) return NULL;
+    const bool system = bank < 0x40 || (bank >= 0x80 && bank < 0xc0);
+    if (system && a >= 0x3000 && a <= 0x32ff) return NULL;
+    if (bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1) return NULL;
+    if (cart_is_superfx_ram_window(cart, bank, a)) return NULL;
+    if (a < 0x8000 && (bank & 0x7f) < 0x40) return NULL;
+    const uint8_t b = bank & 0x7f;
+    const uint32_t off = b < 0x40 ? ((uint32_t)b << 15) | (a & 0x7fffu) : ((uint32_t)(b - 0x40) << 16) | a;
+    return &cart->rom[off % cart->romSize];
+}
 /* An instruction byte for timing only: ROM or WRAM, read without a bus
  * access. False elsewhere (I/O, cartridge RAM), where the bytes are not
  * needed to be known exactly. */
@@ -264,6 +279,7 @@ static bool bridge_code_byte(uint32_t adr, uint8_t *out) {
     if (bank == 0x7e || bank == 0x7f) { *out = g_snes->ram[((uint32_t)(bank & 1) << 16) | a]; return true; }
     if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) && a < 0x2000) { *out = g_snes->ram[a]; return true; }
     const uint8_t *rom = g_snes->cart ? cart_getRomPtr(g_snes->cart, bank, a) : NULL;
+    if (!rom && g_snes->cart && g_snes->cart->type == CART_SUPERFX) rom = bridge_superfx_code_ptr(g_snes->cart, bank, a);
     if (!rom) return false;
     *out = *rom;
     return true;

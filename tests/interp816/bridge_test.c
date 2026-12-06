@@ -254,6 +254,7 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
 static Cart g_test_cart;
 uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
     if (bank == 0x7E || bank == 0x7F) return NULL;
+    if (cart && cart->type == CART_SUPERFX) return NULL;   /* the product's cart_getRomPtr has no Super FX case */
     /* HiROM: the full 64K of banks $40-$7D/$C0-$FF are ROM. */
     if (adr < 0x8000 && !(cart && cart->type == CART_HIROM && (bank & 0x40))) return NULL;
     return &RAM[((uint32_t)bank << 16) | adr];
@@ -2220,14 +2221,29 @@ int main(int argc, char **argv) {
         { "LDA abs,X fast ROM", 0x808000, 1, 0, 1, 0, 0x00FF, 0, 0, 0x01FD, 0, {0xBD,0x01,0x80, 0x60}, 4, 0, {0}, 0, 0x01FD, 0, 1, 0 },
         { "INC dp emulation", 0x008000, 0, 1, 1, 1, 0, 0, 0, 0x01FD, 0, {0xE6,0x20, 0x60}, 3, 0, {0}, 0, 0x01FD, 1, 1, 1 },
         { "PHA emulation, page wrap", 0x008000, 0, 1, 1, 1, 0, 0, 0, 0x0100, 0, {0x48, 0x60}, 2, 0, {0}, 0, 0x01FF, 1, 1, 1 },
+        /* a long,X store into each class of bank (the access speed differs: Game Pak RAM $70-$7D, $40-$6F, WRAM, FastROM $C0+) */
+        { "STA long,X to $70", 0x03B8AB, 0, 0, 1, 1, 6, 0, 0, 0x01FD, 0, {0x9F,0x2C,0x1A,0x70, 0xE8, 0x60}, 6, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "STA long,X to $40", 0x008000, 0, 0, 1, 1, 6, 0, 0, 0x01FD, 0, {0x9F,0x2C,0x1A,0x40, 0xE8, 0x60}, 6, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "STA long,X to $7E", 0x008000, 0, 0, 1, 1, 6, 0, 0, 0x01FD, 0, {0x9F,0x2C,0x1A,0x7E, 0xE8, 0x60}, 6, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "STA long,X to $C0 slow", 0x808000, 0, 0, 1, 1, 6, 0, 0, 0x01FD, 0, {0x9F,0x2C,0x1A,0xC0, 0xE8, 0x60}, 6, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "STA long,X to $C0 fast", 0x808000, 1, 0, 1, 1, 6, 0, 0, 0x01FD, 0, {0x9F,0x2C,0x1A,0xC0, 0xE8, 0x60}, 6, 0, {0}, 0, 0x01FD, 0, 1, 1 },
+        { "STA long,X 16-bit to $71", 0x03B8AB, 0, 0, 0, 1, 6, 0, 0, 0x01FD, 0, {0x9F,0x2C,0x1A,0x71, 0xE8, 0x60}, 6, 0, {0}, 0, 0x01FD, 0, 0, 1 },
       };
       static const uint64_t refresh_at[] = {UINT64_MAX, 10};
       printf("S33 HDMA edge inside a compiled instruction agrees with the interpreter\n");
       uint8_t *const saved_ram = g_test_snes.ram;
       g_test_snes.ram = RAM;  /* the bridge peeks pointers in low WRAM */
+      /* Pass 1 runs the same programs on a Super FX board, where cart_getRomPtr (as in the product) knows no ROM
+       * pointer, so the bridge finds an instruction's bytes through its own mapping of the cart's ROM image. */
+      static uint8_t sfx_rom[0x400000];
+      const Cart saved_cart_s33 = g_test_cart;
+      for (unsigned pass = 0; pass < 2; pass++)
       for (unsigned p = 0; p < sizeof progs / sizeof *progs; p++)
       for (unsigned r = 0; r < 2; r++) {
           unsigned compared = 0, placed = 0, mismatched = 0;
+          if (pass) {
+              g_test_cart.type = CART_SUPERFX; g_test_cart.rom = sfx_rom; g_test_cart.romSize = sizeof sfx_rom;
+          } else g_test_cart = saved_cart_s33;
           for (uint64_t at = 1; at < 80; at++) {
               const uint64_t base = 1000;
               bool ok[2]; uint64_t start[2]; uint32_t cc[2]; uint64_t end = 0;
@@ -2238,6 +2254,13 @@ int main(int argc, char **argv) {
                   g_c._flag_Z = progs[p].z; cpu_mirrors_to_p(&g_c);
                   g_memsel = progs[p].memsel;
                   load(progs[p].pc, progs[p].code, progs[p].len);
+                  if (pass) {   /* the same bytes where the Super FX map puts them: LoROM below $40, linear above */
+                      const uint8_t b = (progs[p].pc >> 16) & 0x7f;
+                      const uint32_t off = b < 0x40 ? ((uint32_t)b << 15) | (progs[p].pc & 0x7fff)
+                                                    : ((uint32_t)(b - 0x40) << 16) | (progs[p].pc & 0xffff);
+                      memset(sfx_rom, 0, sizeof sfx_rom);
+                      memcpy(sfx_rom + off, progs[p].code, progs[p].len);
+                  }
                   if (progs[p].dlen) load(progs[p].data_at, progs[p].data, progs[p].dlen);
                   cpu_push_jsr_return_frame(&g_c);
                   g_c.S = progs[p].S;
@@ -2272,9 +2295,11 @@ int main(int argc, char **argv) {
                             ok[1], (unsigned long long)(start[1] - base), cc[1]);
               }
           }
-          CHECK(!mismatched && placed > 2, "%s (refresh %s): %u/%u requests placed alike, %u placed",
-                progs[p].what, r ? "+10" : "none", compared - mismatched, compared, placed);
+          CHECK(!mismatched && placed > 2, "%s (%s, refresh %s): %u/%u requests placed alike, %u placed",
+                progs[p].what, pass ? "Super FX board" : "plain board", r ? "+10" : "none",
+                compared - mismatched, compared, placed);
       }
+      g_test_cart = saved_cart_s33;
       /* A compiled charge the instruction's cycles do not account for (here
        * two clocks more than STZ abs,X's 38) keeps the fixed charge. */
       { memset(RAM, 0, MEMSZ); init_cpu();
