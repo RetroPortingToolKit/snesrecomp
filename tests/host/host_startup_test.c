@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "desktop/host_startup.h"
+#include "desktop/host_clock.h"
 
 static const struct RtlGameInfo *dummy_game_info(void) {
   return (const struct RtlGameInfo *)(uintptr_t)1;
