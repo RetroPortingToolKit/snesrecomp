@@ -67,6 +67,8 @@ _UNRESOLVED_CALL_TARGETS: set = set()
 # look like a JSL with garbage operands) — they would crash on real
 # hardware too. Skipping the call emit avoids the need for hand-written
 # stub functions in cfg.
+from v2.source_reads import recorded_length
+
 _ROM_SIZE: int = 0
 _REJECTED_CALL_TARGETS: set = set()
 
@@ -192,7 +194,7 @@ def _is_invalid_lorom_call_target(addr_24: int) -> bool:
     if _ROM_SIZE > 0:
         canon_bank = (addr_24 >> 16) & 0x7F
         offset = canon_bank * 0x8000 + (pc - 0x8000)
-        if offset >= _ROM_SIZE:
+        if offset >= recorded_length(_ROM_SIZE, "buffer"):
             return True
     return False
 

@@ -35,7 +35,8 @@ try:
         assert values("return game.command('test.echo','hello')") == ["hello"]
         fails("game.command('bad')", "unknown test command")
         assert values("memory.write_u32_le(0x120,0x89abcdef); return memory.read_u32_be(0x120),memory.read_s8(0x120)") == ["4023233417", "-17"]
-        fails("memory.write_u8(0,1,'CARTROM')", "read-only")
+        assert values("memory.write_u32_le(0,0x89abcdef,'CARTROM'); return memory.read_u32_be(0,'CARTROM')") == ["4023233417"]
+        fails("memory.write_u16_le(63,1,'CARTROM')", "outside CARTROM")
         fails("memory.read_u16_le(0x1ffff)", "outside WRAM")
         fails("while true do end", "budget exceeded")
         fails("string.rep('x',32*1024*1024)", "not enough memory")
