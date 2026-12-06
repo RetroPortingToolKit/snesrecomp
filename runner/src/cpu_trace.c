@@ -2544,6 +2544,10 @@ static const char *event_name(uint8_t et) {
         case CPU_TR_PB_WRITE: return "PB-WR";
         case CPU_TR_FUNC_ENTRY: return "FUNC";
         case CPU_TR_WRAM_WRITE: return "WRAM";
+        case CPU_TR_INTERP_INSN: return "INTERP";
+        case CPU_TR_AOT_ENTER: return "AOT-IN";
+        case CPU_TR_AOT_EXIT: return "AOT-OUT";
+        case CPU_TR_DISPATCH_MISS: return "MISS";
         default:              return "?";
     }
 }

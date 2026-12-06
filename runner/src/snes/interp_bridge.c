@@ -2207,6 +2207,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           if (pct && (steps % pct) == 0)
             fprintf(stderr, "[pctrace] step=%ld pc=%06X op=%02X\n", steps,
                     (unsigned)pc_before, bridge_bus_read(cpu, pc_before)); }
+#if SNESRECOMP_TRACE
+        /* Continuous observation, with no arm, pause or stepping requirement.
+         * Match the register snapshot available for compiled block entries. */
+        sync_interp_to_cpu(&in, cpu);
+        cpu_trace_event(cpu, pc_before, CPU_TR_INTERP_INSN, 0, 0);
+#endif
 #if SNESRECOMP_REVERSE_DEBUG
         /* The reverse debugger must observe whichever execution tier owns the
          * next guest instruction. AOT blocks arrive through cpu_trace_block;
@@ -3416,6 +3422,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 interp_edge_note(pc_before, target, INTERP_EDGE_AOT_CALL, op,
                                  (uint16_t)_sp_pre);
                 g_interp_wlog_pc24 = 0;
+                cpu_trace_event(cpu, target, CPU_TR_AOT_ENTER, _fs, resume_fn != NULL);
                 RecompReturn _air = resume_fn
                     ? cpu_dispatch_resume_paired(cpu, target, resume_entry_s, _fs, resume_fn)
                     : cpu_dispatch_pc_paired(cpu, target, _fs);
@@ -3444,6 +3451,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     : (pc_before & 0xFF0000u) |
                       ((pc_before + (uint32_t)call_len +
                         (uint32_t)cpu_dispatch_inline_arg_bytes(target)) & 0xFFFFu);
+                cpu_trace_event(cpu, ret, CPU_TR_AOT_EXIT, (uint8_t)_air, resume_fn != NULL);
                 edge_expect = ret;
                 if (_air != RECOMP_RETURN_NORMAL) {
                     if (s_lle_unwind_active) {

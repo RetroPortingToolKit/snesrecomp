@@ -320,6 +320,14 @@ int snes_program_sources_apply(const SnesProgramModule *program,
                                uint8_t *image, size_t size, const char *entry) {
     if (!program) program = snes_program_module_find("main");
     s_selected_program = program;
+#if SNESRECOMP_TRACE
+    /* Developer-only reference selection. It uses the same named, counted
+     * floor as a failed source certificate; it never disables the interpreter
+     * or exposes a player setting, and is absent from release builds. */
+    const char *reference = getenv("SNESRECOMP_PROGRAM_FALLBACK");
+    if (!s_forced_interpreter && reference && !strcmp(reference, "interpreter"))
+        snes_program_sources_interpreter_only("developer reference: interpreter");
+#endif
     const SnesProgramSources *s = snes_program_sources_find(program);
     if (!s || !s->facts || !image || !size) {
         s_image = image; s_image_size = size; image_hash();

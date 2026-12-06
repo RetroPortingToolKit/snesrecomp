@@ -1235,6 +1235,7 @@ RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc24,
     }
     _dispatch_log_record(pc24, source_pc24, mx_idx, fp != NULL, via_mirror);
     if (fp == NULL) {
+        cpu_trace_event(cpu, pc24, CPU_TR_DISPATCH_MISS, (uint8_t)mx_idx, 0);
         if (known_entry) {
             /* The manifest knows this is a function boundary, but deliberately
              * emitted no body for the live M/X state.  That is not a return

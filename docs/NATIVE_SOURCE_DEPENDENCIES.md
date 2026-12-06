@@ -117,6 +117,13 @@ Missing metadata, a changed image identity, a full callback requirement table,
 or an edit-size mismatch selects a named interpreter-only fallback with one
 warning. A full diagnostic label table drops the label and preserves play.
 
+Quick trace builds accept `SNESRECOMP_PROGRAM_FALLBACK=interpreter` for a
+developer reference run. This selects that same named, counted fallback for
+the selected program, including its resume table. It is compiled out of
+release builds and is not a launcher option. The existing always-on CPU ring
+also records interpreted instruction states, compiled bridge entry/exit, and
+dispatch misses; observing these records needs no arm, pause or stepping.
+
 An additional `title.json` native module can declare title-relative `profiles`
 for observations captured from that exact module image. The build entry passes
 them as `--profile-manifest` and includes their content in generation inputs.

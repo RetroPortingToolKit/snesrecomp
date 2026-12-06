@@ -68,6 +68,10 @@ enum {
      *          (reusing the WRAM_WRITE field slots; non-WRAM events leave them
      *          zero today, so the field is free). */
     CPU_TR_STACK_OP    = 18,
+    CPU_TR_INTERP_INSN = 19, /* full state before an interpreted instruction */
+    CPU_TR_AOT_ENTER   = 20, /* bridge enters a compiled call or resume */
+    CPU_TR_AOT_EXIT    = 21, /* bridge's continuation after compiled return */
+    CPU_TR_DISPATCH_MISS = 22, /* actual popped continuation, before restoration */
 };
 
 /* Stack-op mnemonic IDs. Encoded in extra0 of CPU_TR_STACK_OP events. */
