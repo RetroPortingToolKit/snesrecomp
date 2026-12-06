@@ -7,6 +7,14 @@ OUT="${OUT:-$ROOT/build/c-tests}"
 CC="${CC:-gcc}"
 mkdir -p "$OUT"
 
+echo "=== shared host startup descriptor ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/host_startup_test.c" \
+    "$ROOT/runner/src/desktop/host_startup.c" \
+    -o "$OUT/host_startup_test"
+"$OUT/host_startup_test"
+
 LAUNCHER_LIBS=""
 NET_LIBS=""
 GC_SECTIONS_LINKER="-Wl,--gc-sections"
