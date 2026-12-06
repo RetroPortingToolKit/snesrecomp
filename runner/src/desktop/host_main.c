@@ -46,6 +46,7 @@
 #include "hd_gpu.h"
 #include "startup.h"
 #include "host_clock.h"
+#include "host_frame.h"
 #include "host_pad_binding.h"
 #ifdef __ANDROID__
 #include "android_host.h"
@@ -1521,6 +1522,40 @@ static void NetplayReplayFrame(uint32_t inputs, uint32_t tick) {
   g_host_replaying_frame = was_replaying;
 }
 #endif
+
+/* The ordered guest-frame transaction is shared with native mobile
+ * hosts. Window events, pacing, audio-device management and presentation
+ * remain in the platform loop; these hooks only bracket deterministic guest
+ * work and its existing run-ahead path. */
+static void SharedFrameBefore(void *context) {
+  (void)context;
+  if (g_game->before_run_frame) g_game->before_run_frame();
+}
+static uint32_t SharedFrameBegin(void *context, uint32_t input, uint32_t active_mask) {
+  (void)context;
+  return lua_bridge_frame_start(input | active_mask |
+                                debug_server_get_controller_active_mask());
+}
+static int SharedFrameRun(void *context, uint32_t word) {
+  (void)context;
+  if (g_turbo || !snes_runahead_run_frame(word)) {
+    RtlRunFrame(word);
+    return 0;
+  }
+  return 1;
+}
+static void SharedFrameEnd(void *context) {
+  (void)context;
+  lua_bridge_frame_end();
+  ApplyScriptForcePokes();
+  snes_osd_note_frame();
+}
+static const SnesHostFrameOps kSharedFrameOps = {
+  .before = SharedFrameBefore,
+  .begin = SharedFrameBegin,
+  .run = SharedFrameRun,
+  .end = SharedFrameEnd,
+};
 
 /* Run-ahead's view of the capture above. It calls this after its last
  * speculative frame and before rewinding, so the picture the player sees is
@@ -5791,25 +5826,13 @@ error_reading:;
     HostProfileToken profile_start = ProfileStart();
     double guest_start = MonotonicSeconds();
     PushExtraSeats(frameCtr + 1);
-    if (game->before_run_frame) game->before_run_frame();
     g_audio_producer_active = paced_realtime && g_audio_device != 0;
-    /* Run-ahead owns the whole frame when it is on: it advances the guest
-     * once and speculates N further, so calling RtlRunFrame as well would
-     * double-advance. It declines (returns 0) during netplay and whenever
-     * the machine cannot snapshot, which is why this is a fallback rather
-     * than a branch. Never during turbo: speculating about frames that are
-     * being skipped costs work for a picture nobody is reading. */
-    bool runahead_captured = false;
-    {
-      const uint32 word = lua_bridge_frame_start(inputs | GetActiveControllers() | debug_server_get_controller_active_mask());
-      if (g_turbo || !snes_runahead_run_frame(word))
-        RtlRunFrame(word);
-      else
-        runahead_captured = true;   /* it rasterised the speculated frame */
-    }
-    lua_bridge_frame_end();
-    ApplyScriptForcePokes();
-    snes_osd_note_frame();
+    /* One shared forward-frame transaction for desktop and mobile hosts.
+     * Run-ahead still owns the complete transaction when it captures a
+     * speculative picture; otherwise the guest advances exactly once. */
+    bool runahead_captured =
+        snesrecomp_host_frame_execute(&kSharedFrameOps, NULL, inputs,
+                                      GetActiveControllers()) > 0;
     ProfileEnd(kProfileGuest, profile_start);
     frameCtr++;
     g_present_frame = frameCtr;

@@ -1,13 +1,17 @@
 # iOS/iPadOS host adapter — initial implementation
 
-This directory adds an SDL3 iOS callback entry point and a mobile lifecycle/input boundary without changing the desktop host.
+This directory adds an SDL3 iOS callback entry point and a mobile lifecycle/input boundary without changing the desktop window/event loop.
 
-The game target supplies snesrecomp_ios_game() and a SnesIOSHostGame descriptor. Its run_frame callback must perform exactly one forward guest simulation tick, applying both pad masks at the deterministic frame boundary. Rollback resimulation must continue through the framework's existing rollback replay callback, not through the app-iteration path.
+## Shared simulation boundary
 
-The adapter starts the game once, suspends simulation on background entry, resumes on foreground entry, OR-combines touch and physical-controller masks for each player, presents independently of simulation, and stops the adapter on termination.
+The ordered forward-frame transaction is extracted to src/desktop/host_frame.c. The desktop host now calls that transaction, and the iOS target compiles the same implementation. It brackets the frame's before hook, input-word preparation, the actual guest/run-ahead operation, and the frame-end hook. Platform-specific event handling, pacing, audio-device ownership, and presentation remain outside it.
+
+A mobile title adapter supplies snesrecomp_ios_game() and a SnesIOSHostGame descriptor. Its run_frame callback must call the shared frame transaction (or an equivalent title adapter around it) exactly once per forward tick, applying both pad masks at the deterministic guest-frame boundary. Rollback resimulation must continue through the framework's existing rollback replay callback, never through app iteration.
+
+The lifecycle host starts the adapter once, suspends simulation on background entry, resumes on foreground entry, OR-combines touch and physical-controller masks independently for both players, invokes presentation independently of simulation, and stops the adapter on termination.
 
 ## Integration still required
 
-This is not yet a complete port of SnesDesktopHostGame. The desktop host's main loop still owns shared setup, frame execution, netplay admission, overlays, audio, and presentation state. Those responsibilities must be extracted behind platform-neutral host operations before this adapter can boot the existing SMW title. Engine initialization, rollback bindings, native rendering, SDL touch routing, and the iOS audio-session adapter are not wired here.
+This is not yet a complete port of SnesDesktopHostGame. The desktop host's startup path still combines engine setup with window/audio/renderer initialization, and substantial loop-owned features (netplay admission, overlays, pacing, input polling, and audio ownership) have not yet been moved behind reusable platform operations. The title's snesrecomp_ios_game() adapter, rollback binding, native renderer/surface, SDL touch/controller event routing, and iOS audio-session adapter are not wired here.
 
-Do not advertise this as a runnable game or IPA. Build and runtime validation must follow the shared-frame extraction and title-adapter work.
+Do not advertise this as a runnable game or IPA. Build and runtime validation must follow the remaining host extraction and title-adapter work.

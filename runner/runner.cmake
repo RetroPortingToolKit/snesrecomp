@@ -1114,6 +1114,7 @@ function(snesrecomp_target_desktop_host target)
     cmake_parse_arguments(DH "${options}" "" "" ${ARGN})
     target_sources(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_frame.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/content_prepare.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_clock.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/startup.c
@@ -1169,10 +1170,12 @@ function(snesrecomp_target_ios_host target)
         find_package(SDL3 CONFIG REQUIRED)
     endif()
     target_sources(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_frame.c
         ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_host.c
         ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_sdl_app.c)
     target_include_directories(${target} PRIVATE
-        ${SNESRECOMP_RUNNER_ROOT}/src/ios)
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop)
     target_link_libraries(${target} PRIVATE SDL3::SDL3)
     target_compile_definitions(${target} PRIVATE
         SNESRECOMP_SDL3=1
