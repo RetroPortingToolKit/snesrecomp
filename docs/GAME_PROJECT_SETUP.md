@@ -18,6 +18,9 @@ takes every default.
 
 The rest of this document is what it did and what you do next.
 
+To try a ROM quickly instead (any mapping, optionally from a base ROM plus a patch, with a seeded
+compile list and a build in a private work directory), see [BUILD_ROM.md](BUILD_ROM.md).
+
 ---
 
 ## 1. Before you start
