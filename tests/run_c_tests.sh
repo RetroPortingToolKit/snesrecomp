@@ -171,6 +171,14 @@ echo "=== complete beam picture memory and port replay ==="
     "$ROOT/runner/src/snes/ppu_legacy.c" -lm -o "$OUT/ppu_picture_journal_test"
 "$OUT/ppu_picture_journal_test"
 
+echo "=== PPU VRAM access while drawing ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ppu_active_display_access_test.c" \
+    "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" \
+    "$ROOT/runner/src/snes/ppu_legacy.c" -lm -o "$OUT/ppu_active_display_access_test"
+"$OUT/ppu_active_display_access_test"
+
 echo "=== DMA / HDMA ==="
 # sdd1.c is upstream's vendored S-DD1 decoder and is not -Werror clean here:
 # sdd1.c:773 reads `(a16 >= 0x00 && 0)`, an always-true comparison on a
