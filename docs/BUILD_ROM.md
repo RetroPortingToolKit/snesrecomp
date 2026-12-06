@@ -72,5 +72,4 @@ the addresses of any inline-table dispatch helper with `--dispatch-ptr` / `--dis
 
 ## Dependencies on the runner
 
-The build itself needs only the scaffolder, the generator and the project's CMake. The tools under `tools/tas/` need
-runner features that are described in TAS_TIERS.md.
+The build itself needs only the scaffolder, the generator and the project's CMake.
