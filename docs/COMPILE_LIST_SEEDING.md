@@ -67,7 +67,7 @@ writes with `SNESRECOMP_TIER2_CAPTURE=1` and takes its `call_gap` discoveries; `
 widths seen most often). Seeds from a run are only as good as the run: a capture from a short session adds the calls
 that session made. Check a build seeded this way against the interpreter before relying on it.
 
-After seeding: regenerate with the project's `tools/regen.sh` and build.
+After seeding: regenerate, then run the safety pass ([STACK_IDIOM_PASS.md](STACK_IDIOM_PASS.md)).
 
 ## Tests
 
