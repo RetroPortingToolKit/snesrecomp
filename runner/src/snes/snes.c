@@ -106,13 +106,17 @@ static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, in
   if (short_out) *short_out = snes_line_clocks(snes, (uint32_t)v, parity) != 1364u;
 }
 
+bool snes_irq_line_up(const Snes *snes, uint64_t now) {
+  if (!snes->inIrq) return false;
+  return !snes->irqMatchMaster || now >= snes->irqMatchMaster + SNES_IRQ_LINE_DELAY;
+}
+
 bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out) {
   if (!snes || !out) return false;
   if (!snes->hIrqEnabled && !snes->vIrqEnabled) return false;
   /* Mirrors the match test in snes_advance_beam(): the comparator fires when
    * the beam crosses target_h on a line the V comparator accepts. */
-  const uint32_t target_h =
-      snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
+  const uint32_t target_h = SNES_IRQ_TARGET_H(snes);
   if (target_h >= 1364u) return false;
 
   uint32_t h = snes->hPos;
@@ -604,7 +608,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
     if (check_irq && !s_raster_irq_beam_off &&
         (snes->hIrqEnabled || snes->vIrqEnabled)) {
       bool line_matches = !snes->vIrqEnabled || v == snes->vTimer;
-      uint32_t target = snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
+      uint32_t target = SNES_IRQ_TARGET_H(snes);
       /* Overshoot detection, exact. We are ON the target line but the beam is
        * already PAST the target column, so the window test below cannot fire
        * and the walk will leave this line without an interrupt. That is a lost
@@ -624,6 +628,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
       }
       if (line_matches && target < len && target >= h && target < h + span) {
         uint32_t upto = target - h + 1u;   /* stop one clock past the match */
+        snes->irqMatchMaster = snes->beamMasterLast + consumed + (target - h);
         snes->inIrq = true;
         snes->dbgIrqLatches++;
         snes->dbgLatchedThisField = 1;
@@ -765,7 +770,7 @@ uint32_t snes_master_clocks_until_irq(const Snes *snes) {
 
   uint32_t h = snes->hPos;
   uint32_t v = snes->vPos;
-  uint32_t target_h = snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
+  uint32_t target_h = SNES_IRQ_TARGET_H(snes);
   if (target_h >= 1364u) return 0;                 /* unreachable H target */
 
   if (!snes->vIrqEnabled) {
@@ -881,6 +886,9 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
       return val;
     }
     case 0x4211: {
+      /* TIMEUP is the IRQ line: up SNES_IRQ_LINE_DELAY clocks after the match. */
+      extern uint64_t rtl_cpu_master_now(void);
+      if (!snes_irq_line_up(snes, rtl_cpu_master_now())) return 0;
       uint8_t val = snes->inIrq << 7;
       snes->inIrq = false;
       return val;

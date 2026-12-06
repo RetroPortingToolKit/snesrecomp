@@ -14,6 +14,8 @@ def test_host_rdnmi_ownership_preserves_core_defaults_and_irq(tmp_path):
     if not compiler:
         pytest.skip("C compiler required")
     source = r'''
+/* $4211 reads the CPU's master clock (g_cpu.master_cycles here). */
+#define SNES_TEST_CPU_MASTER_NOW 1
 #define main unused_hdma_fixture_main
 #define ppu_rasterFieldBoundary unused_fixture_field_boundary
 #include "hdma_timing_test.c"
@@ -95,12 +97,14 @@ int main(void) {
         /* IRQ preemption and subsequent line/field progression retain their
          * actual core behavior under either RDNMI owner. */
         s.hPos=1350; s.vPos=224; s.inIrq=false;
-        s.hIrqEnabled=true; s.hTimer=340; s.vIrqEnabled=false;
+        s.hIrqEnabled=true; s.hTimer=339; s.vIrqEnabled=false; /* H=(339+1)*4=1360 */
         before=field_boundaries;
         snes_advance_master_cycles(&s,20);
         assert(s.inIrq && s.hPos==1361 && s.vPos==224);
         assert(field_boundaries==before && !s.rdnmiPending);
+        g_cpu.master_cycles=s.irqMatchMaster+SNES_IRQ_LINE_DELAY;
         assert(snes_readReg(&s,0x4211)==0x80 && !s.inIrq);
+        g_cpu.master_cycles=0;
         s.hIrqEnabled=false; snes_advance_master_cycles(&s,8);
         assert(s.hPos==5 && s.vPos==225 && s.inVblank);
         assert(field_boundaries==before+1 && s.rdnmiPending==beam_owned);
