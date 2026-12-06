@@ -18,7 +18,7 @@ function Build-BelowNormal([string[]] $CompileArgs, [string] $Output) {
 $coreOut = Join-Path $outDir "interp816_test.exe"
 Build-BelowNormal @(
     "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-O1",
-    "-I$root\runner\src\snes",
+    "-I$root\runner\src\snes", "-I$root\external\shared-cores\recomp-mod-core\include",
     "$root\tests\interp816\interp816_test.c",
     "$root\runner\src\snes\interp816.c", "-o", $coreOut
 ) $coreOut
@@ -28,9 +28,9 @@ if ($LASTEXITCODE -ne 0) { throw "interp816 core test failed" }
 $tier2Out = Join-Path $outDir "tier2_capture_test.exe"
 Build-BelowNormal @(
     "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1",
-    "-D_POSIX_C_SOURCE=200809L", "-I$root\runner\src\snes",
+    "-D_POSIX_C_SOURCE=200809L", "-I$root\runner\src\snes", "-I$root\external\shared-cores\recomp-mod-core\include",
     "$root\tests\interp816\tier2_capture_test.c",
-    "$root\runner\src\sha256.c",
+    "$root\runner\src\sha256.c", "$root\external\shared-cores\recomp-mod-core\src\rmod_sha256.c",
     "$root\runner\src\snes\tier2_capture.c", "-o", $tier2Out
 ) $tier2Out
 Push-Location $outDir
@@ -49,10 +49,10 @@ $bridgeOut = Join-Path $outDir "bridge_test.exe"
 Build-BelowNormal @(
     "-std=c11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-O1",
     "-DSNESRECOMP_TIER2_TEST=1",
-    "-I$root\runner\src", "-I$root\runner\src\snes",
+    "-I$root\runner\src", "-I$root\runner\src\snes", "-I$root\external\shared-cores\recomp-mod-core\include",
     "$root\tests\interp816\bridge_test.c",
     "$root\runner\src\snes\interp816.c",
-    "$root\runner\src\sha256.c",
+    "$root\runner\src\sha256.c", "$root\external\shared-cores\recomp-mod-core\src\rmod_sha256.c",
     "$root\runner\src\snes\tier2_capture.c",
     "$root\runner\src\snes\interp_bridge.c",
     "$root\runner\src\snes\cx4.c",
