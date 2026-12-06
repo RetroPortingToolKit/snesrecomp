@@ -1156,6 +1156,29 @@ endfunction()
 # snesrecomp_enable_recomp_net(<target>).
 include(${SNESRECOMP_RUNNER_ROOT}/recomp_net.cmake)
 
+
+# Native SDL3 iOS/iPadOS app entry. This helper is additive: it does not call
+# or alter snesrecomp_target_desktop_host(), whose desktop loop remains intact.
+# The title must provide snesrecomp_ios_game() and its deterministic frame
+# adapter. SDL3's callback main owns UIApplication lifecycle on Apple targets.
+function(snesrecomp_target_ios_host target)
+    if(NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        message(FATAL_ERROR "snesrecomp_target_ios_host(${target}) requires an iOS toolchain")
+    endif()
+    if(NOT TARGET SDL3::SDL3)
+        find_package(SDL3 CONFIG REQUIRED)
+    endif()
+    target_sources(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_host.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_sdl_app.c)
+    target_include_directories(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios)
+    target_link_libraries(${target} PRIVATE SDL3::SDL3)
+    target_compile_definitions(${target} PRIVATE
+        SNESRECOMP_SDL3=1
+        SDL_MAIN_USE_CALLBACKS)
+endfunction()
+
 # Dear ImGui pre-boot launcher is NOT vendored here. Games that need it add
 # RetroPortingToolKit/recomp-ui as a repo-root submodule and call recomp_target_launcher_ui()
 # themselves (see docs/LAUNCHER_DESIGN.md).
