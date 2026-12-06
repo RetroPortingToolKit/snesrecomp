@@ -9,6 +9,15 @@
 #include <string.h>
 #include <unistd.h>
 
+#ifdef _WIN32
+/* No setenv/unsetenv in the Windows CRT; an empty _putenv_s removes the name. */
+static int setenv(const char *name, const char *value, int overwrite) {
+  (void)overwrite;
+  return _putenv_s(name, value);
+}
+static int unsetenv(const char *name) { return _putenv_s(name, ""); }
+#endif
+
 #include "cart.h"
 #include "dsp1.h"
 

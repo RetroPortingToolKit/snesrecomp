@@ -29,6 +29,9 @@ void cx4_write(Cx4 *c, uint16_t a, uint8_t v) { STUB_UNUSED(c); STUB_UNUSED(a); 
 Dsp1 *dsp1_create(void) { return NULL; }
 void dsp1_destroy(Dsp1 *d) { STUB_UNUSED(d); }
 int dsp1_load_firmware(Dsp1 *d, const char *p) { STUB_UNUSED(d); STUB_UNUSED(p); return 0; }
+int dsp1_load_variant_firmware(Dsp1 *d, int v, const char *p) {
+  STUB_UNUSED(d); STUB_UNUSED(v); STUB_UNUSED(p); return 0;
+}
 uint8_t dsp1_read(Dsp1 *d, uint16_t a) { STUB_UNUSED(d); STUB_UNUSED(a); return 0; }
 void dsp1_sync(Dsp1 *d, uint64_t t) { STUB_UNUSED(d); STUB_UNUSED(t); }
 void dsp1_write(Dsp1 *d, uint16_t a, uint8_t v) { STUB_UNUSED(d); STUB_UNUSED(a); STUB_UNUSED(v); }
