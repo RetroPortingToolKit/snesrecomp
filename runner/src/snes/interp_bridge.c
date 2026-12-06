@@ -2,6 +2,7 @@
  * interp_bridge.c — interp816 <-> AOT bridge. See interp_bridge.h and
  * docs/MULTI_TIER.md.
  */
+#include "../cpu_trace.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2207,6 +2208,22 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           if (pct && (steps % pct) == 0)
             fprintf(stderr, "[pctrace] step=%ld pc=%06X op=%02X\n", steps,
                     (unsigned)pc_before, bridge_bus_read(cpu, pc_before)); }
+#if SNESRECOMP_TRACE
+        /* The beam trace (cpu_trace.c) for interpreted instructions, marked " I". */
+        if (g_beam_trace) {
+            extern void snes_beam_now(int *v_out, int *h_out);
+            extern uint64_t rtl_cpu_master_now(void);
+        extern uint64_t rtl_cpu_master_now(void);
+            int bv, bh;
+            snes_beam_now(&bv, &bh);
+            const unsigned p = (in.n ? 0x80u : 0) | (in.v ? 0x40u : 0) | (in.mf ? 0x20u : 0) | (in.xf ? 0x10u : 0) |
+                               (in.d ? 0x08u : 0) | (in.i ? 0x04u : 0) | (in.z ? 0x02u : 0) | (in.c ? 0x01u : 0);
+            fprintf(g_beam_trace, "%02X/%04X A:%04X X:%04X Y:%04X S:%04X D:%04X B:%02X P:%02X M:%llu V:%3d H:%4d I\n",
+                    (unsigned)(pc_before >> 16), (unsigned)(pc_before & 0xFFFF), (unsigned)in.a, (unsigned)in.x,
+                    (unsigned)in.y, (unsigned)in.sp, (unsigned)in.dp, (unsigned)in.db, p,
+                    (unsigned long long)rtl_cpu_master_now(), bv, bh);
+        }
+#endif
 #if SNESRECOMP_REVERSE_DEBUG
         /* The reverse debugger must observe whichever execution tier owns the
          * next guest instruction. AOT blocks arrive through cpu_trace_block;

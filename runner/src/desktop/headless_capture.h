@@ -63,6 +63,13 @@ int HeadlessCapture_AudioFramesFor(uint32_t frame);
 /* Held-button word for the frame: pad 1 in bits 0..11, pad 2 in bits 12..23
  * (the runner's input word). */
 uint32_t HeadlessCapture_InputWord(uint32_t frame);
+/* SNESRECOMP_INPUT_RECORD: log player 1 buttons of the frame about to run (call after InputWord). */
+void HeadlessCapture_RecordInput(uint32_t frame, uint32_t word);
+/* The guest's controller-read flag, the game-frame clock of SNESRECOMP_INPUT_CLOCK=joypad: set on every
+ * controller read, cleared here once per host frame. */
+void HeadlessCapture_SetJoypadReadMark(uint8_t *mark);
+/* Game frames completed since power-on (or since SNESRECOMP_GAME_FRAME_START). */
+uint32_t HeadlessCapture_GameFramesDone(void);
 
 /* One seat's buttons (runner bit layout), seats 0..3: `<frame> [1..4:]BUTTONS`.
  * Frames must be requested in non-decreasing order. */

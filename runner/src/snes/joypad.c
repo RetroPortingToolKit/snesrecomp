@@ -259,11 +259,18 @@ static uint8_t read_line(Snes *snes, unsigned port, int line, uint8_t idx)
     return 1u;
 }
 
+/* Set whenever the guest reads a controller (auto-read registers or the manual ports). The headless input
+ * script can use it as a game-frame clock (SNESRECOMP_INPUT_CLOCK=joypad): frames in which the game did not
+ * read its controllers (lag frames) then do not advance the script. */
+uint8_t g_joypad_read_mark;
+
 uint8_t joypad_read_port(Snes *snes, unsigned port)
 {
     int bank;
     uint8_t idx;
     uint8_t d0, d1;
+
+    g_joypad_read_mark = 1;
 
     if (!snes || port >= SNES_CONTROLLER_PORTS)
         return 1;
@@ -344,6 +351,8 @@ void joypad_auto_read(Snes *snes)
 uint8_t joypad_auto_read_reg_addr(Snes *snes, uint16_t reg)
 {
     int slot;
+
+    g_joypad_read_mark = 1;
 
     if (reg < 0x4218u || reg > 0x421fu)
         return 0;

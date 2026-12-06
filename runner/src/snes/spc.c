@@ -183,6 +183,24 @@ int spc_runOpcode(Spc* spc) {
     s_spc_trace_head = (s_spc_trace_head + 1) % SPC_TRACE_RING;
     if (s_spc_trace_count < SPC_TRACE_RING) s_spc_trace_count++;
   }
+#if SNESRECOMP_TRACE
+  /* The beam trace (cpu_trace.c): SPC instructions as "SPC pppp" lines with the beam at their first cycle, on the
+   * master-clock timeline. They are written when the SPC catches up, so a reader orders lines by V/H, not by
+   * position in the file. */
+  {
+    extern FILE *g_beam_trace;
+    if (g_beam_trace) {
+      extern uint64_t rtl_apu_master_of_spc_cycle(uint64_t c);
+      extern void snes_beam_at_master(uint64_t at, int *v_out, int *h_out);
+      const uint64_t at = rtl_apu_master_of_spc_cycle(spc->apu->portClock);
+      int bv = 0, bh = 0;
+      if (at) snes_beam_at_master(at, &bv, &bh);
+      fprintf(g_beam_trace, "SPC %04X A:%02X X:%02X Y:%02X SP:%02X P:%02X C:%llu M:%llu V:%3d H:%4d\n",
+              (unsigned)(spc->pc - 1), spc->a, spc->x, spc->y, spc->sp, spc_getFlags(spc),
+              (unsigned long long)spc->apu->portClock, (unsigned long long)at, bv, bh);
+    }
+  }
+#endif
   spc->cyclesUsed = cyclesPerOpcode[opcode];
   spc_doOpcode(spc, opcode);
   if (spc->stopped && s_spc_trace_on) {
