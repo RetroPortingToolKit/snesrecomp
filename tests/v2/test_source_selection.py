@@ -22,6 +22,7 @@ def test_plan_selection_and_guarded_later_writes(tmp_path):
 #include "rnet_sha256.h"
 #include <assert.h>
 #include <string.h>
+int g_recomp_stack_top;
 void sha256_compute(const uint8_t *p,size_t n,uint8_t out[32]) { rnet_sha256_compute(p,n,out); }
 static RecompReturn a(CpuState *c) {(void)c;return 0;}
 static RecompReturn b(CpuState *c) {(void)c;return 0;}
@@ -38,17 +39,19 @@ void cpu_select_program(const DispatchEntry *d,unsigned n,const RamRoutineGuard 
 void cpu_select_program_resumes(const AotResumeEntry *r,unsigned n) {(void)r;resume_count=n;}
 static SnesSourceSpan spans[3];
 static const uint32_t ids[]={0,1,2}, dependencies[]={1};
+static const SnesSourceInstruction instructions[]={ {1,1},{5,1},{9,1} };
+static const SnesProgramFacts facts={.mapping_buffer_size=64};
 static const SnesSourceNode nodes[]={
- {.pc24=0x8000,.span_start=0,.span_count=1,.dependency_count=1,.exact_size=UINT32_MAX,.mx=3,.flags=1,.name="a",.function=a},
- {.pc24=0x8010,.span_start=1,.span_count=1,.exact_size=UINT32_MAX,.mx=3,.flags=1,.name="b",.function=b},
- {.pc24=0x8020,.span_start=2,.span_count=1,.exact_size=UINT32_MAX,.mx=3,.flags=1,.name="c",.function=c}};
+ {.pc24=0x8000,.span_start=0,.span_count=1,.dependency_count=1,.instruction_start=0,.instruction_count=1,.exact_size=UINT32_MAX,.mx=3,.flags=1,.name="a",.function=a},
+ {.pc24=0x8010,.span_start=1,.span_count=1,.instruction_start=1,.instruction_count=1,.exact_size=UINT32_MAX,.mx=3,.flags=1,.name="b",.function=b},
+ {.pc24=0x8020,.span_start=2,.span_count=1,.instruction_start=2,.instruction_count=1,.exact_size=UINT32_MAX,.mx=3,.flags=1,.name="c",.function=c}};
 static const SnesSourceBound virtual_bound[]={ {1000,1} };
 static const SnesSourceNode virtual_node[]={ {.pc24=0x8030,.bound_count=1,.exact_size=1000,.flags=3,.mx=3,.name="virtual",.function=a} };
 int main(void) {
  uint8_t image[64]=IMAGE, original[64]=IMAGE;
  for(unsigned i=0;i<3;++i) {spans[i].offset=1+4*i;spans[i].length=spans[i].available=1;sha256_compute(image+1+4*i,1,spans[i].sha256);}
- SnesProgramSources p={.program=&plain,.nodes=nodes,.node_count=3,.spans=spans,.span_count=3,.node_spans=ids,.dependencies=dependencies,.image_size=64,.image_sha256=HASH};
- SnesProgramSources v={.program=&whole,.nodes=virtual_node,.node_count=1,.bounds=virtual_bound,.image_size=64,.image_sha256=HASH};
+ SnesProgramSources p={.program=&plain,.nodes=nodes,.node_count=3,.spans=spans,.span_count=3,.node_spans=ids,.dependencies=dependencies,.instructions=instructions,.facts=&facts,.image_size=64,.image_sha256=HASH};
+ SnesProgramSources v={.program=&whole,.nodes=virtual_node,.node_count=1,.bounds=virtual_bound,.facts=&facts,.image_size=64,.image_sha256=HASH};
  assert(snes_program_sources_register(&p));assert(snes_program_sources_register(&v));
  for(unsigned i=0;i<2048;++i) assert(snes_program_sources_describe_range(5,1,"external plan entry"));
  assert(snes_program_sources_apply(&plain,image,64,"unchanged"));

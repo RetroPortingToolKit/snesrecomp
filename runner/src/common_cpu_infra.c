@@ -73,9 +73,11 @@ void snes_program_sources_require_hook(uint32_t pc,
   uint8_t *at = g_snes && g_snes->cart
       ? cart_getRomPtr(g_snes->cart, pc >> 16, (uint16_t)pc) : NULL;
   if (!at || at < g_snes->cart->rom ||
-      (size_t)(at - g_snes->cart->rom) >= g_snes->cart->romSize ||
-      !snes_program_sources_require_interpreter((uint32_t)(at - g_snes->cart->rom), entry))
-    Die("Cannot preserve the selected gameplay callback");
+      (size_t)(at - g_snes->cart->rom) >= g_snes->cart->romImageSize) {
+    snes_program_sources_interpreter_only("interpreter callback has no mapped image footprint");
+    return;
+  }
+  (void)snes_program_sources_require_interpreter((uint32_t)(at - g_snes->cart->rom), entry);
 }
 
 static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
@@ -1336,9 +1338,8 @@ Snes *SnesInit(const uint8 *data, int data_size) {
     dma_reset(g_snes->dma);
   }
 
-  if (data_size && !snes_program_sources_apply(snes_program_module_active(),
-          g_snes->cart->rom, g_snes->cart->romImageSize, "initial mod plan"))
-    Die("Cannot certify native code for the selected mod plan");
+  if (data_size) (void)snes_program_sources_apply(snes_program_module_active(),
+          g_snes->cart->rom, g_snes->cart->romImageSize, "initial mod plan");
   g_sram = g_snes->cart->ram;
   g_sram_size = g_snes->cart->ramSize;
   return g_snes;

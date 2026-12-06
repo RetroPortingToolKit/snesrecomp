@@ -1,6 +1,7 @@
 #include "snes_text_xlate.h"
 
 #include "snes/snes.h"
+#include "program_sources.h"
 
 #include <algorithm>
 #include <cctype>
@@ -349,7 +350,8 @@ void apply_rom_patch(const Patch& patch) {
     if (!g_snes || !g_snes->cart || !g_snes->cart->rom ||
         patch.source.empty())
         return;
-    if (patch.address + patch.source.size() > g_snes->cart->romSize)
+    if (patch.address > g_snes->cart->romImageSize ||
+        patch.source.size() > g_snes->cart->romImageSize - patch.address)
         return;
     const std::vector<uint8_t> target =
         patch_target(patch, state().language.empty()
@@ -360,8 +362,15 @@ void apply_rom_patch(const Patch& patch) {
     if (!patch_matches_any_target(patch, base, patch.source.size()))
         return;
     if (!std::equal(target.begin(), target.end(), base)) {
-        std::copy(target.begin(), target.end(), base);
-        state().rom_applies++;
+        SnesImageEdit edit;
+        if (!snes_image_edit_begin(&edit, g_snes->cart->rom,
+                                  g_snes->cart->romImageSize, "language image patch")) {
+            state().error = "cannot prepare language image patch";
+            return;
+        }
+        std::copy(target.begin(), target.end(), edit.data + patch.address);
+        if (snes_image_edit_commit(&edit)) state().rom_applies++;
+        else state().error = "language image patch conflicted with another edit";
     }
 }
 

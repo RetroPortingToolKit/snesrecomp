@@ -8,6 +8,9 @@ struct NodeReads {
     reads: source_reads::Reads,
     dependencies: BTreeSet<VariantKey>,
     reasons: Vec<String>,
+    discovery_witness: Option<VariantKey>,
+    compiled_support: bool,
+    support_instructions: Vec<(usize, usize)>,
 }
 
 fn proof_node(key: VariantKey) -> NodeSummary {
@@ -98,10 +101,13 @@ pub(super) fn certify(
         helpers,
         inline_args,
     } = facts;
+    let program_recording = source_reads::Recording::new(rom);
     let mapping = detect_rom_mapping(rom);
-    // A non-root body also depends on the path that discovered it. Retain
-    // one deterministic root-path witness: if it changes, excluding that
-    // body is conservative even when another path would still reach it.
+    let architectural_entries = architectural_roots(rom);
+    let program_reads = program_recording.finish();
+    // Discovery determines which keys are emitted, never the entry context
+    // of a body's decode. Keep the witness for regeneration proofs only;
+    // a still-valid body does not depend on the caller that discovered it.
     let mut reached = inputs.roots.clone();
     let mut frontier = reached.clone();
     let mut parents = BTreeMap::new();
@@ -141,9 +147,6 @@ pub(super) fn certify(
         let recording = source_reads::Recording::new(rom);
         // The dispatch row also consumes this entry's inline-argument count.
         source_reads::fact("inline", key.pc24, key.m, key.x);
-        // These image facts selected the mapping and architectural roots.
-        let _ = detect_rom_mapping(rom);
-        let _ = architectural_roots(rom);
         let bank = key.pc24 >> 16;
         let pc = key.pc24 & 0xFFFF;
         let mirror = mirror_bank(mapping, bank);
@@ -194,12 +197,15 @@ pub(super) fn certify(
             ..Default::default()
         };
         let mut row = NodeReads::default();
-        if let Some(&parent) = parents.get(&key) {
-            row.dependencies.insert(parent);
-        } else if nodes.contains_key(&key) && !inputs.roots.contains(&key) {
-            row.reasons
-                .push("final node has no replayable root-path witness".into());
-        }
+        row.discovery_witness = parents.get(&key).copied();
+        let support_mirror = mirror_pc24(mapping, key.pc24);
+        row.compiled_support = helpers.contains_key(&key.pc24)
+            || support_mirror.is_some_and(|pc| helpers.contains_key(&pc))
+            || inline_args
+                .get(&key.pc24)
+                .copied()
+                .or_else(|| support_mirror.and_then(|pc| inline_args.get(&pc).copied()))
+                .is_some_and(|n| n != 0);
         let replay = catch_unwind(AssertUnwindSafe(|| {
             decode_function(rom, bank, pc, key.m, key.x, end, &env)
         }));
@@ -208,6 +214,26 @@ pub(super) fn certify(
                 .reasons
                 .push("uncached final-state decode did not complete".into()),
             Ok(graph) => {
+                // A positive trampoline/inline-argument contract is replaced
+                // by native caller C. Its instructions remain a callback
+                // footprint even when it has no standalone native body.
+                if row.compiled_support {
+                    row.support_instructions = graph
+                        .insns()
+                        .iter()
+                        .map(|di| {
+                            (
+                                addr_to_rom_offset(
+                                    mapping,
+                                    di.insn.addr >> 16,
+                                    di.insn.addr & 0xffff,
+                                    &inputs.reloc_regions,
+                                ),
+                                di.insn.length as usize,
+                            )
+                        })
+                        .collect();
+                }
                 if nodes.contains_key(&key) {
                     let summary = summarize(key, &graph, inputs, rom, mapping, &poisoned, false);
                     if summary.demands != node.demands {
@@ -335,6 +361,12 @@ pub(super) fn certify(
                                 "helper classification replay differs at ${target:06X}"
                             ));
                         }
+                        if result.is_some() {
+                            let target_key = VariantKey::new(target, m, x);
+                            if let Some(dep) = resolve_node(mapping, target_key, &proof_nodes) {
+                                row.dependencies.insert(dep);
+                            }
+                        }
                     }
                     "inline" => {
                         let mut results = BTreeSet::new();
@@ -370,6 +402,12 @@ pub(super) fn certify(
                         if declared.or(inferred) != published {
                             row.reasons
                                 .push(format!("inline-argument replay differs at ${target:06X}"));
+                        }
+                        if published.is_some_and(|n| n != 0) {
+                            let target_key = VariantKey::new(target, m, x);
+                            if let Some(dep) = resolve_node(mapping, target_key, &proof_nodes) {
+                                row.dependencies.insert(dep);
+                            }
                         }
                     }
                     "exit" => {
@@ -438,10 +476,16 @@ pub(super) fn certify(
             "ranges": row.reads.ranges,
             "bounds": row.reads.bounds,
             "proof_dependencies": row.dependencies.iter().map(|k| k.manifest_key()).collect::<Vec<_>>(),
+            "discovery_witness": row.discovery_witness.map(|k| k.manifest_key()),
+            "compiled_support": row.compiled_support,
+            "support_instructions": row.support_instructions,
             "whole_image": !row.reasons.is_empty(), "reasons": row.reasons,
         }));
     }
     Ok(
-        json!({"format_version": 1, "design": "final-state-replay", "image_size": inputs.rom_image_size, "buffer_size": rom.len(), "nodes": output}),
+        json!({"format_version": 1, "design": "final-state-replay", "image_size": inputs.rom_image_size, "buffer_size": rom.len(), "nodes": output,
+            "program_facts": {"mapping": format!("{mapping:?}"),
+                "roots": architectural_entries.iter().map(|k| k.manifest_key()).collect::<Vec<_>>(),
+                "ranges": program_reads.ranges, "bounds": program_reads.bounds}}),
     )
 }

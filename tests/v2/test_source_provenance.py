@@ -13,6 +13,7 @@ from _helpers import make_lorom_bank0
 from test_inline_dispatch_table_parity import SHORT_HELPER
 from v2_analyze import _load_cfgs, build_manifest_native
 from v2.program_emit import emit_program
+from v2.program_analysis import VariantKey
 from v2.source_graph import build_source_graph, finalize_source_metadata
 from v2.translation_units import _TOP_LEVEL_CPU_FN_RE
 from v2 import codegen
@@ -30,7 +31,7 @@ def isolate_codegen_registries(monkeypatch):
         monkeypatch.setattr(codegen, name, deepcopy(getattr(codegen, name)))
 
 
-def generate(image, cfg_text, directory, *, region_paced=True):
+def generate(image, cfg_text, directory, *, region_paced=True, roots=()):
     directory.mkdir()
     cfg = directory / 'cfg'
     cfg.mkdir()
@@ -39,7 +40,7 @@ def generate(image, cfg_text, directory, *, region_paced=True):
     rom.write_bytes(image)
     manifest, helpers, inline, _ = build_manifest_native(
         rom_path=rom, cfg_dir=cfg, all_cfg_roots=True,
-        collect_source_reads=True, max_insns=256)
+        collect_source_reads=True, max_insns=256, additional_roots=roots)
     parsed = _load_cfgs(cfg)
     out = directory / 'generated'
     emit_program(
@@ -86,16 +87,34 @@ def semantic_nodes(directory):
     return result
 
 
-def check_mutation(before, after, offsets):
+def check_mutation(before, after, offsets, *, region_paced=True):
     a, b = semantic_nodes(before), semantic_nodes(after)
     changed = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
     graph = json.loads((before / 'source_reads.json').read_text())
+    assert not any(row['whole_image'] for row in graph['nodes'].values()), \
+        'a mutation fixture must not pass through whole-image exclusion'
     invalidated = {
         key for key, row in graph['nodes'].items()
         if row['effective_whole_image'] or any(
             start <= offset < start + length for start, length in row['ranges'] for offset in offsets)
     }
     missing = changed - invalidated
+    # Losing discovery is not changing a compiled body. Independently root
+    # every missing original body on the changed image and require the same
+    # body/table/resume bytes before accepting this narrow exception.
+    for key in sorted(missing):
+        row = graph['nodes'].get(key, {})
+        if key not in a or key in b or not row.get('compiled'):
+            continue
+        if row.get('discovery_witness') not in invalidated:
+            continue
+        cfg = (after.parent / 'cfg/bank00.cfg').read_text().split('\n', 1)[1]
+        image = (after.parent / 'fixture.sfc').read_bytes()
+        root = VariantKey(int(key[:6], 16), int(key[8]), int(key[10]))
+        rooted = generate(image, cfg, after.parent / ('rooted-' + key.replace(':', '-')),
+                          region_paced=region_paced, roots=[root])
+        if a[key] == semantic_nodes(rooted).get(key):
+            missing.remove(key)
     assert not missing, {'offsets': list(offsets), 'missing_nodes': sorted(missing),
                          'changed': sorted(changed), 'invalidated': sorted(invalidated)}
     return sorted(changed), sorted(invalidated)
@@ -143,12 +162,31 @@ def test_each_dependency_class(tmp_path, name, blobs, cfg, offset, value):
     assert mutated[offset] != value
     mutated[offset] = value
     after = generate(bytes(mutated), cfg, tmp_path / 'after', region_paced=paced)
-    changed, invalidated = check_mutation(before, after, [offset])
+    changed, invalidated = check_mutation(before, after, [offset], region_paced=paced)
     if name == 'unread_data':
         assert not changed
         assert not invalidated
     else:
         assert changed, f'{name}: fixture did not exercise a generated change'
+
+
+def test_discoverer_is_not_a_runtime_dependency(tmp_path):
+    image = make_lorom_bank0({0x8000: bytes.fromhex('20 00 90 60'), 0x9000: b'\x60'})
+    out = generate(image, 'func Root 8000 entry_mx:1,1\n', tmp_path / 'project')
+    graph = json.loads((out / 'source_reads.json').read_text())
+    assert '008000:M1X1' not in graph['nodes']['009000:M1X1']['dependencies']
+    assert graph['nodes']['009000:M1X1']['discovery_witness'] == '008000:M1X1'
+
+
+def test_positive_helper_has_a_compiled_support_footprint(tmp_path):
+    image = make_lorom_bank0({0x8000: bytes.fromhex('22 00 E0 00 00 90 00 91'),
+                             0x9000: b'\x60', 0x9100: b'\x60', 0xE000: SHORT_HELPER})
+    out = generate(image, 'func Root 8000 entry_mx:1,1\nfunc A 9000 entry_mx:1,1\n'
+                   'func B 9100 entry_mx:1,1\ndata_region 00 8004 8008\n', tmp_path / 'project', region_paced=False)
+    graph = json.loads((out / 'source_reads.json').read_text())
+    helper = graph['nodes']['00E000:M1X1']
+    assert any(offset <= 0x600a < offset + length for offset, length in helper['instruction_ranges'])
+    assert '00E000:M1X1' in graph['nodes']['008000:M1X1']['dependencies']
 
 
 def test_postprocess_call_is_closed_without_rewriting_game_c(tmp_path):

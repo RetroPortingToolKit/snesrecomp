@@ -10,6 +10,13 @@
 #endif
 static uint8_t ram[0x20000], rom[64];
 #if SNESRECOMP_ENABLE_LUA
+#include "program_module.h"
+#include "rnet_sha256.h"
+void sha256_compute(const uint8_t *data, size_t size, uint8_t out[32]) { rnet_sha256_compute(data,size,out); }
+int g_recomp_stack_top;
+const SnesProgramModule *snes_program_module_find(const char *id) { (void)id; return NULL; }
+void cpu_select_program(const DispatchEntry *p, unsigned n, const RamRoutineGuard *g, unsigned gn) { (void)p;(void)n;(void)g;(void)gn; }
+void cpu_select_program_resumes(const AotResumeEntry *p, unsigned n) { (void)p;(void)n; }
 static unsigned resets;
 static int command(const char *name, const char *args, char *out, size_t size) {
     if (!strcmp(name, "__reset")) { ++resets; return 1; }

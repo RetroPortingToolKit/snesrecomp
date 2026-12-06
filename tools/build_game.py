@@ -54,6 +54,7 @@ def generation_key(title, rom, metadata):
     for module in declarations(title, metadata):
         title_paths.append(module.get('cfg_dir', cfg_dir))
         title_paths.extend(p['file'] for p in module.get('image_overlays', []))
+        title_paths.extend(module.get('profiles', []))
     recipe = load_recipe(title / cfg_dir)
     if recipe:
         title_paths.extend(recipe.data.get("inputs", []))
@@ -168,6 +169,8 @@ def build(title, rom, build_dir, cache, *, profile="quick", engine_path="hle",
         for name in ('cfg_roots', 'no_host_root_scan'):
             if module.get(name, False):
                 argv.append('--' + name.replace('_', '-'))
+        for profile_manifest in module.get('profiles', []):
+            argv += ['--profile-manifest', title / profile_manifest]
         overlays = module.get('image_overlays', [])
         if overlays:
             argv += ['--image-original-sha256', original_identity['expected_sha256']]

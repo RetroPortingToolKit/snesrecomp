@@ -106,6 +106,11 @@ pub fn request(image: &[u8], range: Range<usize>) {
 }
 
 pub fn fact(kind: &'static str, pc: u32, m: u8, x: u8) {
+    // function_exit_mx_equation uses this opaque dependency for an unproven
+    // nonlocal return. It is not $FF:FFFF and must never seed an image probe.
+    if kind == "exit" && pc == u32::MAX {
+        return;
+    }
     ACTIVE.with(|slot| {
         if let Some(active) = slot.borrow_mut().as_mut() {
             active
@@ -163,4 +168,46 @@ pub fn bound(kind: &'static str, length: usize, end: usize) {
 pub fn original_available(length: usize, end: usize) -> bool {
     bound("image", length, end);
     end <= length
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nonlocal_return_sentinel_is_not_an_image_fact() {
+        use crate::decoder::{decode_function, function_exit_mx_equation, DecodeEnv};
+        let mut image = vec![0; 0x8000];
+        // PHB; PHY; SEP #$20; PEI ($10); RTS: an unproven computed return.
+        image[..7].copy_from_slice(&[0x8b, 0x5a, 0xe2, 0x20, 0xd4, 0x10, 0x60]);
+        let graph = decode_function(&image, 0, 0x8000, 0, 0, None, &DecodeEnv::default());
+        let (_, dependencies) = function_exit_mx_equation(&graph);
+        assert!(dependencies.contains(&(u32::MAX, 0, 0)));
+        let recording = Recording::new(&image);
+        for (pc, m, x) in dependencies {
+            fact("exit", pc, m, x);
+        }
+        let reads = recording.finish();
+        assert!(
+            reads.facts.is_empty(),
+            "opaque return is not a 24-bit target"
+        );
+        assert!(reads.ranges.is_empty() && reads.bounds.is_empty());
+    }
+
+    #[test]
+    fn real_last_cartridge_address_keeps_its_read_and_bound() {
+        use crate::rom::{rom_offset, RomMapping};
+        let image = vec![0; 0x8000];
+        let recording = Recording::new(&image);
+        fact("exit", 0x00ff_ffff, 1, 0);
+        let offset = rom_offset(RomMapping::LoRom, 0xff, 0xffff);
+        assert_eq!(offset, 0x3fffff);
+        assert!(!available(&image, offset + 1));
+        assert!(get_byte(&image, offset).is_none());
+        let reads = recording.finish();
+        assert!(reads.facts.contains(&("exit", 0x00ff_ffff, 1, 0)));
+        assert!(reads.ranges.contains(&(offset, 1)));
+        assert!(reads.bounds.contains(&("buffer", 0x400000, false)));
+    }
 }

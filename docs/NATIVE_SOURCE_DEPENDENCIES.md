@@ -21,6 +21,20 @@ probes, including negative answers. Exit equations are solved again without
 seeding the inferred answers being certified. Facts whose producers are no
 longer reachable get proof-only producer nodes.
 
+Mapping and architectural vector results are program-level facts. Selection
+checks the resulting mapping and roots, rather than treating header checksum
+bytes as dependencies of every body. A changed mapping or root selects the
+counted interpreter for the module. An opaque nonlocal exit sentinel is not
+an image address; a genuine `$FF:FFFF` address still records its mapped read.
+
+Discovery witnesses remain in the JSON proof data, outside runtime dependency
+edges. Decode entry state consists of PC and M/X; the decoder starts with an
+empty PHP/PLP stack and receives global configuration and final image-derived
+facts. A title removing a discovery path does not change an otherwise identical
+body for that entry key. Positive helpers compiled into callers retain their
+instruction footprints and dependency edges; negative helper probes do not
+become instruction footprints.
+
 An independently uncertifiable result is named in `reasons` and carries a
 whole-image dependency. Nothing is silently omitted. Synthetic RAM capture
 inputs are conservative too; the existing runtime RAM guards remain required.
@@ -75,6 +89,10 @@ original image, including when its analysis used a virtual RAM suffix.
 A title registers an existing interpreter-only callback through
 `snes_program_sources_require_hook`. The cartridge mapper resolves its image
 offset, and bodies that could bypass it are excluded with a named reason.
+These requirements intersect compiled instruction ranges, including positive
+helper instructions synthesized into a caller. A whole-image dependency alone
+does not make a negative probe a compiled instruction. A native body whose
+instruction footprint is unknown remains conservative for every requirement.
 Use declared `mod_hook` and `mod_operand` for behavior supported in native C;
 those sites need no interpreter-only exclusion. Requirements are reset at
 each new machine. They are title data, not an engine default for other games.
@@ -86,6 +104,22 @@ Only changed ranges are published; only overlapping source-span digests are
 read again. Cached producer results propagate through dependencies, and
 whole-image nodes observe any image change. A failed guard leaves the image
 and selection untouched. Cancel frees an abandoned edit.
+An actual byte commit also hashes the entire loaded image once for the plan
+fingerprint and whole-image dependencies. Callback registration reuses that
+image digest and does not rehash source spans. Immediate callback data edits
+can use `snes_image_edit_is_data_only`; any instruction or selected source
+dependency overlap requires deferring the edit to the frame boundary.
+Selection-flipping commits with native callers on the stack are counted in
+the exit report. The shared text translation and Lua cartridge writes use the
+same guarded interface.
+
+Missing metadata, a changed image identity, a full callback requirement table,
+or an edit-size mismatch selects a named interpreter-only fallback with one
+warning. A full diagnostic label table drops the label and preserves play.
+
+An additional `title.json` native module can declare title-relative `profiles`
+for observations captured from that exact module image. The build entry passes
+them as `--profile-manifest` and includes their content in generation inputs.
 
 The selection fingerprint hashes the source graph, loaded image and ordered
 node mask using canonical bytes. The shared effective mod set includes it as
