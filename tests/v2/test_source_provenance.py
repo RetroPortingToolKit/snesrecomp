@@ -1,6 +1,7 @@
 """Mutation proof: generated changes must be covered by source dependencies."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 import re
 import shutil
@@ -14,6 +15,19 @@ from v2_analyze import _load_cfgs, build_manifest_native
 from v2.program_emit import emit_program
 from v2.source_graph import build_source_graph, finalize_source_metadata
 from v2.translation_units import _TOP_LEVEL_CPU_FN_RE
+from v2 import codegen
+
+
+@pytest.fixture(autouse=True)
+def isolate_codegen_registries(monkeypatch):
+    # emit_program installs authoritative variant/target maps. These proof
+    # fixtures must not leave those maps active for later emitter unit tests.
+    for name in (
+            '_NAME_RESOLVER', '_UNRESOLVED_CALL_TARGETS', '_ROM_SIZE',
+            '_REJECTED_CALL_TARGETS', '_FORCE_VARIANT_AT', '_CURRENT_SOURCE_PC24',
+            '_TRAMPOLINE_RETURNS', '_VALID_VARIANTS',
+            '_VALID_VARIANTS_AUTHORITATIVE', '_EMITTED_NAMES'):
+        monkeypatch.setattr(codegen, name, deepcopy(getattr(codegen, name)))
 
 
 def generate(image, cfg_text, directory, *, region_paced=True):
