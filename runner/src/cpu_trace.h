@@ -176,8 +176,6 @@ extern uint8_t       g_db_watch_set;       /* bitmask: bit N set => watch DB == 
 extern uint32_t      g_db_watch_bits[8];
 
 void cpu_trace_block(CpuState *cpu, uint32_t pc24);
-/* Open while the beam trace window runs (headless_tas.c), else NULL. */
-extern FILE *g_beam_trace;
 void cpu_trace_func_entry(CpuState *cpu, uint32_t pc24, const char *name);
 void cpu_trace_event(CpuState *cpu, uint32_t pc24, uint8_t event_type,
                      uint8_t extra0, uint16_t extra1);

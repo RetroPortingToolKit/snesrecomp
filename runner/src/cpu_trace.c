@@ -11,8 +11,6 @@
 
 #include <stdlib.h>
 
-FILE *g_beam_trace;
-
 CpuTraceEvent *g_cpu_trace_ring = (CpuTraceEvent *)0;
 uint64_t      g_cpu_trace_capacity = 0;   /* set by cpu_trace_init; pow2 */
 uint64_t      g_cpu_trace_idx = 0;
@@ -1292,19 +1290,6 @@ void cpu_trace_block(CpuState *cpu, uint32_t pc24) {
             fprintf(stderr, "[sbound] f=%d pc=$%06X S=$%04X DB=$%02X\n",
                     snes_frame_counter, (unsigned)pc24,
                     (unsigned)cpu->S, (unsigned)cpu->DB);
-    }
-    /* Beam trace (SNESRECOMP_BEAM_TRACE, opened and closed by headless_tas.c for a window of game frames):
-     * every block start -- every instruction with instruction_blocks -- with the beam at its first cycle, in the
-     * shape of a bsnes trace line, for diffing against BizHawk's trace logger. */
-    if (g_beam_trace) {
-        extern void snes_beam_now(int *v_out, int *h_out);
-        extern uint64_t rtl_cpu_master_now(void);
-        int bv, bh;
-        snes_beam_now(&bv, &bh);
-        fprintf(g_beam_trace, "%02X/%04X A:%04X X:%04X Y:%04X S:%04X D:%04X B:%02X P:%02X M:%llu V:%3d H:%4d\n",
-                (unsigned)(pc24 >> 16), (unsigned)(pc24 & 0xFFFF), (unsigned)cpu->A, (unsigned)cpu->X,
-                (unsigned)cpu->Y, (unsigned)cpu->S, (unsigned)cpu->D, (unsigned)cpu->DB, (unsigned)cpu->P,
-                (unsigned long long)rtl_cpu_master_now(), bv, bh);
     }
     /* Inspection-freeze trigger (reusable). Armed once from the
      * environment so it covers the very first frames with no
