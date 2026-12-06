@@ -29,7 +29,7 @@ static void upload(bool legacy,bool no_host) {
   uint64_t begin=g_cpu.master_cycles;
   /* IRQ while CPU is halted must latch without making later DMA bus effects
    * occur at the stopped comparator or skipping the following HDMA request. */
-  s.hIrqEnabled=irq_probe;s.hTimer=275;s.autoJoyTimer=4000;
+  s.hIrqEnabled=irq_probe;s.hTimer=274;/* H=(274+1)*4=1100 */s.autoJoyTimer=4000;
   if(no_host)snes_set_master_clock_charge_hook(NULL);
   snes_writeReg(&s,0x420b,2);
   REQUIRE(s.inIrq==irq_probe && !s.dma->dmaBusy && !s.dma->channel[1].dmaActive && !s.dma->dmaTimer);
