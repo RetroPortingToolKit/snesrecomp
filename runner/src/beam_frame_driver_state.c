@@ -7,17 +7,21 @@
 
 typedef struct {
   uint32_t magic, size, resume_pc, wai_halted;
+  /* What the WAI resume clock is computed from (beam_frame_driver.c): 0 unless
+   * halted. */
+  uint64_t wai_done, wai_rise;
 } BeamFrameState;
-#define BEAM_STATE_MAGIC 0x31534642u /* BFS1 */
+#define BEAM_STATE_MAGIC 0x32534642u /* BFS2 */
 
 static bool beam_state_valid(const BeamFrameState *s) {
   return s->magic == BEAM_STATE_MAGIC && s->size == sizeof(*s) &&
       s->wai_halted <= 1 && s->resume_pc <= 0xffffffu &&
+      (s->wai_halted || (!s->wai_done && !s->wai_rise)) &&
       (!s->resume_pc || cpu_pc24_resumable(s->resume_pc));
 }
 
 const char *snes_beam_frame_driver_state_identity(void) {
-  return "beam-frame-state-v1";
+  return "beam-frame-state-v2";
 }
 
 bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) {
@@ -43,6 +47,7 @@ void snes_beam_frame_driver_state_save(SaveLoadInfo *sli) {
   bool wai;
   snes_beam_frame_driver_get_position(&state.resume_pc, &wai);
   state.wai_halted = wai;
+  snes_beam_frame_driver_get_wai_clocks(&state.wai_done, &state.wai_rise);
   sli->func(sli, &state, sizeof state);
   RtlSaveExecutionState(sli);
   if (!ppu_rasterStateSave(sli)) RtlStateStreamFail(sli);
@@ -58,6 +63,7 @@ void snes_beam_frame_driver_state_load(SaveLoadInfo *sli, uint32_t version) {
     return;
   }
   snes_beam_frame_driver_set_position(state.resume_pc, state.wai_halted != 0);
+  snes_beam_frame_driver_set_wai_clocks(state.wai_done, state.wai_rise);
 }
 
 void snes_beam_frame_driver_state_loaded(uint32_t version) {
