@@ -1,4 +1,4 @@
-"""65816 opcode operand lengths, shared by the compile-list tools."""
+"""65816 opcode operand lengths, shared by the compile-list tools (static_seed.py, stack_idioms.py)."""
 
 # operand length by opcode (bytes after the opcode); 'm'/'x' = 1 or 2 depending on the width flag
 OPERAND_LEN = {}
