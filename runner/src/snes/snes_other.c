@@ -22,7 +22,7 @@ typedef struct CartHeader {
   uint8_t coprocessor; // $ffd6.7-4
   uint8_t chips; // $ffd6.3-0
   uint32_t romSize; // $ffd7 (0x400 << x)
-  uint32_t ramSize; // $ffd8 (0x400 << x)
+  uint32_t ramSize; // $ffd8 (0x400 << x, 0 = none, clamped to 256 KiB)
   uint8_t region; // $ffd9 (also NTSC/PAL)
   uint8_t maker; // $ffda ($33: header V3)
   uint8_t version; // $ffdb
@@ -40,6 +40,20 @@ typedef struct CartHeader {
   bool pal; // if this is a rom for PAL regions instead of NTSC
   uint8_t cartType; // calculated type
 } CartHeader;
+
+/* Decode a header RAM size byte ($FFD8, and $FFBD on extended headers).
+ * The byte is the log2 of the size in KiB, so 1 KiB << n. Zero means the
+ * board has no RAM; a 1 KiB part does not exist. Real boards stop at
+ * 256 KiB (n = 8): that is the largest value the reference decoders accept
+ * without wrapping, and the header-validity heuristic of the FPGA core
+ * already treats anything at or above 8 as suspect. Larger values clamp to
+ * that size instead of overflowing the shift. */
+#define HEADER_RAM_MAX_SHIFT 8
+static uint32_t headerRamBytes(uint8_t n) {
+  if(n == 0) return 0;
+  if(n > HEADER_RAM_MAX_SHIFT) n = HEADER_RAM_MAX_SHIFT;
+  return 0x400u << n;
+}
 
 static void readHeader(const uint8_t* data, int length, int location, CartHeader* header);
 
@@ -235,7 +249,7 @@ static void readHeader(const uint8_t* data, int length, int location, CartHeader
   header->coprocessor = data[location + 0x16] >> 4;
   header->chips = data[location + 0x16] & 0xf;
   header->romSize = 0x400 << data[location + 0x17];
-  header->ramSize = 0x400 << data[location + 0x18];
+  header->ramSize = headerRamBytes(data[location + 0x18]);
   header->region = data[location + 0x19];
   header->maker = data[location + 0x1a];
   header->version = data[location + 0x1b];
@@ -266,7 +280,10 @@ static void readHeader(const uint8_t* data, int length, int location, CartHeader
     }
     header->gameCode[4] = 0;
     header->flashSize = 0x400 << data[location - 4];
-    header->exRamSize = 0x400 << data[location - 3];
+    /* Out-of-range extended sizes mean "not declared", so the caller's own
+     * fallback applies instead of a clamped guess. */
+    header->exRamSize = data[location - 3] <= HEADER_RAM_MAX_SHIFT
+        ? headerRamBytes(data[location - 3]) : 0;
     header->specialVersion = data[location - 2];
     header->exCoprocessor = data[location - 1];
   } else if(data[location + 0x14] == 0) {

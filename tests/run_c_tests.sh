@@ -358,6 +358,14 @@ echo "=== Super Multitap protocol ==="
     -o "$OUT/multitap_test"
 "$OUT/multitap_test"
 
+echo "=== header SRAM size decoding ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/sram_size_header_test.c" \
+    "$ROOT/runner/src/snes/snes_other.c" \
+    -o "$OUT/sram_size_header_test"
+"$OUT/sram_size_header_test"
+
 echo "=== runtime dispatch ==="
 "$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
