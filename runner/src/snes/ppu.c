@@ -3309,17 +3309,45 @@ bool PpuComposeExtraObjects(const PpuExtraObject *objects,size_t count,
   return added;
 }
 
+/* ---- Sprite geometry: one source for the renderer and the $213E model ---- */
+typedef struct PpuObjPos { int16_t x; uint8_t y, w, h; } PpuObjPos;
+
+static void ppu_objPosition(const Ppu *ppu, uint8_t i, PpuObjPos *o) {
+  /* OBSEL size pairs; bit 3 of the index is the sprite's large bit. */
+  static const uint8_t w[16] = { 8, 8, 8, 16, 16, 32, 16, 16, 16, 32, 64, 32, 64, 64, 32, 32 };
+  static const uint8_t h[16] = { 8, 8, 8, 16, 16, 32, 32, 32, 16, 32, 64, 32, 64, 64, 64, 32 };
+  uint8_t hi = ppu->highOam[i >> 2] >> ((i & 3) << 1);
+  o->x = (int16_t)(((hi & 1) ? 0xff00 : 0) | (ppu->oam[i << 1] & 0xff));
+  o->y = ppu->oam[i << 1] >> 8;
+  uint8_t mode = (uint8_t)(PPU_objSize(ppu) | ((hi & 2) << 2));
+  o->w = w[mode];
+  o->h = h[mode];
+}
+
+/* The horizontal range rule: some column within 0..255, or X = -256, which
+ * counts as on the line although every column of it is off screen. */
+static bool ppu_objInRangeX(const PpuObjPos *o) {
+  return o->x == -256 || (o->x + o->w > 0 && o->x <= 255);
+}
+
+/* Vertical flip of a row (0..h-1) within the sprite. A rectangular sprite
+ * (h = 2 * w) flips each square half in place instead of the whole height. */
+static int ppu_objFlipRow(const PpuObjPos *o, int row) {
+  if (o->w == o->h) return o->h - 1 - row;
+  return row < o->w ? o->w - 1 - row : 3 * o->w - 1 - row;
+}
+
+static bool ppu_objInRange(const Ppu *ppu, const PpuObjPos *o, int line) {
+  if (!ppu_objInRangeX(o)) return false;
+  uint16_t endY = (uint16_t)(o->y + (PPU_objInterlace(ppu) ? o->h >> 1 : o->h));
+  return (line >= o->y && line < endY) || ((uint8_t)endY < o->y && line < (uint8_t)endY);
+}
+
 static bool ppu_evaluateSprites(Ppu* ppu, int line) {
   if(ppu->extraObjectCount) {
     memset(ppu->objectColors,0,sizeof(ppu->objectColors));
     memset(ppu->objectOrder,0xff,sizeof(ppu->objectOrder));
   }
-  static const uint8 spriteSizes[8][2] = {
-    {8, 16}, {8, 32}, {8, 64}, {16, 32},
-    {16, 64}, {32, 64}, {16, 32}, {16, 32}
-  };
-
-  // TODO: rectangular sprites, wierdness with sprites at -256
   uint8_t index = PPU_objPriority(ppu) ? (ppu->oamaddl & 0xfe) : 0;
   unsigned first_slot=index>>1;
   int spritesFound = 0;
@@ -3337,11 +3365,17 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
   for(int i = 0; i < 128; i++) {
     uint8_t y = ppu->oam[index] >> 8;
     uint8_t row = line - y;
-    int spriteSize = spriteSizes[PPU_objSize(ppu)][(ppu->highOam[index >> 3] >> ((index & 7) + 1)) & 1];
-    int spriteHeight = PPU_objInterlace(ppu) ? spriteSize / 2 : spriteSize;
+    PpuObjPos geo;
+    ppu_objPosition(ppu, index >> 1, &geo);
+    const int spriteSize = geo.w;
+    int spriteHeight = PPU_objInterlace(ppu) ? geo.h / 2 : geo.h;
     if(row < spriteHeight) {
       int x = PpuDecodeOamX(ppu, index);
-      const bool native_sprite = x + spriteSize > 0 && x < 256;
+      /* X = -256 counts toward the range limit and fetches its tiles, but
+       * draws nothing. */
+      const bool edge256 = geo.x == -256;
+      const bool native_sprite =
+          edge256 || (x + spriteSize > 0 && x < 256);
       const int left_extra =
           PpuWidescreenHudOamSlot(ppu, index, y) &&
                   (ppu->wsHudSplitHeight & 0x80)
@@ -3350,7 +3384,7 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
       if (PpuWidescreenOamLeftHintAllows(ppu, index, x, spriteSize,
                                           left_extra)) {
         x = PpuAdjustWidescreenHudOamX(ppu, index, y, x);
-        if(x + spriteSize > -left_extra) {
+        if(edge256 || x + spriteSize > -left_extra) {
           /* Margin residency must not evict an authentic native sprite or
            * leak widened range-over flags into the guest. Count before HUD
            * relocation so moving the HUD does not free its native quota. */
@@ -3370,7 +3404,10 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
   for(int i = spritesFound; i > 0; i--) {
     index = foundSprites[i - 1];
     uint8_t row = line - (ppu->oam[index] >> 8);
-    int spriteSize = spriteSizes[PPU_objSize(ppu)][(ppu->highOam[index >> 3] >> ((index & 7) + 1)) & 1];
+    PpuObjPos geo;
+    ppu_objPosition(ppu, index >> 1, &geo);
+    const int spriteSize = geo.w;
+    const bool edge256 = geo.x == -256;
     int x = PpuDecodeOamX(ppu, index);
     const int native_x = x;
     const uint8_t sprite_y = ppu->oam[index] >> 8;
@@ -3385,29 +3422,34 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
         if(PPU_objInterlace(ppu)) row = row * 2 + (ppu->evenFrame ? 0 : 1);
         int oam1 = ppu->oam[index + 1];
         int objAdr = (oam1 & 0x100) ? PPU_objTileAdr2(ppu) : PPU_objTileAdr1(ppu);
-        if(oam1 & 0x8000) row = spriteSize - 1 - row;
+        if(oam1 & 0x8000) row = ppu_objFlipRow(&geo, row);
         int paletteBase = (int)PpuObjPaletteBase((uint16_t)oam1);
         int prio = SPRITE_PRIO_TO_PRIO((oam1 & 0x3000) >> 12, (oam1 & 0x800) == 0);
         PpuZbufType z = paletteBase + (prio << 8);
 
         for(int col = 0; col < spriteSize; col += 8) {
-      if(col + x <= -8 - left_extra ||
-         col + x >= 256 + right_extra)
+      const bool clipped = col + x <= -8 - left_extra ||
+                           col + x >= 256 + right_extra;
+      if(clipped && !edge256)
         continue;
             /* The original 34-sliver fetch budget covers the native view.
              * Additional margin columns render in OAM order without taking
              * that budget from native columns. Genuine native overflow still
              * drops later native fetches, including within a large sprite. */
-            const bool native_tile = col + native_x > -8 && col + native_x < 256;
+            const bool native_tile =
+                edge256 || (col + native_x > -8 && col + native_x < 256);
             if(native_tile && ++nativeTilesFound > 34 &&
                !(ppu->renderFlags & kPpuRenderFlags_NoSpriteLimits)) {
               ppu->timeOver = true;
               if (!extra_view) break;
               continue;
             }
+            /* An X = -256 tile used its fetch slot but is off screen. */
+            if(clipped) continue;
             tilesFound++;
             int usedCol = oam1 & 0x4000 ? spriteSize - 1 - col : col;
-      int usedTile = ((((oam1 & 0xff) >> 4) + (row >> 3)) << 4) |
+      /* The character page is 16x16 tiles: row and column wrap within it. */
+      int usedTile = (((((oam1 & 0xff) >> 4) + (row >> 3)) & 0xf) << 4) |
                      (((oam1 & 0xf) + (usedCol >> 3)) & 0xf);
             const uint16 *addr = &PpuRenderVram(ppu)[(objAdr + usedTile * 16 + (row & 0x7)) & 0x7fff];
             uint32 plane = addr[0] | addr[8] << 16;
@@ -3527,26 +3569,6 @@ static uint16_t ppu_getVramRemap(Ppu* ppu) {
  *    the pixel's own palette entry is not modelled (the CPU's address is used).
  * On only while the beam hook answers (snes.c: with the master-clock APU
  * timeline). Switch: SNESRECOMP_PPU_RENDER_READS=0 restores CPU addresses. */
-typedef struct PpuObjPos { int16_t x; uint8_t y, w, h; } PpuObjPos;
-
-static void ppu_objPosition(const Ppu *ppu, uint8_t i, PpuObjPos *o) {
-  /* OBSEL size pairs; bit 3 of the index is the sprite's large bit. */
-  static const uint8_t w[16] = { 8, 8, 8, 16, 16, 32, 16, 16, 16, 32, 64, 32, 64, 64, 32, 32 };
-  static const uint8_t h[16] = { 8, 8, 8, 16, 16, 32, 32, 32, 16, 32, 64, 32, 64, 64, 64, 32 };
-  uint8_t hi = ppu->highOam[i >> 2] >> ((i & 3) << 1);
-  o->x = (int16_t)(((hi & 1) ? 0xff00 : 0) | (ppu->oam[i << 1] & 0xff));
-  o->y = ppu->oam[i << 1] >> 8;
-  uint8_t mode = (uint8_t)(PPU_objSize(ppu) | ((hi & 2) << 2));
-  o->w = w[mode];
-  o->h = h[mode];
-}
-
-static bool ppu_objInRange(const Ppu *ppu, const PpuObjPos *o, int line) {
-  if (o->x != -256 && (o->x + o->w <= 0 || o->x > 255)) return false;
-  uint16_t endY = (uint16_t)(o->y + (PPU_objInterlace(ppu) ? o->h >> 1 : o->h));
-  return (line >= o->y && line < endY) || ((uint8_t)endY < o->y && line < (uint8_t)endY);
-}
-
 static uint16_t ppu_oamByteAddress(const Ppu *ppu) {
   return ppu->oamInHigh ? (uint16_t)(0x200 | ((ppu->oamAdr & 0xf) << 1) | ppu->oamSecondWrite)
                         : (uint16_t)((ppu->oamAdr << 1) | ppu->oamSecondWrite);
