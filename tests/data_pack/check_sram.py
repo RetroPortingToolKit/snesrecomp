@@ -16,7 +16,7 @@ for name in names:
     opening=source.index('{',start)
     end=source.index('}',opening)+1 if name in (names[1], names[-1]) else source.index('\n}',opening)+2
     parts.append(source[start:end])
-prefix = '#include "common_rtl.h"\n#include <recomp_persistence/atomic_file.h>\n#ifdef _WIN32\n#include <io.h>\n#include <direct.h>\n#else\n#include <unistd.h>\n#include <sys/stat.h>\n#endif\nuint8 *g_sram; int g_sram_size; const RtlGameInfo *g_rtl_game_info;\n'
+prefix = '#include "common_rtl.h"\n#include "common_cpu_infra.h"\n#include <recomp_persistence/atomic_file.h>\n#ifdef _WIN32\n#include <io.h>\n#include <direct.h>\n#else\n#include <unistd.h>\n#include <sys/stat.h>\n#endif\nuint8 *g_sram; int g_sram_size; const RtlGameInfo *g_rtl_game_info;\n'
 with tempfile.TemporaryDirectory(prefix='sram-check-') as temp:
     temp=Path(temp)
     (temp/'sram.c').write_text(prefix+'\n'.join(parts),encoding='utf-8',newline='\n')
