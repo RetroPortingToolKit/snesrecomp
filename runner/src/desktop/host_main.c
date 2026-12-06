@@ -47,6 +47,7 @@
 #include "startup.h"
 #include "host_clock.h"
 #include "host_frame.h"
+#include "host_startup.h"
 #include "host_pad_binding.h"
 #ifdef __ANDROID__
 #include "android_host.h"
@@ -4384,6 +4385,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     fprintf(stderr, "snesrecomp_desktop_main: descriptor needs display_name and game_info\n");
     return 2;
   }
+  SnesHostStartupInfo startup;
+  if (!snesrecomp_host_startup_prepare(game, &startup)) {
+    fprintf(stderr, "snesrecomp_desktop_main: unable to prepare host startup descriptor\\n");
+    return 2;
+  }
   g_game = game;
   snes_runahead_set_supported(!game->run_ahead_unsupported);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
@@ -4391,21 +4397,15 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   snesrecomp_opengl_set_hd_observer(game->hd_presented);
 #endif
   ConfigEnableInputActions(game->input_action_count);
-  if (game->window_title && game->window_title[0])
-    snprintf(g_window_title, sizeof(g_window_title), "%s", game->window_title);
-  else
-    snprintf(g_window_title, sizeof(g_window_title), "%s (Recompiled)", game->display_name);
-  if (game->launcher_title && game->launcher_title[0])
-    snprintf(g_launcher_title, sizeof(g_launcher_title), "%s", game->launcher_title);
-  else
-    snprintf(g_launcher_title, sizeof(g_launcher_title), "%s \xE2\x80\x94 Launcher", game->display_name);
-  g_simulation_hz = game->simulation_hz > 0 ? game->simulation_hz : SNES_HOST_NTSC_HZ;
-  g_snes_width = game->frame_width > 0 ? game->frame_width : 256;
-  g_snes_height = game->frame_height > 0 ? game->frame_height : 224;
+  snprintf(g_window_title, sizeof(g_window_title), "%s", startup.window_title);
+  snprintf(g_launcher_title, sizeof(g_launcher_title), "%s", startup.launcher_title);
+  g_simulation_hz = startup.simulation_hz;
+  g_snes_width = startup.frame_width;
+  g_snes_height = startup.frame_height;
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   snesrecomp_opengl_set_viewport(game->compute_viewport);
 #endif
-  const char *build_version = game->build_version ? game->build_version : "dev";
+  const char *build_version = startup.build_version;
 
 #ifndef _WIN32
   /* On Windows, do NOT install a SIGSEGV handler: the CRT's signal shim
