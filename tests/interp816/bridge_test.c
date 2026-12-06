@@ -140,6 +140,7 @@ int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
 }
 int g_recomp_yield_popped_top;
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) { (void)cpu; (void)pc24; return NULL; }
+unsigned cpu_aot_resume_count(void) { return 0; }   /* no compiled resume table */
 RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24, uint16 entry_s, uint8 hrv,
                                         RecompReturn (*fn)(CpuState *)) {
     (void)cpu; (void)pc24; (void)entry_s; (void)hrv; (void)fn;

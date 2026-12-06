@@ -13,6 +13,7 @@ $args = @(
     "$root\runner\src\program_module.c",
     "$root\runner\src\rom_patch.c",
     "$root\runner\src\crc32.c",
+    "-I$root\external\shared-cores\recomp-mod-core\include", "$root\external\shared-cores\recomp-mod-core\src\rmod_sha256.c",
     "$root\runner\src\sha256.c",
     "$root\runner\src\snes_overlay_draw.c",
     "-o", $out

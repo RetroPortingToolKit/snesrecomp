@@ -31,6 +31,9 @@ void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
   g_selected_guard_count = guard_count;
   g_select_calls++;
 }
+void cpu_select_program_resumes(const AotResumeEntry *entries, unsigned count) {
+  (void)entries; (void)count;
+}
 
 static const DispatchEntry kDispatchA[1] = {{0x008000u, {NULL, NULL, NULL, NULL}, 0}};
 static const DispatchEntry kDispatchB[2] = {

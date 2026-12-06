@@ -39,6 +39,9 @@ void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
   (void)guards; (void)guard_count;
   s_dispatch = dispatch; s_dispatch_count = count;
 }
+void cpu_select_program_resumes(const AotResumeEntry *entries, unsigned count) {
+  (void)entries; (void)count;
+}
 static SnesGenericBootPolicy s_policy;
 static int s_policy_set, s_driver_reset;
 void snes_generic_frame_driver_set_boot_policy(const SnesGenericBootPolicy *p) {
