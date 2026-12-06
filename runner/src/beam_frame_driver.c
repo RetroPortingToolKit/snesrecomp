@@ -179,7 +179,7 @@ static uint64_t wai_resume_clock(uint64_t done, uint64_t rise) {
  * where hardware resumes; the beam and coprocessors run on with it. */
 static void wai_wake(uint64_t rise) {
   s_wai_halted = false;
-  if (!s_wai_done) return;
+  if (!snes_irq_hw_timing() || !s_wai_done) return;   /* the opt-in rules (snes.h) */
   const uint64_t at = wai_resume_clock(s_wai_done, rise);
   if (at > g_cpu.master_cycles) advance_parked(at);
 }
@@ -427,7 +427,7 @@ static bool late_nmi_possible(void) { return !g_snes->nmiEnabled && g_snes->rdnm
 
 /* The field's NMI line rises at H=BFD_NMI_LINE_CLOCKS of V=225. */
 static void wai_wake_for_nmi(void) {
-  if (!s_wai_halted) return;
+  if (!s_wai_halted || !snes_irq_hw_timing()) return;
   const bool at_field_start = g_snes->vPos == BFD_VBLANK_LINE && g_snes->hPos == 0;
   wai_wake(at_field_start ? g_snes->beamMasterLast + BFD_NMI_LINE_CLOCKS
                           : g_cpu.master_cycles);
@@ -501,7 +501,7 @@ static void run_frame_exact(void) {
     }
     /* A WAI that began with its line already up wakes now, not after a park
      * step. */
-    if (s_wai_halted && irq_line_asserted())
+    if (s_wai_halted && irq_line_asserted() && snes_irq_hw_timing())
       continue;
     if (g_cpu.master_cycles >= frame_end)
       break;
@@ -649,7 +649,7 @@ static void run_frame_body(void) {
      * instruction, and the next delivery stacked a second interrupt frame on
      * top: Doom's bottom split DMAs from line 199 across V=225 (the forced-
      * blank borders exist to give it that time), so this was every field. */
-    if (s_wai_halted && irq_line_asserted())
+    if (s_wai_halted && irq_line_asserted() && snes_irq_hw_timing())
       continue;
     if (g_cpu.master_cycles >= frame_end)
       break;
