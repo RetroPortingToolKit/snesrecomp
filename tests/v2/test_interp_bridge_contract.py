@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 
 import pytest
+from shared_mod_core import link_flags
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 RUN_SH = REPO / 'tests' / 'interp816' / 'run.sh'
@@ -53,7 +54,7 @@ def test_interp816_and_bridge_contract():
                  'runner/src/snes/interp_bridge.c', 'runner/src/snes/tier2_capture.c',
                  'runner/src/sha256.c', 'runner/src/snes/cx4.c',
                  '-Iexternal/shared-cores/recomp-mod-core/include',
-                 'external/shared-cores/recomp-mod-core/src/rmod_sha256.c'])
+                 *link_flags()])
             for index, sources in enumerate(groups):
                 exe = pathlib.Path(directory) / f'contract-{index}.exe'
                 subprocess.run(flags + sources + ['-lm', '-o', str(exe)],

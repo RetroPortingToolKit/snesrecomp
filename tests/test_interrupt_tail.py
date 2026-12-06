@@ -4,6 +4,7 @@ import shutil
 import subprocess
 
 import pytest
+from shared_mod_core import link_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +22,7 @@ def test_interrupt_tail_ownership(tmp_path, fixture):
         'runner/src/snes/interp_bridge.c', 'runner/src/snes/tier2_capture.c',
         'runner/src/sha256.c',
         '-Iexternal/shared-cores/recomp-mod-core/include',
-        'external/shared-cores/recomp-mod-core/src/rmod_sha256.c',
+        *link_flags(),
         'runner/src/snes/cx4.c', '-lm', '-o', str(exe),
     ], cwd=ROOT, check=True, capture_output=True, text=True)
     run = subprocess.run([str(exe)], cwd=tmp_path, capture_output=True,
