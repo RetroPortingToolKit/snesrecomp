@@ -72,7 +72,9 @@ static void guest_remap_witness(bool beam_owned) {
         assert(word(0x1000)==0x4000 && word(0x1002)==2);
     }
 }
+#include "irq_hw_rules.h"
 int main(void) {
+    test_enable_irq_hw_rules(1);   /* the H-IRQ timing below is #365's */
     Snes s = {0}; Dma dma = {0}; s.dma=&dma; s.hdmaBeamOff=true;
     /* Process-default remains beam-owned, independent of interrupt enable. */
     for (unsigned enabled=0; enabled<2; enabled++) {

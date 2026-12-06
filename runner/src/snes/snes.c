@@ -138,11 +138,21 @@ static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, in
  * the field's last line is dropped: that line's H match at its last dot. One
  * rule for the beam walk, snes_next_irq_master and the write re-evaluation. */
 static bool snes_irq_match_blocked(uint32_t v, uint32_t h_match, uint32_t line_len) {
-  return v == 261u && h_match + 4u == line_len;
+  return snes_irq_hw_timing() && v == 261u && h_match + 4u == line_len;
+}
+
+/* The hardware IRQ rules' scope (snes.h): explicit opt-in only. */
+static bool s_irq_hw_rules;
+void snes_set_irq_hw_rules(bool on) { s_irq_hw_rules = on; }
+bool snes_irq_hw_timing(void) {
+  static int env = -2;
+  if (env == -2) { const char *e = getenv("SNESRECOMP_IRQ_HW_RULES"); env = e ? e[0] != '0' : -1; }
+  return env >= 0 ? env : s_irq_hw_rules;
 }
 
 bool snes_irq_line_up(const Snes *snes, uint64_t now) {
   if (!snes->inIrq) return false;
+  if (!snes_irq_hw_timing()) return true;   /* the flag reads at once */
   return !snes->irqMatchMaster || now >= snes->irqMatchMaster + SNES_IRQ_LINE_DELAY;
 }
 
@@ -861,7 +871,7 @@ uint32_t snes_master_clocks_until_irq(const Snes *snes) {
  * snes_master_clocks_until_irq reports the match after it instead. */
 bool snes_irq_match_at_beam(const Snes *snes) {
   if (!snes || snes->inIrq || (!snes->hIrqEnabled && !snes->vIrqEnabled)) return false;
-  const uint32_t target_h = snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
+  const uint32_t target_h = SNES_IRQ_TARGET_H(snes);
   if (snes->hPos != target_h) return false;
   return !snes->vIrqEnabled || snes->vPos == snes->vTimer;
 }
@@ -1179,7 +1189,7 @@ static bool snes_irq_condition(const Snes *snes, bool h_en, bool v_en, uint16_t 
  * The write has synced the beam, so beamMasterLast is the write's clock. */
 static void snes_irq_reevaluate(Snes *snes, bool old_h_en, bool old_v_en, uint16_t old_h_timer,
                                 uint16_t old_v_timer, bool wait_for_poll) {
-  if (snes->inIrq || s_raster_irq_beam_off) return;
+  if (!snes_irq_hw_timing() || snes->inIrq || s_raster_irq_beam_off) return;
   uint64_t at = snes->beamMasterLast;
   if (wait_for_poll) {
     int64_t h;

@@ -213,8 +213,19 @@ void snes_set_rdnmi_beam_enabled(bool enabled);
  * point (CPU::lastCycle), the rule the NMI already follows. */
 #define SNES_IRQ_LINE_DELAY 10u
 #define SNES_IRQ_SEEN_DELAY 14u
-/* The comparator's H match point in master clocks: (HTIME + 1) * 4, 0 with V only. */
-#define SNES_IRQ_TARGET_H(s) ((s)->hIrqEnabled ? ((uint32_t)(s)->hTimer + 1u) * 4u : 0u)
+/* These bsnes IRQ rules (the (HTIME + 1) * 4 match, the $4211 line delay, the
+ * last-dot drop, the re-evaluation on $4200/$4207-$420A writes, and the exact
+ * driver's seen-delay approach) are engine timing changes and an explicit
+ * opt-in: snes_set_irq_hw_rules(true) from a title, or SNESRECOMP_IRQ_HW_RULES
+ * (either way). The master-clock timeline does not turn them on: FFMQ, which
+ * runs on it, goes off the rails with them. Off, the comparator matches at
+ * HTIME * 4, $4211 reads the flag at once and only the beam walk raises it. */
+bool snes_irq_hw_timing(void);
+void snes_set_irq_hw_rules(bool on);
+/* The comparator's H match point in master clocks: (HTIME + 1) * 4 under the
+ * hardware rules, HTIME * 4 otherwise; 0 with V only. */
+#define SNES_IRQ_TARGET_H(s) \
+  ((s)->hIrqEnabled ? ((uint32_t)(s)->hTimer + (snes_irq_hw_timing() ? 1u : 0u)) * 4u : 0u)
 /* True when the H/V IRQ line (not a coprocessor's) is up at master clock `now`. */
 bool snes_irq_line_up(const Snes *snes, uint64_t now);
 bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out);

@@ -8,8 +8,42 @@
 #undef NDEBUG
 #endif
 #include <assert.h>
+#include <string.h>
+#include "irq_hw_rules.h"
 
-int main(void) {
+/* Off the hardware IRQ rules (no SNESRECOMP_BEAM_EXACT, no master-clock
+ * timeline) the comparator keeps its previous behaviour: H = HTIME * 4, $4211
+ * reads the flag at once and a settings write raises nothing. */
+static int legacy_irq_rules(void) {
+  Snes s = {0};
+  Dma dma = {0};
+  s.dma = &dma;
+  s.hdmaBeamOff = true;
+  test_enable_irq_hw_rules(0);
+  for (unsigned timer = 0; timer < 341; ++timer) {
+    const unsigned match = 4 * timer;
+    s.hPos = 0; s.vPos = 12; s.beamMasterLast = 100;
+    s.hIrqEnabled = true; s.vIrqEnabled = false; s.hTimer = timer; s.inIrq = false;
+    snes_sync_master_clock(&s, 100 + 1400);
+    assert(s.hPos == match + 1 && s.vPos == 12 && s.inIrq);
+    g_cpu.master_cycles = 100 + match + 1;   /* before the hardware line delay */
+    assert(snes_readReg(&s, 0x4211) == 0x80 && !s.inIrq);
+  }
+  /* V-only enabled while the beam is on VTIME: nothing until the walk matches. */
+  s.hIrqEnabled = false; s.vIrqEnabled = false; s.inIrq = false;
+  s.hPos = 500; s.vPos = 100; s.beamMasterLast = 1000;
+  snes_writeReg(&s, 0x4209, 100); snes_writeReg(&s, 0x420a, 0);
+  snes_writeReg(&s, 0x4200, 0x20);
+  assert(!s.inIrq);
+  g_cpu.master_cycles = 0;
+  puts("beam events (legacy IRQ rules): HTIME * 4 match, immediate $4211, no write re-evaluation PASS");
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "legacy"))
+    return legacy_irq_rules();
+  test_enable_irq_hw_rules(1);
   Snes s = {0};
   Dma dma = {0};
   s.dma = &dma;

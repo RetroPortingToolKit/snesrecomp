@@ -37,6 +37,8 @@ def test_beam_events_and_midspan_sync(tmp_path):
         'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe)], check=True)
+    # Off the hardware IRQ rules the comparator keeps its previous timing.
+    subprocess.run([str(exe), 'legacy'], check=True)
 
 
 def test_live_hdma_cpu_stalls(tmp_path):

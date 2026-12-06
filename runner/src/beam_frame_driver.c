@@ -129,7 +129,7 @@ static uint32_t s_last_pc;
 
 /* Parked time: the beam, APU and coprocessors advance; the CPU does not. */
 static void advance_parked(uint64_t until) {
-  s_last_pc = 0; /* no instruction ran: nothing to finish before an interrupt */
+  if (snes_irq_hw_timing()) s_last_pc = 0; /* no instruction ran: nothing to finish before an interrupt */
   g_cpu.master_cycles = until;
   snes_refresh_exempt();
   snes_sync_master_clock_parked(g_snes, g_cpu.master_cycles);
@@ -404,7 +404,7 @@ static void run_frame_exact(void) {
     }
     if (g_cpu.master_cycles >= frame_end)
       break;
-    if (!s_wai_halted) finish_irq_approach();
+    if (!s_wai_halted && snes_irq_hw_timing()) finish_irq_approach();
     if (g_cpu.master_cycles >= frame_end)
       break;
     if (irq_wanted()) {
@@ -420,7 +420,7 @@ static void run_frame_exact(void) {
     /* A parked CPU wakes where it sees the line. */
     uint32_t to_irq = snes_master_clocks_until_irq(g_snes);
     if (to_irq)
-      to_irq += SNES_IRQ_SEEN_DELAY;
+      to_irq += snes_irq_hw_timing() ? SNES_IRQ_SEEN_DELAY : 1u;
     if (to_irq == 0 || to_irq > BFD_MASTER_CYCLES_PER_LINE)
       to_irq = BFD_MASTER_CYCLES_PER_LINE;
     uint64_t next = g_cpu.master_cycles + to_irq;

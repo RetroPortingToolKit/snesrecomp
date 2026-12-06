@@ -89,7 +89,9 @@ static void phase_controls(void) {
     REQUIRE(g_cpu.master_cycles==before+(aligned?0:12));finish();
   }
 }
+#include "irq_hw_rules.h"
 int main(int argc,char **argv) {
+  test_enable_irq_hw_rules(1);   /* its H-IRQ timing is #365's */
   if(argc==2 && !strcmp(argv[1],"--order-only")) {irq_probe=false;upload(false,false);puts("DMA order: PASS independent of IRQ preemption");return 0;}
   if(argc==2 && !strcmp(argv[1],"--legacy-only")) {upload(true,false);puts("legacy DMA: PASS unchanged bulk/IRQ-debt contract");return 0;}
   if(argc==2 && !strcmp(argv[1],"--field-only")) {field_read();puts("DMA field read: PASS ordered latch at field cut");return 0;}
