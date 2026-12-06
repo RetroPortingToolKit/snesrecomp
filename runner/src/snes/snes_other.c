@@ -86,23 +86,24 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
   if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor == 0x10)
     headers[used].cartType = CART_CX4;
   /* The high cartridge-type nibble identifies the NEC DSP family, not the
-   * firmware. Keep this mapper deliberately scoped to the $20/$03 signature
-   * used by Super Mario Kart's SHVC-1K1X board; DSP-2/3/4 use related header
-   * encodings but different firmware and/or maps. */
+   * firmware. The board comes from the header alone (cart.h has the maps):
+   * LoROM map mode $20 with type $03, or $30 with type $05 (developer id other
+   * than $B2), is the LoROM DSP-1 board; HiROM map modes ($21, $31) with type
+   * $03 or $05 are the HiROM DSP-1 board. The other LoROM signatures ($20/$05,
+   * $30/$03, $30/$05 with developer id $B2) are DSP-2/3/4, which run other
+   * firmware, and are still refused. */
   bool has_nec_dsp = headers[used].coprocessor == 0 &&
                      (headers[used].chips == 3 || headers[used].chips == 5);
-  bool has_smk_dsp1_map = has_nec_dsp && headers[used].speed == 2 &&
-                          headers[used].type == 0 &&
-                          headers[used].chips == 3;
-  bool has_smk_title =
-      strcmp(headers[used].name, "SUPER MARIO KART     ") == 0;
-  bool has_smk_dsp1_hirom = has_nec_dsp && has_smk_title &&
-                            headers[used].speed == 3 &&
-                            headers[used].type == 1 &&
-                            headers[used].chips == 5;
-  if (has_smk_dsp1_map)
+  bool has_dsp1_lorom = has_nec_dsp && headers[used].type == 0 &&
+                        ((headers[used].speed == 2 && headers[used].chips == 3) ||
+                         (headers[used].speed == 3 && headers[used].chips == 5 &&
+                          headers[used].maker != 0xb2));
+  bool has_dsp1_hirom = has_nec_dsp && headers[used].type == 1 &&
+                            (headers[used].speed == 2 ||
+                             headers[used].speed == 3);
+  if (has_dsp1_lorom)
     headers[used].cartType = CART_DSP1;
-  else if (has_smk_dsp1_hirom)
+  else if (has_dsp1_hirom)
     headers[used].cartType = CART_DSP1_HIROM;
   else if (has_nec_dsp) {
     printf("Failed to load rom: unsupported NEC DSP board "
