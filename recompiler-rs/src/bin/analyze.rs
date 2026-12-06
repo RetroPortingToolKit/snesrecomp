@@ -122,6 +122,7 @@ struct Inputs {
     indirect_dispatch: HashMap<u32, IndirectDispatchSite>,
     hle_dispatch: HashMap<u32, String>,
     inline_skip: HashMap<u32, i32>,
+    stack_args: HashMap<u32, u8>,
     terminal_jsr_sites: BTreeSet<u32>,
     live_operand_sites: BTreeSet<u32>,
     /// cfg `mod_hook` sites / `mod_hook_target` PCs (24-bit, mirrors
@@ -294,6 +295,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
     let mut indirect_dispatch = HashMap::new();
     let mut hle_dispatch = HashMap::new();
     let mut inline_skip = HashMap::new();
+    let mut stack_args: HashMap<u32, u8> = HashMap::new();
     let mut terminal_jsr_sites = BTreeSet::new();
     let mut live_operand_sites = BTreeSet::new();
     let mut mod_hook_sites = BTreeSet::new();
@@ -375,6 +377,12 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
                 inline_skip.insert(pc24, skip);
                 if let Some(mirror) = mirror_pc24(mapping, pc24) {
                     inline_skip.insert(mirror, skip);
+                }
+            }
+            if let Some(n) = entry.stack_args {
+                stack_args.insert(pc24, n);
+                if let Some(mirror) = mirror_pc24(mapping, pc24) {
+                    stack_args.insert(mirror, n);
                 }
             }
         }
@@ -566,6 +574,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
         indirect_dispatch,
         hle_dispatch,
         inline_skip,
+        stack_args,
         terminal_jsr_sites,
         live_operand_sites,
         mod_hook_barrier: mod_hook_sites
@@ -1401,6 +1410,7 @@ fn analyze(
                 sibling_entry_pcs: Some(&siblings),
                 hle_entry_pcs: hle_pcs,
                 callee_inline_skip: Some(&inline_args),
+                callee_stack_args: Some(&inputs.stack_args),
                 inline_dispatch_loop_pcs: inline_loops,
                 terminal_jsr_sites: Some(&inputs.terminal_jsr_sites),
                 live_operand_sites: Some(&inputs.live_operand_sites),

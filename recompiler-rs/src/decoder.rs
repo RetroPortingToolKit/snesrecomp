@@ -237,6 +237,9 @@ pub struct DecodeEnv<'a> {
     pub hle_entry_pcs: Option<&'a std::collections::BTreeSet<u32>>,
     pub reloc_regions: Option<&'a [RelocRegion]>,
     pub callee_inline_skip: Option<&'a HashMap<u32, i32>>,
+    /// cfg `func ... stack_args:N` (24-bit target, mirrors included): bytes the
+    /// callee removes from the caller's stack on return. See Insn::callee_stack_args.
+    pub callee_stack_args: Option<&'a HashMap<u32, u8>>,
     pub inline_dispatch_loop_pcs: Option<&'a std::collections::BTreeSet<u32>>,
     pub terminal_jsr_sites: Option<&'a std::collections::BTreeSet<u32>>,
     /// cfg `live_operand` sites (24-bit): immediates read from the ROM image
@@ -1226,6 +1229,18 @@ fn decode_function_pass(
                 insn.addr & 0xFFFFFF
             );
             insn.terminal_jsr = true;
+        }
+        if let Some(args) = env.callee_stack_args {
+            let target = if insn.mnem == "JSL" {
+                Some(insn.operand & 0xFFFFFF)
+            } else if insn.mnem == "JSR" && insn.length == 3 && insn.mode != Mode::IndirX {
+                Some(addr24(bank, insn.operand & 0xFFFF))
+            } else {
+                None
+            };
+            if let Some(n) = target.and_then(|t| args.get(&t)) {
+                insn.callee_stack_args = *n;
+            }
         }
 
         // JSL/JML dispatch-helper table.
@@ -2436,6 +2451,9 @@ fn stack_delta_dataflow(
     fn local_delta(ins: &Insn) -> Option<i32> {
         if ins.dispatch_consumed_stack_bytes != 0 {
             return Some(-(ins.dispatch_consumed_stack_bytes as i32));
+        }
+        if ins.callee_stack_args != 0 {
+            return Some(-(ins.callee_stack_args as i32));
         }
         if ins.mnem == "PEI" && ins.dispatch_stack_pointer {
             return Some(0);
@@ -4599,6 +4617,37 @@ mod tests {
         assert!(jump.insn.dispatch_pointer_match);
         assert_eq!(jump.successors, vec![k(0x8009)]);
         assert!(graph.get(&k(0x8010)).is_none());
+    }
+
+    #[test]
+    fn callee_stack_args_balance_a_pushed_argument() {
+        // PHP ; PEA $8020 ; JSL $009000 ; PLP ; RTS -- the callee consumes
+        // the PEA'd word (FFMQ's $00:97BE inline-table dispatcher). Without
+        // `stack_args` the RTS looks two bytes deep: a pushed-address return.
+        let rom = rom_at_8000(&[
+            0x08, // PHP
+            0xF4, 0x20, 0x80, // PEA $8020
+            0x22, 0x00, 0x90, 0x00, // JSL $009000
+            0x28, // PLP
+            0x60, // RTS
+        ]);
+        let plain = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        assert_eq!(
+            function_return_stack_delta_states(&plain).get(&0x008009),
+            Some(&vec![Some(2)])
+        );
+        let args = HashMap::from([(0x009000u32, 2u8)]);
+        let env = DecodeEnv {
+            callee_stack_args: Some(&args),
+            ..DecodeEnv::default()
+        };
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &env);
+        let jsl = graph.insns().iter().find(|d| d.insn.addr & 0xFFFF == 0x8004).unwrap();
+        assert_eq!(jsl.insn.callee_stack_args, 2);
+        assert_eq!(
+            function_return_stack_delta_states(&graph).get(&0x008009),
+            Some(&vec![Some(0)])
+        );
     }
 
     #[test]
