@@ -74,4 +74,19 @@ void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) { STUB_UNUSED(f); S
 void superfx_cpu_write_ram(SuperFx *f, uint32_t a, uint8_t v) { STUB_UNUSED(f); STUB_UNUSED(a); STUB_UNUSED(v); }
 void superfx_sync(SuperFx *f, uint64_t t) { STUB_UNUSED(f); STUB_UNUSED(t); }
 
+/* cart_reset and cart_saveload reach these. --gc-sections drops them on ELF
+ * and Mach-O, but MinGW's lld still resolves them, so they need bodies. */
+struct SaveLoadInfo;
+void cx4_reset(Cx4 *c) { STUB_UNUSED(c); }
+void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) { STUB_UNUSED(c); STUB_UNUSED(sli); }
+void dsp1_reset(Dsp1 *d) { STUB_UNUSED(d); }
+void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *sli) { STUB_UNUSED(d); STUB_UNUSED(sli); }
+void sa1_reset(Sa1 *s) { STUB_UNUSED(s); }
+void sa1_saveload(Sa1 *s, struct SaveLoadInfo *sli) { STUB_UNUSED(s); STUB_UNUSED(sli); }
+void sdd1_reset(Sdd1 *s) { STUB_UNUSED(s); }
+void sdd1_saveload(Sdd1 *s, struct SaveLoadInfo *sli) { STUB_UNUSED(s); STUB_UNUSED(sli); }
+void superfx_reset(SuperFx *f) { STUB_UNUSED(f); }
+void superfx_saveload(SuperFx *f, struct SaveLoadInfo *sli) { STUB_UNUSED(f); STUB_UNUSED(sli); }
+uint32_t snes_saveload_get_version(void) { return 0; }
+
 #endif

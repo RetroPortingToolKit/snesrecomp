@@ -108,6 +108,17 @@ void tier2_capture_set_identity(const char *rom, const char *module,
   (void)rom; (void)module; (void)program; (void)mapper; abort();
 }
 void tier2_capture_set_build_digest(const char *digest) { (void)digest; abort(); }
+/* The execution report and policy (SnesInit's atexit hook) reach these. */
+struct InterpExecutionShare;
+void InterpExecutionShareGet(struct InterpExecutionShare *out) { (void)out; abort(); }
+void PpuReportFrameServices(FILE *stream) { (void)stream; abort(); }
+void SnesReplaySessionRomLoaded(const uint8_t *rom, size_t size) { (void)rom; (void)size; abort(); }
+void cpu_dispatch_found_totals(uint64_t *found1, uint64_t *found0) { (void)found1; (void)found0; abort(); }
+uint64_t dsp_referenceClocks(void) { abort(); }
+void dsp_reportServices(FILE *stream, uint64_t reference_clocks) { (void)stream; (void)reference_clocks; abort(); }
+long interp_tier_hit_count(void) { abort(); }
+unsigned snesrecomp_execution_fallback_count(void) { abort(); }
+int snesrecomp_execution_mode(int default_mode) { (void)default_mode; abort(); }
 
 static int check(int condition, const char *message) {
   if (!condition)

@@ -871,31 +871,42 @@ echo "=== Super FX PC hooks ==="
 # -Dmain=SDL_main that sdl2.pc carries on Windows (no SDL2main is linked here
 # to call SDL_main); SDL_MAIN_HANDLED keeps SDL_main.h from renaming main()
 # again.
-RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include"
+# Skipped rather than failed where SDL headers are absent, like the keybinds
+# test above.
+if pkg-config --exists sdl2 2>/dev/null; then
+    RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include"
 
-echo "=== audio delivery + console reset ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_delivery_test.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    "$ROOT/runner/src/execution_mode.c" \
-    -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
-"$OUT/audio_delivery_test"
+    echo "=== audio delivery + console reset ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_delivery_test.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        "$ROOT/runner/src/execution_mode.c" \
+        -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
+    "$OUT/audio_delivery_test"
 
-echo "=== APU port word writes on the master-clock timeline ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_apu_word_write_test.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
-    -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
-"$OUT/audio_apu_word_write_test"
+    echo "=== APU port word writes on the master-clock timeline ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_apu_word_write_test.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
+        -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
+    "$OUT/audio_apu_word_write_test"
 
-echo "=== DMA snapshot layouts ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
-    "$ROOT/runner/src/snes/dma.c" \
-    -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
-"$OUT/dma_snapshot_test"
+    echo "=== DMA snapshot layouts ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
+        "$ROOT/runner/src/snes/dma.c" \
+        -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
+    "$OUT/dma_snapshot_test"
 
-echo "=== 16-bit VRAM stores reach the raster journal ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/ppu/vram_word_store_test.c" \
-    "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
-    "$ROOT/runner/src/snes/hd_jobs.c" \
-    -Wl,--gc-sections -lm -o "$OUT/vram_word_store_test"
-"$OUT/vram_word_store_test"
+    echo "=== 16-bit VRAM stores reach the raster journal ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/ppu/vram_word_store_test.c" \
+        "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
+        "$ROOT/runner/src/snes/hd_jobs.c" \
+        -Wl,--gc-sections -lm -o "$OUT/vram_word_store_test"
+    "$OUT/vram_word_store_test"
+else
+    for t in "audio delivery + console reset" \
+             "APU port word writes on the master-clock timeline" \
+             "DMA snapshot layouts" "16-bit VRAM stores reach the raster journal"; do
+        echo "=== $t ==="
+        echo "  (skipped: no SDL headers)"
+    done
+fi

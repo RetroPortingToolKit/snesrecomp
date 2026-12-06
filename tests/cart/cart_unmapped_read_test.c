@@ -43,17 +43,6 @@ void WriteRegWord(uint16 reg, uint16 value) { (void)reg; (void)value; }
 uint8 *RomPtr(uint32 addr) {
     return cart_getRomPtr(g_snes->cart, (uint8)(addr >> 16), (uint16)addr);
 }
-uint32_t snes_saveload_get_version(void) { return 0; }
-void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli) { (void)fx; (void)sli; }
-void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) { (void)c; (void)sli; }
-void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *sli) { (void)d; (void)sli; }
-void sdd1_saveload(Sdd1 *s, struct SaveLoadInfo *sli) { (void)s; (void)sli; }
-void sa1_saveload(Sa1 *s, struct SaveLoadInfo *sli) { (void)s; (void)sli; }
-void sa1_reset(Sa1 *s) { (void)s; }
-void cx4_reset(Cx4 *c) { (void)c; }
-void dsp1_reset(Dsp1 *d) { (void)d; }
-void sdd1_reset(Sdd1 *s) { (void)s; }
-void superfx_reset(SuperFx *f) { (void)f; }
 void cpu_trace_offrails(const char *what, uint32_t addr) { (void)what; (void)addr; }
 void debug_on_wram_write_byte(uint32 addr, uint8 old_value, uint8 new_value) {
     (void)addr; (void)old_value; (void)new_value;

@@ -11,7 +11,7 @@ static unsigned next_layer(void) { ++layer_calls; return 2; }
 } } while (0)
 
 int main(void) {
-  static const unsigned expected[] = {0x3000, 0xa000, 0x5000, 0xf000};
+  static const int expected[] = {0x3000, 0xa000, 0x5000, 0xf000};
   Ppu *ppu = &state.base;
   state.base.bgTileAdr = 0xf5a3;
   for (unsigned layer = 0; layer < 4; ++layer)
