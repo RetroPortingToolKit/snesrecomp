@@ -226,6 +226,36 @@ def test_sibling_entry_reached_with_pending_php_is_decoded_through(tmp_path):
     assert [(k.m, k.x) for k in rtl] == [(0, 0)]
 
 
+def test_sibling_entry_reached_with_pending_push_is_decoded_through(tmp_path):
+    """Issue #323: `Head: PHB; JMP Tail` / `Tail: PLB; RTS`, both cfg
+    funcs. The PLB pulls Head's own push, so the RTS returns to Head's
+    caller. Split at Tail, that RTS looked like an outer-caller return, Head
+    had no exit and every caller was truncated."""
+    from v2.program_analysis import VariantKey, NodeDisposition
+    rom = bytearray(0x8000)
+    rom[0:4] = bytes.fromhex("20 08 80 60")      # $8000: JSR Head; RTS
+    rom[8:12] = bytes.fromhex("8B 4C 10 80")     # $8008: PHB; JMP Tail
+    rom[0x10:0x12] = bytes.fromhex("AB 60")      # $8010: PLB; RTS
+    rom = bytes(rom)
+    text = ("bank = 00\nfunc Caller 8000\nfunc Head 8008\n"
+            "func Tail 8010\n")
+    caller, head = VariantKey(0x008000, 1, 1), VariantKey(0x008008, 1, 1)
+    manifest = native_manifest(tmp_path, rom, {"bank00.cfg": text},
+                               [caller, head])
+    assert manifest.nodes[caller].disposition == NodeDisposition.AOT_ELIGIBLE, \
+        manifest.nodes[caller].reasons
+    assert manifest.exit_modes[head] == (1, 1)
+    graph = decode_function(rom, 0, 0x8008, 1, 1,
+                            sibling_entry_pcs={0x8000, 0x8010})
+    assert not graph.boundary_exits
+    # Without a pending push the jump stays a tail edge.
+    plain = bytearray(rom)
+    plain[8] = 0xEA                               # NOP instead of PHB
+    graph = decode_function(bytes(plain), 0, 0x8008, 1, 1,
+                            sibling_entry_pcs={0x8000, 0x8010})
+    assert graph.boundary_exits
+
+
 def test_call_continuation_into_authority_data_stays_a_conflict(tmp_path):
     """`JSL Callee; dl $7F0000; RTL` (Super Metroid DecompressToMem's inline
     arguments). The bytes after the call are data the callee consumes; a

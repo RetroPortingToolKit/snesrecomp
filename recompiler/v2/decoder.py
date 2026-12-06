@@ -2037,6 +2037,48 @@ def decode_function(rom: bytes, bank: int, start: int,
 
 
 def _decode_function_uncached(rom: bytes, bank: int, start: int,
+                              entry_m: int, entry_x: int,
+                              **kwargs) -> "FunctionDecodeGraph":
+    """Decode passes until no sibling split holds a pending push.
+
+    A jump onto a sibling entry is a tail edge only when the path holds no
+    bytes of its own on the stack. With an outstanding PHB/PHA/PHX/PHY/PHD/...
+    the sibling's pulls consume this entry's pushes, and split there its RTS
+    looks like an outer-caller return (issue #323). Such siblings are decoded
+    through, as for a pending PHP. Mirrors decode_function in decoder.rs.
+    """
+    through: Set[int] = set()
+    while True:
+        graph = _decode_function_pass(rom, bank, start, entry_m, entry_x,
+                                      through=frozenset(through), **kwargs)
+        sibling_entry_pcs = kwargs.get('sibling_entry_pcs')
+        if sibling_entry_pcs is None:
+            return graph
+        before = len(through)
+        through.update(_sibling_splits_with_pending_push(
+            graph, sibling_entry_pcs))
+        if len(through) == before:
+            return graph
+
+
+def _sibling_splits_with_pending_push(graph: "FunctionDecodeGraph",
+                                      sibling_entry_pcs) -> List[int]:
+    """16-bit sibling entry PCs this graph splits at while the jumping path
+    holds a positive local stack delta."""
+    out_states, _ = _stack_delta_dataflow(graph)
+    out: List[int] = []
+    for key, di in graph.insns.items():
+        for succ in di.successors:
+            pc16 = succ.pc & 0xFFFF
+            if succ in graph.insns or pc16 not in sibling_entry_pcs:
+                continue
+            if any(state is not None and state > 0
+                   for state in out_states.get(key, ())):
+                out.append(pc16)
+    return out
+
+
+def _decode_function_pass(rom: bytes, bank: int, start: int,
                     entry_m: int, entry_x: int,
                     *, end: Optional[int] = None,
                     max_insns: int = 12000,
@@ -2057,6 +2099,7 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                      live_operand_sites: Optional[set] = None,
                      mod_hook_sites: Optional[set] = None,
                      mod_hook_target_sites: Optional[set] = None,
+                     through: frozenset = frozenset(),
                     ) -> FunctionDecodeGraph:
     """Decode a function starting at (bank, start) with entry (m, x) state.
 
@@ -2208,7 +2251,8 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                 and edge_kind == 'jump'
                 and not getattr(graph, 'has_internal_stack_dispatch', False)
                 and not key.p_stack
-                and pc in sibling_entry_pcs):
+                and pc in sibling_entry_pcs
+                and pc not in through):
             boundary = ((bank << 16) | (pred_pc & 0xFFFF), key)
             if boundary not in graph.boundary_exits:
                 graph.boundary_exits.append(boundary)
@@ -3203,7 +3247,15 @@ def _lookup_exit_mx_mode_set(callee_exit_mx: Optional[Dict],
 def _return_stack_delta_states(
     graph: 'FunctionDecodeGraph',
 ) -> Dict[int, Set[Optional[int]]]:
-    """Return local stack deltas reaching each RTS/RTL/RTI site.
+    """Return local stack deltas reaching each RTS/RTL/RTI site."""
+    return _stack_delta_dataflow(graph)[1]
+
+
+def _stack_delta_dataflow(
+    graph: 'FunctionDecodeGraph',
+) -> Tuple[Dict[DecodeKey, Set[Optional[int]]], Dict[int, Set[Optional[int]]]]:
+    """Per-key local stack deltas after each non-return instruction executes
+    (what its successors receive), and the deltas reaching each return.
 
     v2 represents architectural call frames separately, so ordinary
     JSR/JSL/RTS/RTL contribute zero here.  Explicit guest pushes and pulls do
@@ -3256,7 +3308,10 @@ def _return_stack_delta_states(
     def clamp(value: int) -> int:
         return max(-64, min(64, int(value)))
 
+    if graph.entry is None:
+        return {}, {}
     in_states: Dict[DecodeKey, Set[Optional[int]]] = {graph.entry: {0}}
+    out_states: Dict[DecodeKey, Set[Optional[int]]] = defaultdict(set)
     worklist = [graph.entry]
     returns: Dict[int, Set[Optional[int]]] = defaultdict(set)
     while worklist:
@@ -3284,6 +3339,7 @@ def _return_stack_delta_states(
                     next_states.add(None)
                 else:
                     next_states.add(clamp(state + delta))
+        out_states[key].update(next_states)
         for succ in di.successors:
             if succ not in graph.insns:
                 continue
@@ -3292,7 +3348,7 @@ def _return_stack_delta_states(
             if merged != old:
                 in_states[succ] = merged
                 worklist.append(succ)
-    return dict(returns)
+    return dict(out_states), dict(returns)
 
 
 def _entry_stack_restore_tcs_keys(

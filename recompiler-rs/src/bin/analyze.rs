@@ -2050,6 +2050,79 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn issue323_solve(head_bytes: &[u8], tail_bytes: &[u8]) -> (BTreeMap<VariantKey, BTreeSet<(u8, u8)>>, bool) {
+        let mut rom = vec![0u8; 0x8000];
+        rom[..4].copy_from_slice(&[0x20, 0x08, 0x80, 0x60]);
+        rom[8..8 + head_bytes.len()].copy_from_slice(head_bytes);
+        rom[0x10..0x10 + tail_bytes.len()].copy_from_slice(tail_bytes);
+        let mut equations = BTreeMap::new();
+        let mut head_has_boundary = false;
+        for pc in [0x8008u32, 0x8010] {
+            let mut siblings = BTreeSet::from([0x8000u32, 0x8008, 0x8010]);
+            siblings.remove(&pc);
+            let env = DecodeEnv { sibling_entry_pcs: Some(&siblings), ..DecodeEnv::default() };
+            let g = decode_function(&rom, 0, pc, 1, 1, None, &env);
+            if pc == 0x8008 { head_has_boundary = !g.boundary_exits.is_empty(); }
+            let (local, deps) = function_exit_mx_equation(&g);
+            equations.insert(VariantKey::new(pc, 1, 1), ExitEquation {
+                local_modes: local.into_iter().collect(),
+                dependencies: deps.into_iter().collect(),
+                assumptions: BTreeSet::new(),
+                noreturn_requirements: BTreeSet::new(),
+            });
+        }
+        (solve_exit_equation_sccs(RomMapping::default(), &equations, &HashMap::new(), &HashMap::new()), head_has_boundary)
+    }
+
+    #[test]
+    fn issue323_tail_fragment_pull_of_head_push_returns_to_caller() {
+        for (name, head, tail) in [
+            ("PHB/PLB", vec![0x8Bu8, 0x4C, 0x10, 0x80], vec![0xABu8, 0x60]),
+            ("PHX/PLX", vec![0xDA, 0x4C, 0x10, 0x80], vec![0xFA, 0x60]),
+            ("PHA/PLA", vec![0x48, 0x4C, 0x10, 0x80], vec![0x68, 0x60]),
+        ] {
+            let (solved, _) = issue323_solve(&head, &tail);
+            assert_eq!(solved.get(&VariantKey::new(0x8008, 1, 1)), Some(&BTreeSet::from([(1, 1)])), "{name}");
+        }
+    }
+
+    #[test]
+    fn issue323_push_falling_into_sibling_entry_returns_to_caller() {
+        // $8008: PHB / $8009 (its own func): PLB; RTS. Only jump edges split
+        // at a sibling entry; a push that falls into one must stay decoded
+        // through as well.
+        let mut rom = vec![0u8; 0x8000];
+        rom[..4].copy_from_slice(&[0x20, 0x08, 0x80, 0x60]);
+        rom[8..11].copy_from_slice(&[0x8B, 0xAB, 0x60]);
+        let mut equations = BTreeMap::new();
+        for pc in [0x8008u32, 0x8009] {
+            let mut siblings = BTreeSet::from([0x8000u32, 0x8008, 0x8009]);
+            siblings.remove(&pc);
+            let env = DecodeEnv { sibling_entry_pcs: Some(&siblings), ..DecodeEnv::default() };
+            let g = decode_function(&rom, 0, pc, 1, 1, None, &env);
+            if pc == 0x8008 {
+                assert!(g.boundary_exits.is_empty(), "head must decode through the pull");
+            }
+            let (local, deps) = function_exit_mx_equation(&g);
+            equations.insert(VariantKey::new(pc, 1, 1), ExitEquation {
+                local_modes: local.into_iter().collect(),
+                dependencies: deps.into_iter().collect(),
+                assumptions: BTreeSet::new(),
+                noreturn_requirements: BTreeSet::new(),
+            });
+        }
+        let solved = solve_exit_equation_sccs(RomMapping::default(), &equations, &HashMap::new(), &HashMap::new());
+        assert_eq!(solved.get(&VariantKey::new(0x8008, 1, 1)), Some(&BTreeSet::from([(1, 1)])));
+    }
+
+    #[test]
+    fn issue323_balanced_jump_onto_sibling_still_splits() {
+        // $8008: NOP; JMP $8010 / $8010: RTS — no outstanding push, keep the tail edge.
+        let (solved, boundary) = issue323_solve(&[0xEA, 0x4C, 0x10, 0x80], &[0x60]);
+        assert!(boundary);
+        assert_eq!(solved.get(&VariantKey::new(0x8008, 1, 1)), Some(&BTreeSet::from([(1, 1)])));
+    }
+
     #[test]
     fn nonterminal_call_leaf_is_not_aot_safe() {
         let mut rom = vec![0u8; 0x8000];

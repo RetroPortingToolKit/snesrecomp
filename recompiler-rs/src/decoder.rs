@@ -996,6 +996,62 @@ pub fn decode_function(
     end: Option<u32>,
     env: &DecodeEnv,
 ) -> FunctionDecodeGraph {
+    // A jump onto a sibling entry is a tail edge only when the path holds no
+    // bytes of its own on the stack. With outstanding PHB/PHA/PHX/PHY/PHD/...
+    // the sibling's pulls consume this entry's pushes, and split there its
+    // RTS looks like an outer-caller return (issue #323). Decode such
+    // siblings through, as for a pending PHP, until no split site holds a
+    // positive local stack delta.
+    let mut through: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    loop {
+        let graph = decode_function_pass(rom, bank, start, entry_m, entry_x, end, env, &through);
+        let Some(sib) = env.sibling_entry_pcs else {
+            return graph;
+        };
+        let before = through.len();
+        through.extend(sibling_splits_with_pending_push(&graph, sib));
+        if through.len() == before {
+            return graph;
+        }
+    }
+}
+
+/// 16-bit sibling entry PCs this graph splits at while the jumping path
+/// holds a positive local stack delta.
+fn sibling_splits_with_pending_push(
+    graph: &FunctionDecodeGraph,
+    sib: &std::collections::BTreeSet<u32>,
+) -> Vec<u32> {
+    let (out_states, _) = stack_delta_dataflow(graph);
+    let mut out = Vec::new();
+    for di in graph.insns() {
+        for successor in &di.successors {
+            let pc16 = successor.pc & 0xFFFF;
+            if graph.contains(successor) || !sib.contains(&pc16) {
+                continue;
+            }
+            let pending = out_states.get(&di.key).is_some_and(|states| {
+                states.iter().any(|state| matches!(state, Some(v) if *v > 0))
+            });
+            if pending {
+                out.push(pc16);
+            }
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_function_pass(
+    rom: &[u8],
+    bank: u32,
+    start: u32,
+    entry_m: u8,
+    entry_x: u8,
+    end: Option<u32>,
+    env: &DecodeEnv,
+    through: &std::collections::BTreeSet<u32>,
+) -> FunctionDecodeGraph {
     let mapping = env.rom_mapping;
     let reloc: &[RelocRegion] = env.reloc_regions.unwrap_or(&[]);
     let data_regions = env.data_regions;
@@ -1069,6 +1125,7 @@ pub fn decode_function(
                 && sib.contains(&pc)
                 && !pred_in_territory
                 && key.p_stack.is_empty()
+                && !through.contains(&pc)
             {
                 let boundary = (addr24(bank, pred_pc as u32), key.clone());
                 if !graph.boundary_exits.contains(&boundary) {
@@ -2360,6 +2417,18 @@ fn entry_stack_restore_tcs_keys(graph: &FunctionDecodeGraph) -> HashSet<DecodeKe
 /// Local guest-stack deltas reaching each architectural return instruction.
 /// `None` is an indeterminate height after TCS/TXS.
 fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSet<Option<i32>>> {
+    stack_delta_dataflow(graph).1
+}
+
+/// Per-key local stack deltas after each non-return instruction executes
+/// (what its successors receive), and the deltas reaching each return.
+#[allow(clippy::type_complexity)]
+fn stack_delta_dataflow(
+    graph: &FunctionDecodeGraph,
+) -> (
+    HashMap<DecodeKey, HashSet<Option<i32>>>,
+    HashMap<u32, HashSet<Option<i32>>>,
+) {
     fn local_delta(ins: &Insn) -> Option<i32> {
         if ins.dispatch_consumed_stack_bytes != 0 {
             return Some(-(ins.dispatch_consumed_stack_bytes as i32));
@@ -2389,12 +2458,13 @@ fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSe
 
     let restoring_tcs = entry_stack_restore_tcs_keys(graph);
     let Some(entry) = graph.entry.as_ref() else {
-        return HashMap::new();
+        return (HashMap::new(), HashMap::new());
     };
     let mut in_states: HashMap<DecodeKey, HashSet<Option<i32>>> =
         HashMap::from([(entry.clone(), HashSet::from([Some(0)]))]);
     let mut worklist = vec![entry.clone()];
     let mut returns: HashMap<u32, HashSet<Option<i32>>> = HashMap::new();
+    let mut out_states: HashMap<DecodeKey, HashSet<Option<i32>>> = HashMap::new();
     while let Some(key) = worklist.pop() {
         let Some(di) = graph.get(&key) else {
             continue;
@@ -2423,6 +2493,7 @@ fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSe
                 });
             }
         }
+        out_states.entry(key.clone()).or_default().extend(next_states.iter().copied());
         for successor in &di.successors {
             if !graph.contains(successor) {
                 continue;
@@ -2436,7 +2507,7 @@ fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSe
             }
         }
     }
-    returns
+    (out_states, returns)
 }
 
 /// Deterministic structured diagnostic for the env-gated solver snapshot.
