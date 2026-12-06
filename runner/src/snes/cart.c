@@ -414,7 +414,11 @@ static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr) {
   }
   uint8_t *rom = cart_getRomPtr(cart, bank, adr);
   if (rom) return *rom;
-  assert(0);
+  /* Unmapped cartridge address ($6000-$7FFF without RAM, WRAM banks, empty
+   * image). A guest can read these, so never assert. The CPU bus substitutes
+   * its open-bus latch for the unmapped window before reaching this point;
+   * other callers get 0, as in cart_readLorom. */
+  cpu_trace_offrails("cart_readHirom", (uint32_t)bank << 16 | adr);
   return 0;
 }
 
