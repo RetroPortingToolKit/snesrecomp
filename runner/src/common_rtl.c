@@ -335,6 +335,7 @@ uint8_t rtl_cpu_open_bus(void) { return g_cpu.open_bus; }
 void RtlApuUseMasterClock(bool on, uint32_t lead) {
   rtl_apu_master_clock();
   s_apu_master = on;
+  apu_set_master_timeline(on);
   if (!getenv("SNESRECOMP_APU_LEAD")) s_apu_lead = lead;
 }
 static RtlCpuAccessClockHook s_cpu_access_clock;

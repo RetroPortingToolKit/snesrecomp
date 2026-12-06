@@ -135,6 +135,21 @@ bool apu_reference_mesen(void) {
   return mesen;
 }
 
+/* The bsnes power-on (the SPC's first instruction at cycle 0) is part of the
+ * master-clock timeline, like the port edges: other builds keep the 3-cycle
+ * reset their timing was measured with. SNESRECOMP_APU_REFERENCE=bsnes|mesen
+ * picks either outright. RtlApuUseMasterClock reports the timeline here; the
+ * environment switch covers hosts that select it before the first reset. */
+static bool s_apu_master_timeline;
+void apu_set_master_timeline(bool on) { s_apu_master_timeline = on; }
+static bool apu_reset_bsnes(void) {
+  const char *e = getenv("SNESRECOMP_APU_REFERENCE");
+  if (e && !strcmp(e, "mesen")) return false;
+  if (e && !strcmp(e, "bsnes")) return true;
+  const char *m = getenv("SNESRECOMP_APU_MASTER_CLOCK");
+  return s_apu_master_timeline || (m && m[0] == '1');
+}
+
 void apu_reset(Apu* apu) {
   apu->romReadable = true; // before resetting spc, because it reads reset vector from it
   spc_reset(apu->spc);
@@ -159,7 +174,7 @@ void apu_reset(Apu* apu) {
   /* Access-exact timing: bsnes runs the IPL's first instruction from cycle 0
    * (its $F4 poll then starts on cycle 2404); MesenCE has it land on cycle
    * 2407, which a 3-cycle reset gives this core. */
-  apu->cpuCyclesLeft = apu_accessCycles() ? (apu_reference_mesen() ? 3 : 0) : 7;
+  apu->cpuCyclesLeft = apu_accessCycles() ? (apu_reset_bsnes() ? 0 : 3) : 7;
   apu->portClock = 0;
   apu->holdActive = false;
   apu->held = false;

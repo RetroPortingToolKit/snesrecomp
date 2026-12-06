@@ -106,6 +106,8 @@ Apu* apu_init();
 void apu_free(Apu* apu);
 void apu_reset(Apu* apu);
 bool apu_reference_mesen(void);
+/* The master-clock timeline is on (RtlApuUseMasterClock): power on as bsnes. */
+void apu_set_master_timeline(bool on);
 void apu_cycle(Apu* apu);
 /* Advance one bounded job. The build selects scalar clocks or native event
  * spans; both preserve port order, SPC/timer state and DSP sample edges. */
