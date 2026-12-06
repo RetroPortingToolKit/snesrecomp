@@ -155,7 +155,7 @@ bool snes_irq_hw_timing(void) {
  * last one; bsnes reaches it through its wrapped counter), with the V comparator still on the short line. Line
  * 241, H=0, is that clock. A normal line has no such match: its last dot ends at 1364, past HTIME 339's 1360. */
 static bool snes_irq_short_end_match(const Snes *snes, uint32_t v, bool parity) {
-  return v == 241u && snes->hIrqEnabled && SNES_IRQ_TARGET_H(snes) == 1360u &&
+  return snes_irq_hw_timing() && v == 241u && snes->hIrqEnabled && SNES_IRQ_TARGET_H(snes) == 1360u &&
          (!snes->vIrqEnabled || snes->vTimer == 240u) && snes_line_clocks(snes, 240u, parity) == 1360u;
 }
 
