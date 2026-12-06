@@ -66,11 +66,25 @@ int main(void) {
 
   make_lorom_header(rom, 0x31, 0x05);
   fails += check(snes_loadRom(&snes, rom, sizeof rom),
-                 "title-gated SMK Fast HiROM conversion loads");
+                 "$31/$05 HiROM DSP-1 header loads");
   fails += check(loaded_type == CART_DSP1_HIROM,
                  "SMK $31/$05 header selects HiROM DSP-1 mapping");
   fails += check(loaded_ram_size == 0x800,
                  "converted SMK keeps 2 KiB SRAM");
+
+  /* The board comes from the header fields, not the title: a renamed image
+   * (a translation or a hack) with a HiROM DSP signature maps the same way. */
+  static const uint8_t hirom_dsp[][2] = {{0x31, 0x05}, {0x31, 0x03}, {0x21, 0x03}};
+  for (size_t i = 0; i < sizeof hirom_dsp / sizeof hirom_dsp[0]; i++) {
+    loaded_type = 0;
+    make_lorom_header(rom, hirom_dsp[i][0], hirom_dsp[i][1]);
+    memcpy(rom + 0x7fc0, "ANOTHER TITLE        ", 21);
+    char msg[96];
+    snprintf(msg, sizeof msg, "renamed $%02X/$%02X header loads as HiROM DSP-1",
+             hirom_dsp[i][0], hirom_dsp[i][1]);
+    fails += check(snes_loadRom(&snes, rom, sizeof rom) &&
+                   loaded_type == CART_DSP1_HIROM, msg);
+  }
 
   loaded_type = 0;
   loaded_ram_size = -1;
