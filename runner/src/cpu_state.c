@@ -1390,32 +1390,47 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24, uint8 frame_size
     return fp(cpu);
 }
 
-static RecompReturn (*aot_resume_lookup(uint32 pc24, unsigned mx))(CpuState *) {
+/* The first variant listed for (pc24, mx) -- the one with the most
+ * instructions -- or, with `want`, that variant if it is listed. */
+static RecompReturn (*aot_resume_lookup(uint32 pc24, unsigned mx,
+                                        RecompReturn (*want)(CpuState *)))(CpuState *) {
     const uint64_t key = ((uint64_t)pc24 << 2) | mx;
     const AotResumeEntry *entries=s_program_dispatch?s_program_resumes:g_aot_resume_table;
-    unsigned lo = 0, hi = cpu_aot_resume_count();
+    const unsigned n = cpu_aot_resume_count();
+    unsigned lo = 0, hi = n;
     while (lo < hi) {
         const unsigned mid = lo + (hi - lo) / 2;
         const AotResumeEntry *e = &entries[mid];
         const uint64_t k = ((uint64_t)e->pc24 << 2) | e->mx;
         if (k < key) lo = mid + 1;
-        else if (k > key) hi = mid;
-        else return e->fn;
+        else hi = mid;
     }
+    for (; lo < n && entries[lo].pc24 == pc24 && entries[lo].mx == mx; lo++)
+        if (!want || entries[lo].fn == want) return entries[lo].fn;
     return NULL;
 }
 
-RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) {
+static RecompReturn (*aot_resume_find(CpuState *cpu, uint32 pc24,
+                                      RecompReturn (*want)(CpuState *)))(CpuState *) {
     pc24 &= 0xFFFFFFu;
     const uint8 bank = (uint8)(pc24 >> 16);
     /* Entries belong to the selected image, just like dispatch and guards. */
     if (!cpu_aot_resume_count() || cpu->emulation || bank == 0x7E || bank == 0x7F)
         return NULL;
     const unsigned mx = (unsigned)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1));
-    RecompReturn (*fn)(CpuState *) = aot_resume_lookup(pc24, mx);
+    RecompReturn (*fn)(CpuState *) = aot_resume_lookup(pc24, mx, want);
     if (!fn && dispatch_has_rom_mirror(pc24))
-        fn = aot_resume_lookup(pc24 ^ 0x800000u, mx);
+        fn = aot_resume_lookup(pc24 ^ 0x800000u, mx, want);
     return fn;
+}
+
+RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) {
+    return aot_resume_find(cpu, pc24, NULL);
+}
+
+RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
+                                      RecompReturn (*fn)(CpuState *)))(CpuState *) {
+    return fn ? aot_resume_find(cpu, pc24, fn) : NULL;
 }
 
 RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24,
