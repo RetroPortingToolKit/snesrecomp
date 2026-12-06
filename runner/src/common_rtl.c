@@ -2076,7 +2076,10 @@ uint8 *RomPtr(uint32_t addr) {
  * interpreter has settled by then and this adds nothing. Not inside a guest
  * scope, whose clock the ordinary settlement leaves alone too. */
 static void rtl_settle_refresh_for_access(void) {
-  if (g_snes && !s_guest_scope_active) snes_refresh_charge();
+  /* Only with refresh charged at the beam (SNESRECOMP_REFRESH_AT_BEAM / the
+   * master-clock timeline): the phase-accumulated default keeps settling
+   * refresh where it always has. */
+  if (g_snes && !s_guest_scope_active && snes_refresh_at_beam()) snes_refresh_charge();
 }
 
 static int _writereg_ppu_count = 0;
