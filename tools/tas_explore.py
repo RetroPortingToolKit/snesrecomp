@@ -20,9 +20,6 @@ Measured on Plok (TASVideos 4365M, bsnes 0.87): the movie alone gives the
 same 606 landings as a fully synchronized port replay, in 3.5 minutes instead
 of 8.5; 15 minutes of exploration reach 653, a level that exploring through
 the port took about 45 minutes to reach. See docs/TAS_DISCOVERY.md.
-
-For BizHawk "BSNES" (bsnes 0.87) movies the server is bsnes-oracle,
-https://github.com/rages4calm/bsnes-oracle (GPLv3, kept out of this repository).
 """
 from __future__ import annotations
 
