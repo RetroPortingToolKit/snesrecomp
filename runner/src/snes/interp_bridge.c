@@ -968,6 +968,18 @@ static InterpIdleFfStats s_idle_ff_stats;
 #define IDLE_FF_REFRESH_CLOCKS 40u
 #define IDLE_FF_MAX_STEPS 8
 
+/* Opt-in (interp_bridge.h): SNESRECOMP_IDLE_FF overrides either way. */
+static bool s_idle_ff_host;
+void interp_bridge_set_idle_ff(bool on) { s_idle_ff_host = on; }
+static bool idle_ff_on(void) {
+    static int env = -2;
+    if (env == -2) {
+        const char *e = getenv("SNESRECOMP_IDLE_FF");
+        env = e ? e[0] != '0' : -1;
+    }
+    return env >= 0 ? env : s_idle_ff_host;
+}
+
 void interp_bridge_select_idle_loops(const IdleLoopTable *table) {
     s_idle_loops = table && table->count ? table : NULL;
     memset(s_idle_loop_heads, 0, sizeof s_idle_loop_heads);
@@ -1192,7 +1204,7 @@ static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
  * iterations charged; execution continues at the head. */
 uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
                                     uint64_t max_iterations) {
-    if (!s_idle_loops || cpu->emulation || !idle_loop_head_bit(head_pc24))
+    if (!s_idle_loops || !idle_ff_on() || cpu->emulation || !idle_loop_head_bit(head_pc24))
         return 0;
     const IdleLoopEntry *first;
     const unsigned n = idle_loop_find(head_pc24,
@@ -3282,7 +3294,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * iteration from the same state, charge the iterations that end
          * before the next event and come back here, at the head, to run the
          * rest normally. */
-        if (auto_quiescent && s_idle_loops && steps > 0 &&
+        if (auto_quiescent && s_idle_loops && steps > 0 && idle_ff_on() &&
             ((pc_before ^ edge_from) & 0xFF0000u) == 0 &&
             (uint16_t)pc_before < (uint16_t)edge_from &&
             (uint16_t)((uint16_t)edge_from - (uint16_t)pc_before) < 64u &&

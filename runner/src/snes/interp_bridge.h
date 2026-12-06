@@ -198,6 +198,10 @@ void interp_bridge_clear_idle_polls(void);
  * time as interpreting them; the rest run normally. Host configuration, like
  * the idle polls above; selecting a program module selects its table. */
 void interp_bridge_select_idle_loops(const IdleLoopTable *table);
+/* Off by default: the fast-forward runs only after a host opts in, or with
+ * SNESRECOMP_IDLE_FF set (either way, overriding the host). Off, a table
+ * loop runs every iteration, as before. */
+void interp_bridge_set_idle_ff(bool on);
 /* The compiled tier's entry: `cpu` at the head of a table loop whose previous
  * iteration it has just executed from this same state. Returns the
  * iterations charged; execution continues at the head. */

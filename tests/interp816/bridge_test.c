@@ -1063,6 +1063,7 @@ static void ff_case(const char *what, const uint8_t *code, int len, int skips) {
 }
 
 static void idle_loop_ff_cases(void) {
+    interp_bridge_set_idle_ff(true);   /* opt-in (interp_bridge.h) */
     static const uint8_t wait_dp[] = {0xA5,0x10, 0xF0,0xFC};          /* LDA $10 / BEQ */
     static const IdleLoopStep wait_dp_steps[] = {
         { 0, 0xA5, 2, 3, IDLE_STEP_DP, 1, SNES_MODE_DP, 0x10 },
@@ -1299,6 +1300,19 @@ static void idle_loop_ff_cases(void) {
       CHECK(it == 0 && g_c.master_cycles == 1000, "compiled entry skipped a device poll"); }
 
     g_test_refresh_lines = 0;
+    printf("[S30] off by default: the switch keeps a table loop spinning\n");
+    interp_bridge_set_idle_ff(false);
+    { memset(RAM, 0, MEMSZ); init_cpu();
+      g_c.emulation = 0; g_c._flag_I = 1; cpu_mirrors_to_p(&g_c);
+      load(0x8900, wait_dp, sizeof wait_dp);
+      interp_bridge_select_idle_loops(&g_ff_table);
+      g_c.master_cycles = 1000; g_test_snes.beamMasterLast = 1000;
+      g_c.A = 0; g_c._flag_Z = 1; cpu_mirrors_to_p(&g_c);
+      interp_bridge_set_master_deadline(1000 + 50003);
+      const uint64_t it = interp_bridge_idle_loop_ff(&g_c, 0x008900, UINT64_MAX);
+      interp_bridge_set_master_deadline(0);
+      interp_bridge_select_idle_loops(NULL);
+      CHECK(it == 0 && g_c.master_cycles == 1000, "switch off: compiled entry skipped %llu", (unsigned long long)it); }
     g_test_cart.rom = g_cart_rom_saved;
 
 }
