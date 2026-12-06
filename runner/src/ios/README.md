@@ -12,6 +12,6 @@ The lifecycle host starts the adapter once, suspends simulation on background en
 
 ## Integration still required
 
-This is not yet a complete port of SnesDesktopHostGame. The desktop host's startup path still combines engine setup with window/audio/renderer initialization, and substantial loop-owned features (netplay admission, overlays, pacing, input polling, and audio ownership) have not yet been moved behind reusable platform operations. The title's snesrecomp_ios_game() adapter, rollback binding, native renderer/surface, SDL touch/controller event routing, and iOS audio-session adapter are not wired here.
+This is not yet a complete port of SnesDesktopHostGame. The title-descriptor startup policy is now normalized by the shared `desktop/host_startup.c` helper (window/launcher identity, build version, simulation rate, and default SNES field dimensions), rather than being recomputed inline by the desktop entry point. The desktop host still owns engine boot and combines it with window/audio/renderer initialization; substantial loop-owned features (netplay admission, overlays, pacing, input polling, and audio ownership) have not yet been moved behind reusable platform operations. The title's snesrecomp_ios_game() adapter, rollback binding, native renderer/surface, SDL touch/controller event routing, and iOS audio-session adapter are not wired here.
 
 Do not advertise this as a runnable game or IPA. Build and runtime validation must follow the remaining host extraction and title-adapter work.
