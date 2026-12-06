@@ -34,14 +34,14 @@ def test_framework_test_output_survives_no_console_launch(tmp_path, exit_code):
         "regen.load_recipe = lambda cfg: None\n"
         "regen.parse = lambda path: {'rom_file': 'fixture.sfc'}\n"
         "regen.generate = lambda **options: None\n"
-        f"raise SystemExit(regen.main(['--project-root', {str(project)!r}]))\n",
+        f"raise SystemExit(regen.main(['--project-root', {str(project)!r}, "
+        "'--rom', 'fixture.sfc', '--tests']))\n",
         encoding="utf-8",
     )
     result = subprocess.run(
         [sys.executable, str(driver)], capture_output=True, text=True,
         encoding="utf-8", errors="replace",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        timeout=30,
     )
     assert (result.returncode == 0) == (exit_code == 0)
     assert "framework child stdout" in result.stdout

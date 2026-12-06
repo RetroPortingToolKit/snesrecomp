@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+from shared_mod_core import link_flags
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SRC = REPO / 'runner' / 'src'
@@ -34,6 +35,8 @@ def test_host_args_contract():
              '-I', str(SRC), str(TEST),
              str(SRC / 'host_args.c'), str(SRC / 'host_paths.c'),
              str(SRC / 'snes' / 'tier2_capture.c'), str(SRC / 'sha256.c'),
+             '-I', str(REPO / 'external/shared-cores/recomp-mod-core/include'),
+             *link_flags(),
              '-o', str(exe)],
             capture_output=True, text=True, timeout=300)
         if build.returncode != 0:

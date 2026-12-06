@@ -23,6 +23,10 @@ def test_rejected_snapshot_preserves_machine_and_host(tmp_path):
     rtl = (RUNTIME / 'common_rtl.c').read_text(encoding='utf-8')
     snes = (RUNTIME / 'snes/snes.c').read_text(encoding='utf-8')
     parts = [Path(__file__).with_name('transaction_fixture.c').read_text(encoding='utf-8')]
+    # Use the production replay load notification and its real sequence state.
+    replay = (RUNTIME / 'diagnostics/replay_session.c').read_text(encoding='utf-8')
+    parts.append('static uint64_t load_sequence;\n')
+    parts.append(function(replay, 'SnesReplaySessionStateLoaded('))
     for file, name in [('cpu','cpu'),('apu','apu'),('dsp','dsp'),('spc','spc'),('dma','dma'),('ppu','ppu')]:
         parts.append(function((RUNTIME / f'snes/{file}.c').read_text(encoding='utf-8'), f'{name}_saveload('))
     dsp = (RUNTIME / 'snes/dsp.c').read_text(encoding='utf-8')

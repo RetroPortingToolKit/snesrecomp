@@ -5,6 +5,11 @@ set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 mkdir -p build
+MOD_CORE="$ROOT/external/shared-cores/recomp-mod-core"
+"${CXX:-g++}" -std=c++17 -O1 -I "$MOD_CORE/include" \
+    -c "$MOD_CORE/src/runtime.cpp" -o build/bridge_mod_core.o
+MOD_CXX_LIB=-lstdc++
+case "$(uname -s)" in Darwin) MOD_CXX_LIB=-lc++ ;; esac
 # _POSIX_C_SOURCE because -std=c11 is strict ISO: it hides setenv() (phase 1's
 # bridge_test) and gmtime_r() (tier2_capture.c), so phase 1 has never compiled
 # on Linux. Pre-existing on both main and this branch.
@@ -24,6 +29,10 @@ for fused in 0 1; do
         tests/interp816/bridge_test.c \
         runner/src/snes/interp816.c runner/src/snes/interp_bridge.c \
         runner/src/snes/tier2_capture.c runner/src/sha256.c \
+        -I external/shared-cores/recomp-mod-core/include \
+        external/shared-cores/recomp-mod-core/src/rmod_sha256.c \
+        external/shared-cores/recomp-mod-core/src/rmod_crc32.c \
+        build/bridge_mod_core.o $MOD_CXX_LIB \
         runner/src/snes/cx4.c -lm -o build/bridge_test_$fused
     ./build/bridge_test_$fused
     ./build/bridge_test_$fused --native-yield-budget
