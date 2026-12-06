@@ -447,6 +447,29 @@ static void finish_irq_approach(void) {
 /* NMI can still fire late in this field: it is off and RDNMI is still set. */
 static bool late_nmi_possible(void) { return !g_snes->nmiEnabled && g_snes->rdnmiPending; }
 
+/* Late-NMI event stop (beam_frame_driver.h). */
+static bool s_late_nmi_event_host;
+void snes_beam_frame_driver_set_late_nmi_event(bool on) { s_late_nmi_event_host = on; }
+static bool late_nmi_event_on(void) {
+  static int env = -2;
+  if (env == -2) {
+    const char *e = getenv("SNESRECOMP_LATE_NMI_EVENT");
+    env = e ? e[0] != '0' : -1;
+  }
+  return env >= 0 ? env : s_late_nmi_event_host;
+}
+/* The enabling write's instruction is running: end the slice at the next
+ * boundary, in either tier. The NMI is an event there, so no hle_func helper
+ * may run across it either. */
+static void stop_after_nmi_enable(void) {
+  const uint64_t now = g_cpu.master_cycles;
+  if (!s_deadline || now >= s_deadline) return;
+  s_deadline = now;
+  if (now < s_hard_deadline) s_hard_deadline = now;
+  interp_bridge_set_master_deadline(now);
+  interp_bridge_set_event_deadline(now);
+}
+
 /* The field's NMI line rises at H=BFD_NMI_LINE_CLOCKS of V=225. */
 static void wai_wake_for_nmi(void) {
   if (!s_wai_halted || !snes_irq_hw_timing()) return;
@@ -493,17 +516,31 @@ static void run_frame_exact(void) {
     if (s_wai_halted && irq_line_asserted())
       wai_wake(wai_irq_rise());
     if (!s_wai_halted && !irq_wanted()) {
-      /* While a late NMI is possible, one instruction per slice. */
-      const bool watch = !booting && late_nmi_possible() && late_steps < BFD_MAX_LATE_NMI_STEPS;
+      /* While a late NMI is possible, one instruction per slice, or (event
+       * stop) ordinary slices that the enabling write ends. */
+      const bool late = !booting && late_nmi_possible();
+      const bool event = late && late_nmi_event_on();
+      const bool watch = late && !event && late_steps < BFD_MAX_LATE_NMI_STEPS;
       const uint64_t before = g_cpu.master_cycles;
       uint64_t deadline = watch ? before + 1u : next_refresh_stop(before);
       if (deadline > cpu_end) deadline = cpu_end;
       /* A refresh stop before the field end: only the field end is hard. A
        * watch step is hard, but only the CPU can act at it. */
       const uint64_t hard = watch || deadline >= frame_end ? deadline : frame_end;
+      if (event) g_snes_late_nmi_hook = stop_after_nmi_enable;
       if (run_slice(deadline, hard, deadline < frame_end ? frame_end : hard))
         slices--;
+      if (event) g_snes_late_nmi_hook = NULL;
       if (!s_wai_halted) finish_nmi_approach(frame_end);
+      if (event && g_cpu.master_cycles > before && g_cpu.master_cycles < frame_end &&
+          g_snes->nmiEnabled && g_snes->rdnmiPending) {
+        /* The slice ended after the enabling write: as the watch step below. */
+        slices--;
+        (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u,
+                        g_cpu.master_cycles + 1u);
+        take_nmi(frame_end);
+        continue;
+      }
       if (watch && g_cpu.master_cycles > before && g_cpu.master_cycles < frame_end) {
         late_steps++;
         slices--;

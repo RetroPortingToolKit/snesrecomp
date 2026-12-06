@@ -46,6 +46,16 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
  *    instructions, and keeps the beam where the CPU is after each slice. */
 bool snes_beam_frame_driver_exact(void);
 
+/* Late-NMI event stop (opt-in; SNESRECOMP_LATE_NMI_EVENT overrides either
+ * way). While an NMI enabled inside vblank could still fire, the exact rules
+ * run one instruction per slice to find the instruction that enables it, so
+ * compiled code yields at once and the rest of vblank runs interpreted. With
+ * this on, the $4200 write that raises NMITIMEN.7 (the only CPU action that
+ * can fire it) ends the slice at the next instruction boundary instead, the
+ * NMI follows one instruction later as before, and the slices between run
+ * compiled. */
+void snes_beam_frame_driver_set_late_nmi_event(bool on);
+
 /* Host hooks for the exact rules, all optional: instrumentation and host
  * features, never needed for correctness. */
 typedef struct SnesBeamFrameHooks {

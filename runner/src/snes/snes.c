@@ -23,6 +23,8 @@
 #include "sdd1.h"
 #include "../ppu_dma_trace.h"
 
+void (*g_snes_late_nmi_hook)(void);
+
 /* Master clocks charged for general DMA since power-on (snes.h). */
 uint64_t g_snes_dma_charged;
 
@@ -1262,7 +1264,11 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
           nmi_log++;
         }
       }
+      const bool nmi_was_enabled = snes->nmiEnabled;
       snes->nmiEnabled = val & 0x80;
+      if (!nmi_was_enabled && snes->nmiEnabled && snes->rdnmiPending &&
+          g_snes_late_nmi_hook)
+        g_snes_late_nmi_hook();
       if(!snes->hIrqEnabled && !snes->vIrqEnabled) {
         snes->inIrq = false;
       }

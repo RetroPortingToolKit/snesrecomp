@@ -146,6 +146,10 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr);
 uint8_t snes_reg_driven_bits(uint16_t adr);
 uint8_t snes_readRegOpenBus(Snes* snes, uint16_t adr, uint8_t open_bus);
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
+/* Called by a $4200 write that raises NMITIMEN.7 while RDNMI is still set
+ * (the NMI follows the next instruction). NULL: nobody watches. The exact
+ * beam driver sets it for its late-NMI event stop (beam_frame_driver.h). */
+extern void (*g_snes_late_nmi_hook)(void);
 uint16_t SwapInputBits(uint16_t x);
 
 
