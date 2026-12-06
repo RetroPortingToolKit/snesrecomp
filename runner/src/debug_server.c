@@ -33,9 +33,11 @@ typedef int socket_t;
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <limits.h>
 #include <errno.h>
 #include "debug_server.h"
+#include "program_sources.h"
 
 #ifndef SNESRECOMP_FRAME_FINGERPRINTS
 #define SNESRECOMP_FRAME_FINGERPRINTS 1
@@ -99,6 +101,7 @@ static uint8_t *s_ram = NULL;
 static uint32_t s_ram_size = 0;
 // Note: s_frame_counter pointer removed — use snes_frame_counter directly
 static volatile int s_paused = 0;
+static atomic_int s_native_capture_parked;
 static volatile int s_step_remaining = 0;  // frames remaining before auto-re-pause
 static volatile int s_run_to_frame_target = -1;  // -1 = disabled
 static volatile int s_pending_loadstate = -1;  // -1 = none, 0-11 = slot to load
@@ -6582,6 +6585,14 @@ extern void cpu_dispatch_found_totals(uint64_t *found1, uint64_t *found0);
 extern long interp_tier_hit_count(void);
 extern void interp_tier2_stats(int *sites, unsigned long long *clean,
                                unsigned long long *bail);
+static void cmd_native_plan_capture(const char *args) {
+    if (!atomic_load(&s_native_capture_parked)) {
+        send_fmt("{\"ok\":false,\"error\":\"pause the guest first\"}"); return;
+    }
+    while (*args == ' ') ++args;
+    send_fmt("{\"ok\":%s}", snes_program_sources_capture(args) ? "true" : "false");
+}
+
 static void cmd_interp_stats(const char *args) {
     (void)args;
     uint64_t f1 = 0, f0 = 0;
@@ -6634,7 +6645,6 @@ static void cmd_interp_stats(const char *args) {
              "\"found1\":%llu,\"found0\":%llu,\"found0_pct\":%.3f,"
              "\"tier_hits\":%ld,\"tier2_sites\":%d,"
              "\"tier2_clean\":%llu,\"tier2_bail\":%llu,"
-             "\"native_irq_runs\":\"unavailable\",\"native_irq_miss\":\"unavailable\","
              "\"interp_insns\":%llu,\"interp_cycles\":%llu,"
              "\"cpu_cycles\":%llu,\"master_cycles\":%llu,"
              "\"interp_cycle_pct\":%.4f,\"aot_cycle_pct\":%.4f}",
@@ -8993,6 +9003,7 @@ static const CmdEntry s_commands[] = {
     {"db_trip_get",    cmd_db_trip_get},
     {"dispatch_log_get", cmd_dispatch_log_get},
     {"interp_stats", cmd_interp_stats},
+    {"native_plan_capture", cmd_native_plan_capture},
     {"interp_profile", cmd_interp_profile},
     {"ppu_frames",     cmd_ppu_frames},
     {"ppu_dmas",       cmd_ppu_dmas},
@@ -9491,6 +9502,7 @@ void debug_server_start_paused(void) {
 }
 
 void debug_server_wait_if_paused(void) {
+    if (s_paused) atomic_store(&s_native_capture_parked, 1);
     while (s_paused) {
 #ifdef _WIN32
         Sleep(10);
@@ -9498,6 +9510,7 @@ void debug_server_wait_if_paused(void) {
         usleep(10000);
 #endif
     }
+    atomic_store(&s_native_capture_parked, 0);
 }
 
 void debug_server_on_trace_block(CpuState *cpu, uint32_t pc24) {

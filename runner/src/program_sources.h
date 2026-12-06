@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include "program_module.h"
 
 /* Generated metadata is separate from instruction bodies and original
@@ -51,6 +52,44 @@ extern "C" {
  * initialized fields. Module/source constructor ordering is immaterial. */
 int snes_program_sources_register(const SnesProgramSources *sources);
 const SnesProgramSources *snes_program_sources_find(const SnesProgramModule *program);
+
+/* Machine/plan boundaries only. No guest call performs an image check. */
+void snes_program_sources_begin(void);
+int snes_program_sources_apply(const SnesProgramModule *program,
+                               uint8_t *image, size_t size, const char *entry);
+/* An existing interpreter-only callback must not be bypassed by native C.
+ * The title declares its image offset; ordinary declared mod_hook sites do
+ * not need this exclusion. Register again for each new machine. */
+int snes_program_sources_require_interpreter(uint32_t offset, const char *entry);
+/* Diagnostic names for the selected plan's image writes. These describe
+ * provenance only; bytes/digests alone decide native eligibility. */
+int snes_program_sources_describe_range(uint32_t offset, uint32_t length,
+                                        const char *entry);
+/* Register an existing interpreter-only hook and its native exclusion.
+ * Uses the loaded cartridge's mapper, including mirrored banks. */
+void snes_program_sources_require_hook(uint32_t pc,
+    void (*hook)(CpuState *, uint32_t), const char *entry);
+const char *snes_program_sources_fingerprint(void);
+void snes_program_sources_report(FILE *out);
+/* Debug proof capture; caller holds the guest paused. Writes the loaded
+ * image and selection description to prefix.rom / prefix.json. */
+int snes_program_sources_capture(const char *prefix);
+unsigned snes_program_sources_invalidated(void);
+unsigned snes_program_sources_last_span_checks(void);
+
+/* A mod edits a private image, then commits at a quiescent guest boundary.
+ * Commit guards the entire original, applies only changed ranges and checks
+ * only source spans overlapping those ranges. Failure leaves the image and
+ * dispatch selection untouched. The original on-disk image is never used. */
+typedef struct SnesImageEdit {
+    uint8_t *image, *expected, *data;
+    size_t size;
+    const char *entry;
+} SnesImageEdit;
+int snes_image_edit_begin(SnesImageEdit *edit, uint8_t *image, size_t size,
+                           const char *entry);
+int snes_image_edit_commit(SnesImageEdit *edit);
+void snes_image_edit_cancel(SnesImageEdit *edit);
 
 #ifdef __cplusplus
 }

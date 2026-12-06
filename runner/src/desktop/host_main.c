@@ -45,6 +45,7 @@
 #include "host_api.h"
 #include "hd_gpu.h"
 #include "startup.h"
+#include "program_sources.h"
 #include "host_clock.h"
 #include "host_pad_binding.h"
 #ifdef __ANDROID__
@@ -4991,6 +4992,9 @@ error_reading:;
   if (g_mods_ready)
     snes_mod_runtime_activate_plugins_c();
 #endif
+  if (!snes_program_sources_apply(snes_program_module_active(), snes->cart->rom,
+          snes->cart->romImageSize, "activated mod plan"))
+    Die("Cannot certify the activated mod plan");
   if (game->coverage_bundle_enabled && game->coverage_bundle_enabled() &&
       !SnesCoverageBundleStart(game->game_info->title, game->game_info->save_name_prefix))
     Die("Unable to create the coverage capture folder");

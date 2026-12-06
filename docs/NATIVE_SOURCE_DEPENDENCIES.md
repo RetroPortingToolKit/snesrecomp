@@ -3,13 +3,14 @@
 Generation writes `source_reads.json` and `source_reads_v2.c` beside each
 program module. These contain offsets, lengths, SHA-256 digests and proof
 dependencies, with no cartridge bytes. The runner registers the typed data
-through `program_sources.h`. Runtime plan application and dispatch/resume
-filtering are not connected yet.
+through `program_sources.h`. Each new machine selects native bodies once
+against its loaded image, before guest execution. The desktop host finalizes
+the selection again after trusted activation plugins have run.
 
 The existing instruction bodies and dispatch/resume tables are emitted by
 the same code paths. The module's existing generator identity changes when
 generator inputs change; the new source dependency digest identifies the
-dependency graph separately.
+dependency graph separately. No image digest is checked on a guest call.
 
 ## Certification
 
@@ -58,3 +59,41 @@ tables, shared tails, discovery paths and unread data. It compares changed
 generated bodies/table rows with recorded dependencies. Additional cases
 cover postprocess calls, removed bodies and a forced host-compiler inlining
 witness. The original on-disk input is never modified.
+
+## Applying a plan
+
+`SnesInit` begins a new selection, runs the title's initialization, then
+compares recorded spans and length predicates with the actual loaded image.
+Changed producers exclude all transitive consumers, including direct C
+callers. The selector preserves known dispatch rows while clearing unsafe
+slots, and removes every resume row owned by an excluded body. The linked
+interpreter handles those entries through the ordinary counted fallback.
+An unchanged image with no interpreter-only callback requirement retains the
+original table pointers. A named whole-image node is retained on an exact
+original image, including when its analysis used a virtual RAM suffix.
+
+A title registers an existing interpreter-only callback through
+`snes_program_sources_require_hook`. The cartridge mapper resolves its image
+offset, and bodies that could bypass it are excluded with a named reason.
+Use declared `mod_hook` and `mod_operand` for behavior supported in native C;
+those sites need no interpreter-only exclusion. Requirements are reset at
+each new machine. They are title data, not an engine default for other games.
+
+For later image changes, create a `SnesImageEdit` at a quiescent guest
+boundary, edit its private `data` buffer and commit. Commit checks that the
+original image still matches the expected snapshot before changing anything.
+Only changed ranges are published; only overlapping source-span digests are
+read again. Cached producer results propagate through dependencies, and
+whole-image nodes observe any image change. A failed guard leaves the image
+and selection untouched. Cancel frees an abandoned edit.
+
+The selection fingerprint hashes the source graph, loaded image and ordered
+node mask using canonical bytes. The shared effective mod set includes it as
+`native-source=<digest>`. Plan entry labels describe changed spans in the
+exit report; labels never decide eligibility or enter the fingerprint.
+
+While the TCP debugger has parked the guest, `native_plan_capture <prefix>`
+writes a private loaded-image copy and JSON with the selected module,
+callback offsets, fingerprint and exclusions. This supports independent
+comparison with that module's generated certificate. These captures are
+debug evidence and do not belong in source or release packages.

@@ -14,6 +14,7 @@
 #include "snes/tier2_capture.h"
 #include "sha256.h"
 #include "program_module.h"
+#include "program_sources.h"
 #include "util.h"
 #include "cpu_trace.h"
 #include "debug_server.h"
@@ -65,6 +66,18 @@ const char *rtl_game_title(void) {
                                                      : "unknown";
 }
 
+void snes_program_sources_require_hook(uint32_t pc,
+    void (*hook)(CpuState *, uint32_t), const char *entry) {
+  interp_bridge_set_pre_opcode_hook(pc, hook);
+  if (!hook) return;
+  uint8_t *at = g_snes && g_snes->cart
+      ? cart_getRomPtr(g_snes->cart, pc >> 16, (uint16_t)pc) : NULL;
+  if (!at || at < g_snes->cart->rom ||
+      (size_t)(at - g_snes->cart->rom) >= g_snes->cart->romSize ||
+      !snes_program_sources_require_interpreter((uint32_t)(at - g_snes->cart->rom), entry))
+    Die("Cannot preserve the selected gameplay callback");
+}
+
 static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
   g_cpu.master_cycles += clocks;
   snes_sync_master_clock(snes, g_cpu.master_cycles);
@@ -73,6 +86,7 @@ static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
 /* Every host registers its game here, including custom presentation loops.
  * Use the existing functional counters; no trace history or listener is needed. */
 static void rtl_report_execution_at_exit(void) {
+  snes_program_sources_report(stderr);
   PpuReportFrameServices(stderr);
   dsp_reportServices(stderr, dsp_referenceClocks());
   InterpExecutionShare share;
@@ -1237,6 +1251,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
       "ROM; the rebuilt executable in build/ is the playable one.");
   return NULL;
 #else
+  snes_program_sources_begin();
   g_snes = snes_init(g_ram);
   snes_set_master_clock_charge_hook(rtl_snes_charge_master_cycles);
   snes_set_wram_write_log_hook(wlog_addr_note_direct);
@@ -1321,6 +1336,9 @@ Snes *SnesInit(const uint8 *data, int data_size) {
     dma_reset(g_snes->dma);
   }
 
+  if (data_size && !snes_program_sources_apply(snes_program_module_active(),
+          g_snes->cart->rom, g_snes->cart->romImageSize, "initial mod plan"))
+    Die("Cannot certify native code for the selected mod plan");
   g_sram = g_snes->cart->ram;
   g_sram_size = g_snes->cart->ramSize;
   return g_snes;
