@@ -2,7 +2,8 @@
 
 A project's `recomp/symbols.toml` lists the routines to compile (`[[func]]` entries with `emit = true` and the M/X widths
 they are entered with). Everything else runs in the interpreter. The tools in `tools/compile_list/` fill the list from
-the ROM, from a coverage capture, or both, without a hand-written analysis config. Each works alone on an existing project.
+the ROM, from a coverage capture, or both, without a hand-written analysis config. `tools/build_rom/build_rom.sh`
+([BUILD_ROM.md](BUILD_ROM.md)) runs them in order; each also works alone on an existing project.
 
 All of them run as `python3 -I tools/compile_list/NAME.py ...` (the `-I` is deliberate: nothing from the working
 directory is imported).
