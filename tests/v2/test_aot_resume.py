@@ -210,3 +210,145 @@ void cpu_aot_resume_miss(CpuState *cpu, uint32 key) {
 '''
     run_region_cases(tmp_path, cases=[], extra_emitted=helpers, extra_main=main,
                      harness_transform=instrument)
+
+
+def test_jsr_cross_bank_resume_rtl_uses_hardware_bank_and_stack(tmp_path):
+    """PHK; JSR trampoline; JML bank 3; deadline loop; resumed RTL.
+
+    The interpreter supplies the entry and the expected return. Exercise the
+    generated body and real resume API, then the bridge's continuation helper.
+    The JSR contract describes entry, not how many bytes RTL actually pops.
+    """
+    from test_region_pacing import _c_function, run_region_cases
+    repo = Path(__file__).resolve().parents[2]
+    infra = (repo / 'runner/src/common_cpu_infra.c').read_text(encoding='utf-8')
+    runtime = (repo / 'runner/src/cpu_state.c').read_text(encoding='utf-8')
+    bridge = (repo / 'runner/src/snes/interp_bridge.c').read_text(encoding='utf-8')
+    rom = bytearray(0x20000)
+    rom[0x19000:0x19006] = bytes.fromhex('A2 03 CA D0 FD 6B')
+    old = get_rom_mapping()
+    try:
+        set_rom_mapping(ROM_MAP_LOROM)
+        emitted = emit_function(bytes(rom), 3, 0x9000, 1, 1, func_name='CrossBank',
+                                instruction_blocks=True, region_paced=True, aot_resume=True)
+    finally:
+        set_rom_mapping(old)
+    helpers = r'''
+static uint32_t g_aot_resume_pc;
+static uint16_t g_aot_resume_entry_s;
+static uint8_t g_aot_resume_hrv, g_cpu_entry_hrv[64];
+'''
+    helpers += _c_function(infra, 'cpu_arm_aot_resume')
+    helpers += _c_function(infra, 'cpu_take_aot_resume')
+    helpers += _c_function(runtime, 'cpu_dispatch_resume_paired')
+    definition = bridge.index('static uint32_t aot_resume_return_pc(',
+                              bridge.index('static uint32_t aot_resume_return_pc(') + 1)
+    helpers += _c_function(bridge[definition:], 'aot_resume_return_pc')
+    helpers += 'void cpu_aot_resume_miss(CpuState *cpu, uint32 key) { (void)cpu; (void)key; abort(); }\n'
+    helpers += emitted
+
+    def instrument(source):
+        source = 'static unsigned long long resume_deadline;\n' + source
+        old = '(void)cpu; return 0;\n}\nint interp_bridge_lle_unwind_pending'
+        assert old in source
+        source = source.replace(old, 'return resume_deadline && cpu->master_cycles >= resume_deadline;\n}\nint interp_bridge_lle_unwind_pending')
+        # The fixture's dispatch double must publish PB like the real miss path.
+        old = '(void)site; g_other_exits++; g_other_target = pc24; cpu->S = restore;'
+        return source.replace(old, old + ' cpu->PB = (uint8)(pc24 >> 16);')
+
+    main = r'''
+  {
+    const uint8_t program[] = {0x4b,0x20,0x10,0x80,0xea};
+    const uint8_t jump[] = {0x5c,0x00,0x90,0x03};
+    const uint8_t loop[] = {0xa2,0x03,0xca,0xd0,0xfd,0x6b};
+    CpuState memory, native; Interp816 ref = {0};
+    prepare(&memory, program, sizeof program, 1, 1, 0); memory.S=0x01ff;
+    memcpy(g_ram+0x8010,jump,sizeof jump); memcpy(g_ram+0x9000,loop,sizeof loop);
+    ref.mem=&memory; ref.read=reference_read; ref.write=reference_write;
+    ref.a=memory.A; ref.x=memory.X; ref.y=memory.Y; ref.sp=memory.S;
+    ref.pc=0x8000; ref.k=0; ref.db=memory.DB; ref.dp=memory.D;
+    interp816_setFlags(&ref,memory.P); ref.e=false;
+    for (unsigned i=0;i<3;i++) interp816_runOpcode(&ref);
+    if (ref.k!=3 || ref.pc!=0x9000 || ref.sp!=0x01fc) abort();
+    native=memory; native.A=ref.a; native.X=ref.x; native.Y=ref.y;
+    native.S=ref.sp; native.PB=ref.k; native.P=interp816_getFlags(&ref);
+    native.host_return_valid=2; cpu_p_to_mirrors(&native);
+    resume_deadline=1; g_other_exits=0;
+    CrossBank_M1X1(&native);
+    if (g_other_exits!=1 || g_other_target!=0x039002 || native.X!=3) fails++;
+    resume_deadline=native.master_cycles+1; g_other_exits=0;
+    cpu_dispatch_resume_paired(&native,0x039002,0x01fc,2,CrossBank_M1X1);
+    if (g_other_exits!=1 || g_other_target!=0x039003 || native.X!=2) fails++;
+    resume_deadline=0; g_other_exits=0;
+    cpu_dispatch_resume_paired(&native,0x039003,0x01fc,2,CrossBank_M1X1);
+    cpu_mirrors_to_p(&native);
+    while (ref.k!=0 || ref.pc!=0x8004) interp816_runOpcode(&ref);
+    uint32_t returned=aot_resume_return_pc(&native,0x01fc,2,0x039002);
+    if (returned!=0x008004 || native.S!=ref.sp || native.PB!=ref.k ||
+        native.A!=ref.a || native.X!=ref.x || native.Y!=ref.y || native.D!=ref.dp ||
+        native.DB!=ref.db || native.P!=interp816_getFlags(&ref)) {
+      fprintf(stderr,"cross-bank resumed return=%06x expected=%06x S=%04x/%04x\n",
+              returned,((unsigned)ref.k<<16)|ref.pc,native.S,ref.sp); fails++;
+    }
+  }
+'''
+    run_region_cases(tmp_path, cases=[], extra_emitted=helpers, extra_main=main,
+                     harness_transform=instrument)
+
+
+def test_resume_walk_binds_actual_pop_instead_of_jsr_width(tmp_path):
+    from test_hle_func_seam import _compiler
+    from test_region_pacing import _c_function
+    cc = _compiler()
+    if not cc:
+        pytest.skip('C compiler required')
+    repo = Path(__file__).resolve().parents[2]
+    bridge = (repo / 'runner/src/snes/interp_bridge.c').read_text(encoding='utf-8')
+    source = r'''
+#include <stdint.h>
+#include <string.h>
+#include <assert.h>
+typedef struct AotResumeRec {
+  uint32_t pc; uint16_t s, entry_s; uint8_t hrv;
+} AotResumeRec;
+#define AOT_RESUME_RECS 64
+static AotResumeRec s_aot_resume[64];
+static int s_aot_resume_n, s_interp_bounce_recomp_base;
+static int cpu_entry_frame(int slot, uint16_t *entry, uint8_t *hrv, int *tail) {
+  if (slot<0 || slot>1) return 0;
+  *entry=slot==1 ? 0x1fa : 0x1fd; *hrv=2; *tail=0; return 1;
+}
+'''
+    # Skip the forward declaration when extracting the real implementation.
+    at = bridge.index('static void aot_resume_push(', bridge.index('static void aot_resume_push(')+1)
+    source += _c_function(bridge[at:], 'aot_resume_push')
+    source += _c_function(bridge, 'aot_resume_walk')
+    if 'static void aot_resume_note_return(' in bridge:
+        source += _c_function(bridge, 'aot_resume_note_return')
+    else:
+        source += 'static void aot_resume_note_return(uint32_t pc, uint16_t sp) { (void)pc; (void)sp; }\n'
+    source += r'''
+int main(void) {
+  AotResumeRec chain[64];
+  aot_resume_walk(1,0x039002,0x1fa,chain,0);
+  assert(s_aot_resume_n==2);
+  /* The child resumes, yields again at its entry S, and is captured again.
+   * Its pending caller must survive even though the bounds are equal. */
+  --s_aot_resume_n;
+  aot_resume_walk(1,0x039003,0x1fa,chain,0);
+  assert(s_aot_resume_n==2);
+  --s_aot_resume_n;
+  /* An internal return below the child entry cannot bind the parent. */
+  aot_resume_note_return(0x039004,0x1f9);
+  assert(s_aot_resume_n==1 && !s_aot_resume[0].pc);
+  /* PHK plus JSR is consumed by RTL: actual pop is three bytes. */
+  aot_resume_note_return(0x008004,0x1fd);
+  assert(s_aot_resume_n==1 && s_aot_resume[0].s==0x1fd);
+  assert(s_aot_resume[0].pc==0x008004 && s_aot_resume[0].entry_s==0x1fd);
+  return 0;
+}
+'''
+    main = tmp_path / 'resume_walk.c'; main.write_text(source)
+    exe = tmp_path / 'resume_walk.exe'
+    subprocess.run([cc, '-std=c11', str(main), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

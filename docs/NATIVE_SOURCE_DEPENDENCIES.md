@@ -123,6 +123,10 @@ the selected program, including its resume table. It is compiled out of
 release builds and is not a launcher option. The existing always-on CPU ring
 also records interpreted instruction states, compiled bridge entry/exit, and
 dispatch misses; observing these records needs no arm, pause or stepping.
+The packed P in CPU-ring records is reconstructed from the live flag mirrors.
+Compiled exit records distinguish an unwind from a completed return; unwind
+PCs name the actual suspended instruction. Pending caller resumes bind the PC
+and stack pointer of the executed return, including mixed JSR/RTL frames.
 
 An additional `title.json` native module can declare title-relative `profiles`
 for observations captured from that exact module image. The build entry passes

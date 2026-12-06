@@ -1114,7 +1114,16 @@ static void capture(CpuState *cpu, uint32_t pc24, uint8_t event_type,
     e->D = cpu->D;
     e->DB = cpu->DB;
     e->PB = cpu->PB;
-    e->P = cpu->P;
+    /* Native code keeps flags in mirrors between explicit PHP/PLP/syncs.
+     * Publish the architectural byte without mutating execution state. */
+    e->P = (uint8_t)((cpu->m_flag ? CPU_P_M : 0) |
+                    (cpu->x_flag ? CPU_P_X : 0) |
+                    (cpu->_flag_C ? CPU_P_C : 0) |
+                    (cpu->_flag_Z ? CPU_P_Z : 0) |
+                    (cpu->_flag_I ? CPU_P_I : 0) |
+                    (cpu->_flag_D ? CPU_P_D : 0) |
+                    (cpu->_flag_V ? CPU_P_V : 0) |
+                    (cpu->_flag_N ? CPU_P_N : 0));
     e->M = cpu->m_flag;
     e->XF = cpu->x_flag;
     e->event_type = event_type;
