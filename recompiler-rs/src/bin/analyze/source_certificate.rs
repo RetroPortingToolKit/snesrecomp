@@ -196,16 +196,18 @@ pub(super) fn certify(
             reloc_regions: Some(&inputs.reloc_regions),
             ..Default::default()
         };
-        let mut row = NodeReads::default();
-        row.discovery_witness = parents.get(&key).copied();
         let support_mirror = mirror_pc24(mapping, key.pc24);
-        row.compiled_support = helpers.contains_key(&key.pc24)
-            || support_mirror.is_some_and(|pc| helpers.contains_key(&pc))
-            || inline_args
-                .get(&key.pc24)
-                .copied()
-                .or_else(|| support_mirror.and_then(|pc| inline_args.get(&pc).copied()))
-                .is_some_and(|n| n != 0);
+        let mut row = NodeReads {
+            discovery_witness: parents.get(&key).copied(),
+            compiled_support: helpers.contains_key(&key.pc24)
+                || support_mirror.is_some_and(|pc| helpers.contains_key(&pc))
+                || inline_args
+                    .get(&key.pc24)
+                    .copied()
+                    .or_else(|| support_mirror.and_then(|pc| inline_args.get(&pc).copied()))
+                    .is_some_and(|n| n != 0),
+            ..Default::default()
+        };
         let replay = catch_unwind(AssertUnwindSafe(|| {
             decode_function(rom, bank, pc, key.m, key.x, end, &env)
         }));
