@@ -2,10 +2,14 @@ import pathlib
 import shutil
 import subprocess
 import os
+import sys
 
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+# These unit harnesses exercise beam timing, not the driver's unused renderer
+# and snapshot callbacks. Match the C harness linker's section collection.
+GC_SECTIONS = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
 
 
 @pytest.mark.parametrize('mode', ['on', 'off'])
@@ -100,7 +104,7 @@ def test_exact_rules(tmp_path, test, extra):
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/' + test, *extra,
         'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
-        'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+        'runner/src/snes/sdd1.c', GC_SECTIONS, '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe)], check=True)
 
 
@@ -114,7 +118,7 @@ def test_field_end_short_line(tmp_path, mode):
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/frame_driver/field_end_test.c',
         'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
-        'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+        'runner/src/snes/sdd1.c', GC_SECTIONS, '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), mode], check=True)
 
 

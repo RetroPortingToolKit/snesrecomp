@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 import pytest
+from shared_mod_core import link_flags
 
 from _helpers import make_lorom_bank0
 from v2.cfg_loader import load_bank_cfg  # noqa: E402
@@ -655,9 +656,11 @@ def test_interpreter_tier_matches_compiled_tier(tmp_path):
     src = _REPO / 'runner' / 'src'
     exe = _build(tmp_path, 'mod_hook_interp', [
         c_file, src / 'snes' / 'interp816.c', src / 'snes' / 'interp_bridge.c',
-        src / 'snes' / 'tier2_capture.c', src / 'sha256.c', _REPO / 'external' / 'shared-cores' / 'recomp-mod-core' / 'src' / 'rmod_sha256.c',
-        src / 'snes' / 'cx4.c', src / 'mod_hook.c'],
-        ('-DSNESRECOMP_TIER2_TEST=1',))
+        src / 'snes' / 'tier2_capture.c', src / 'sha256.c',
+        src / 'snes' / 'cx4.c', src / 'mod_hook.c',
+        *link_flags()],
+        ('-DSNESRECOMP_TIER2_TEST=1',
+         '-I' + str(_REPO / 'external/shared-cores/recomp-mod-core/include')))
     env = dict(os.environ, SNESRECOMP_TIER2_JOURNAL=str(tmp_path / 'j.jsonl'))
     interp = subprocess.run([str(exe)], capture_output=True, text=True,
                             cwd=tmp_path, env=env)
