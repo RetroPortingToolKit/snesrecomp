@@ -149,6 +149,10 @@ pub struct Insn {
     /// Number of explicit guest-stack bytes consumed by a synthetic dynamic
     /// call transfer (PEA/JMP = 2, PHK/PEA/JML = 3).
     pub dispatch_consumed_stack_bytes: u8,
+    /// Direct JSR/JSL to a callee declared `stack_args:N`: the callee removes
+    /// N bytes the caller pushed before the call (callee-cleaned arguments),
+    /// so the caller's local stack height drops by N across the call.
+    pub callee_stack_args: u8,
     /// PEI fused with its following RTS as an authorized internal computed
     /// transfer. The synthetic two-byte frame has no net local stack effect.
     pub dispatch_stack_pointer: bool,
@@ -193,6 +197,7 @@ impl Insn {
             dispatch_pointer_match: false,
             dispatch_popped_call_frame: false,
             dispatch_consumed_stack_bytes: 0,
+            callee_stack_args: 0,
             dispatch_stack_pointer: false,
             terminal_jsr: false,
             dispatch_runtime: false,
