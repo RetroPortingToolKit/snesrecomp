@@ -102,8 +102,11 @@ def ensure_native_analyzer(executable=None) -> pathlib.Path:
 def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
                           additional_roots=(), executable=None,
                           max_insns=4096, max_nodes=100_000,
-                          force_lle=(), rom_data=None):
-    """Run the compiled analyzer and load its stable manifest contract."""
+                          force_lle=(), rom_data=None, coverage_out=None):
+    """Run the compiled analyzer and load its stable manifest contract.
+
+    coverage_out, when set, also writes the analyzer's per-variant decoded
+    instructions there (docs/GAP_BRACKET.md); the manifest is unchanged."""
     executable = ensure_native_analyzer(executable)
     fd, temporary = tempfile.mkstemp(
         prefix="snesrecomp-native-analysis-", suffix=".json")
@@ -129,6 +132,8 @@ def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
     ]
     if all_cfg_roots:
         command.append("--all-cfg-roots")
+    if coverage_out is not None:
+        command.extend(("--coverage-out", str(pathlib.Path(coverage_out).resolve())))
     if rom_data is not None:
         command.append("--rom-stdin")
     root_values = [

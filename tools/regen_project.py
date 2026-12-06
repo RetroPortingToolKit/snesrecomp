@@ -31,6 +31,10 @@ def main(argv=None):
             aliases.append("--max-instructions")
         parser.add_argument(*aliases, type=lambda value: int(value, 0))
     parser.add_argument("--cfg-roots", action="store_true")
+    parser.add_argument("--native-coverage", type=Path, metavar="PATH",
+                        help="also write the analyzer's per-variant decoded "
+                             "instructions to PATH for tools/gap_bracket.py "
+                             "(docs/GAP_BRACKET.md)")
     parser.add_argument("--profile", "--profile-manifest", type=Path, action="append", default=[])
     parser.add_argument("--no-default-profiles", action="store_true")
     parser.add_argument("--strict-idempotent", action="store_true")
@@ -64,9 +68,11 @@ def main(argv=None):
     options = dict(rom=rom.resolve(), cfg_dir=cfg, out_dir=out_dir,
                    funcs_h=funcs_h, cfg_roots=args.cfg_roots,
                    analysis_backend=args.analysis_backend,
-                   emitter_options={key: getattr(args, key) for key in
-                                    ("max_insns", "max_nodes", "bank_shard_threshold_kib", "bank_shard_pc_span")
-                                    if getattr(args, key) is not None},
+                   emitter_options={**{key: getattr(args, key) for key in
+                                       ("max_insns", "max_nodes", "bank_shard_threshold_kib", "bank_shard_pc_span")
+                                       if getattr(args, key) is not None},
+                                    **({"native_coverage": args.native_coverage.resolve()}
+                                       if args.native_coverage else {})},
                    use_default_profiles=not args.no_default_profiles,
                    profile_manifests=[p if p.is_absolute() else project / p
                                       for p in args.profile],
