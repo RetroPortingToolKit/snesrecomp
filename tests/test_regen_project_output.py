@@ -42,6 +42,7 @@ def test_framework_test_output_survives_no_console_launch(tmp_path, exit_code):
         [sys.executable, str(driver)], capture_output=True, text=True,
         encoding="utf-8", errors="replace",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=30,
     )
     assert (result.returncode == 0) == (exit_code == 0)
     assert "framework child stdout" in result.stdout
