@@ -1,7 +1,9 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "joypad.h"
+#include "snes.h"
 
 static int check(int condition, const char *message) {
   if (!condition) {
@@ -47,6 +49,48 @@ int main(void) {
 
   fails += expect_auto_word((1u << 5) | (1u << 9),
                             0x421a, 0x0440, "p2 Down+X");
+
+  /* $4218-$421B hold what the last automatic read latched, not the live pad. Before any automatic read
+   * the live pad answers (a game that polls them without enabling auto-read still gets input). */
+  {
+    Snes snes;
+    memset(&snes, 0, sizeof(snes));
+    joypad_reset_state();
+    snes.input1_currentState = 1u << 0; /* B */
+    snes.input2_currentState = 1u << 5; /* Down */
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x4219) == 0x80,
+                   "live pad before any automatic read (p1 hi)");
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x421b) == 0x04,
+                   "live pad before any automatic read (p2 hi)");
+
+    joypad_auto_read(&snes);
+    snes.input1_currentState = 1u << 6; /* Left, after the read */
+    snes.input2_currentState = 0;
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x4219) == 0x80 &&
+                       joypad_auto_read_reg_addr(&snes, 0x4218) == 0,
+                   "latched value survives a live pad change (p1)");
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x421b) == 0x04,
+                   "latched value survives a live pad change (p2)");
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x421c) == 0 &&
+                       joypad_auto_read_reg_addr(&snes, 0x421d) == 0,
+                   "nothing on Data2 without a multitap");
+
+    joypad_auto_read(&snes);
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x4219) == 0x02,
+                   "the next automatic read latches the new pad");
+    /* The host publishes the next frame's pads after the vblank read already ran: with automatic read enabled
+     * the registers take them; with it disabled the stale latch stays. */
+    snes.autoJoyRead = true;
+    snes.input1_currentState = 1u << 7; /* Right */
+    joypad_input_updated(&snes);
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x4219) == 0x01,
+                   "new host input reaches the latch while automatic read is enabled");
+    snes.autoJoyRead = false;
+    snes.input1_currentState = 1u << 4; /* Up */
+    joypad_input_updated(&snes);
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x4219) == 0x01,
+                   "a disabled automatic read keeps the stale latch");
+  }
 
   if (fails) return 1;
   puts("auto_joypad_test: PASS");
