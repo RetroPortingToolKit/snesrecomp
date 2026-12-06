@@ -28,6 +28,7 @@ pub struct BankEntry {
     pub force_variants: Option<Vec<(u8, u8)>>, // extra (m,x) pairs to force-generate
     pub exit_mx: Option<(u8, u8)>, // callee-exit (m,x) override
     pub inline_skip: Option<i32>, // JSR-inline-param skip bytes
+    pub stack_args: Option<u8>,   // caller stack bytes the callee removes on return
     /// cfg `force_host_return:<hex>[,<hex>]` — RTS/RTL SITE addresses (parsed
     /// values, masked 24-bit; emit adds the bank) whose terminal host-returns NORMAL.
     pub force_host_return_sites: BTreeSet<u32>,
@@ -47,6 +48,7 @@ impl BankEntry {
             force_variants: None,
             exit_mx: None,
             inline_skip: None,
+            stack_args: None,
             force_host_return_sites: BTreeSet::new(),
         }
     }
@@ -811,6 +813,7 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
             let mut entry_mx: Option<(u8, u8)> = None;
             let mut entry_s_offset_val: i32 = 0;
             let mut inline_skip_val: Option<i32> = None;
+            let mut stack_args_val: Option<u8> = None;
             let mut force_variants_val: Option<Vec<(u8, u8)>> = None;
             let mut force_host_return_sites_val: BTreeSet<u32> = BTreeSet::new();
             for t in &tokens[3..] {
@@ -859,6 +862,14 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                     if let Ok(n) = v.parse::<i32>() {
                         inline_skip_val = Some(n);
                     }
+                } else if let Some(v) = t.strip_prefix("stack_args:") {
+                    // Bytes the caller pushed before the call that the callee
+                    // removes on return (e.g. a `PEA table; JSL dispatcher`
+                    // whose dispatcher consumes the PEA). 1..=8.
+                    match v.parse::<u8>() {
+                        Ok(n) if (1..=8).contains(&n) => stack_args_val = Some(n),
+                        _ => return Err(format!("{path}: func stack_args needs 1..8, got {v:?}")),
+                    }
                 } else if let Some(raw) = t.strip_prefix("force_host_return") {
                     // `force_host_return:<hex>[,<hex>]` — terminal RTS/RTL at the
                     // named SITE(s) host-returns RECOMP_RETURN_NORMAL, bypassing
@@ -884,6 +895,7 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
             be.entry_s_offset = entry_s_offset_val;
             be.exit_mx = exit_mx;
             be.inline_skip = inline_skip_val;
+            be.stack_args = stack_args_val;
             be.force_variants = force_variants_val;
             be.force_host_return_sites = force_host_return_sites_val;
             // Entry-mode seed: explicit entry_mx: wins; else *_STRAT/_ISTRAT → M1X0.
