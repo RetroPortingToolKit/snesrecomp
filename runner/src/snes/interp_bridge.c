@@ -4353,6 +4353,31 @@ RecompReturn interp_tier_dispatch_balanced(CpuState *cpu, uint32_t target_pc24,
     return cpu_unresolved_abandon_balanced(cpu, site_pc24, entry_s, hrv);
 }
 
+/* The routine whose RTS/RTL tiered down to interp_tier_dispatch_popped_return.
+ * Generated code pops its host frame immediately before that call
+ * (RecompStackPop), which leaves the frame record intact at
+ * g_recomp_yield_popped_top. Its entry S is the routine's own frame boundary
+ * (inherited for a tail-entered frame). The caller's miss_restore_s is that
+ * entry S plus the width of the computed RTS/RTL; a record that does not
+ * match one of those two widths belongs to another frame and is not used.
+ * Returns 1 only for an internal computed return (post-pop S at or below the
+ * entry S); a genuine inherited tail frame keeps the current-S boundary. */
+static int popped_return_routine_entry(const CpuState *cpu,
+                                       uint16_t miss_restore_s,
+                                       uint16_t *entry_s) {
+    const int slot = g_recomp_yield_popped_top;
+    uint16_t e; uint8_t h; int t;
+    if (slot < 0 || slot != g_recomp_stack_top || !cpu_entry_frame(slot, &e, &h, &t))
+        return 0;
+    const uint16_t width = (uint16_t)(miss_restore_s - e);
+    if (width != 2u && width != 3u)
+        return 0;
+    if ((uint16_t)(e - cpu->S) >= 0x8000u)
+        return 0;
+    *entry_s = e;
+    return 1;
+}
+
 RecompReturn interp_tier_dispatch_popped_return(CpuState *cpu,
                                                 uint32_t target_pc24,
                                                 uint32_t site_pc24,
@@ -4364,18 +4389,20 @@ RecompReturn interp_tier_dispatch_popped_return(CpuState *cpu,
     tier2_discover(site_pc24, target_pc24, mx, TIER2_KIND_DISPATCH, -1);
 
     /* A real tail target inherits the next guest frame: stop after a return
-     * crosses its current S. A computed return below the enclosing routine's
-     * post-return S is different. PHK/PEA/PEA/JML can first return through a
-     * small RTL trampoline, then execute a local suffix and its final RTS.
-     * Stopping at that first RTL would skip the suffix and resume the C caller
-     * with the enclosing return frame still on the guest stack. Keep running
-     * until that frame is consumed. The supplied post-return S already comes
-     * from the generated routine's entry contract; no opcode or bank guess is
-     * needed. Retain the current-S boundary for genuine inherited frames. */
+     * crosses its current S. An internal computed return (the post-pop S is
+     * still at or below the enclosing routine's entry S) is different.
+     * PHK/PEA/PEA/JML can first return through a small RTL trampoline, then
+     * execute a local suffix and its final RTS; stopping at that first RTL
+     * would skip the suffix and resume the C caller with the enclosing return
+     * frame still on the guest stack. Keep running until a return leaves S
+     * above the routine's own entry S, whatever width that return pops: a
+     * JSR-entered routine may jump through RTL and still end in RTS. The entry
+     * S is the routine's live frame record; miss_restore_s only adds the width
+     * of the computed RTS/RTL, so it cannot name the routine's own frame. */
     uint16_t target_entry_s = cpu->S;
-    const uint16_t remaining = (uint16_t)(miss_restore_s - cpu->S);
-    if (remaining > 0 && remaining < 0x8000u)
-        target_entry_s = (uint16_t)(miss_restore_s - 1u);
+    uint16_t routine_entry_s;
+    if (popped_return_routine_entry(cpu, miss_restore_s, &routine_entry_s))
+        target_entry_s = routine_entry_s;
     uint32_t landing = target_pc24;
     int ok = interp_bridge_run_ex2(cpu, target_pc24, target_entry_s, &landing,
                                    NULL, 0, 0, 0, 0, NULL, 0, 0);
