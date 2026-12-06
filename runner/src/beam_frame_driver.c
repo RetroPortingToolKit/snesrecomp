@@ -332,7 +332,7 @@ static bool irq_seen_by_last_instruction(void) {
 
 static void finish_irq_approach(void) {
   for (int i = 0; i < 4 && irq_wanted() && !irq_seen_by_last_instruction(); i++)
-    (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
+    (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
 }
 
 /* NMI can still fire late in this field: it is off and RDNMI is still set. */
