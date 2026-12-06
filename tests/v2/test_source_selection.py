@@ -50,6 +50,7 @@ int main(void) {
  SnesProgramSources p={.program=&plain,.nodes=nodes,.node_count=3,.spans=spans,.span_count=3,.node_spans=ids,.dependencies=dependencies,.image_size=64,.image_sha256=HASH};
  SnesProgramSources v={.program=&whole,.nodes=virtual_node,.node_count=1,.bounds=virtual_bound,.image_size=64,.image_sha256=HASH};
  assert(snes_program_sources_register(&p));assert(snes_program_sources_register(&v));
+ for(unsigned i=0;i<2048;++i) assert(snes_program_sources_describe_range(5,1,"external plan entry"));
  assert(snes_program_sources_apply(&plain,image,64,"unchanged"));
  assert(selected==table && resume_count==3 && snes_program_sources_invalidated()==0);
  char fingerprint[65];memcpy(fingerprint,snes_program_sources_fingerprint(),65);

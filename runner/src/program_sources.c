@@ -220,7 +220,11 @@ int snes_program_sources_require_interpreter(uint32_t offset, const char *entry)
 }
 
 int snes_program_sources_describe_range(uint32_t offset, uint32_t length, const char *entry) {
-    if (!length || !entry || s_origin_count == 1024 || length > UINT32_MAX - offset) return 0;
+    if (!length || !entry || length > UINT32_MAX - offset) return 0;
+    for (unsigned i = 0; i < s_origin_count; ++i)
+        if (s_origins[i].offset == offset && s_origins[i].length == length &&
+            !strcmp(s_origins[i].entry, entry)) return 1;
+    if (s_origin_count == 1024) return 0;
     s_origins[s_origin_count].offset = offset;
     s_origins[s_origin_count].length = length;
     s_origins[s_origin_count++].entry = entry;
