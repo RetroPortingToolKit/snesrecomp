@@ -10,6 +10,7 @@
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
 #include "tier2_capture.h"
+#include "cpu_trace.h"
 #include "snes.h"   /* Snes, apuCatchupCycles, snes_catchupApu */
 #include "apu.h"
 #include "superfx.h"
