@@ -64,9 +64,10 @@ RecompReturn interp_tier_dispatch_rewritten_return(CpuState *cpu,
     uint32 pc, uint32 site) {
   (void)cpu; (void)site; other_exits++; other_target = pc; return 0;
 }
-RecompReturn interp_tier_dispatch_popped_return(CpuState *cpu,
-    uint32 pc, uint32 site, uint16 restore) {
-  (void)site; other_exits++; other_target = pc; cpu->S = restore; return 0;
+RecompReturn interp_tier_dispatch_tail(CpuState *cpu, uint32 pc,
+    uint32 site, uint16 entry_s, uint8 hrv) {
+  (void)site; other_exits++; other_target = pc;
+  cpu->S = (uint16)(entry_s + hrv); return 0;
 }
 RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc,
     uint16 restore, uint32 site) {

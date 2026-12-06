@@ -48,7 +48,7 @@ def test_deeper_computed_rts_unknown_target_tiers_into_interpreter():
                         entry_m=0, entry_x=0,
                         func_name='ComputedRtsWithSavedFrame')
 
-    tier = src.index('interp_tier_dispatch_popped_return(cpu, _rpc24')
+    tier = src.index('interp_tier_dispatch_tail(cpu, _rpc24')
     miss = src.index('return cpu_dispatch_pc_from(cpu, _rpc24')
     assert '(uint16)(_entry_s - _ret_s) < 0x8000u' in src, src
     assert '!cpu_dispatch_has_entry(cpu, _rpc24)' in src, src
@@ -74,7 +74,7 @@ def test_direct_bounce_computed_rts_returns_to_owning_interpreter():
     guard = src.index('(uint16)(_entry_s - _ret_s) < 0x8000u &&')
     rewritten = src.index('interp_tier_dispatch_rewritten_return(cpu, _rpc24',
                           guard)
-    popped = src.index('interp_tier_dispatch_popped_return(cpu, _rpc24')
+    popped = src.index('interp_tier_dispatch_tail(cpu, _rpc24')
     assert 'interp_bridge_has_direct_paired_bounce()' in src[guard:rewritten], src
     assert guard < rewritten < popped, src
 
@@ -89,7 +89,7 @@ def test_partial_frame_return_uses_rewritten_return_bridge():
     partial = src.index('cpu->S - _entry_s')
     rewritten = src.index('interp_tier_dispatch_rewritten_return(cpu, _rpc24',
                           partial)
-    popped = src.index('interp_tier_dispatch_popped_return(cpu, _rpc24')
+    popped = src.index('interp_tier_dispatch_tail(cpu, _rpc24')
     assert rewritten < popped, src
 
 
