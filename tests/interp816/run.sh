@@ -24,6 +24,8 @@ for fused in 0 1; do
         tests/interp816/bridge_test.c \
         runner/src/snes/interp816.c runner/src/snes/interp_bridge.c \
         runner/src/snes/tier2_capture.c runner/src/sha256.c \
+        -I external/shared-cores/recomp-mod-core/include \
+        external/shared-cores/recomp-mod-core/src/rmod_sha256.c \
         runner/src/snes/cx4.c -lm -o build/bridge_test_$fused
     ./build/bridge_test_$fused
     ./build/bridge_test_$fused --native-yield-budget

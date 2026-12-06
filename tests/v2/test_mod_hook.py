@@ -654,8 +654,10 @@ def test_interpreter_tier_matches_compiled_tier(tmp_path):
     exe = _build(tmp_path, 'mod_hook_interp', [
         c_file, src / 'snes' / 'interp816.c', src / 'snes' / 'interp_bridge.c',
         src / 'snes' / 'tier2_capture.c', src / 'sha256.c',
-        src / 'snes' / 'cx4.c', src / 'mod_hook.c'],
-        ('-DSNESRECOMP_TIER2_TEST=1',))
+        src / 'snes' / 'cx4.c', src / 'mod_hook.c',
+        _REPO / 'external/shared-cores/recomp-mod-core/src/rmod_sha256.c'],
+        ('-DSNESRECOMP_TIER2_TEST=1',
+         '-I' + str(_REPO / 'external/shared-cores/recomp-mod-core/include')))
     env = dict(os.environ, SNESRECOMP_TIER2_JOURNAL=str(tmp_path / 'j.jsonl'))
     interp = subprocess.run([str(exe)], capture_output=True, text=True,
                             cwd=tmp_path, env=env)
