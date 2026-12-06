@@ -76,7 +76,9 @@ int main(void) {
     g_rtl_game_info=&rejecting; assert(!RtlLoadSnapshotFromMemory(snapshot,size));
     assert(!memcmp(&cpu,&before_cpu,sizeof(cpu)) && host_extra==42 && !audio_resets);
     g_rtl_game_info=&game;
+    assert(load_sequence==0);
     assert(RtlLoadSnapshotFromMemory(snapshot,size));
+    assert(load_sequence==1);
     assert(cpu.a==0x1234 && ram[70]==8 && host_extra==17);
     assert(reconciled==1 && presentation_resets==1 && audio_resets==1 && !locks);
     /* The same guest load used by rollback preserves an actively consuming

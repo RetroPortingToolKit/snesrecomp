@@ -34,6 +34,11 @@ static const RtlGameInfo *s_registered;
 void RtlRegisterGame(const RtlGameInfo *info) { s_registered = info; }
 static const DispatchEntry *s_dispatch;
 static unsigned s_dispatch_count;
+static const AotResumeEntry *s_resumes;
+static unsigned s_resume_count;
+void cpu_select_program_resumes(const AotResumeEntry *entries, unsigned count) {
+  s_resumes = entries; s_resume_count = count;
+}
 void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
                         const RamRoutineGuard *guards, unsigned guard_count) {
   (void)guards; (void)guard_count;
@@ -76,6 +81,8 @@ int main(void) {
 
   SnesProgramModule stock = {0}, other = {0};
   stock.id = "main"; stock.symbol_prefix = ""; stock.dispatch = kStockDispatch; stock.dispatch_count = 1;
+  static const AotResumeEntry stock_resumes[1] = {{0}};
+  stock.resumes = stock_resumes; stock.resume_count = 1;
   stock.rom_size = sizeof(rom); sha256_compute(rom, sizeof(rom), stock.rom_sha256);
   other.id = "testb"; other.symbol_prefix = "testb"; other.dispatch = kOtherDispatch; other.dispatch_count = 1;
   other.rom_size = sizeof(rom); memcpy(other.rom_sha256, stock.rom_sha256, 32);
@@ -148,6 +155,7 @@ int main(void) {
   CHECK(snes_variant_prepare(smw, 2, rom, sizeof(rom), &image, &image_size, &owned, err, sizeof(err)) == 1);
   CHECK(image == rom && image_size == sizeof(rom) && owned == 0);
   CHECK(s_dispatch == kStockDispatch && s_dispatch_count == 1);
+  CHECK(s_resumes == stock_resumes && s_resume_count == 1);
   CHECK(s_registered == &smw_info);
   CHECK(strcmp(RtlSaveRoot(), "cv_test_saves/variants/smw/p2") == 0);
   CHECK(snes_variant_active() == smw && snes_variant_active_profile() == 2);

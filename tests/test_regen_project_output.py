@@ -34,7 +34,8 @@ def test_framework_test_output_survives_no_console_launch(tmp_path, exit_code):
         "regen.load_recipe = lambda cfg: None\n"
         "regen.parse = lambda path: {'rom_file': 'fixture.sfc'}\n"
         "regen.generate = lambda **options: None\n"
-        f"raise SystemExit(regen.main(['--project-root', {str(project)!r}]))\n",
+        f"raise SystemExit(regen.main(['--project-root', {str(project)!r}, "
+        "'--rom', 'fixture.sfc', '--tests']))\n",
         encoding="utf-8",
     )
     result = subprocess.run(
