@@ -275,6 +275,10 @@ RecompReturn interp_bridge_aot_rti(CpuState *cpu, uint32 popped_pc24) {
 int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24) {
   (void)cpu; (void)pc24; return 0;
 }
+/* Exact compare: these fixtures map no ROM mirror. */
+int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
+  return (a & 0xFFFFFFu) == (b & 0xFFFFFFu);
+}
 
 /* Every non-host-return exit is recorded: the contract under test is that
  * none of them is taken when the helper honours the return frame. */
