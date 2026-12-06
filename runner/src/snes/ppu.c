@@ -202,7 +202,7 @@ void PpuResetWidescreenOamHistory(Ppu *ppu) {
 
 #define PPU_PORT_FIELDS(F) \
   F(vramPointer) F(vramReadBuffer) F(vramIncrementOnHigh) F(vramRemapMode) \
-  F(vramIncrement) F(cgramPointer) F(cgramSecondWrite) F(cgramBuffer) \
+  F(vramIncrement) F(cgramPointer) F(cgramSecondWrite) F(cgramBuffer) F(ppu2OpenBus) \
   F(scrollPrev) F(scrollPrev2) F(m7prev) F(mosaicStartLine) \
   F(m7startX) F(m7startY) F(hCount) F(vCount) F(hCountSecond) \
   F(vCountSecond) F(countersLatched) F(timeOver) F(rangeOver) F(evenFrame) \
@@ -3592,6 +3592,34 @@ static uint8_t ppu_objTimeIndex(const Ppu *ppu, int line, int last, uint8_t held
   return t;
 }
 
+/* An accuracy switch, read once: on unless its variable starts with '0'. */
+static bool ppu_switchOn(const char *name, int *cache) {
+  if (*cache < 0) { const char *e = getenv(name); *cache = !(e && e[0] == '0'); }
+  return *cache != 0;
+}
+
+static bool ppu_cgram15On(void) {
+  static int on = -1;
+  return ppu_switchOn("SNESRECOMP_CGRAM_15BIT", &on);
+}
+
+/* PPU2 drives only some bits of $213B-$213D and $213F; the others read the
+ * last value read from PPU2, its own open bus (fullsnes "PPU2 open bus": bit
+ * 7 of CGRAM's high byte, bits 1-7 of the counters' high bytes, bit 5 of
+ * $213F; MesenCE reads them so). The latch lives in the port residue and is
+ * zeroed by ppu_init, not saved: a bus latch, refilled by the next read.
+ * SNESRECOMP_PPU2_OPEN_BUS=0 reads them as 0. */
+static bool ppu_ppu2OpenBusOn(void) {
+  static int on = -1;
+  return ppu_switchOn("SNESRECOMP_PPU2_OPEN_BUS", &on);
+}
+
+static uint8_t ppu_ppu2Read(Ppu *ppu, uint8_t driven, uint8_t mask) {
+  if (ppu_ppu2OpenBusOn()) driven = (uint8_t)((driven & mask) | (ppu->ppu2OpenBus & ~mask));
+  ppu->ppu2OpenBus = driven;
+  return driven;
+}
+
 static int ppu_renderReadsOn(void) {
   static int on = -1;
   if (on < 0) { const char *e = getenv("SNESRECOMP_PPU_RENDER_READS"); on = !(e && e[0] == '0'); }
@@ -3612,14 +3640,56 @@ static int ppu_renderOamAddress(const Ppu *ppu) {
   return held << 2;
 }
 
-/* The CGRAM word index the PPU reads for a $213B read now, or -1 when the CPU's. */
-static int ppu_renderCgramAddress(const Ppu *ppu) {
+/* The CGRAM word index the PPU itself uses during an access to `adr` now, or
+ * -1 when the CPU's address. A partial model: on hardware the PPU fetches
+ * whatever colour the pixel at the beam needs; this knows only the backdrop
+ * (colour 0) while no sub screen layer is on, and the H window 88..1096 is
+ * the span measured against MesenCE.
+ * TODO: the colour the PPU fetches with sub screen layers on (now the CPU's
+ * address). */
+static int ppu_renderCgramIndex(const Ppu *ppu, uint16_t adr) {
   uint16_t hc, v;
-  if (!ppu_renderReadsOn() || !g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
-  if (!g_ppu_beam_hook(0x213b, &hc, &v) || v == 0 || v >= (PPU_overscan(ppu) ? 240 : 225)) return -1;
+  if (!g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
+  if (!g_ppu_beam_hook(adr, &hc, &v) || v == 0 || v >= (PPU_overscan(ppu) ? 240 : 225)) return -1;
   if (hc < 88 || hc >= 1096) return -1;
   if ((ppu->screenEnabled[1] & 0x1f) == 0) return 0;
   return -1;
+}
+
+/* The CGRAM word index the PPU reads for a $213B read now, or -1 when the CPU's. */
+static int ppu_renderCgramAddress(const Ppu *ppu) {
+  return ppu_renderReadsOn() ? ppu_renderCgramIndex(ppu, 0x213b) : -1;
+}
+
+/* ---- Writes to VRAM while the PPU renders ----
+ * Outside vblank and forced blank a $2118/$2119 write is dropped; the address
+ * still advances (fullsnes: VRAM is accessible only in V-Blank or Forced
+ * Blank; MesenCE does the same). H-blank does not help. A compiled 16-bit
+ * store to $2118 asks once for both bytes (WriteVramWord).
+ * SNESRECOMP_PPU_RENDER_VRAM_WRITES=0 stores it. Replayed raster writes and
+ * hosts without the beam hook store it as before. */
+bool ppu_vramWritable(const Ppu *ppu, uint16_t adr) {
+  static int on = -1;
+  uint16_t hc, v;
+  if (!ppu_switchOn("SNESRECOMP_PPU_RENDER_VRAM_WRITES", &on) || g_ppu_wlog_src == kPpuWlogReplay ||
+      !g_ppu_beam_hook || PPU_forcedBlank(ppu))
+    return true;
+  if (!g_ppu_beam_hook(adr, &hc, &v)) return true;
+  return v >= (PPU_overscan(ppu) ? 240 : 225);
+}
+
+/* ---- What a write to CGRAM does while the PPU renders ----
+ * A $2122 write that completes a colour while the PPU uses CGRAM (outside
+ * vblank, forced blank, line 0 and H-blank) lands on the colour the PPU is
+ * fetching, not on the CPU's address, which still advances (anomie's and
+ * fullsnes' notes on CGRAM access during rendering; MesenCE does the same).
+ * Partial, as for reads (ppu_renderCgramIndex): only the backdrop case is
+ * modelled. SNESRECOMP_PPU_RENDER_CGRAM_WRITES=0 writes to the CPU's
+ * address. Replayed raster writes keep theirs. */
+static int ppu_renderCgramWriteIndex(const Ppu *ppu) {
+  static int on = -1;
+  if (!ppu_switchOn("SNESRECOMP_PPU_RENDER_CGRAM_WRITES", &on) || g_ppu_wlog_src == kPpuWlogReplay) return -1;
+  return ppu_renderCgramIndex(ppu, 0x2122);
 }
 
 uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
@@ -3693,9 +3763,9 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       int render = ppu_renderCgramAddress(ppu);
       uint16_t color = ppu->cgram[render >= 0 ? render : ppu->cgramPointer];
       if(!ppu->cgramSecondWrite) {
-        ret = color & 0xff;
+        ret = ppu_ppu2Read(ppu, color & 0xff, 0xff);
       } else {
-        ret = ((color >> 8) & 0x7f);
+        ret = ppu_ppu2Read(ppu, (color >> 8) & 0x7f, 0x7f);
         ppu->cgramPointer++;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
@@ -3704,9 +3774,9 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
     case 0x3c: {
       uint8_t val = 0;
       if(ppu->hCountSecond) {
-        val = ((ppu->hCount >> 8) & 1);
+        val = ppu_ppu2Read(ppu, (ppu->hCount >> 8) & 1, 0x01);
       } else {
-        val = ppu->hCount & 0xff;
+        val = ppu_ppu2Read(ppu, ppu->hCount & 0xff, 0xff);
       }
       ppu->hCountSecond = !ppu->hCountSecond;
       return val;
@@ -3714,9 +3784,9 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
     case 0x3d: {
       uint8_t val = 0;
       if(ppu->vCountSecond) {
-        val = ((ppu->vCount >> 8) & 1);
+        val = ppu_ppu2Read(ppu, (ppu->vCount >> 8) & 1, 0x01);
       } else {
-        val = ppu->vCount & 0xff;
+        val = ppu_ppu2Read(ppu, ppu->vCount & 0xff, 0xff);
       }
       ppu->vCountSecond = !ppu->vCountSecond;
       return val;
@@ -3734,7 +3804,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       ppu->countersLatched = false; // TODO: only when ppulatch is set
       ppu->hCountSecond = false;
       ppu->vCountSecond = false;
-      return val;
+      return ppu_ppu2Read(ppu, val, 0xdf);
     }
     default: {
       assert(0);
@@ -4300,8 +4370,12 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     }
     case 0x18: {
-      // TODO: vram access during rendering (also cgram and oam)
+      // TODO: oam access during rendering
       uint16_t vramAdr = ppu_getVramRemap(ppu);
+      if (!ppu_vramWritable(ppu, 0x2118)) {
+        if(!ppu->vramIncrementOnHigh) ppu->vramPointer += ppu->vramIncrement;
+        break;
+      }
       ppu->vram[vramAdr & 0x7fff] = (ppu->vram[vramAdr & 0x7fff] & 0xff00) | val;
       ppu->vramWriteCount++;
       // $2118 == low byte of word; byte_addr = word << 1.
@@ -4320,6 +4394,10 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
     }
     case 0x19: {
       uint16_t vramAdr = ppu_getVramRemap(ppu);
+      if (!ppu_vramWritable(ppu, 0x2119)) {
+        if(ppu->vramIncrementOnHigh) ppu->vramPointer += ppu->vramIncrement;
+        break;
+      }
       ppu->vram[vramAdr & 0x7fff] = (ppu->vram[vramAdr & 0x7fff] & 0x00ff) | (val << 8);
       ppu->vramWriteCount++;
       // $2119 == high byte of word; byte_addr = (word << 1) + 1.
@@ -4359,7 +4437,13 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       if(!ppu->cgramSecondWrite) {
         ppu->cgramBuffer = val;
       } else {
-        ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
+        /* CGRAM is 15 bits wide (BGR555): the high byte's bit 7 is not
+         * stored (fullsnes; MesenCE does the same), so a $213B read-back
+         * gets PPU2 open bus there. SNESRECOMP_CGRAM_15BIT=0 keeps it. */
+        if (ppu_cgram15On()) val &= 0x7f;
+        const int render = ppu_renderCgramWriteIndex(ppu);
+        ppu->cgram[render >= 0 ? render : ppu->cgramPointer] = (val << 8) | ppu->cgramBuffer;
+        ppu->cgramPointer++;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
       break;
