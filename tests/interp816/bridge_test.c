@@ -31,6 +31,7 @@
 #include <ucontext.h>
 #endif
 #include "interp_bridge.h"   /* -> cpu_state.h (types, inline frame helpers) */
+#include "hle_func.h"
 #include "cpu_plain_rom_read.h"
 #ifndef SNESRECOMP_INTERP_FUSED_ROM_READ
 #define SNESRECOMP_INTERP_FUSED_ROM_READ 0
@@ -78,6 +79,12 @@ static uint32_t g_paired_target, g_paired_popped_pc;
 static int      g_nested_chain_direct;
 #define FAKE_AOT 0x008100u
 #define FAKE_AOT_2 0x008200u
+/* An hle_func PC whose stub carries max_master (S8m): the fake stub runs the
+ * helper, or near a stop the ROM bytes, as the generated stub does. */
+#define FAKE_HLE 0x008C00u
+static int      g_hle_stub;
+static uint32_t g_hle_stub_max;
+static int      g_hle_helper_ran;
 
 /* ── fakes the bridge links against (cpu_state.c provides these in prod) ── */
 /* The Phase-2 manifest recorder stamps the live frame counter on each
@@ -204,6 +211,12 @@ void snes_refresh_charge(void) {
     g_c.master_cycles += g_refresh_owed;
     g_refresh_owed = 0;
 }
+/* Compiled-code boundaries sync the beam at HDMA points (snes.c); none here. */
+uint64_t snes_next_hdma_master(const Snes *snes, uint64_t after) {
+    (void)snes;
+    (void)after;
+    return UINT64_MAX;
+}
 static void redirect_to_return(CpuState *cpu, uint32_t pc) {
     (void)cpu; (void)pc;
     interp_bridge_pre_opcode_redirect(0x008500);
@@ -308,6 +321,7 @@ int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24) {
     (void)cpu;
     pc24 &= 0xFFFFFF;
     if (g_paired_return_probe) return pc24 == g_paired_target;
+    if (g_hle_stub && pc24 == FAKE_HLE) return 1;
     return pc24 == FAKE_AOT ||
            ((g_aot_double_rewrite || g_aot_crosses_interp_owner || g_aot_nested_deadline) &&
             pc24 == FAKE_AOT_2);
@@ -352,6 +366,19 @@ static RecompReturn s8r_variant(CpuState *cpu) {
 RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
                                     uint8 frame_size) {
     cpu->host_return_valid = frame_size;
+    if (g_hle_stub && cpu_dispatch_pc_matches(pc24, FAKE_HLE)) {
+        /* emit_function.py's max_master stub. The helper: A = $77, the
+         * routine's 8 INCs as one store, and its RTL. */
+        g_aot_called++;
+        if (interp_bridge_hle_deadline_within(cpu, g_hle_stub_max))
+            return interp_tier_run_hle_rom(cpu, FAKE_HLE);
+        g_hle_helper_ran++;
+        cpu->A = 0x77;
+        RAM[0x40] = (uint8_t)(RAM[0x40] + 8);
+        cpu->master_cycles += 8 * 40 + 48;
+        cpu->S = (uint16)(cpu->S + 3);
+        return RECOMP_RETURN_NORMAL;
+    }
     if (g_paired_return_probe && pc24 == g_paired_target) {
         ++g_aot_called;
         uint16_t lo = cpu_read8(cpu, 0, ++cpu->S);
@@ -1403,6 +1430,234 @@ int main(int argc, char **argv) {
             (unsigned)interp_bridge_lle_resume_pc());
       interp_bridge_set_master_deadline(0);
       g_aot_deadline_unwind = 0; }
+
+    /* S8j: the same compiled callee, called from a host-invoked interrupt
+     * handler (interp_bridge_run_interrupt) instead of the scheduler. With a
+     * master deadline armed, the interpreter leaves a handler at its deadline
+     * and the host resumes it from the published PC, so the compiled callee's
+     * deadline must do the same: a handler that never returns (CLI, frame
+     * waits, then into the main loop) otherwise spins in a compiled wait no
+     * interrupt can reach. Without a deadline the handler runs to its RTI. */
+    for (int armed = 1; armed >= 0; armed--) {
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_aot_deadline_unwind = 1;
+      interp_bridge_set_master_deadline(armed ? 100 : 0);
+      uint8_t handler[] = {
+          0x22,0x00,0x81,0x00,                 /* JSL fake compiled root */
+          0xA9,0x5A,                           /* runs only without a yield */
+          0x40                                 /* RTI */
+      };
+      load(0x8000, handler, sizeof handler);
+      const uint16 s0 = g_c.S;
+      int rc = interp_bridge_run_interrupt(&g_c, 0x008000);
+      printf("S8j interrupt handler deadline unwind (%s)\n",
+             armed ? "deadline armed" : "no deadline");
+      CHECK(rc == 1, "rc=%d exp 1", rc);
+      CHECK(g_aot_called == 1, "aot_called=%d exp 1", g_aot_called);
+      if (armed) {
+        CHECK((g_c.A & 0xFF) == 0x00,
+              "A.lo=%02X exp 00 (handler continuation not executed)", g_c.A & 0xFF);
+        CHECK(g_c.S == (uint16)(s0 - 3),
+              "S=%04X exp %04X (compiled JSL frame retained)", g_c.S, (uint16)(s0 - 3));
+        CHECK(interp_bridge_lle_resume_pc() == 0x008100,
+              "resume=$%06X exp $008100 (compiled deadline resume)",
+              (unsigned)interp_bridge_lle_resume_pc());
+      } else {
+        CHECK((g_c.A & 0xFFFF) == 0x015A,
+              "A=%04X exp 015A (body and handler tail ran)", g_c.A & 0xFFFF);
+      }
+      CHECK(interp_bridge_guest_scope_idle(), "bridge scope not idle after the handler");
+      interp_bridge_set_master_deadline(0);
+      g_aot_deadline_unwind = 0;
+    }
+
+    /* S8k: interpreted code a compiled body tiered down to (a nested gap
+     * frame), running under a whole-program run with the beam's IRQ-latch
+     * deadline armed. A top-level run stops at the master deadline; the
+     * nested one must stop at the same point and hand it outward, so the host
+     * can deliver the interrupt and resume here. Unarmed (no beam walk), the
+     * nested run completes as before. */
+    for (int armed = 1; armed >= 0; armed--) {
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0; g_abandon_called = 0;
+      g_c.emulation = 0;
+      cpu_mirrors_to_p(&g_c);
+      g_aot_gap_walks_into_wait = 1;
+      uint8_t main_line[] = {
+          0x22,0x00,0x81,0x00,                 /* $8000: JSL fake compiled root */
+          0xA9,0x5A, 0x85,0x21,                /* $8004: LDA #$5A; STA $21 */
+          0x80,0xFE                            /* $8008: BRA $8008 (quiescent) */
+      };
+      uint8_t gap[] = {
+          0xE6,0x30,                           /* $8300: INC $30 */
+          0xA5,0x30, 0xC9,0x40,                /* $8302: LDA $30; CMP #$40 */
+          0xD0,0xF8,                           /* $8306: BNE $8300 */
+          0x6B                                 /* $8308: RTL */
+      };
+      load(0x8000, main_line, sizeof main_line);
+      load(0x8300, gap, sizeof gap);
+      g_c.master_cycles = 1000;
+      g_test_irq_latch = 0;                    /* no IRQ ahead: only the deadline */
+      interp_bridge_set_master_deadline(1000 + 400);
+      interp_bridge_set_irq_deadline(armed ? test_next_irq_latch : NULL);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      const uint32_t resume = interp_bridge_lle_resume_pc();
+      printf("S8k nested gap frame stops at the deadline (%s)\n",
+             armed ? "beam latch armed" : "not armed");
+      CHECK(g_aot_called == 1 && g_abandon_called == 0,
+            "aot_called=%d abandon=%d exp 1/0", g_aot_called, g_abandon_called);
+      if (armed) {
+        CHECK(rc == 1, "rc=%d exp 1", rc);
+        CHECK(resume >= 0x008300 && resume <= 0x008308,
+              "resume=$%06X exp inside the gap loop", (unsigned)resume);
+        CHECK(RAM[0x30] > 0 && RAM[0x30] < 0x40 && RAM[0x21] == 0,
+              "count=%02X caller=%02X: stopped mid-loop, caller not run",
+              RAM[0x30], RAM[0x21]);
+        CHECK(g_c.S == 0x01FC, "S=%04X exp 01FC (JSL frame retained)", g_c.S);
+        CHECK(interp_bridge_guest_scope_idle(), "bridge scope not idle after the stop");
+        /* The host resumes there: the loop finishes, its RTL returns to the
+         * caller, exactly once. */
+        rc = interp_bridge_run_until_quiescent(&g_c, resume);
+        CHECK(RAM[0x30] == 0x40 && RAM[0x21] == 0x5A && g_c.S == 0x01FF,
+              "resumed: count=%02X caller=%02X S=%04X exp 40/5A/01FF",
+              RAM[0x30], RAM[0x21], g_c.S);
+        CHECK(g_aot_called == 1, "compiled body re-entered: %d", g_aot_called);
+      } else {
+        /* The nested run finishes the loop; the top-level run then stops at
+         * its own deadline, at the caller's next instruction. */
+        CHECK(RAM[0x30] == 0x40 && resume == 0x008004,
+              "count=%02X resume=$%06X exp 40/$008004 (nested run completed)",
+              RAM[0x30], (unsigned)resume);
+      }
+      g_aot_gap_walks_into_wait = 0;
+    }
+
+    /* S8l: the nested run of S8k, started while the IRQ line is already
+     * asserted with I clear (it latched during the compiled caller's call).
+     * Compiled code polls before every instruction, the first one included,
+     * so the nested run must stop before its first instruction, not after it:
+     * one instruction late was FFMQ's drift with a flag routine run as ROM. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0; g_abandon_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0;
+      cpu_mirrors_to_p(&g_c);
+      g_aot_gap_walks_into_wait = 1;
+      uint8_t main_line[] = {
+          0x22,0x00,0x81,0x00,                 /* $8000: JSL fake compiled root */
+          0xA9,0x5A, 0x85,0x21,                /* $8004: LDA #$5A; STA $21 */
+          0x80,0xFE                            /* $8008: BRA $8008 (quiescent) */
+      };
+      uint8_t gap[] = {
+          0xE6,0x30,                           /* $8300: INC $30 */
+          0xA5,0x30, 0xC9,0x40,                /* $8302: LDA $30; CMP #$40 */
+          0xD0,0xF8,                           /* $8306: BNE $8300 */
+          0x6B                                 /* $8308: RTL */
+      };
+      load(0x8000, main_line, sizeof main_line);
+      load(0x8300, gap, sizeof gap);
+      g_c.master_cycles = 1000;
+      g_test_irq_latch = 0;
+      g_test_snes.inIrq = true;                /* latched before the nested run */
+      interp_bridge_set_master_deadline(1000 + 100000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      const uint32_t resume = interp_bridge_lle_resume_pc();
+      printf("S8l nested run checks the IRQ line before its first instruction\n");
+      CHECK(rc == 1 && resume == 0x008300 && RAM[0x30] == 0,
+            "rc=%d resume=$%06X count=%02X exp 1/$008300/00 (stopped before INC)",
+            rc, (unsigned)resume, RAM[0x30]);
+      CHECK(g_c.S == 0x01FC, "S=%04X exp 01FC (JSL frame retained)", g_c.S);
+      g_test_snes.inIrq = false;               /* the host took the interrupt */
+      rc = interp_bridge_run_until_quiescent(&g_c, resume);
+      CHECK(RAM[0x30] == 0x40 && RAM[0x21] == 0x5A && g_c.S == 0x01FF,
+            "resumed: count=%02X caller=%02X S=%04X exp 40/5A/01FF",
+            RAM[0x30], RAM[0x21], g_c.S);
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_aot_gap_walks_into_wait = 0;
+    }
+
+    /* S8m: an hle_func whose stub carries max_master (emit_function.py),
+     * reached by an interpreted call (the bounce) and by a jump (the
+     * interpreter's arrival check). Far from any stop the helper runs. With
+     * the master deadline inside the routine, and the beam's latch armed, the
+     * stub runs the ROM bytes, which stop at the deadline: the run hands the
+     * routine's PC to the host, which finishes it interpreted. The jump
+     * arrival used to abort on that unwind. Without the latch armed a nested
+     * run cannot stop, so the helper runs. A master deadline that is only a
+     * refresh stop (the exact beam driver's slices; the event deadline lies
+     * beyond it) does not keep the helper from running: it runs across it, and
+     * the caller stops right after it returns. */
+    { static const uint32_t hle_pcs[] = { FAKE_HLE };
+      CHECK(snes_hle_func_register_pcs(hle_pcs, 1), "register the hle_func PC");
+      static const struct { const char *what; int jump, armed, rom; uint64_t deadline, event; } cases[] = {
+          { "call, deadline far away: helper",            0, 1, 0, 1000 + 100000, 0 },
+          { "call, deadline inside: ROM, stops there",    0, 1, 1, 1000 + 300, 0 },
+          { "call, latch not armed: helper",              0, 0, 0, 1000 + 300, 0 },
+          { "jump, deadline far away: helper",            1, 1, 0, 1000 + 100000, 0 },
+          { "jump, deadline inside: ROM, unwind passed",  1, 1, 1, 1000 + 300, 0 },
+          { "call, refresh stop inside, event far: helper",   0, 1, 0, 1000 + 300, 1000 + 100000 },
+          { "jump, refresh stop inside, event far: helper",   1, 1, 0, 1000 + 300, 1000 + 100000 },
+          { "call, refresh stop and event inside: ROM",       0, 1, 1, 1000 + 300, 1000 + 600 },
+      };
+      for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0; g_hle_helper_ran = 0;
+        g_c.emulation = 0;
+        cpu_mirrors_to_p(&g_c);
+        g_hle_stub = 1; g_hle_stub_max = 2048;
+        uint8_t main_line[] = {
+            0x22,0x00,0x8C,0x00,               /* $8000: JSL $8C00 (or $8300) */
+            0xA9,0x5A, 0x85,0x21,              /* $8004: LDA #$5A; STA $21 */
+            0x80,0xFE                          /* $8008: BRA $8008 (quiescent) */
+        };
+        if (cases[k].jump) main_line[2] = 0x83;
+        const uint8_t trampoline[] = { 0x5C,0x00,0x8C,0x00 };  /* $8300: JML $8C00 */
+        uint8_t routine[17];
+        for (int i = 0; i < 8; i++) { routine[2 * i] = 0xE6; routine[2 * i + 1] = 0x40; } /* INC $40 */
+        routine[16] = 0x6B;                    /* RTL */
+        load(0x8000, main_line, sizeof main_line);
+        load(0x8300, trampoline, sizeof trampoline);
+        load(0x8C00, routine, sizeof routine);
+        g_c.master_cycles = 1000;
+        g_test_irq_latch = 0;
+        interp_bridge_set_master_deadline(cases[k].deadline);
+        if (cases[k].event) interp_bridge_set_event_deadline(cases[k].event);
+        interp_bridge_set_irq_deadline(cases[k].armed ? test_next_irq_latch : NULL);
+        int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+        const uint32_t resume = interp_bridge_lle_resume_pc();
+        printf("S8m hle_func max_master: %s (rc=%d resume=$%06X count=%u)\n",
+               cases[k].what, rc, (unsigned)resume, RAM[0x40]);
+        CHECK(g_aot_called == 1, "%s: stub entered %d times", cases[k].what, g_aot_called);
+        if (cases[k].rom) {
+          CHECK(g_hle_helper_ran == 0, "%s: the helper ran", cases[k].what);
+          CHECK(rc == 1 && resume >= 0x008C00 && resume < 0x008C10 && RAM[0x40] < 8,
+                "%s: rc=%d resume=$%06X count=%u exp a stop inside the routine",
+                cases[k].what, rc, (unsigned)resume, RAM[0x40]);
+          CHECK(g_c.S == 0x01FC && RAM[0x21] == 0,
+                "%s: S=%04X caller=%02X exp 01FC/00 (frame kept, caller not run)",
+                cases[k].what, g_c.S, RAM[0x21]);
+          CHECK(interp_bridge_guest_scope_idle(), "%s: bridge scope not idle", cases[k].what);
+          interp_bridge_set_master_deadline(0);
+          rc = interp_bridge_run_until_quiescent(&g_c, resume);
+          CHECK(RAM[0x40] == 8 && RAM[0x21] == 0x5A && g_c.S == 0x01FF && g_hle_helper_ran == 0,
+                "%s resumed: count=%u caller=%02X S=%04X helper=%d exp 8/5A/01FF/0",
+                cases[k].what, RAM[0x40], RAM[0x21], g_c.S, g_hle_helper_ran);
+        } else {
+          CHECK(g_hle_helper_ran == 1 && RAM[0x40] == 8,
+                "%s: helper=%d count=%u exp 1/8", cases[k].what, g_hle_helper_ran, RAM[0x40]);
+          if (cases[k].deadline > 1000 + 1000)
+            CHECK(RAM[0x21] == 0x5A && g_c.S == 0x01FF,
+                  "%s: caller=%02X S=%04X exp 5A/01FF", cases[k].what, RAM[0x21], g_c.S);
+          if (cases[k].event)   /* the refresh stop, taken at the return */
+            CHECK(rc == 1 && resume == 0x008004 && RAM[0x21] == 0 && g_c.S == 0x01FF,
+                  "%s: rc=%d resume=$%06X caller=%02X S=%04X exp 1/$008004/00/01FF",
+                  cases[k].what, rc, (unsigned)resume, RAM[0x21], g_c.S);
+        }
+        interp_bridge_set_irq_deadline(NULL);
+        interp_bridge_set_master_deadline(0);
+        g_hle_stub = 0;
+      }
+    }
 
     /* S8i: a raster IRQ latching inside region-paced compiled code. The
      * interpreter syncs the beam after every opcode and yields at the first

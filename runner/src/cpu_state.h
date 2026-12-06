@@ -711,6 +711,8 @@ void cpu_aot_resume_miss(CpuState *cpu, uint32 key);
 /* Read-only exact-AOT probe used by interpreter bounce and RTS rewriting.
  * A known LLE-only row intentionally returns false. */
 int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24);
+unsigned cpu_dispatch_entry_count(void);
+uint32 cpu_dispatch_entry_pc(unsigned index);
 /* Exact PC identity, or the same alternate bank admitted by ROM dispatch.
  * Never equate WRAM, I/O or cartridge banks just by dropping bank bit 7. */
 int cpu_dispatch_pc_matches(uint32 a, uint32 b);
@@ -803,6 +805,18 @@ RecompReturn interp_tier_run_call_frame(CpuState *cpu, uint32 target_pc24,
                                         uint32 source_pc24,
                                         uint8 frame_size,
                                         uint32 *return_pc24);
+/* `hle_func <pc> <helper> max_master:N` (docs/HLE_FUNC.md). The generated stub
+ * asks interp_bridge_hle_deadline_within whether a stop the bridge would take
+ * (the master deadline, or an IRQ latching with I clear) falls within the next
+ * `clocks` master clocks, and if so runs the routine's ROM bytes with
+ * interp_tier_run_hle_rom instead of the helper, so the stop lands at the
+ * instruction where it would without the helper. The probe is true only where
+ * that run can stop (a host that walks the beam, interp_bridge_set_irq_deadline,
+ * under a bridge frame); elsewhere the helper runs. The ROM run consumes the
+ * routine's own RTS or RTL frame; a return that pops anything else becomes
+ * SKIP_N, and a stop returns the yield unwind. */
+int interp_bridge_hle_deadline_within(const CpuState *cpu, uint32 clocks);
+RecompReturn interp_tier_run_hle_rom(CpuState *cpu, uint32 pc24);
 /* Phase-4 (opt-in) bank-miss tier-down: the body emitted for a cross-ROM-bank
  * function the static pass couldn't translate (unresolved_stubs_v2.c). Runs
  * the real ROM bytes at addr_pc24 instead of the no-op trap; bail -> the same

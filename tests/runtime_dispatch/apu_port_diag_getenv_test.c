@@ -55,6 +55,12 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
     (void)snes;
     (void)master_clock;
 }
+/* Compiled-code boundaries sync the beam at HDMA points (snes.c); none here. */
+uint64_t snes_next_hdma_master(const Snes *snes, uint64_t after) {
+    (void)snes;
+    (void)after;
+    return UINT64_MAX;
+}
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
     (void)cpu;
     (void)bank;

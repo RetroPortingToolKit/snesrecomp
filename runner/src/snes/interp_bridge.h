@@ -198,6 +198,18 @@ void interp_bridge_clear_idle_polls(void);
  */
 int interp_bridge_run(CpuState *cpu, uint32_t entry_pc24);
 
+/* Compiled-code oracle support (snes/aot_oracle.c, docs/ORACLE.md). */
+extern void (*g_interp_bridge_oracle_call)(CpuState *cpu, uint32_t target, uint8_t frame_size);
+extern void (*g_interp_bridge_oracle_collect)(uint32_t key);
+uint32_t interp_bridge_oracle_key(const CpuState *cpu, uint32_t target);  /* pc24 << 3 | E M X */
+void interp_bridge_oracle_interp_only(int on);
+void interp_bridge_oracle_exclude(uint32_t key);
+int interp_bridge_oracle_paused(void);           /* compiled bodies paused for resume */
+void *interp_bridge_oracle_keep(void);           /* malloc'd; free() it */
+void interp_bridge_oracle_restore(const void *keep);
+int interp_bridge_oracle_run_call(CpuState *cpu, uint32_t target, uint8_t frame_size,
+                                  int interpreted, uint64_t budget);
+
 /* Only for a main-thread isolated scope entered outside all guest calls.
  * Discards host call-control left behind by a bounded scope's longjmp.
  * Simulation residue must separately be restored by the scope owner. */
@@ -268,6 +280,13 @@ int interp_bridge_lle_took_quiescent(void);
  * clock reaches this value.  Event-driven game schedulers use this to prevent
  * a productive CPU/MMIO loop from running across multiple vblanks atomically. */
 void interp_bridge_set_master_deadline(uint64_t master_clock);
+/* The first stop at or after the master deadline that is an event: the next
+ * master deadline that is not a DRAM refresh point (the exact beam driver
+ * slices at those). Only hle_func max_master reads it, to let a helper run
+ * across a refresh-only stop (interp_bridge_hle_deadline_within). Every
+ * interp_bridge_set_master_deadline call clears it (0: the master deadline is
+ * itself an event), so a host that does not set it keeps the old answer. */
+void interp_bridge_set_event_deadline(uint64_t master_clock);
 void interp_bridge_reset_dynamic_cache(void);
 
 /* Optional H/V IRQ deadline for region-paced compiled code. The interpreter

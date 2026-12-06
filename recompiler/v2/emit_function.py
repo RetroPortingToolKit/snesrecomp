@@ -626,6 +626,7 @@ def emit_function(rom: bytes, bank: int, start: int,
                   sibling_entry_pcs: Optional[set] = None,
                   hle_spc_upload=None,
                   hle_func=None,
+                  hle_func_max_master=None,
                   hle_dispatch=None,
                   inline_arg_map=None,
                   terminal_jsr_sites=None,
@@ -736,6 +737,22 @@ def emit_function(rom: bytes, bank: int, start: int,
         c_helper = hle_func[start & 0xFFFF]
         variant_name = f"{base_func_name}{_variant_suffix(entry_m, entry_x)}"
         pc24 = ((bank & 0xFF) << 16) | (start & 0xFFFF)
+        # max_master:N -- the helper runs straight through a bridge stop
+        # (deadline, IRQ), so near one run the ROM bytes, which stop there.
+        # The live bank is the one the caller entered (a LoROM/HiROM mirror).
+        max_master = (hle_func_max_master or {}).get(start & 0xFFFF)
+        if max_master:
+            call = [
+                f"  RecompReturn _r;",
+                f"  if (interp_bridge_hle_deadline_within(cpu, {int(max_master)}u)) {{",
+                f"    const uint32 _pc24 = ((uint32)cpu->PB << 16) | 0x{start & 0xFFFF:04X}u;",
+                f"    _r = interp_tier_run_hle_rom(cpu, cpu_dispatch_pc_matches(0x{pc24:06X}u, _pc24) ? _pc24 : 0x{pc24:06X}u);",
+                f"  }} else {{",
+                f"    _r = {c_helper}(cpu);",
+                f"  }}",
+            ]
+        else:
+            call = [f"  RecompReturn _r = {c_helper}(cpu);"]
         return "\n".join([
             f"RecompReturn {variant_name}(CpuState *cpu) {{",
             "  extern const char *g_last_recomp_func;",
@@ -747,7 +764,7 @@ def emit_function(rom: bytes, bank: int, start: int,
             f"  cpu_trace_func_entry(cpu, 0x{pc24:06X}, \"{variant_name}\");",
             f"  cpu_trace_block(cpu, 0x{pc24:06X});",
             "  WatchdogCheck();",
-            f"  RecompReturn _r = {c_helper}(cpu);",
+            *call,
             "  RecompStackPop();",
             "  return _r;",
             "}",

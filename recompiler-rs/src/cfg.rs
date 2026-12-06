@@ -364,12 +364,27 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
             cfg.hle_spc_upload.push(pc16);
             continue;
         }
-        // hle_func <pc16> <c_function_name>
+        // hle_func <pc16> <c_function_name> [max_master:N]
+        // max_master only changes the emitted stub (recompiler/v2), not
+        // analysis; it is validated here so both parsers accept the same lines.
         if head == "hle_func" {
-            if tokens.len() != 3 {
+            if tokens.len() != 3 && tokens.len() != 4 {
                 return Err(format!(
-                    "{path}: hle_func needs <pc> <c_function_name>, got: {stripped:?}"
+                    "{path}: hle_func needs <pc> <c_function_name> [max_master:N], got: {stripped:?}"
                 ));
+            }
+            if tokens.len() == 4 {
+                let valid = tokens[3].strip_prefix("max_master:").map_or(false, |n| {
+                    !n.is_empty()
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                        && n.parse::<u32>().map_or(false, |v| v > 0)
+                });
+                if !valid {
+                    return Err(format!(
+                        "{path}: hle_func option must be max_master:N (N > 0 master clocks), got: {:?}",
+                        tokens[3]
+                    ));
+                }
             }
             let pc16 = parse_hex(tokens[1]).map_err(|e| format!("{path}: hle_func {e}"))? & 0xFFFF;
             let c_name = tokens[2];
@@ -1676,5 +1691,17 @@ mod_hook 9110 A
         ] {
             assert!(parse_bank_cfg(&format!("bank = 00\n{line}\n"), "t").is_err());
         }
+    }
+
+    #[test]
+    fn hle_func_accepts_max_master_and_rejects_other_options() {
+        let cfg = parse_bank_cfg("bank = 00\nhle_func 9776 HleTest max_master:2048\n", "t").unwrap();
+        assert_eq!(cfg.hle_func.get(&0x9776).map(String::as_str), Some("HleTest"));
+        for option in ["max_master:0", "max_master:", "max_master:+5", "max_master:2k", "frame:3"] {
+            let err = parse_bank_cfg(&format!("bank = 00\nhle_func 9776 HleTest {option}\n"), "t")
+                .unwrap_err();
+            assert!(err.contains("max_master"), "{option}: {err}");
+        }
+        assert!(parse_bank_cfg("bank = 00\nhle_func 9776 HleTest max_master:1 x\n", "t").is_err());
     }
 }

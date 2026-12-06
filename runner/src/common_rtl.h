@@ -410,6 +410,13 @@ bool RtlIsRollbackSave(void);
  * Callback-owned allocations must be made outside the scope (abort unwinds C).
  */
 typedef bool (*RtlGuestScopeCallback)(void *context);
+/* Whole-machine keep/restore around one speculative interpreted re-run, usable
+ * inside a guest call (SNESRECOMP_ORACLE only; see snes/aot_oracle.c). */
+void *RtlOracleSave(void);
+void RtlOracleLoad(const void *state);   /* restore; the state stays usable */
+void RtlOracleFree(void *state);
+size_t RtlOracleDiff(const void *a, const void *b);
+void RtlOracleSpeculative(bool on);
 bool RtlGuestScopeRun(RtlGuestScopeCallback callback, void *context,
                       uint32_t budget);
 bool RtlGuestScopeActive(void);

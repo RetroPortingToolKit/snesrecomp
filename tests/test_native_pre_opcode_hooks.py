@@ -18,7 +18,11 @@ class NativeMutableHooks(unittest.TestCase):
         start = bridge.index('enum { kInterpPreOpcodeHookSlots')
         registry = bridge[start:bridge.index('/* BRK bridge seam.', start)]
         start = bridge.index('        if (s_pre_opcode_hook_count > 0) {')
-        end = bridge.index('        /* Opt-in control-flow tripwire:', start)
+        # The hook block ends at the next step-loop block: the hle_func
+        # arrival check where present, else the control-flow tripwire.
+        end = min(bridge.find(marker, start) % (len(bridge) + 1)
+                  for marker in ('        /* An hle_func PC reached by a jump',
+                                 '        /* Opt-in control-flow tripwire:'))
         boundary = bridge[start:end]
         source = '#include <string.h>\n#include "cpu_state.h"\n#include "snes/interp_bridge.h"\n' + registry
         source += r'''

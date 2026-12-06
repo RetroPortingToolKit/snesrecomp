@@ -84,6 +84,25 @@ MODULE_NAMESPACE_HEADER = "module_namespace.h"
 MODULE_DESCRIPTOR_SOURCE = "module_v2.c"
 MOD_HOOK_SOURCE = "mod_hooks_v2.c"
 MOD_OPERAND_SOURCE = "mod_operands_v2.c"
+HLE_FUNC_SOURCE = "hle_funcs_v2.c"
+
+
+def emit_hle_func_table(pcs) -> str:
+    """Register the program's hle_func PCs, so the interpreter runs the
+    replacement on any arrival, not only calls (docs/HLE_FUNC.md)."""
+    values = ", ".join(f"0x{pc:06X}u" for pc in pcs)
+    return '\n'.join([
+        '/* Auto-generated hle_func PCs. Do NOT hand-edit. */',
+        '#include <stdlib.h>',
+        '#include "hle_func.h"',
+        '#include "program_module.h"',
+        f'static const uint32_t k_hle_pcs[] = {{{values}}};',
+        'SNES_PROGRAM_MODULE_CONSTRUCTOR(snes_hle_func_register_generated) {',
+        '  if (!snes_hle_func_register_pcs(k_hle_pcs,',
+        '          (unsigned)(sizeof(k_hle_pcs) / sizeof(k_hle_pcs[0])))) abort();',
+        '}',
+        '',
+    ])
 
 def emit_mod_operand_table(offsets) -> str:
     """Declare mod-owned immediates without exporting module-global symbols."""
@@ -1025,6 +1044,11 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
         for bank, cfg in cfg_by_bank.items()
         for site in getattr(cfg, "mod_operand", ())
     })
+    hle_func_pcs = sorted({
+        ((bank & 0xFF) << 16) | (pc16 & 0xFFFF)
+        for bank, cfg in cfg_by_bank.items()
+        for pc16 in (getattr(cfg, "hle_func", None) or {})
+    }) if enable_hle else []
     live_offsets = {rom_offset(bank, site) for bank, cfg in cfg_by_bank.items()
                     for site in getattr(cfg, "live_operand", ())}
     if live_offsets.intersection(mod_operand_offsets):
@@ -1189,6 +1213,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                                 if enable_hle and cfg is not None else None),
                 hle_func=(getattr(cfg, "hle_func", None)
                           if enable_hle and cfg is not None else None),
+                hle_func_max_master=(getattr(cfg, "hle_func_max_master", None)
+                                     if enable_hle and cfg is not None else None),
                 hle_dispatch=(getattr(cfg, "hle_dispatch", None)
                               if enable_hle and cfg is not None else None),
                 inline_arg_map=dict(inline_arg_map) or None,
@@ -1230,6 +1256,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
             planned.add(MOD_HOOK_SOURCE)
         if mod_operand_offsets:
             planned.add(MOD_OPERAND_SOURCE)
+        if hle_func_pcs:
+            planned.add(HLE_FUNC_SOURCE)
         if module_prefix:
             planned.add(MODULE_NAMESPACE_HEADER)
             # A prefixed module resolves `#include "funcs.h"` to ITS OWN
@@ -1263,6 +1291,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                              emit_mod_hook_table(mod_hook_decls, module_prefix))
         if mod_operand_offsets:
             write_if_changed(staging / MOD_OPERAND_SOURCE, emit_mod_operand_table(mod_operand_offsets))
+        if hle_func_pcs:
+            write_if_changed(staging / HLE_FUNC_SOURCE, emit_hle_func_table(hle_func_pcs))
         write_if_changed(
             staging / "unresolved_stubs_v2.c",
             "/* Manifest-driven generation: unresolved execution remains LLE. */\n")

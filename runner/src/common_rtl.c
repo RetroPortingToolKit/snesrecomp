@@ -1641,6 +1641,119 @@ bool RtlGuestScopeRun(RtlGuestScopeCallback callback, void *context,
   RtlApuUnlock();
   return ok;
 }
+/* SNESRECOMP_ORACLE (snes/aot_oracle.c): keep the whole machine around a
+ * speculative interpreted re-run of one compiled call, from INSIDE a guest
+ * call -- where RtlGuestScopeRun refuses. The same parts as the scope: the
+ * device serializer, the Snes/DMA/PPU structs, the rollback residue (g_cpu,
+ * clocks, bridge pacing) and the tail-call context. The re-run's PPU writes
+ * stay out of the raster journal and host side effects stay speculative. */
+typedef struct RtlOracleState {
+  uint8_t *saved;
+  size_t bytes;
+  uint32_t old_version;
+  RtlRollbackResidue residue;
+  Snes snes;
+  Dma dma;
+  Ppu ppu;
+  CpuTailcallContextSave tailcall;
+  const char *last_function;
+  bool speculative;
+} RtlOracleState;
+
+void *RtlOracleSave(void) {
+  if (!g_snes) return NULL;
+  RtlOracleState *s = malloc(sizeof(*s));
+  if (!s) return NULL;
+  MemorySli memory = {{&memory_sli_func}, NULL, 0, 0, true, false};
+  RtlApuLock();
+  s->old_version = snes_saveload_get_version();
+  snes_saveload_set_version(RTL_SAV_VERSION);
+  snes_saveload(g_snes, &memory.base);
+  s->bytes = memory.position;
+  s->saved = malloc(s->bytes);
+  if (!s->saved || memory.error) {
+    snes_saveload_set_version(s->old_version);
+    RtlApuUnlock();
+    free(s->saved); free(s);
+    return NULL;
+  }
+  memory.data = s->saved; memory.capacity = s->bytes; memory.position = 0;
+  snes_saveload(g_snes, &memory.base);
+  snes_saveload_set_version(s->old_version);
+  rtl_rb_residue_capture(&s->residue);
+  s->snes = *g_snes;
+  s->dma = *g_snes->dma;
+  s->ppu = *g_ppu;
+  cpu_tailcall_context_save(&s->tailcall);
+  extern const char *g_last_recomp_func;
+  s->last_function = g_last_recomp_func;
+  s->speculative = g_rtl_speculative_frame;
+  RtlApuUnlock();
+  if (memory.error) { free(s->saved); free(s); return NULL; }
+  return s;
+}
+
+void RtlOracleLoad(const void *state) {
+  const RtlOracleState *s = state;
+  if (!s) return;
+  RtlApuLock();
+  extern const char *g_last_recomp_func;
+  g_last_recomp_func = s->last_function;
+  cpu_tailcall_context_restore(&s->tailcall);
+  MemorySli memory = {{&memory_sli_func}, s->saved, s->bytes, 0, false, false};
+  uint32_t version = snes_saveload_get_version();
+  snes_saveload_set_version(RTL_SAV_VERSION);
+  snes_saveload(g_snes, &memory.base);
+  snes_saveload_set_version(version);
+  *g_snes = s->snes;
+  *g_snes->dma = s->dma;
+  *g_ppu = s->ppu;
+  rtl_rb_residue_apply(&s->residue);
+  RtlApuUnlock();
+}
+
+/* 0 when two kept machines serialize alike, else 1 + the first differing
+ * byte offset of the serialized devices (CPU registers, WRAM, PPU, APU, DMA,
+ * cartridge). The out-of-band clocks and host structs are not compared. */
+size_t RtlOracleDiff(const void *a, const void *b) {
+  const RtlOracleState *x = a, *y = b;
+  if (!x || !y) return 0;
+  /* The S-DSP output ring (sampleBuffer..sampleRead, the end of Dsp) is host
+   * audio: the audio thread drains it on its own schedule, so it is skipped.
+   * It sits after the CPU block and the APU's leading fields. */
+  static size_t ring_lo = 1, ring_hi = 0;
+  if (ring_lo > ring_hi && g_snes) {
+    MemorySli count = {{&memory_sli_func}, NULL, 0, 0, true, false};
+    cpu_saveload(g_snes->cpu, &count.base);
+    const size_t dsp_at = count.position + (offsetof(Apu, pad) + 6 - offsetof(Apu, ram)) +
+                          sizeof(g_snes->apu->timerAhead) + sizeof(g_snes->apu->dspAhead);
+    ring_lo = dsp_at + offsetof(Dsp, sampleBuffer) - offsetof(Dsp, ram);
+    ring_hi = dsp_at + sizeof(Dsp) - offsetof(Dsp, ram);
+  }
+  size_t n = x->bytes < y->bytes ? x->bytes : y->bytes;
+  for (size_t i = 0; i < n; i++) {
+    if (i >= ring_lo && i < ring_hi) { i = ring_hi - 1; continue; }
+    if (x->saved[i] != y->saved[i]) return i + 1;
+  }
+  return x->bytes != y->bytes ? n + 1 : 0;
+}
+
+void RtlOracleFree(void *state) {
+  RtlOracleState *s = state;
+  if (!s) return;
+  free(s->saved);
+  free(s);
+}
+
+/* While on, guest work is speculative: PPU writes stay out of the raster
+ * journal and host side effects that honor RtlSpeculativeFrame are off. */
+void RtlOracleSpeculative(bool on) {
+  static bool saved;
+  if (on) { saved = g_rtl_speculative_frame; g_rtl_speculative_frame = true; }
+  else g_rtl_speculative_frame = saved;
+  ppu_setGuestScope(on);
+}
+
 static bool s_loaded_execution_valid;
 /* A v6 savestate predates apu_frame_clock; it loads with the live clock, as
  * every savestate did before v7. */
@@ -2140,7 +2253,10 @@ void WriteRegWord(uint16 reg, uint16 value) {
      * syncs the beam, applies VMAIN's increment and address remap, and goes
      * through ppu_write, so both bytes reach the raster journal. A word
      * written straight into VRAM reached live memory but not the field's
-     * replay: the picture showed it one field late. */
+     * replay: the picture showed it one field late. The old word fast path
+     * also skipped VMAIN's remap: Final Fantasy Mystic Quest's font blitter
+     * ($00:8E54, VMAIN=$88, remap mode 2) built the save screen's font
+     * unremapped. */
     WriteReg(0x2118, (uint8)value);
     WriteReg(0x2119, (uint8)(value >> 8));
     return;

@@ -25,6 +25,9 @@ hle_func 9000 HleTextStep
   mirror (`$00`/`$80`) is covered automatically.
 - `<c_function>` must be a valid C identifier. The port defines it, normally
   in `src/gen_stubs.c`, as `RecompReturn HleTextStep(CpuState *cpu)`.
+- `max_master:N` (optional) is the helper's worst-case cost in master clocks.
+  Near a deadline the stub then runs the ROM bytes instead of the helper. See
+  [Deadlines](#deadlines).
 - A `func` line is optional, but it gives the stubs a readable name
   (`TextStep_M1X1` rather than `bank_00_9000_M1X1`). It is also where an exit
   width other than the entry width is declared (see
@@ -60,9 +63,10 @@ declared but reached only at runtime (`program_emit.build_emission_entries`).
 The dispatch table row lists all four, so the ROM bytes are never chosen
 because the live M/X differs from what analysis saw.
 
-The stub does **not** pop the return frame, charge cycles, check the LLE
-scheduler deadline, or change any register. Those are the helper's
-responsibility.
+The stub does **not** pop the return frame, charge cycles, or change any
+register. Those are the helper's responsibility. Without `max_master` it does
+not check the LLE scheduler deadline either; with it, it checks once, before
+the call (see [Deadlines](#deadlines)).
 
 The PC is a hard decode boundary in both the native analyzer and the Python
 emitter. Its ROM bytes are never compiled into another function's body, and
@@ -80,14 +84,46 @@ available if the helper delegates to them.
 | Compiled `JMP`/`JML`/`BRL`/branch, `ptrtail`, fall-through, a caller whose `end:` range covers the PC, `PEI`;`RTS` (`rtsstack`) | yes, as a tail transfer | the jumping function's own value |
 | RTS/RTL trampoline or other dispatch-table lookup (`cpu_dispatch_pc_from`) | yes | 0 |
 | Interpreter `JSR`/`JSL`/`JSR (abs,X)` (bounce to the dispatch row) | yes | 2 or 3 |
+| Interpreter `JMP`/`JML`/`BRL`/branch/fall-through onto the PC, including the tail of a compiled body the interpreter resumed after a yield | yes, see below | 0 |
 | Interpreter with bouncing off for the target (`SNESRECOMP_LLE_BOUNCE=0` under the LLE scheduler, `SNESRECOMP_LLE_INTERP_TARGET` or its target file, `interp_bridge_set_lle_bounce_exclusions`) | **no**, the ROM bytes run | n/a |
-| Interpreter `JMP`/`JML`/branch/fall-through onto the PC | **no**, the ROM bytes run | n/a |
+| The per-frame oracle's all-interpreted pass (`SNESRECOMP_ORACLE_FRAMES=1`, [ORACLE.md](ORACLE.md)) | **no**, the ROM bytes run, so the oracle compares the helper against the ROM | n/a |
 | Host glue calling the `void` alias (`TextStep(cpu)`) | yes | whatever the glue set |
 
-The two interpreter limitations follow from the interpreter only intercepting
-call instructions. Code that the analyzer leaves in LLE and that jumps into
-the routine runs the original. If that matters, make the jumping code
-AOT-eligible, or move the replacement to the routine the interpreter calls.
+### Interpreted jumps
+
+The generator writes every `hle_func` PC to `hle_funcs_v2.c`, which registers
+them with the interpreter (`snes_hle_func_register_pcs`, `runner/src/hle_func.h`).
+Before each opcode, the interpreter checks the PC against that list, LoROM and
+HiROM mirrors included. On a match it runs the dispatch row, and so the helper,
+however the PC was reached. A call reaches the same row through the usual
+bounce.
+
+The interpreter runs the helper as a paired call, then continues at the return
+address the helper popped:
+
+- **RTS frame:** 2 popped bytes; the bank is unchanged.
+- **RTL frame:** 3 popped bytes; the bank comes from the frame.
+
+A yield is passed on as a bounced call's is. That happens when the helper
+runs the ROM bytes (itself, or through `max_master`) and that run stops at a
+deadline, or when compiled code under it yields. The suspended PC is inside
+the routine, with its frame still on the stack, so the routine finishes
+interpreted.
+
+Anything else aborts with a message naming the PC: a return other than
+`RECOMP_RETURN_NORMAL`, or a different number of popped bytes. A helper
+reached by a jump must therefore leave like the routine it replaces, or
+yield.
+
+If the popped frame belonged to the code that started this interpreter run,
+the run returns to that code, as an interpreted RTS would.
+
+The check is skipped in three cases, where the ROM bytes run:
+
+- the first instruction of a run that starts at the PC, which is how a helper
+  runs the original (`interp_tier_run_call_frame`);
+- a target with bouncing off;
+- the oracle's all-interpreted pass.
 
 `tests/v2/test_hle_func_seam.py` pins every compiled arrival shape in the
 table, with and without a `func` line.
@@ -187,6 +223,67 @@ A helper that runs for a long time inside the LLE scheduler should yield
 through `interp_bridge_lle_yield_unwind` as generated blocks do. Any coprocessor
 access needs `cpu->coprocessor_master_cycles` latched first.
 
+### Deadlines
+
+Generated code checks the LLE scheduler's deadline (an IRQ, or the end of the
+slice) before every instruction and stops exactly there. A helper runs
+straight through, so a deadline that falls inside it is taken late, after the
+helper returns. When a helper is called often, a deadline lands inside it
+often enough to move the run: on Final Fantasy Mystic Quest, three game-flag
+helpers (about 230,000 calls in a TAS run) gave up to 161 oracle frames that
+differed.
+
+Declare the helper's worst-case cost to fix this:
+
+```
+hle_func 9776 HleTestGameFlag max_master:2048
+```
+
+Before calling the helper, the stub asks the bridge whether a stop that is an
+event falls within the next N master clocks: the host's event deadline, a
+raster IRQ that latches with I clear, or an IRQ line already asserted
+(`interp_bridge_hle_deadline_within`). If one does, the stub runs the ROM
+bytes instead (`interp_tier_run_hle_rom`). That run stops where the plain
+build stops, and the host resumes the routine there. Otherwise the helper
+runs.
+
+The exact beam driver stops the CPU far more often than events happen: at
+every line's DRAM refresh point (so most calls have under 256 clocks to the
+next slice end), and after every instruction while a late NMI is possible.
+Nothing but the CPU acts at those stops. The refresh stall is charged by the
+refresh watermark once the helper's clocks cross the point, and a watch step
+only looks for the CPU's own `$4200` write. So the driver also publishes the
+first stop that is an event, the field end (`interp_bridge_set_event_deadline`),
+and the helper may run across the stops before it. The caller stops at the
+first instruction after the helper returns. A host that does not publish an
+event deadline gets the master deadline instead.
+
+- **N must cover the helper's whole path.** Take the slowest path, including
+  its RTS/RTL, at the slowest region speed it touches, plus 40 clocks for
+  each refresh point it can cross (one per 1,364-clock line). A larger N only
+  costs speed: more calls run the ROM bytes, and those runs are exact.
+- **It applies where a nested interpreter run can stop.** That is a host that
+  walks the beam (it arms `interp_bridge_set_irq_deadline`, as the beam frame
+  driver does), under a scheduler or interrupt run. Elsewhere the helper runs
+  as before.
+- **The ROM run consumes the routine's own frame.** A return that pops 2 or 3
+  bytes is a normal return. Anything else is treated as a non-local return
+  (`SKIP_N`). A routine whose non-local return pops exactly 3 bytes after a
+  `JSR` cannot use `max_master`.
+- **An I flag cleared inside the helper is not seen.** The check reads I at
+  entry. A routine that runs `CLI` needs N to reach the next deadline, or no
+  `max_master`.
+- **Neither is an NMI enabled inside the helper.** The helper may run across
+  the late-NMI watch, so a `$4200` write that enables NMI would be seen only
+  after it returns. A routine that writes `$4200` cannot use `max_master`.
+- **Check that the helper runs.** A gate that always answers "near" is exact
+  and silent: the ROM bytes run every time. Count the helper's calls, and
+  keep a control run with the helper deliberately wrong that must differ.
+
+Do not instead call `interp_tier_run_call_frame` from inside the helper near
+a deadline. That run is exact too, but `max_master` keeps the decision in one
+place for every arrival, compiled or interpreted.
+
 ### State
 
 Keep all guest-visible state in guest RAM and `CpuState`, so that save states,
@@ -265,8 +362,15 @@ the instructions on the replaced path.
    the same input. Before the helper changes behaviour on purpose, it should
    match the plain build exactly.
 2. Confirm that the stub is reached: generated callers name `<Name>_M?X?`, and
-   the always-on dispatch log records runtime lookups of the PC.
-3. `tests/v2/test_hle_func_seam.py` pins the emitter side: every compiled
+   the always-on dispatch log records runtime lookups of the PC. A hit counter
+   in the helper is the simplest check that it runs at all.
+3. Run with `SNESRECOMP_ORACLE_FRAMES=1` over input that exercises the routine.
+   Its all-interpreted pass runs the ROM bytes, so every frame compares the
+   helper against the original from the same starting state, and any
+   difference is a `frame_diff` row. On FFMQ, a `WalkDelta` helper that doubled
+   its result gave 53 `frame_diff` rows over 4,500 frames of walking. The
+   correct helper gave none over 97 calls.
+4. `tests/v2/test_hle_func_seam.py` pins the emitter side: every compiled
    arrival shape, the analyzer boundary, all four stubs, the dispatch row, and
    (compiled and executed) the frame, `SKIP_N`, and tail-context behaviour of
    real generated callers.
@@ -279,8 +383,12 @@ the instructions on the replaced path.
   has no `exit_mx`.
 - **Wrong PC for this ROM revision.** Nothing is replaced and the build stays
   quiet (see [Declaring a replacement](#declaring-a-replacement)).
-- **Expecting interpreted jumps to reach the helper.** Only interpreted calls
-  bounce.
+- **A helper reached by a jump that does not return like the original.** The
+  interpreter aborts unless the helper yields, or returns normally and pops
+  exactly an RTS or RTL frame (see [Interpreted jumps](#interpreted-jumps)).
+- **A frequently called helper without `max_master`.** Deadlines that fall
+  inside it are taken late, and the run drifts from the plain build (see
+  [Deadlines](#deadlines)).
 - **Runtime-only overrides.** Swapping a function pointer at a
   `cpu_dispatch_*` lookup (the idea in issue #133) reaches only the
   sites that look the address up. Direct compiled calls and cfg-named dispatch
