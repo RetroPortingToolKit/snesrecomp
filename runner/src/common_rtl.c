@@ -336,6 +336,7 @@ void RtlApuUseMasterClock(bool on, uint32_t lead) {
   rtl_apu_master_clock();
   s_apu_master = on;
   apu_set_master_timeline(on);
+  interp_bridge_set_irq_poll_delay(on);
   if (!getenv("SNESRECOMP_APU_LEAD")) s_apu_lead = lead;
 }
 static RtlCpuAccessClockHook s_cpu_access_clock;

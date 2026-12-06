@@ -1189,7 +1189,25 @@ void interp_bridge_set_lle_resume_pc(uint32_t pc) {
 static uint64_t s_irq_poll_cycles;
 static uint8_t  s_irq_poll_state;
 
+/* Scoped to the hardware interrupt rules (interp_bridge.h): the master-clock
+ * timeline turns them on, SNESRECOMP_BEAM_EXACT overrides either way, and
+ * SNESRECOMP_APU_MASTER_CLOCK=1 forces the timeline. Off, nothing is
+ * recorded and every poll uses the live I, as before. */
+static bool s_irq_poll_delay_timeline;
+void interp_bridge_set_irq_poll_delay(bool on) { s_irq_poll_delay_timeline = on; }
+static bool irq_poll_delay_on(void) {
+    static int env = -2;
+    if (env == -2) {
+        const char *e = getenv("SNESRECOMP_BEAM_EXACT");
+        const char *m = getenv("SNESRECOMP_APU_MASTER_CLOCK");
+        env = e ? e[0] != '0' : (m && m[0] == '1') ? 1 : -1;
+    }
+    return env >= 0 ? env : s_irq_poll_delay_timeline;
+}
+
 void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i) {
+    if (!irq_poll_delay_on())
+        return;
     s_irq_poll_cycles = cpu->cycles;
     s_irq_poll_state = i ? 2u : 1u;
 }

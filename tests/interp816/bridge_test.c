@@ -838,6 +838,7 @@ static void irq_poll_timing_cases(void) {
          {0xEA,0x40}, 2, 1, 0, 0x30, 0x008A00},
     };
     printf("IRQ poll timing (CLI/SEI/REP/SEP/PLP poll before writing I)\n");
+    interp_bridge_set_irq_poll_delay(true);  /* the master-clock timeline */
     for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
         int site;
         const uint32_t resume = irq_poll_run(cases[k].code, cases[k].len, cases[k].i_flag,
@@ -881,6 +882,14 @@ static void irq_poll_timing_cases(void) {
       CHECK(interp_bridge_irq_poll_i(&g_c) == 0, "stale record: poll I=%d exp live 0",
             interp_bridge_irq_poll_i(&g_c));
       interp_bridge_irq_poll_reset(); }
+    /* Off the master-clock timeline the poll uses the live I, as before:
+     * CLI is followed by the IRQ at the very next boundary. */
+    interp_bridge_set_irq_poll_delay(false);
+    { static const uint8_t code[] = {0xEA,0x58,0xEA,0xEA,0x80,0xFE};
+      int site;
+      const uint32_t resume = irq_poll_run(code, sizeof code, 1, 0, 0, &site);
+      CHECK(resume == 0x008902 && site == INTERP_RESUME_SITE_IRQ_PENDING,
+            "CLI, delay off: resume=$%06X site=%d exp $008902", (unsigned)resume, site); }
 }
 
 /* The paired caller resumes within PB even when the sequential PC or
@@ -1814,6 +1823,8 @@ int main(int argc, char **argv) {
         g_test_irq_relatch = cases[k].relatch;
         g_test_irq_raise = cases[k].raise;
         g_aot_poll_i = cases[k].poll_i;
+        /* The recorded poll is the master-clock timeline's (#389 gate). */
+        interp_bridge_set_irq_poll_delay(cases[k].poll_i != 0);
         interp_bridge_set_master_deadline(1000000);
         interp_bridge_set_irq_deadline(cases[k].armed ? test_next_irq_latch : NULL);
         g_c._flag_I = (uint8)cases[k].flag_i;

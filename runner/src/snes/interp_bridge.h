@@ -315,6 +315,11 @@ void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void));
  * driver that delivers one calls interp_bridge_irq_poll_reset. */
 uint8 interp_bridge_irq_poll_i(const CpuState *cpu);
 void interp_bridge_irq_poll_reset(void);
+/* The delayed poll is part of the hardware interrupt rules and applies only
+ * on the master-clock timeline (RtlApuUseMasterClock sets it), or when
+ * SNESRECOMP_BEAM_EXACT says so. Off, the poll uses the live I. */
+void interp_bridge_set_irq_poll_delay(bool on);
+
 /* True only while a paired AOT bounce is executing inside an auto-quiescent
  * scheduler whose current frame deadline has been reached. Long,
  * architecturally interruptible instructions use this at their legal byte
