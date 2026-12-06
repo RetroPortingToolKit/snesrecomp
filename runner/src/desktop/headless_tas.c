@@ -9,7 +9,6 @@
 #include "../snes/cart.h"
 #include "../snes/sa1.h"
 #include "../snes/apu.h"
-#include "../snes/ppu.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -115,30 +114,6 @@ void HeadlessTas_BeforeFrame(uint32_t frame) {
             snprintf(path, sizeof path, "%s/aram_%06lu.bin", sdir, n);
             f = fopen(path, "wb");
             if (f) { fwrite(g_snes->apu->ram, 1, 0x10000, f); fclose(f); }
-          }
-          /* The PPU's memories (SNESRECOMP_PPU_DUMP=1), next to the RAM dumps:
-           *   vram_N.bin   64 KiB VRAM
-           *   cgram_N.bin  512 bytes of palette
-           *   oam_N.bin    544 bytes: the 512-byte table, then the 32-byte high table
-           *   ppu_N.bin    the 0x40-byte register block, then m7prev, m7startX and m7startY as int32 LE
-           *   frame_N.png  the last presented frame (needs --capture-out and --capture-size)
-           * The PPU is not caught up to the master clock beyond the frame. */
-          if (g_snes && g_snes->ppu && getenv("SNESRECOMP_PPU_DUMP")) {
-            const Ppu *pp = g_snes->ppu;
-            snprintf(path, sizeof path, "%s/vram_%06lu.bin", sdir, n);
-            if ((f = fopen(path, "wb"))) { fwrite(pp->vram, 1, sizeof pp->vram, f); fclose(f); }
-            snprintf(path, sizeof path, "%s/cgram_%06lu.bin", sdir, n);
-            if ((f = fopen(path, "wb"))) { fwrite(pp->cgram, 1, sizeof pp->cgram, f); fclose(f); }
-            snprintf(path, sizeof path, "%s/oam_%06lu.bin", sdir, n);
-            if ((f = fopen(path, "wb"))) { fwrite(pp->oam, 1, sizeof pp->oam, f); fwrite(pp->highOam, 1, sizeof pp->highOam, f); fclose(f); }
-            snprintf(path, sizeof path, "%s/frame_%06lu.png", sdir, n);
-            HeadlessCapture_SaveLast(path);
-            snprintf(path, sizeof path, "%s/ppu_%06lu.bin", sdir, n);
-            if ((f = fopen(path, "wb"))) {
-              fwrite(pp, 1, PPU_SAVESTATE_REGS_SIZE, f);
-              int32_t x[3] = { pp->m7prev, pp->m7startX, pp->m7startY };
-              fwrite(x, sizeof x, 1, f); fclose(f);
-            }
           }
           /* SA-1: its 2 KiB I-RAM ($3000-$37FF) */
           uint8_t *iram = (g_snes && cart_has_sa1(g_snes->cart)) ? sa1_cpu_memory_ptr(g_snes->cart->sa1, 0, 0x3000) : NULL;
