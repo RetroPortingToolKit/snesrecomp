@@ -4363,13 +4363,19 @@ RecompReturn interp_tier_dispatch_popped_return(CpuState *cpu,
     const uint8_t mx = tier2_entry_mx(cpu);
     tier2_discover(site_pc24, target_pc24, mx, TIER2_KIND_DISPATCH, -1);
 
-    /* cpu_dispatch_pc_from is entered after the previous compiled routine has
-     * already popped the RTS/RTL that selected target_pc24.  The target thus
-     * inherits the next guest return frame.  Starting from the current S and
-     * stopping when its RTS/RTL moves above it exactly matches an hrv=0 AOT
-     * tail dispatch; using the enclosing routine's entry_s would conflate two
-     * distinct stack frames. */
-    const uint16_t target_entry_s = cpu->S;
+    /* A real tail target inherits the next guest frame: stop after a return
+     * crosses its current S. A computed return below the enclosing routine's
+     * post-return S is different. PHK/PEA/PEA/JML can first return through a
+     * small RTL trampoline, then execute a local suffix and its final RTS.
+     * Stopping at that first RTL would skip the suffix and resume the C caller
+     * with the enclosing return frame still on the guest stack. Keep running
+     * until that frame is consumed. The supplied post-return S already comes
+     * from the generated routine's entry contract; no opcode or bank guess is
+     * needed. Retain the current-S boundary for genuine inherited frames. */
+    uint16_t target_entry_s = cpu->S;
+    const uint16_t remaining = (uint16_t)(miss_restore_s - cpu->S);
+    if (remaining > 0 && remaining < 0x8000u)
+        target_entry_s = (uint16_t)(miss_restore_s - 1u);
     uint32_t landing = target_pc24;
     int ok = interp_bridge_run_ex2(cpu, target_pc24, target_entry_s, &landing,
                                    NULL, 0, 0, 0, 0, NULL, 0, 0);

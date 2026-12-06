@@ -2082,6 +2082,28 @@ int main(int argc, char **argv) {
         CHECK(g_c.master_cycles >= 1000 + cases[k].owed, "%s: tax not settled", cases[k].what);
       }
     }
+    /* S11b: an internal computed return still owns the enclosing guest frame.
+     * A small far-return trampoline must not skip its local suffix and RTS. */
+    { memset(RAM, 0, MEMSZ); init_cpu();
+      g_c.emulation = 0; g_c.m_flag = 0; g_c.x_flag = 0;
+      cpu_mirrors_to_p(&g_c);
+      const uint8_t trampoline[] = {0x6B};  /* RTL into the local suffix */
+      const uint8_t suffix[] = {0xA9,0x34,0x12,0x18,0x60};
+      load(0x008159, trampoline, sizeof trampoline);
+      load(0x039008, suffix, sizeof suffix);
+      /* S after the innermost RTS: RTL frame followed by enclosing JSR. */
+      g_c.S = 0x01F4;
+      RAM[0x1F5]=0x07; RAM[0x1F6]=0x90; RAM[0x1F7]=0x03;
+      RAM[0x1F8]=0x52; RAM[0x1F9]=0xC0;
+      RecompReturn r = interp_tier_dispatch_popped_return(
+          &g_c, 0x008159, 0x00F9E4, 0x01F9);
+      printf("S11b computed return executes enclosing suffix before host return\n");
+      CHECK(r == RECOMP_RETURN_NORMAL, "r=%d exp NORMAL", (int)r);
+      CHECK(g_c.A == 0x1234, "A=%04X exp 1234 (suffix executed)", g_c.A);
+      CHECK(g_c.S == 0x01F9, "S=%04X exp 01F9 (enclosing frame consumed)", g_c.S);
+      CHECK(g_c.PB == 0x03 && !g_c._flag_C,
+            "PB=%02X C=%d exp 03/0", g_c.PB, g_c._flag_C); }
+
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
     tier2_capture_close();
