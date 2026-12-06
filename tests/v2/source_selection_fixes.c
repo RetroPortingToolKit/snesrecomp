@@ -15,6 +15,8 @@ static void failed(int line,const char *condition) {
 
 #define SIZE 65536
 int g_recomp_stack_top;
+static int native_frames = 1;
+int cpu_entry_frame(int slot,uint16_t *s,uint8_t *hrv,int *tail) { (void)slot;(void)s;(void)hrv;(void)tail;return native_frames; }
 void sha256_compute(const uint8_t *p,size_t n,uint8_t out[32]) {rnet_sha256_compute(p,n,out);}
 static RecompReturn a(CpuState *c) {(void)c;return 0;}
 static RecompReturn b(CpuState *c) {(void)c;return 0;}
@@ -120,6 +122,9 @@ int main(int argc,char **argv) {
   edit.data[40]^=1;assert(!snes_image_edit_is_data_only(&edit));edit.data[40]^=1;
   edit.data[0x7fdc]^=1;assert(!snes_image_edit_is_data_only(&edit));
   snes_image_edit_cancel(&edit);
+ } else if(!strcmp(which,"D6_interpreter_depth")) {
+  g_recomp_stack_top=2;native_frames=0;edit_byte(image,5,0xff);g_recomp_stack_top=0;
+  assert(snes_program_sources_unsafe_commits()==0);
  } else if(!strcmp(which,"D6_native_depth")) {
   g_recomp_stack_top=2;edit_byte(image,5,0xff);g_recomp_stack_top=0;
 #ifdef SNES_PROGRAM_SOURCES_FORMAT

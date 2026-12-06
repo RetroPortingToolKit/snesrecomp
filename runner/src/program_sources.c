@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sha256.h"
+#include "common_cpu_infra.h"
 
 static const SnesProgramSources *s_sources[SNES_PROGRAM_MODULE_MAX];
 static unsigned s_source_count;
@@ -56,7 +57,15 @@ static char (*s_span_reasons)[96];
 static const DispatchEntry interpreter_dispatch[1] = {{0}};
 static const AotResumeEntry interpreter_resumes[1] = {{0}};
 static const RamRoutineGuard interpreter_guards[1] = {{0}};
-extern int g_recomp_stack_top;
+static int native_callers(void) {
+    /* The diagnostic stack also contains interpreter attribution scopes and
+     * host stubs. Only a generated native frame can hold the old C body. */
+    for (int i = 0; i < g_recomp_stack_top; ++i) {
+        uint16_t entry_s; uint8_t hrv; int tail;
+        if (cpu_entry_frame(i, &entry_s, &hrv, &tail)) return 1;
+    }
+    return 0;
+}
 
 static void warning(const char *reason) {
     if (!s_warned) {
@@ -435,7 +444,7 @@ void snes_image_edit_cancel(SnesImageEdit *edit) {
 
 int snes_image_edit_is_data_only(const SnesImageEdit *edit) {
     if (!edit->expected || !edit->data || edit->size != edit->allocated_size) return 0;
-    if (!s_active || s_forced_interpreter) return s_forced_interpreter && !g_recomp_stack_top;
+    if (!s_active || s_forced_interpreter) return s_forced_interpreter && !native_callers();
     for (size_t at = 0; at < edit->size;) {
         if (edit->expected[at] == edit->data[at]) { ++at; continue; }
         size_t start = at++;
@@ -495,6 +504,6 @@ int snes_image_edit_commit(SnesImageEdit *edit) {
         s_last_image_hashes = 0; image_hash(); interpreter_tables(s_fallback_reason);
     }
     else s_last_checks = 0;
-    if (previous_generation != s_selection_generation && g_recomp_stack_top > 0) ++s_unsafe_commits;
+    if (previous_generation != s_selection_generation && native_callers()) ++s_unsafe_commits;
     free(touched); snes_image_edit_cancel(edit); return 1;
 }

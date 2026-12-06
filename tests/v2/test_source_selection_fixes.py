@@ -19,7 +19,7 @@ def selection_probe(tmp_path_factory):
 
 @pytest.mark.parametrize('case',[
     'D3_instruction_sites','D3_support_callback','D4_checksum_mapping','D4_roots','D8_labels',
-    'D8_requirements','D8_pointer','D8_size','D8_metadata','D8_edit_size','D6_native_depth','D6_data_only'])
+    'D8_requirements','D8_pointer','D8_size','D8_metadata','D8_edit_size','D6_native_depth','D6_interpreter_depth','D6_data_only'])
 def test_selection_contract(selection_probe,case):
     result=subprocess.run([str(selection_probe),case],capture_output=True,text=True)
     assert result.returncode==0,result.stdout+result.stderr

@@ -23,6 +23,7 @@ def test_plan_selection_and_guarded_later_writes(tmp_path):
 #include <assert.h>
 #include <string.h>
 int g_recomp_stack_top;
+int cpu_entry_frame(int slot,uint16_t *s,uint8_t *hrv,int *tail) {(void)slot;(void)s;(void)hrv;(void)tail;return 0;}
 void sha256_compute(const uint8_t *p,size_t n,uint8_t out[32]) { rnet_sha256_compute(p,n,out); }
 static RecompReturn a(CpuState *c) {(void)c;return 0;}
 static RecompReturn b(CpuState *c) {(void)c;return 0;}
