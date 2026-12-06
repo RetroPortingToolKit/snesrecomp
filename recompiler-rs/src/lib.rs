@@ -10,3 +10,4 @@ pub mod decoder;
 pub mod hirom_cfg;
 pub mod insn;
 pub mod rom;
+pub mod source_reads;

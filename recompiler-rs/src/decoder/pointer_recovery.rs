@@ -92,13 +92,15 @@ pub(super) fn recover(
                     let address = address & 0xffff;
                     let off = try_rom_offset(mapping, read_bank, address, reloc)?;
                     let size = if i.m_flag != 0 { 1 } else { 2 };
-                    if off + size > rom.len() || address + size as u32 > 0x10000 {
+                    if !crate::source_reads::available(rom, off + size)
+                        || address + size as u32 > 0x10000
+                    {
                         return None;
                     }
                     regs[0] = Some(
-                        rom[off] as u32
+                        crate::source_reads::byte(rom, off) as u32
                             | if size == 2 {
-                                (rom[off + 1] as u32) << 8
+                                (crate::source_reads::byte(rom, off + 1) as u32) << 8
                             } else {
                                 0
                             },

@@ -6,6 +6,7 @@ Used by both recomp.py (the C emitter) and discover.py (function discovery).
 """
 
 from typing import Optional, List
+from v2.source_reads import recorded_length
 
 # ==============================================================================
 # ROM LOADING
@@ -35,7 +36,7 @@ def set_rom_image_size(size: Optional[int]) -> None:
 
 
 def is_materialized_rom_address(bank: int, pc: int, offset: int) -> bool:
-    return (_rom_image_size is None or offset < _rom_image_size
+    return (_rom_image_size is None or offset < recorded_length(_rom_image_size)
             or _reloc_lookup(bank, pc) is not None)
 
 
