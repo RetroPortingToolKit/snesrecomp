@@ -5,9 +5,6 @@ transfer fell back, and which exact entry variants merit fresh analysis.
 It does not certify that generated code is correct. Promotion requires a
 build and a replay comparison, followed by gameplay validation.
 
-To find gaps without running the port at all, play a TAS movie in its
-recording emulator: see [TAS_DISCOVERY.md](TAS_DISCOVERY.md).
-
 ## Enable capture
 
 The engine-owned mod `snesrecomp.diagnostics.coverage` is hidden and off by
