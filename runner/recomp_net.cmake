@@ -166,13 +166,17 @@ function(snesrecomp_enable_recomp_net target)
     # backend recomp-ui's (recomp_netplay_host.h); what is compiled here is the
     # SNES adapter over each.
     if(NOT SNESRECOMP_ENABLE_NET)
-        target_sources(${target} PRIVATE
+        set(_snes_net_adapter_sources
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_netplay.c"
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_session.c"
-            "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_lobby.c"
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_netplay_identity.c"
-            "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_app.c"
             "${SNESRECOMP_RUNNER_ROOT}/src/lobby/snes_lobby_client.c")
+        if(NOT NET_NO_LAUNCHER)
+            list(APPEND _snes_net_adapter_sources
+                "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_lobby.c"
+                "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_app.c")
+        endif()
+        target_sources(${target} PRIVATE ${_snes_net_adapter_sources})
         target_include_directories(${target} PRIVATE
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay"
             "${SNESRECOMP_RUNNER_ROOT}/src/lobby")
