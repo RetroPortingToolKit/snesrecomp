@@ -48,6 +48,18 @@ typedef uint16 VoidP;
 #define NOINLINE
 #endif
 
+/* Hot/cold splitting of per-instruction runtime hooks. SNESRECOMP_NOINLINE
+ * keeps a function out of its callers on every compiler (NOINLINE above is
+ * MSVC-only); SNESRECOMP_COLD also marks it rarely run, so a caller's common
+ * path does not pay for the frame the rare one needs. */
+#if defined(__GNUC__) || defined(__clang__)
+#define SNESRECOMP_NOINLINE __attribute__((noinline))
+#define SNESRECOMP_COLD __attribute__((noinline, cold))
+#else
+#define SNESRECOMP_NOINLINE NOINLINE
+#define SNESRECOMP_COLD NOINLINE
+#endif
+
 #ifdef _DEBUG
 #define kDebugFlag 1
 #else
