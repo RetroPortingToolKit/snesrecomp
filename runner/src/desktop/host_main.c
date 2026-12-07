@@ -4021,6 +4021,15 @@ static int FindRomBesideExe(char *out, size_t cap) {
     snprintf(out, cap, "%s", name);
     return 1;
   }
+  /* Under --data-dir the lookups above searched the data folder; the
+   * executable's own folder is still "beside the exe". */
+  if (snesrecomp_data_dir() && snesrecomp_shipped_path(name, out, cap)) {
+    f = fopen(out, "rb");
+    if (f) {
+      fclose(f);
+      return 1;
+    }
+  }
   out[0] = '\0';
   return 0;
 }
@@ -4753,6 +4762,8 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
 #ifndef SNESRECOMP_APPLICATION_ID
 #define SNESRECOMP_APPLICATION_ID "snesrecomp"
 #endif
+  /* --data-dir before the session log opens, so the log lands there too. */
+  if (!snesrecomp_host_args_apply_data_dir(argc, argv)) return 2;
   SnesDesktopStartupLogging(SNESRECOMP_APPLICATION_ID, game ? game->env_prefix : NULL);
   int result = desktop_main(game, argc, argv);
   if (game && game->replay_session) {
@@ -5058,11 +5069,17 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   snes_mod_runtime_set_rom_catalog_c(g_rom_catalog, g_rom_catalog_count);
   /* Before the launcher, which needs the provider to show the Mods page.
    * The catalog is mods/preloaded beside the executable, staged by the build;
-   * an empty one is valid. */
+   * an empty one is valid. Under --data-dir, state.toml and installed mods
+   * live in the data folder and the staged packages are read where the build
+   * put them. */
   if (game->game_id && game->game_id[0]) {
     char mods_dir[1024];
     /* Explicit profiles own their catalog and saved mod selections. Review
      * profiles stage the build's declared catalog here before launching. */
+    char shipped_dir[1024];
+    snes_mod_runtime_set_shipped_root_c(
+        snesrecomp_data_dir() && snesrecomp_shipped_path(SNES_MOD_CATALOG_ROOT, shipped_dir, sizeof(shipped_dir))
+            ? shipped_dir : NULL);
     if (config_file) snprintf(mods_dir, sizeof(mods_dir), SNES_MOD_CATALOG_ROOT);
     if (config_file || snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir))) {
       g_mods_ready = snes_mod_runtime_initialize_c(
@@ -6754,9 +6771,14 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   /* After everything is released -- the audio device, the window, the SRAM
    * and config writes -- so the new process starts against a quiet machine. */
   if (g_relaunch.pending) {
-    const char *relaunch_args[8];
+    const char *relaunch_args[10];
     int n = 0;
     relaunch_args[n++] = g_relaunch.launcher ? "--launcher" : "--no-launcher";
+    if (snesrecomp_data_dir()) {
+      /* The restarted game must keep writing where its launcher expects. */
+      relaunch_args[n++] = "--data-dir";
+      relaunch_args[n++] = snesrecomp_data_dir();
+    }
     if (g_active_config_file) {
       relaunch_args[n++] = "--config";
       relaunch_args[n++] = g_active_config_file;

@@ -1,4 +1,5 @@
 #include "startup.h"
+#include "host_paths.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -243,6 +244,21 @@ static int open_log(const wchar_t *root) {
   if (n < 0 || n >= 32768) return -1;
   return _wopen(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_APPEND, _S_IREAD | _S_IWRITE);
 }
+/* A data_dir title's logging.ini and logs/ are its own, in its writable
+ * folder (host_paths.h), never shared with another executable beside it. */
+static int title_log_root(wchar_t *root, size_t capacity) {
+#if defined(SNESRECOMP_TITLE_DATA_DIR)
+  static const char data_dir[] = SNESRECOMP_TITLE_DATA_DIR;
+  size_t at = wcslen(root);
+  if (at + 1 + sizeof(data_dir) >= capacity) return 0;
+  root[at++] = L'\\';
+  for (size_t i = 0; data_dir[i]; ++i) root[at++] = (wchar_t)(unsigned char)data_dir[i];
+  root[at] = 0;
+#else
+  (void)root; (void)capacity;
+#endif
+  return 1;
+}
 void SnesDesktopStartupLogging(const char *application_id, const char *env_prefix) {
   wchar_t root[32768], config[32768];
   DWORD n = GetModuleFileNameW(NULL, root, 32768);
@@ -250,24 +266,27 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
   wchar_t *slash = wcsrchr(root, L'\\');
   if (!slash) return;
   *slash = 0;
-#if defined(SNESRECOMP_TITLE_DATA_DIR)
-  /* A data_dir title's logging.ini and logs/ are its own, in its writable
-   * folder (host_paths.h), never shared with another executable beside it. */
-  {
-    static const char data_dir[] = SNESRECOMP_TITLE_DATA_DIR;
-    size_t at = wcslen(root);
-    if (at + 1 + sizeof(data_dir) >= 32768) return;
-    root[at++] = L'\\';
-    for (size_t i = 0; data_dir[i]; ++i) root[at++] = (wchar_t)(unsigned char)data_dir[i];
-    root[at] = 0;
-    /* If it cannot be made, open_log fails below and the session is logged
-     * under <temp>/<application id>: the host then refuses to start, and
-     * that refusal must be on record. */
-    (void)CreateDirectoryW(root, NULL);
-  }
-#endif
+  if (!title_log_root(root, 32768)) return;
   int count = swprintf(config, 32768, L"%ls\\logging.ini", root);
   if (count < 0 || count >= 32768) return;
+  /* --data-dir: logs go there, and a logging.ini there beats the shipped one. */
+  const char *data = snesrecomp_data_dir();
+  if (data) {
+    wchar_t user_config[32768];
+    if (MultiByteToWideChar(CP_UTF8, 0, data, -1, root, 32768) <= 0) return;
+    size_t len = wcslen(root);
+    while (len > 3 && (root[len - 1] == L'\\' || root[len - 1] == L'/')) root[--len] = 0;
+    if (!title_log_root(root, 32768)) return;
+    count = swprintf(user_config, 32768, L"%ls\\logging.ini", root);
+    if (count < 0 || count >= 32768) return;
+    if (GetFileAttributesW(user_config) != INVALID_FILE_ATTRIBUTES) wcscpy(config, user_config);
+  }
+#if defined(SNESRECOMP_TITLE_DATA_DIR)
+  /* If it cannot be made, open_log fails below and the session is logged
+   * under <temp>/<application id>: the host then refuses to start, and
+   * that refusal must be on record. */
+  (void)CreateDirectoryW(root, NULL);
+#endif
   int console = console_override(env_prefix,
       GetPrivateProfileIntW(L"Logging", L"Console", 0, config) != 0);
   int out = redirected(stdout, STD_OUTPUT_HANDLE), err = redirected(stderr, STD_ERROR_HANDLE);
@@ -305,7 +324,6 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
       (unsigned long)GetCurrentProcessId(), console ? "enabled" : "off");
 }
 #else
-#include "host_paths.h"
 #include <ctype.h>
 #include <errno.h>
 #include <dirent.h>
@@ -325,6 +343,10 @@ static int console_requested(const char *prefix) {
   int result = 0;
   if (snesrecomp_exe_dir_path("logging.ini", ini, sizeof(ini))) {
     FILE *f = fopen(ini, "r");
+    /* --data-dir without its own logging.ini: the shipped one applies. */
+    if (!f && snesrecomp_data_dir() &&
+        snesrecomp_shipped_path("logging.ini", ini, sizeof(ini)))
+      f = fopen(ini, "r");
     while (f && fgets(line, sizeof(line), f)) {
       char *p = line;
       while (isspace((unsigned char)*p)) ++p;

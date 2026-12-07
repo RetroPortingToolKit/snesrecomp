@@ -28,7 +28,7 @@ void snesrecomp_set_program_path(const char *program);
  * Build an absolute path for `leaf` inside the executable's writable folder
  * (Android: SNESRECOMP_DATA_DIR, set by the activity's native entry point),
  * independent of the current working directory. The writable folder is the
- * executable's directory, or its <data_dir>/ subfolder when the title's
+ * executable's directory (or snesrecomp_set_data_dir's), or its <data_dir>/ subfolder when the title's
  * metadata declares one (SNESRECOMP_TITLE_DATA_DIR, title.json "data_dir"),
  * so two executables in one folder keep separate config, saves and mods.
  * Returns 0 when the executable directory cannot be determined, or when a
@@ -47,8 +47,26 @@ int snesrecomp_writable_dir_target(char *out, size_t max_len);
  * folder beside the executable, which another executable shares. */
 int snesrecomp_settings_anchor(const char *program_path, const char *leaf, char *out, size_t max_len);
 /* Read-only installed assets: inside an AppImage mount, rather than beside
- * its user-visible file. Android uses the activity's extracted data folder. */
+ * its user-visible file, and beside the executable even under --data-dir.
+ * Android uses the activity's extracted data folder. */
 int snesrecomp_install_dir_path(const char *leaf, char *out, size_t max_len);
+
+/*
+ * Send every writable per-user file (config, keybinds, rom.cfg, saves, mod
+ * state, logs, run reports) to `dir` instead of the executable's folder, so a
+ * launcher can replace the install without losing them. `dir` is made
+ * absolute against the current directory and created if missing. Returns 0,
+ * changing nothing, when it cannot be created or written; NULL clears it.
+ * Call before anything opens a file.
+ */
+int snesrecomp_set_data_dir(const char *dir);
+/* The folder set above, with a trailing separator, or NULL when unset. */
+const char *snesrecomp_data_dir(void);
+/* Under --data-dir: `leaf` as the build staged it into the folder that would
+ * be writable without the flag (beside the executable or .AppImage, else in
+ * the AppImage's mount; in <data_dir>/ when the title declares one). Returns
+ * 0 when the install has no such file or folder. */
+int snesrecomp_shipped_path(const char *leaf, char *out, size_t max_len);
 
 /*
  * Full path of the running executable -- inside an AppImage, the .AppImage

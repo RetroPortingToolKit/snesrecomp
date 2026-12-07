@@ -62,6 +62,13 @@ struct RecompLauncherCModProvider;
 int snes_mod_runtime_initialize_c(const char* root,
                                   const char* game_id,
                                   const char* rom_sha256);
+/* A second, read-only catalog whose packages/ are listed alongside root's,
+ * for a host that keeps root (state.toml, installed packages) in a per-user
+ * data folder while the packages the build staged stay in the install
+ * (--data-dir). Call before snes_mod_runtime_initialize_c; NULL clears it.
+ * A package in both is root's copy. A shipped package cannot be removed, and
+ * nothing is ever written under this folder. */
+void snes_mod_runtime_set_shipped_root_c(const char* shipped_root);
 /* The port's catalog of known dumps (borrowed; must outlive the runtime). A
  * file picked for a resource with normalized_sha256 that does not match is
  * then named ("Wrong ROM: this is Mega Man X3 (Japan). Select Mega Man X3
