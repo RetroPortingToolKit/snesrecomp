@@ -62,8 +62,9 @@ On RESUME the host sorts every edit into one of two buckets:
 | fullscreen, window scale, pixel aspect, filtering, shader, vsync, volume, frame blend, run-ahead, rewind, `[KeyMap]`, `[GamepadMap]`, `keybinds.ini`, player device | renderer / output method, audio rate, mods (`state.toml` changed), a different ROM |
 
 A restart saves `saves/resume.sav`, shuts down completely, and starts the
-executable again with `--no-launcher --resume-state <path> --rom <rom>`
-(`runner/src/desktop/host_relaunch.c`); the new process loads the state before
+executable again with `--no-launcher --resume-state <path> --rom <rom>`, plus
+`--data-dir` when the run had one (`runner/src/desktop/host_relaunch.c`); the
+new process loads the state before
 its first frame and deletes it. A different ROM restarts from power-on.
 
 Self-test, no human needed: `SNESRECOMP_INGAME_LAUNCHER_SELFTEST=<frame>`
@@ -71,10 +72,49 @@ opens it at that frame, recomp-ui's `LNG_SMOKE_FRAMES=<n>` closes it after n
 frames (RESUME), and `SNESRECOMP_INGAME_LAUNCHER_SELFTEST_RESTART=1` takes the
 restart path. The guest must come back bit-identical.
 
+## External launchers: `--data-dir`
+
+A launcher that installs a port and replaces the install folder on update
+keeps the player's files elsewhere by starting the game with:
+
+```
+<game> --data-dir <per-user folder> --rom <rom> --no-launcher
+```
+
+Every file the game writes then goes to that folder. Shipped, read-only files
+are still read from beside the executable.
+
+| Written to the data folder | Read from beside the executable |
+|---|---|
+| `config.ini`, `config.local.ini`, `keybinds.ini`, `rom.cfg`, `saves/`, `mods/preloaded/state.toml` and mods the player installs, `logs/`, `last_run_report.json`, crash reports | the executable, recomp-ui's `assets/`, shaders, the mod packages the build staged in `mods/preloaded/packages`, and the shipped `config.ini`, `keybinds.ini` and `logging.ini` |
+
+- The folder is created if it is missing. If it cannot be created or written
+  to, the game exits with code 2 before it starts. It never falls back to
+  writing into the install.
+- On the first run, `config.ini` and `keybinds.ini` are copied from the install
+  when the install has them; otherwise the engine's defaults are written. A
+  file already in the data folder is never replaced.
+- A `logging.ini` in the data folder overrides the shipped one.
+- A ROM placed beside the executable is still found.
+- The shipped mod packages appear alongside the player's. If the player
+  installs the same package and version, their copy is used. A shipped
+  package cannot be removed from the Mods page.
+- `--config <path>` still chooses the config file; everything else still goes
+  to the data folder.
+- Without the flag, nothing changes.
+
+Port code should write player data relative to the working directory or
+through `snesrecomp_exe_dir_path()`, and read shipped files through
+`snesrecomp_install_dir_path()`. A port that reads its own shipped files
+relative to the working directory will not find them under `--data-dir`.
+
 ## What stayed in snesrecomp
 
 - `runner/src/launcher.c` / `launcher.h` — shared ROM resolution policy
-- `runner/src/launcher_cache.c` — executable-relative `rom.cfg` persistence
+- `runner/src/launcher_cache.c` — `rom.cfg` persistence beside the
+  executable, or in the `--data-dir` folder
+- `runner/src/host_paths.c` — the writable folder (`snesrecomp_exe_dir_path`,
+  moved by `--data-dir`) and the install folder (`snesrecomp_install_dir_path`)
 - `runner/src/launcher_picker.c` — native platform file selection
 - `runner/src/rom_image_verify.c` — copier-header stripping and CRC/SHA checks
   (console-agnostic helpers used when the GUI is skipped with `--no-launcher`)

@@ -3,10 +3,17 @@
  * usage errors, and --resume-state, which the in-game launcher's restart
  * depends on. */
 #include "host_args.h"
+#include "host_paths.h"
 #include "snes/tier2_capture.h"
 
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <direct.h>
+#define rmdir _rmdir
+#else
+#include <unistd.h>
+#endif
 
 static int fails;
 static void check(int ok, const char *what) {
@@ -103,6 +110,57 @@ int main(void) {
     char **av = argv;
     check(!snesrecomp_host_args_parse(&argc, &av, &a), "invalid capture value is rejected");
     check(!tier2_capture_enabled(), "invalid capture value preserves runtime state");
+  }
+  /* --data-dir, as an external launcher passes it. The folder is made under
+   * the current directory and removed again. */
+  {
+    char *argv[] = { "game", "--data-dir", "host_args_data", "--rom", "game.sfc", NULL };
+    int argc = 5;
+    char **av = argv;
+    check(snesrecomp_host_args_apply_data_dir(argc, argv),
+          "the early --data-dir pass accepts a folder it can create");
+    check(snesrecomp_host_args_parse(&argc, &av, &a), "--data-dir parses");
+    check(is_absolute(a.data_dir) &&
+          (ends_with(a.data_dir, "host_args_data/") || ends_with(a.data_dir, "host_args_data\\")),
+          "--data-dir is absolute, with a trailing separator");
+    check(snesrecomp_data_dir() && a.data_dir && strcmp(snesrecomp_data_dir(), a.data_dir) == 0,
+          "--data-dir is applied to the path helpers by the parser");
+    check(argc == 1, "--data-dir and its folder are consumed");
+    remove("host_args_data/.snesrecomp_write_probe");
+    rmdir("host_args_data");
+    snesrecomp_set_data_dir(NULL);
+  }
+  {
+    char *argv[] = { "game", "game.sfc", NULL };
+    int argc = 2;
+    char **av = argv;
+    check(snesrecomp_host_args_parse(&argc, &av, &a) && a.data_dir == NULL &&
+          snesrecomp_data_dir() == NULL,
+          "no --data-dir leaves files beside the executable");
+  }
+  {
+    char *argv[] = { "game", "--data-dir", NULL };
+    int argc = 2;
+    char **av = argv;
+    check(snesrecomp_host_args_apply_data_dir(argc, argv),
+          "the early pass leaves a missing folder to the parser");
+    check(!snesrecomp_host_args_parse(&argc, &av, &a),
+          "--data-dir without a folder is a usage error");
+  }
+  {
+    /* A folder under a regular file cannot be created: the run must fail,
+     * never fall back to writing beside the executable. */
+    FILE *f = fopen("host_args_blocker", "wb");
+    if (f) fclose(f);
+    char *argv[] = { "game", "--data-dir", "host_args_blocker/sub", NULL };
+    int argc = 3;
+    char **av = argv;
+    check(!snesrecomp_host_args_apply_data_dir(argc, argv),
+          "the early pass refuses a folder it cannot create");
+    check(!snesrecomp_host_args_parse(&argc, &av, &a),
+          "the parser refuses a folder it cannot create");
+    check(snesrecomp_data_dir() == NULL, "a refused --data-dir changes nothing");
+    remove("host_args_blocker");
   }
 
   if (fails) return 1;

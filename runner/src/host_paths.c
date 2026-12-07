@@ -18,6 +18,7 @@
 #  define snesrecomp_chdir _chdir
 #  define snesrecomp_getcwd _getcwd
 #else
+#  include <sys/stat.h>
 #  include <unistd.h>
 #  define snesrecomp_chdir chdir
 #  define snesrecomp_getcwd getcwd
@@ -59,9 +60,13 @@ static int get_exe_path(char *out, size_t max_len, int user_visible) {
 #endif
 }
 
-/* Directory containing the executable, with trailing separator.
- * Falls back to "./" when the executable path cannot be determined. */
-static void get_exe_dir(char *out, size_t max_len) {
+/* --data-dir: absolute, with a trailing separator; empty when unset. */
+static char g_data_dir[1024];
+
+/* The platform's writable folder, ignoring --data-dir, with trailing
+ * separator. Falls back to "./" when the executable path cannot be
+ * determined. */
+static void get_platform_dir(char *out, size_t max_len) {
 #ifdef __ANDROID__
     /* Android's executable is app_process, not the game library. The activity
      * supplies its private writable directory before entering SDL_main. */
@@ -83,6 +88,74 @@ static void get_exe_dir(char *out, size_t max_len) {
         }
     }
     snprintf(out, max_len, "./");
+}
+
+/* The writable per-user folder, with trailing separator: --data-dir when a
+ * launcher named one, otherwise the platform's folder. */
+static void get_exe_dir(char *out, size_t max_len) {
+    if (g_data_dir[0]) {
+        snprintf(out, max_len, "%s", g_data_dir);
+        return;
+    }
+    get_platform_dir(out, max_len);
+}
+
+static void make_dir(const char *path) {
+#ifdef _WIN32
+    _mkdir(path);
+#else
+    mkdir(path, 0755);
+#endif
+}
+
+/* Create every missing folder in `path`. Failures are ignored here: the
+ * caller probes the final folder. */
+static void make_dirs(const char *path) {
+    char buf[1024];
+    if (snprintf(buf, sizeof(buf), "%s", path) >= (int)sizeof(buf)) return;
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/' && *p != '\\') continue;
+        if (p[-1] == ':' || p[-1] == '/' || p[-1] == '\\') continue;
+        char c = *p;
+        *p = '\0';
+        make_dir(buf);
+        *p = c;
+    }
+    make_dir(buf);
+}
+
+static int dir_is_writable(const char *dir);
+
+int snesrecomp_set_data_dir(const char *dir) {
+    if (!dir) {
+        g_data_dir[0] = '\0';
+        return 1;
+    }
+    char abs[1024];
+    if (!*dir || !snesrecomp_abspath(dir, abs, sizeof(abs))) return 0;
+    size_t len = strlen(abs);
+    /* Keep a root ("/", "C:\") whole; drop any other trailing separator. */
+    while (len > 1 && (abs[len - 1] == '/' || abs[len - 1] == '\\') &&
+           abs[len - 2] != ':')
+        abs[--len] = '\0';
+    make_dirs(abs);
+    char with_sep[sizeof(g_data_dir)];
+    const char last = abs[len - 1];
+#ifdef _WIN32
+    const char *sep = (last == '/' || last == '\\') ? "" : "\\";
+#else
+    const char *sep = last == '/' ? "" : "/";
+#endif
+    if (snprintf(with_sep, sizeof(with_sep), "%s%s", abs, sep) >=
+        (int)sizeof(with_sep))
+        return 0;
+    if (!dir_is_writable(with_sep)) return 0;
+    memcpy(g_data_dir, with_sep, sizeof(g_data_dir));
+    return 1;
+}
+
+const char *snesrecomp_data_dir(void) {
+    return g_data_dir[0] ? g_data_dir : NULL;
 }
 
 int snesrecomp_abspath(const char *path, char *out, size_t max_len) {
@@ -142,7 +215,11 @@ int snesrecomp_exe_basename(char *out, size_t max_len) {
 
 int snesrecomp_install_dir_path(const char *leaf, char *out, size_t max_len) {
 #ifdef __ANDROID__
-    return snesrecomp_exe_dir_path(leaf, out, max_len);
+    char dir[1024];
+    if (!leaf || !out || !max_len) return 0;
+    get_platform_dir(dir, sizeof(dir));
+    if (dir[0] == '.') return 0;
+    return snprintf(out, max_len, "%s%s", dir, leaf) < (int)max_len;
 #else
     char executable[1024];
     if (!leaf || !out || !max_len || !get_exe_path(executable, sizeof(executable), 0)) return 0;
@@ -187,8 +264,9 @@ int snesrecomp_anchor_to_exe_dir(void) {
         return 0;
     if (!dir_is_writable(dir)) {
         fprintf(stderr,
-                "[Launcher] Executable directory '%s' is not writable; "
-                "config and saves stay in the current directory.\n", dir);
+                "[Launcher] %s '%s' is not writable; "
+                "config and saves stay in the current directory.\n",
+                g_data_dir[0] ? "Data directory" : "Executable directory", dir);
         return 0;
     }
     if (snesrecomp_chdir(dir) != 0) {

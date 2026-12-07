@@ -4,6 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <direct.h>
+#define getcwd _getcwd
+#define chdir _chdir
+#define rmdir _rmdir
+#else
+#include <unistd.h>
+#endif
+
 #include "crc32.h"
 #include "launcher.h"
 #include "launcher_cache.h"
@@ -25,6 +34,77 @@ static void write_headered_rom(const char *path,
         fail("could not write test ROM");
     }
     fclose(f);
+}
+
+static int starts_with(const char *s, const char *prefix) {
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
+
+static int file_exists(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+/* --data-dir: rom.cfg and the cwd anchor move to the launcher's folder; the
+ * install path does not. `rom_path` is a file beside the executable. */
+static void check_data_dir(const char *rom_path, const char *exe_cfg_path) {
+    char exe_dir[1024], install_cfg[1024], data_parent[1024], data[1024];
+    char cfg[1024], cached[1024], cwd[1024], blocked[1100];
+    if (!snesrecomp_exe_dir_path("", exe_dir, sizeof(exe_dir)) ||
+        !snesrecomp_install_dir_path("rom.cfg", install_cfg, sizeof(install_cfg)))
+        fail("could not resolve the executable directory");
+    snprintf(data_parent, sizeof(data_parent), "%slauncher_test_data", exe_dir);
+    snprintf(data, sizeof(data), "%s/nested", data_parent);
+
+    /* Created when missing, made absolute, ends in a separator. */
+    if (!snesrecomp_set_data_dir(data) || !snesrecomp_data_dir())
+        fail("--data-dir refused a folder it could create");
+    const char *dir = snesrecomp_data_dir();
+    const char last = dir[strlen(dir) - 1];
+    if (!strstr(dir, "launcher_test_data") || (last != '/' && last != '\\'))
+        fail("the data folder is not absolute with a trailing separator");
+
+    if (!snesrecomp_exe_dir_path("rom.cfg", cfg, sizeof(cfg)) || !starts_with(cfg, dir))
+        fail("rom.cfg did not move to the data folder");
+    char install_now[1024];
+    if (!snesrecomp_install_dir_path("rom.cfg", install_now, sizeof(install_now)) ||
+        strcmp(install_now, install_cfg) != 0)
+        fail("the install path moved with --data-dir");
+
+    remove(exe_cfg_path);
+    if (!snesrecomp_rom_cache_write(rom_path) ||
+        !file_exists(cfg) || file_exists(exe_cfg_path))
+        fail("rom.cfg was not written to the data folder only");
+    if (!snesrecomp_rom_cache_read(cached, sizeof(cached)) || strcmp(cached, rom_path) != 0)
+        fail("rom.cfg in the data folder did not round-trip");
+
+    char before[1024];
+    if (!getcwd(before, sizeof(before))) fail("getcwd");
+    /* getcwd has no trailing separator; the data folder does. */
+    if (!snesrecomp_anchor_to_exe_dir() || !getcwd(cwd, sizeof(cwd)) ||
+        strlen(cwd) + 1 != strlen(dir) || strncmp(cwd, dir, strlen(cwd)) != 0)
+        fail("the cwd anchor did not move to the data folder");
+    if (chdir(before) != 0) fail("chdir back");
+
+    /* A folder that cannot exist (its parent is a file) is refused, and the
+     * folder already set stays. */
+    snprintf(blocked, sizeof(blocked), "%s/sub", rom_path);
+    if (snesrecomp_set_data_dir(blocked))
+        fail("--data-dir accepted a folder under a file");
+    if (!snesrecomp_data_dir() || strcmp(snesrecomp_data_dir(), dir) != 0)
+        fail("a refused --data-dir replaced the folder already set");
+
+    remove(cfg);
+    if (rmdir(data) != 0 || rmdir(data_parent) != 0)
+        fail("could not remove the data folder (something else was written there)");
+
+    /* Cleared, everything is beside the executable again. */
+    snesrecomp_set_data_dir(NULL);
+    if (snesrecomp_data_dir() ||
+        !snesrecomp_exe_dir_path("rom.cfg", cfg, sizeof(cfg)) || strcmp(cfg, exe_cfg_path) != 0)
+        fail("clearing --data-dir did not restore the executable folder");
 }
 
 int main(void) {
@@ -123,6 +203,8 @@ int main(void) {
         strcmp(resolved, rom_path) != 0)
         fail("non-interactive resolver refused a readable cached ROM");
     snesrecomp_launcher_set_interactive(1);
+
+    check_data_dir(rom_path, cfg_path);
 
     remove(rom_path);
     remove(cfg_path);

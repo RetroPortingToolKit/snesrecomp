@@ -185,6 +185,8 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len);
 #endif
 static void SwitchDirectory(void);
 static void EnsureConfigIniNextToExe(const char *exe_path);
+static void SeedFromInstall(const char *leaf);
+static void HostKeybindsInit(const char *program_path);
 static void OpenOneGamepad(int i);
 static void OpenOneJoystick(int i);
 static bool SeatHeldForOtherPad(int seat, uint32 joystick_id);
@@ -3636,6 +3638,15 @@ static int FindRomBesideExe(char *out, size_t cap) {
     snprintf(out, cap, "%s", name);
     return 1;
   }
+  /* Under --data-dir the lookups above searched the data folder; the
+   * executable's own folder is still "beside the exe". */
+  if (snesrecomp_data_dir() && snesrecomp_install_dir_path(name, out, cap)) {
+    f = fopen(out, "rb");
+    if (f) {
+      fclose(f);
+      return 1;
+    }
+  }
   out[0] = '\0';
   return 0;
 }
@@ -4156,7 +4167,7 @@ static void ApplyLiveSettings(const Config *before) {
     snes_rewind_configure();
   }
   /* keybinds.ini: the controller page's keyboard half. */
-  keybinds_init(g_program_path);
+  HostKeybindsInit(g_program_path);
   bool seats_changed = false;
   for (int seat = 0; seat < kSnesHostPadSeats; ++seat)
     seats_changed |= g_config.player_src[seat] != before->player_src[seat] ||
@@ -4204,6 +4215,15 @@ static const char *RestartReason(const Config *before, const char *rom,
   }
   return NULL;
 }
+
+/* recomp-ui's assets are staged beside the executable. cwd is that folder
+ * unless --data-dir moved it to the launcher's data folder. */
+static const char *LauncherAssetsDir(void) {
+  static char dir[1024];
+  if (snesrecomp_data_dir() && snesrecomp_install_dir_path("", dir, sizeof(dir)))
+    return dir;
+  return ".";
+}
 #endif /* RECOMP_LAUNCHER */
 
 /* The in-game launcher (SnesDesktopHostGame.in_game_launcher). The guest is
@@ -4238,7 +4258,7 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
   LauncherSeed(&ls, &gi, g_active_config_file, 1);
   char rom[1024];
   rom[0] = '\0';
-  int act = recomp_launcher_run_window(g_launcher_title, &ls, &gi, ".",
+  int act = recomp_launcher_run_window(g_launcher_title, &ls, &gi, LauncherAssetsDir(),
                                        g_rom_path[0] ? g_rom_path : NULL,
                                        rom, sizeof(rom));
   if (g_game->launcher_closed) g_game->launcher_closed(&ls);
@@ -4344,6 +4364,8 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
 #ifndef SNESRECOMP_APPLICATION_ID
 #define SNESRECOMP_APPLICATION_ID "snesrecomp"
 #endif
+  /* --data-dir before the session log opens, so the log lands there too. */
+  if (!snesrecomp_host_args_apply_data_dir(argc, argv)) return 2;
   SnesDesktopStartupLogging(SNESRECOMP_APPLICATION_ID, game ? game->env_prefix : NULL);
   int result = desktop_main(game, argc, argv);
   if (game && game->replay_session) {
@@ -4464,7 +4486,22 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   const char *script_file = args.script_file;
   const char *framedump_dir = args.framedump_dir;
   const char *config_file = args.config_file;
-  if (!config_file) {
+  if (args.data_dir) {
+    /* --data-dir: everything this run writes (saves, mod state, reports,
+     * config.local.ini) lands in the launcher's folder, even beside an
+     * explicit --config. Never fall back to the install folder: a launcher
+     * that replaces it on update would delete what the player made. */
+    if (!snesrecomp_anchor_to_exe_dir()) {
+      fprintf(stderr, "--data-dir: could not switch to '%s'\n", args.data_dir);
+      return 1;
+    }
+    if (!config_file) {
+      SeedFromInstall("config.ini");
+      EnsureConfigIniNextToExe(program_path);
+    }
+    SeedFromInstall("keybinds.ini");
+    host_report_breadcrumb("config dir anchored: %s (--data-dir)", args.data_dir);
+  } else if (!config_file) {
     /* Anchor cwd to the binary's own directory FIRST. This is what makes an
      * AppImage work: host_paths.c prefers $APPIMAGE over /proc/self/exe, so
      * "next to the binary" means next to the user-visible .AppImage file
@@ -4600,11 +4637,24 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   snes_mod_runtime_set_rom_catalog_c(g_rom_catalog, g_rom_catalog_count);
   /* Before the launcher, which needs the provider to show the Mods page.
    * The catalog is mods/preloaded beside the executable, staged by the build;
-   * an empty one is valid. */
+   * an empty one is valid. Under --data-dir, state.toml and installed mods
+   * live in the data folder and the staged packages are read where the build
+   * put them. */
   if (game->game_id && game->game_id[0]) {
-    char mods_dir[1024];
-    if (config_file) snprintf(mods_dir, sizeof(mods_dir), SNES_MOD_CATALOG_ROOT);
-    if (config_file || snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir))) {
+    char mods_dir[1024], shipped_dir[1024];
+    int have_root;
+    if (snesrecomp_data_dir()) {
+      have_root = snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir));
+      snes_mod_runtime_set_shipped_root_c(
+          snesrecomp_install_dir_path(SNES_MOD_CATALOG_ROOT, shipped_dir, sizeof(shipped_dir))
+              ? shipped_dir : NULL);
+    } else if (config_file) {
+      snprintf(mods_dir, sizeof(mods_dir), SNES_MOD_CATALOG_ROOT);
+      have_root = 1;
+    } else {
+      have_root = snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir));
+    }
+    if (have_root) {
       g_mods_ready = snes_mod_runtime_initialize_c(
           mods_dir, game->game_id,
           game->expected_sha256_hex ? game->expected_sha256_hex : "");
@@ -4700,10 +4750,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
         if (!init_rom[0] && !snesrecomp_rom_cache_read(init_rom, sizeof(init_rom)))
           init_rom[0] = '\0';
 
-        /* cwd is anchored to the exe dir and recomp_ui.cmake stages assets to
-         * <exe>/assets, so "." resolves assets correctly. */
+        /* recomp_ui.cmake stages assets to <exe>/assets: "." while cwd is the
+         * exe dir, the exe dir itself under --data-dir. */
         int act = recomp_launcher_run_window(
-            g_launcher_title, &ls, &gi, ".", init_rom[0] ? init_rom : NULL,
+            g_launcher_title, &ls, &gi, LauncherAssetsDir(), init_rom[0] ? init_rom : NULL,
             rom_path_buf, sizeof(rom_path_buf));
         if (game->launcher_closed) game->launcher_closed(&ls);
         host_report_breadcrumb("launcher: action=%d rom=%s", act,
@@ -4950,8 +5000,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
                       "docs/HEADLESS_GATES.md.\n");
   }
 
-  /* Load (or generate) keybinds.ini next to the executable. */
-  keybinds_init(program_path);
+  /* Load (or generate) keybinds.ini next to the executable (--data-dir: in
+   * the data folder). */
+  HostKeybindsInit(program_path);
 
   bool custom_size = g_config.window_width != 0 && g_config.window_height != 0;
   int window_width = custom_size ? g_config.window_width :
@@ -6052,9 +6103,14 @@ error_reading:;
   /* After everything is released -- the audio device, the window, the SRAM
    * and config writes -- so the new process starts against a quiet machine. */
   if (g_relaunch.pending) {
-    const char *relaunch_args[8];
+    const char *relaunch_args[10];
     int n = 0;
     relaunch_args[n++] = g_relaunch.launcher ? "--launcher" : "--no-launcher";
+    if (snesrecomp_data_dir()) {
+      /* The restarted game must keep writing where its launcher expects. */
+      relaunch_args[n++] = "--data-dir";
+      relaunch_args[n++] = snesrecomp_data_dir();
+    }
     if (g_active_config_file) {
       relaunch_args[n++] = "--config";
       relaunch_args[n++] = g_active_config_file;
@@ -6682,4 +6738,48 @@ static void EnsureConfigIniNextToExe(const char *exe_path) {
   }
   /* Anchor declined (read-only install): fall back to the exe-relative write. */
   WriteDefaultConfigIni(exe_path);
+}
+
+/* --data-dir, first run: copy a file the install ships (its config.ini, its
+ * keybinds.ini) into the data folder, so the player starts from the port's
+ * defaults rather than the engine's. Existing files are never replaced: they
+ * are the player's. No-op without --data-dir, where both folders are one. */
+static void SeedFromInstall(const char *leaf) {
+  char from[1024], to[1024];
+  if (!snesrecomp_data_dir() ||
+      !snesrecomp_install_dir_path(leaf, from, sizeof(from)) ||
+      !snesrecomp_exe_dir_path(leaf, to, sizeof(to)))
+    return;
+  FILE *existing = fopen(to, "rb");
+  if (existing) {
+    fclose(existing);
+    return;
+  }
+  FILE *in = fopen(from, "rb");
+  if (!in) return;
+  FILE *out = fopen(to, "wb");
+  bool ok = out != NULL;
+  char chunk[8192];
+  size_t n;
+  while (ok && (n = fread(chunk, 1, sizeof(chunk), in)) > 0)
+    ok = fwrite(chunk, 1, n, out) == n;
+  ok = ok && !ferror(in);
+  fclose(in);
+  if (out && fclose(out) != 0) ok = false;
+  if (!ok) {
+    remove(to);   /* half a config is worse than the engine's defaults */
+    fprintf(stderr, "[%s] could not copy the shipped file into the data folder\n", leaf);
+    return;
+  }
+  printf("[%s] Copied the shipped %s into the data folder\n", leaf, leaf);
+}
+
+/* keybinds.ini lives in the data folder under --data-dir, beside the
+ * executable otherwise (argv[0] / the AppImage, as it always has). */
+static void HostKeybindsInit(const char *program_path) {
+  char ini[1024];
+  if (snesrecomp_data_dir() && snesrecomp_exe_dir_path("keybinds.ini", ini, sizeof(ini)))
+    keybinds_init_file(ini);
+  else
+    keybinds_init(program_path);
 }
