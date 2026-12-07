@@ -12,6 +12,7 @@ static uint8_t *initialized_rom;
 static uint32_t initialized_rom_size;
 static int guest_frames;
 static uint32_t last_input;
+static bool admit_frame = true;
 static Snes *machine = (Snes *)(uintptr_t)1;
 
 void RtlRegisterGame(const struct RtlGameInfo *game_info) {
@@ -31,7 +32,7 @@ Snes *SnesInit(uint8_t *rom, uint32_t rom_size) {
 bool RtlRunFrame(uint32_t inputs) {
   guest_frames++;
   last_input = inputs;
-  return true;
+  return admit_frame;
 }
 int main(void) {
   const struct RtlGameInfo *game_info =
@@ -47,8 +48,11 @@ int main(void) {
   assert(sequence == 3 && registered_game == game_info);
   assert(registered_rom_path && strcmp(registered_rom_path, "game.sfc") == 0);
   assert(initialized_rom == rom && initialized_rom_size == sizeof(rom));
-  snesrecomp_host_engine_run_frame(0x12345678u);
+  assert(snesrecomp_host_engine_run_frame(0x12345678u) == 1);
   assert(guest_frames == 1 && last_input == 0x12345678u);
+  admit_frame = false;
+  assert(snesrecomp_host_engine_run_frame(0x87654321u) == 0);
+  assert(guest_frames == 2 && last_input == 0x87654321u);
   puts("host_engine: all checks passed");
   return 0;
 }
