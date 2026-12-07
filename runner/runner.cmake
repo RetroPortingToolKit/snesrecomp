@@ -1213,7 +1213,7 @@ function(snesrecomp_target_ios_native_host target)
     # too. Derive a clean native subset rather than mutating that shared list.
     set(_ios_runner_sources ${SNESRECOMP_RUNNER_SOURCES})
     list(FILTER _ios_runner_sources EXCLUDE REGEX
-        "/src/desktop/|/src/launcher\\.c$|/src/launcher_cache\\.c$|/src/launcher_picker\\.c$|/src/host_args\\.c$|/src/netplay/snes_host_lobby\\.c$|/src/netplay/snes_host_app\\.c$")
+        "/src/desktop/|/src/launcher\\.c$|/src/launcher_cache\\.c$|/src/launcher_picker\\.c$|/src/host_args\\.c$|/src/netplay/snes_host_lobby\\.c$|/src/netplay/snes_host_app\\.c$|/src/netplay/snes_host_session\\.c$")
     target_sources(${target} PRIVATE
         ${_ios_runner_sources}
         ${SNESRECOMP_RUNNER_ROOT}/src/host_engine.c
