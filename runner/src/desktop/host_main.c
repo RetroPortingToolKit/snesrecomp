@@ -531,6 +531,10 @@ static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
 /* --unpaced: this run only, never written to config.ini. Pacing is host
  * presentation; the guest runs the same frames either way. */
 static bool g_unpaced;
+/* A scripted run on the dummy or offscreen video driver, not capturing: no one
+ * can see the window, so the SDL renderer skips clearing, scaling and
+ * presenting frames (SdlRenderer_EndDraw). Set once at startup. */
+static bool g_present_unseen;
 
 static int VSyncInterval(void) {
   if (PresentationDecoupled() || g_config.disable_frame_delay || g_unpaced) return 0;
@@ -3266,7 +3270,14 @@ static void CaptureSdlFrame(uint32 frame) {
 static void SdlRenderer_EndDraw(void) {
   HostProfileToken phase=ProfileStart();
   SDL_UnlockTexture(g_texture);
-  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);phase=ProfileStart();
+  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);
+  /* Nothing on screen to update. On the dummy driver the software renderer
+   * still cleared the window and scaled every frame into it: 21.5% of Final
+   * Fantasy Mystic Quest's main thread in an unpaced headless run. Frame
+   * dumps, the debug server and presentation history read the locked buffer
+   * before this; save-state and rewind thumbnails read the PPU's own. */
+  if (g_present_unseen) return;
+  phase=ProfileStart();
   SDL_RenderClear(g_renderer);
   ProfileEnd(SNES_HOST_CLEAR,phase);phase=ProfileStart();
   /* SDL3's SDL_RenderTexture takes SDL_FRect, not SDL_Rect. */
@@ -4998,6 +5009,12 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
                       "tests and gates pass --unpaced (or DisableFrameDelay = 1): same "
                       "results, several times faster. See snesrecomp "
                       "docs/HEADLESS_GATES.md.\n");
+    /* A frame capture reads the rendered window back, so it keeps drawing;
+     * SNESRECOMP_HEADLESS_PRESENT=1 keeps it too, for debugging the
+     * presenter itself on an offscreen driver. */
+    const char *present = getenv("SNESRECOMP_HEADLESS_PRESENT");
+    g_present_unseen = unseen && scripted && !capture_mode &&
+                       !(present && present[0] && present[0] != '0');
   }
 
   /* Load (or generate) keybinds.ini next to the executable (--data-dir: in
