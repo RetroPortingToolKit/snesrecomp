@@ -2,6 +2,7 @@
 #define DEBUG_SERVER_H
 
 #include <stdint.h>
+#include "desktop/review_control.h"
 
 // SNESRECOMP_TRACE gates the debug-server runtime. When 0 (Production
 // builds), every public debug_server_* function declaration below is
@@ -168,12 +169,12 @@ static inline void debug_server_shutdown(void) { }
 static inline void debug_server_start_paused(void) { }
 static inline void debug_server_wait_if_paused(void) { }
 static inline void debug_server_on_trace_block(void *cpu, uint32_t pc24) { (void)cpu; (void)pc24; }
-static inline int debug_server_consume_loadstate(void) { return -1; }
-static inline int debug_server_consume_savestate(void) { return -1; }
-static inline int debug_server_consume_runtime_control(void) { return 0; }
+static inline int debug_server_consume_loadstate(void) { return SnesReviewConsumeLoad(); }
+static inline int debug_server_consume_savestate(void) { return SnesReviewConsumeSave(); }
+static inline int debug_server_consume_runtime_control(void) { return SnesReviewConsumeControl(); }
 static inline void debug_server_publish_runtime_paused(int paused) { (void)paused; }
-static inline uint32_t debug_server_get_controller_inputs(void) { return 0; }
-static inline uint32_t debug_server_get_controller_active_mask(void) { return 0; }
+static inline uint32_t debug_server_get_controller_inputs(void) { return SnesReviewInputs(); }
+static inline uint32_t debug_server_get_controller_active_mask(void) { return SnesReviewActiveMask(); }
 static inline void debug_server_record_frame(int frame) { (void)frame; }
 static inline void debug_server_set_ram(uint8_t *ram, uint32_t ram_size) { (void)ram; (void)ram_size; }
 typedef void (*DebugServerGameSendLine)(const char *line);

@@ -36,3 +36,12 @@ set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/snes/apu.c"
 set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/audio_trace.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_AUDIO_TRACE_HISTORY=$<IF:${SNESRECOMP_DEBUG_RINGS},2,0>)
+
+# A private optimized panel needs controls, never the forensic server or rings.
+list(APPEND SNESRECOMP_RUNNER_SOURCES
+    "$<$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>:${SNESRECOMP_RUNNER_ROOT}/src/desktop/review_control.c>")
+set_property(SOURCE
+    "${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c"
+    "${SNESRECOMP_RUNNER_ROOT}/src/desktop/review_control.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SNESRECOMP_PRIVATE_REVIEW=$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>)
