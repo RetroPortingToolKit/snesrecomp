@@ -40,6 +40,8 @@ void snesrecomp_host_args_usage(const char *program, const char *extra) {
           "  --capture-wav <file>  headless: mixed audio (16-bit stereo).\n"
           "  --input-script <file> frame-indexed input: '<frame> [P:]BUTTONS'.\n"
           "  --exit-at-frame N     stop after N simulated frames.\n"
+          "  --unpaced             run as fast as the host allows: no real-time\n"
+          "                        pacing. For tests and gates; same results.\n"
           "  --load-state <path>   load this save state before the first frame (kept).\n"
           "  --resume-state <path> load this save state before the first frame,\n"
           "                        then delete it (the in-game launcher's restart).\n"
@@ -93,6 +95,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
     if (strcmp(a, "--no-launcher") == 0) { out->no_launcher = 1; continue; }
     if (strcmp(a, "--launcher") == 0) { out->force_launcher = 1; continue; }
     if (strcmp(a, "--paused") == 0) { out->start_paused = 1; continue; }
+    if (strcmp(a, "--unpaced") == 0) { out->unpaced = 1; continue; }
 
     if (!strcmp(a, "--expose-coverage-mod")) {
       out->expose_coverage_mod = 1; continue;

@@ -526,8 +526,12 @@ static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
  * immediate below, so a dropped frame tears instead of halving the rate).
  * A decoupled presentation or an explicitly disabled frame delay paces
  * elsewhere and must not also wait on the driver. */
+/* --unpaced: this run only, never written to config.ini. Pacing is host
+ * presentation; the guest runs the same frames either way. */
+static bool g_unpaced;
+
 static int VSyncInterval(void) {
-  if (PresentationDecoupled() || g_config.disable_frame_delay) return 0;
+  if (PresentationDecoupled() || g_config.disable_frame_delay || g_unpaced) return 0;
   switch (g_config.vsync) {
     case kSnesVSync_Off:      return 0;
     case kSnesVSync_Adaptive: return -1;
@@ -4209,7 +4213,11 @@ static const char *RestartReason(const Config *before, const char *rom,
 static void RunInGameLauncher(bool *running, const char **exit_reason) {
 #if !defined(RECOMP_LAUNCHER)
   (void)running; (void)exit_reason;
+  /* Built without recomp-ui: there is no window to open. Tell the player
+   * where they are looking instead of ignoring the key; settings live in
+   * config.ini, which an external launcher edits between runs. */
   host_report_breadcrumb("in-game launcher: this build has no launcher");
+  snes_osd_push("Settings menu not included in this build", 3000);
 #else
   host_report_breadcrumb("in-game launcher OPEN - guest frozen until RESUME "
                          "(or closing the launcher window)");
@@ -4451,6 +4459,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     return 3;
   }
   const int no_launcher = args.no_launcher || capture_mode;
+  g_unpaced = args.unpaced != 0;
   const int start_paused = args.start_paused;
   const char *script_file = args.script_file;
   const char *framedump_dir = args.framedump_dir;
@@ -4611,19 +4620,14 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       snprintf(reason,sizeof(reason),"Unable to start Mods: %s",snes_mod_runtime_last_error_c());
       Die(reason);
     }
-    const RecompLauncherCModProvider *provider = g_mods_ready ?
-        snes_mod_runtime_launcher_provider_c() : NULL;
+    /* Ask the runtime, not recomp-ui's Mods provider: a build without the
+     * launcher has no provider (and no provider types), and this check must
+     * still refuse a partial extraction there. Installed at any version is
+     * the same answer the provider gave, because a manifest without
+     * features is rejected when the catalog is scanned. */
     for (const char *const *required = game->required_mod_packages; *required; ++required) {
-      int found = 0;
-      if (provider && provider->feature_count && provider->feature_get) {
-        int count = provider->feature_count(provider->ctx);
-        for (int i = 0; i < count; ++i) {
-          RecompLauncherCModFeature feature = {0};
-          if (provider->feature_get(provider->ctx, i, &feature) &&
-              !strcmp(feature.package_id, *required)) { found = 1; break; }
-        }
-      }
-      if (!found) Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
+      if (snes_mod_runtime_have_package_c(*required, NULL, NULL, 0) != 1)
+        Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
     }
   }
 #endif
@@ -4646,13 +4650,19 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     if (!have_positional)
       FindRomBesideExe(beside_exe, sizeof(beside_exe));
 
+    /* A dummy video driver means CI or a screenshot harness: there is no
+     * one to answer a GUI, and blocking on one would hang the job. That
+     * holds for recomp-ui's window and for the console resolver's native
+     * file picker alike -- and a build without recomp-ui reaches the picker
+     * on every launch that names no ROM and finds none. */
+    const char *vd = getenv("SDL_VIDEODRIVER");
+    const int headless = start_paused || (script_file != NULL) ||
+                         (framedump_dir != NULL) || capture_mode ||
+                         (vd && strcmp(vd, "dummy") == 0);
+    snesrecomp_launcher_set_interactive(!headless);
+
 #if defined(RECOMP_LAUNCHER)
     {
-      /* A dummy video driver means CI or a screenshot harness: there is no
-       * one to answer a GUI, and blocking on one would hang the job. */
-      const char *vd = getenv("SDL_VIDEODRIVER");
-      int headless = start_paused || (script_file != NULL) || (framedump_dir != NULL) ||
-                     (vd && strcmp(vd, "dummy") == 0);
       const char *env_no_launcher = getenv("SNESRECOMP_NO_LAUNCHER");
       int want_launcher = !headless && !no_launcher && !(env_no_launcher && *env_no_launcher) &&
                           (force_launcher || !have_positional);
@@ -4752,7 +4762,12 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       }
     }
 #else
-    (void)force_launcher; (void)no_launcher;
+    (void)no_launcher;
+    /* An external launcher may pass --launcher by habit. Booting the game is
+     * still the right answer, but say why no launcher appeared. */
+    if (force_launcher)
+      fprintf(stderr, "--launcher: this build has no built-in launcher "
+                      "(built without recomp-ui); starting the game\n");
 #endif
 
     if (!rom_resolved_by_launcher) {
@@ -4768,10 +4783,18 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       if (!snesrecomp_launcher_resolve_rom_identity(la_argc, la_argv, rom_path_buf,
                                                     sizeof(rom_path_buf),
                                                     &rom_policy)) {
-        /* User cancelled the picker or repeatedly chose a non-matching ROM. */
-        snesrecomp_host_args_usage(program_path, NULL);
-        fprintf(stderr, "\nYou must legally own a copy of %s.\n",
-                game->display_name);
+        /* A named ROM that could not be opened (the resolver has said which
+         * file), a cancelled picker, or no ROM anywhere on a run that cannot
+         * show a picker. The usage text only helps when no ROM was named.
+         * The breadcrumb puts the reason in last_run_report.json, which an
+         * external launcher that did not capture stderr can still read. */
+        host_report_breadcrumb("exit: no usable ROM (%s)",
+                               arg_rom ? arg_rom : "none named or found");
+        if (!arg_rom) {
+          snesrecomp_host_args_usage(program_path, NULL);
+          fprintf(stderr, "\nYou must legally own a copy of %s.\n",
+                  game->display_name);
+        }
         return 1;
       }
     }
@@ -4914,6 +4937,18 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   host_report_breadcrumb("SDL init ok: video=%s audio=%s",
                          SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
+  {
+    /* A scripted run nobody can watch, still held to real time: the usual
+     * reason a test gate takes hours. Say so where its log will show it. */
+    const char *video = SDL_GetCurrentVideoDriver();
+    const bool unseen = video && (!strcmp(video, "dummy") || !strcmp(video, "offscreen"));
+    const bool scripted = args.exit_at_frame >= 0 || args.input_script || script_file;
+    if (unseen && scripted && !capture_mode && !g_unpaced && !g_config.disable_frame_delay)
+      fprintf(stderr, "[pacing] this headless scripted run is paced to real time. For "
+                      "tests and gates pass --unpaced (or DisableFrameDelay = 1): same "
+                      "results, several times faster. See snesrecomp "
+                      "docs/HEADLESS_GATES.md.\n");
+  }
 
   /* Load (or generate) keybinds.ini next to the executable. */
   keybinds_init(program_path);
@@ -5606,7 +5641,8 @@ error_reading:;
     /* Pacing. A title that decouples presentation (presentation_hz hook)
      * gets re-presented between simulated frames from the captured field;
      * everyone else presents once per simulated frame. */
-    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !capture_mode;
+    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !g_unpaced &&
+                          !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {

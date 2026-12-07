@@ -45,3 +45,14 @@ Measure representative whole-title host cost and validate affected gameplay
 before promoting HLE defaults. Follow `docs/PERFORMANCE.md` for measurement
 and `docs/DSP1_IMPLEMENTATIONS.md` for DSP-1 build selection. Do not infer
 mobile or original Xbox qualification from desktop results.
+
+## Gates and scripted test runs
+
+Before writing or running a headless gate, in this repository or in a port,
+read the [headless gate guide](docs/HEADLESS_GATES.md). In short:
+- run unpaced (`--unpaced`);
+- run about one job per physical core;
+- cache reference results until the reference build changes;
+- use a quick gate while iterating and the full gate once, before a push.
+
+A paced gate run can take hours where the same checks take minutes.

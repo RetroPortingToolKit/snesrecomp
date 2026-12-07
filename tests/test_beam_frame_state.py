@@ -62,7 +62,7 @@ int main(void) {
 
 def test_complete_execution_chunk_preflight(tmp_path):
     source=(ROOT/'runner/src/common_rtl.c').read_text(encoding='utf-8')
-    types=source[source.index('#define RTL_RB_RESIDUE_MAGIC'):source.index('size_t RtlRollbackSnapshotBound(')]
+    types=source[source.index('#define RTL_RB_RESIDUE_MAGIC'):source.index('} RtlRollbackResidue;')+len('} RtlRollbackResidue;')]
     body=function(source,'size_t RtlExecutionStateSize(')+function(source,'bool RtlExecutionStateValid(')
     text='''#include <assert.h>
 #include <string.h>

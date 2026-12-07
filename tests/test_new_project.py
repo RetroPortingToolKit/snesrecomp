@@ -625,6 +625,102 @@ def test_recomp_ui_ref_is_declared_by_the_framework():
         assert f"recomp-ui:  {declared}" in result.stdout, result.stdout
 
 
+def _live_cmake(text: str) -> str:
+    return "\n".join(line for line in text.splitlines()
+                     if not line.lstrip().startswith("#"))
+
+
+def test_a_no_recomp_ui_scaffold_leaves_the_launcher_out():
+    """--no-recomp-ui is the build an external launcher starts with
+    command-line arguments. Its CMakeLists must not reach for recomp-ui at
+    all: no RECOMP_UI_ROOT, no recomp_ui.cmake, and no codegen host, whose
+    header speaks recomp-ui's types. The default scaffold is the control."""
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = pathlib.Path(directory)
+        (tmp / "ui").mkdir()
+        (tmp / "no-ui").mkdir()
+        default = _live_cmake((_scaffold(tmp / "ui") / "CMakeLists.txt")
+                              .read_text(encoding="utf-8"))
+        assert "include(${RECOMP_UI_ROOT}/recomp_ui.cmake)" in default
+        project = _scaffold(tmp / "no-ui", "--no-recomp-ui")
+        cmake = _live_cmake((project / "CMakeLists.txt").read_text(encoding="utf-8"))
+        for needle in ("RECOMP_UI_ROOT", "recomp_ui.cmake",
+                       "recomp_target_launcher_ui", "snesrecomp_codegen_host.c"):
+            assert needle not in cmake, f"--no-recomp-ui scaffold still wires {needle}"
+        assert "snesrecomp_target_desktop_host(FixtureQuestSNESRecomp" in cmake
+        gitmodules = project / ".gitmodules"
+        assert not gitmodules.exists() or "recomp-ui" not in gitmodules.read_text(
+            encoding="utf-8")
+
+
+def _recomp_ui_leaks(source: str) -> list[str]:
+    """Lines of C that name recomp-ui outside a RECOMP_LAUNCHER guard.
+
+    In C a typedef name needs its header; only `struct RecompLauncherC...`
+    (an opaque pointer) compiles without it. Tracks #if nesting well enough
+    for the host's guards: `#if defined(RECOMP_LAUNCHER)`, `#ifdef`, the
+    negated forms and their `#else` branches.
+    """
+    import re
+    source = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"),
+                    source, flags=re.S)
+    source = re.sub(r"//[^\n]*", "", source)
+    source = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', source)
+    names = re.compile(r"(?<!struct )\bRecompLauncherC\w+|\bRECOMP_LAUNCHER_\w+"
+                       r"|\brecomp_launcher_\w+\s*\(")
+    guard = re.compile(r"RECOMP_LAUNCHER|SNES_HOST_HAS_RECOMP_UI")
+    negated = re.compile(r"\s*!\s*defined")
+    stack, leaks = [], []
+    for number, line in enumerate(source.splitlines(), 1):
+        directive = re.match(r"\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)", line)
+        if directive:
+            kind, cond = directive.groups()
+            if kind in ("if", "ifdef", "ifndef", "elif"):
+                frame = [bool(guard.search(cond)),
+                         kind == "ifndef" or bool(negated.match(cond)), False]
+                if kind == "elif" and stack:
+                    stack[-1] = frame
+                elif kind != "elif":
+                    stack.append(frame)
+            elif kind == "else" and stack:
+                stack[-1][2] = True
+            elif kind == "endif" and stack:
+                stack.pop()
+            continue
+        guarded = any(ui and neg == in_else for ui, neg, in_else in stack)
+        if not guarded and names.search(line):
+            leaks.append(f"{number}: {line.strip()}")
+    return leaks
+
+
+def test_the_desktop_host_compiles_without_recomp_ui():
+    """A --no-recomp-ui port compiles the shared desktop host with no
+    recomp-ui on the include path. A required-mod check that walked
+    recomp-ui's Mods provider outside the guard broke every such port at
+    host_main.c ("must use 'struct' tag to refer to type
+    'RecompLauncherCModProvider'"). No toolchain is needed to see it."""
+    sources = sorted((REPO_ROOT / "runner" / "src" / "desktop").glob("*.c"))
+    sources += sorted((REPO_ROOT / "runner" / "src").glob("*.c"))
+    assert any(p.name == "host_main.c" for p in sources)
+    # The scanner must still recognise the original leak.
+    assert _recomp_ui_leaks(
+        "static void f(void) {\n"
+        "  const RecompLauncherCModProvider *p = 0;\n"
+        "#if defined(RECOMP_LAUNCHER)\n"
+        "  RecompLauncherCModFeature ok;\n"
+        "#else\n"
+        "  RecompLauncherCModFeature bad;\n"
+        "#endif\n"
+        "}\n") == ["2: const RecompLauncherCModProvider *p = 0;",
+                   "6: RecompLauncherCModFeature bad;"]
+    found = {p.relative_to(REPO_ROOT).as_posix(): leaks
+             for p in sources
+             if (leaks := _recomp_ui_leaks(p.read_text(encoding="utf-8",
+                                                       errors="replace")))}
+    assert not found, ("recomp-ui names used outside a RECOMP_LAUNCHER "
+                       f"guard: {found}")
+
+
 def test_the_repo_root_never_reaches_the_include_path():
     """A scaffolded port ships VERSION at its root.
 

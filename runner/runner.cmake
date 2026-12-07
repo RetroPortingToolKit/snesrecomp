@@ -128,6 +128,23 @@ set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/crc32.c" APPEND PROPERTY
     COMPILE_DEFINITIONS SNESRECOMP_CRC32_SLICES=${_SNESRECOMP_CRC32_SLICES})
 message(STATUS "SNES IEEE CRC: ${SNESRECOMP_CRC32_IMPL}")
 unset(_SNESRECOMP_CRC32_SLICES)
+# Link-time optimization for the targets the includer defines after this file
+# (the game executable). The per-instruction timing path is a chain of small
+# functions in separate files (refresh charge, beam points, APU clock and
+# deadline predicates) that only the linker can inline. See PERFORMANCE.md for
+# measurements; untested toolchains and platforms stay opt-in.
+option(SNESRECOMP_LTO "Link-time optimization (ThinLTO with Clang) for the game target" OFF)
+if(SNESRECOMP_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _snesrecomp_lto OUTPUT _snesrecomp_lto_why)
+    if(NOT _snesrecomp_lto)
+        message(FATAL_ERROR "SNESRECOMP_LTO: this toolchain cannot link-time optimize: ${_snesrecomp_lto_why}")
+    endif()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+    unset(_snesrecomp_lto)
+    unset(_snesrecomp_lto_why)
+endif()
+message(STATUS "SNES link-time optimization: ${SNESRECOMP_LTO}")
 include(${SNESRECOMP_RUNNER_ROOT}/dsp1_backend.cmake)
 # The framework checkout itself (runner/..). Derived, not taken from the
 # caller's SNESRECOMP_ROOT: that one is the includer's own spelling and a

@@ -79,6 +79,51 @@ int main(void) {
     if (snesrecomp_rom_cache_write("") != 0)
         fail("empty ROM cache path was accepted");
 
+    /* A named ROM that cannot be opened fails instead of "continuing anyway",
+     * and is not cached: an external launcher passing a stale path must get a
+     * failed exit, and the next plain launch must not inherit the bad path. */
+    char missing_path[1024];
+    if (!snesrecomp_exe_dir_path("launcher_test_missing.sfc",
+                                 missing_path, sizeof(missing_path)))
+        fail("could not resolve the missing-ROM path");
+    remove(missing_path);
+    if (!snesrecomp_rom_cache_write(rom_path))
+        fail("could not seed the ROM cache");
+    char *missing_argv[] = {"launcher_test", missing_path, NULL};
+    if (snesrecomp_launcher_resolve_rom_identity(
+            2, missing_argv, resolved, sizeof(resolved), NULL) != 0)
+        fail("identity resolver accepted a named ROM that does not exist");
+    if (snesrecomp_launcher_resolve_rom(
+            2, missing_argv, resolved, sizeof(resolved), crc) != 0)
+        fail("CRC32 resolver accepted a named ROM that does not exist");
+    if (snesrecomp_launcher_resolve_rom_sha256_multi(
+            2, missing_argv, resolved, sizeof(resolved), hashes, 1) != 0)
+        fail("multi-hash resolver accepted a named ROM that does not exist");
+    if (!snesrecomp_rom_cache_read(cached, sizeof(cached)) ||
+        strcmp(cached, rom_path) != 0)
+        fail("a missing named ROM replaced the cached ROM path");
+
+    /* Unattended runs never reach a dialog. Without this switch the two
+     * calls below would open the native file picker and wait forever. */
+    snesrecomp_launcher_set_interactive(0);
+    char *bare_argv[] = {"launcher_test", NULL};
+    if (!snesrecomp_rom_cache_write(missing_path))
+        fail("could not seed a stale ROM cache");
+    if (snesrecomp_launcher_resolve_rom_identity(
+            1, bare_argv, resolved, sizeof(resolved), NULL) != 0)
+        fail("non-interactive resolver accepted a stale cached ROM");
+    remove(cfg_path);
+    if (snesrecomp_launcher_resolve_rom_identity(
+            1, bare_argv, resolved, sizeof(resolved), NULL) != 0)
+        fail("non-interactive resolver invented a ROM with none available");
+    /* The cached ROM still resolves without a dialog. */
+    if (!snesrecomp_rom_cache_write(rom_path) ||
+        !snesrecomp_launcher_resolve_rom_identity(
+            1, bare_argv, resolved, sizeof(resolved), NULL) ||
+        strcmp(resolved, rom_path) != 0)
+        fail("non-interactive resolver refused a readable cached ROM");
+    snesrecomp_launcher_set_interactive(1);
+
     remove(rom_path);
     remove(cfg_path);
     puts("launcher_test: PASS");
