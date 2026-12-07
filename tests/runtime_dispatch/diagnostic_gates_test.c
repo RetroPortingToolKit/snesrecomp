@@ -96,6 +96,9 @@ void Tier2CoverageReset(void) { abort(); }
 /* The same for snes_refresh_charge's beam rule (snes.c, not linked here). */
 bool snes_refresh_at_beam(void) { abort(); }
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after) { (void)snes; (void)after; abort(); }
+#if SNESRECOMP_TIMING_HORIZON
+SnesTimingHorizon g_snes_hz;   /* snes.c, not linked here */
+#endif
 /* Compiled-code boundaries sync the beam at HDMA points (snes.c); none here. */
 uint64_t snes_next_hdma_master(const Snes *snes, uint64_t after) { (void)snes; (void)after; return UINT64_MAX; }
 void sha256_compute(const uint8_t *data, size_t len, uint8_t out[32]) {

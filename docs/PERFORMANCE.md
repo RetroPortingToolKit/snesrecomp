@@ -200,6 +200,44 @@ and fresh-page work in the C runtime and `ntdll` fell from 643 to 260 samples
 snapshot itself. Rewind alone, at one snapshot in six frames, gained under 0.5%,
 inside run-to-run noise.
 
+`SNESRECOMP_TIMING_HORIZON` (CMake, default `OFF`) compiles in a timing
+horizon: per-instruction timing work that provably does nothing is skipped or
+reduced to the stores it would make. Not compiled in, every path is today's.
+Compiled in, the environment variable of the same name selects `0` (today's
+path), `1` (the default) or `verify`, which runs the full path at every skip
+as well and aborts with `[timing_horizon] VERIFY MISMATCH` if it would have
+left anything different. The pieces, all host accounting that is never saved:
+
+- a DRAM refresh charge at the clock the last one settled at is skipped, and
+  one that crosses no refresh point (or whole line of phase) only moves the
+  watermark;
+- after an interpreted opcode that ends before the current line's end, its
+  HDMA point and its IRQ match, the beam sync is `hPos` and `beamMasterLast`
+  moving along the line; the coprocessor sync and the APU batch stay as they
+  are;
+- compiled code's per-instruction beam point and next H/V IRQ latch are cached
+  while the beam has not moved, and the APU batch rule until the frame
+  timeline or cart changes.
+
+Every register access, beam setter, reset, load, rollback load and bridge
+entry drops what the horizon knows; the interpreter's path also requires the
+clock and the beam to be where it left them.
+
+Measured 2026-12-07 on six titles (Chrono Trigger, Kirby Super Star, Mega Man
+X, Super Mario Kart, Super Mario World: 3,000 unpaced frames each; Final
+Fantasy Mystic Quest: 3,121), main-thread CPU, six interleaved repetitions,
+median of per-repetition ratios against the same engine without it: `1` is
+5.4%, 7.2%, 4.7%, 5.4% and 5.7% faster on CT, MMX, SMK, SMW and FFMQ (spread
+under 2.5%) and about 2% faster on KSS (noisy). About half the refresh charges
+are skipped and 57-91% of interpreted opcodes take the short path; compiled
+code's caches serve titles that sync at every instruction, as FFMQ does. `0`
+in a build with the horizon compiled in ran 1-5% slower than a build without
+it, so A/B comparisons against today's engine belong against a build without
+it. With `1`, `0` and `verify`, low WRAM every frame, the last frame's whole
+state and every exit execution counter match the engine without it on all six
+titles and FFMQ's 17 boss fights (also at run-ahead 1); with the DRAM refresh
+forced to its other rule, `1` and `verify` match `0`.
+
 For shared-host measurements, `STATE_TRACE_START_FRAME` (with the title's
 environment prefix, e.g. `SM_STATE_TRACE_START_FRAME`) can limit an existing
 state trace to the final frame. Default behavior still traces every frame.

@@ -19,6 +19,7 @@
 #include "debug_server.h"
 #include "cpu_state.h"
 #include "execution_mode.h"
+#include "timing_horizon.h"
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1068,12 +1069,48 @@ void WatchdogFrameStart(void) {
  * more than 4096 lines is treated as a teleport (boot, savestate load) and
  * exempted rather than charged. */
 uint64_t g_refresh_charged_upto;
-static uint64_t s_refresh_phase;
-void snes_refresh_exempt(void) { g_refresh_charged_upto = g_cpu.master_cycles; }
-void snes_refresh_charge(void) {
+uint64_t g_refresh_phase;
+/* At-beam next-point cache: g_refresh_next is the first refresh point after
+ * g_refresh_next_from, kept while nothing else moved the watermark. */
+uint64_t g_refresh_next, g_refresh_next_from = UINT64_MAX;
+
+/* Timing horizon (timing_horizon.h). g_refresh_settled_at names a clock at
+ * which the next charge is provably a no-op under the rule in force: the
+ * watermark is there and either the at-beam cache starts there (its point is
+ * strictly later) or the phase remainder is below one line. The two ordinary
+ * exits below and the interpreter's fast path (interp_bridge.c), which makes
+ * the same stores, set it; every other writer of the watermark, phase or
+ * cache clears it, and the interpreter's horizon with it, and so does a
+ * change of rule (snes_refresh_rule_changed). */
+#if SNESRECOMP_TIMING_HORIZON
+uint8_t g_timing_horizon_mode;
+uint64_t g_refresh_settled_at = UINT64_MAX;
+static uint64_t s_th_refresh_skips, s_th_refresh_charges;
+/* `bound` is the clock below which the next charge only moves the
+ * watermark (g_snes_hz.refresh): the cached refresh point, or one line of
+ * phase past the watermark. */
+#define REFRESH_SETTLED(at, bound, at_beam) \
+  (g_timing_horizon_mode \
+       ? (void)(g_refresh_settled_at = (at), g_snes_hz.refresh = (bound), \
+                g_snes_hz.refresh_at_beam = (at_beam)) \
+       : (void)(g_refresh_settled_at = UINT64_MAX, g_snes_hz.refresh = 0))
+#define REFRESH_UNSETTLED() \
+  (g_refresh_settled_at = UINT64_MAX, g_snes_hz.refresh = 0, snes_timing_horizon_invalidate())
+#else
+#define REFRESH_SETTLED(at, bound, at_beam) ((void)0)
+#define REFRESH_UNSETTLED() ((void)0)
+#endif
+
+void snes_refresh_exempt(void) {
+  g_refresh_charged_upto = g_cpu.master_cycles;
+  REFRESH_UNSETTLED();
+}
+
+static inline void refresh_charge(void) {
   uint64_t m = g_cpu.master_cycles;
   if (g_refresh_charged_upto == 0 || m < g_refresh_charged_upto) {
     g_refresh_charged_upto = m;
+    REFRESH_UNSETTLED();
     return;
   }
   /* At the beam (snes_refresh_at_beam): one stall per refresh point crossed
@@ -1081,39 +1118,151 @@ void snes_refresh_charge(void) {
   if (g_snes && snes_refresh_at_beam()) {
     if (m - g_refresh_charged_upto > 4096u * 1364u) {   /* teleport */
       g_refresh_charged_upto = m;
+      REFRESH_UNSETTLED();
       return;
     }
-    /* The next point is kept while nothing else moved the watermark: most
-     * charges (one per opcode or block) cross none. */
-    static uint64_t s_next, s_next_from = UINT64_MAX;
-    if (s_next_from != g_refresh_charged_upto)
-      s_next = snes_next_refresh(g_snes, g_refresh_charged_upto);
-    while (s_next <= m) {
+    /* Most charges (one per opcode or block) cross no point. */
+    if (g_refresh_next_from != g_refresh_charged_upto)
+      g_refresh_next = snes_next_refresh(g_snes, g_refresh_charged_upto);
+    while (g_refresh_next <= m) {
       m += 40u;
-      s_next = snes_next_refresh(g_snes, s_next);
+      g_refresh_next = snes_next_refresh(g_snes, g_refresh_next);
     }
     g_cpu.master_cycles = m;
     g_refresh_charged_upto = m;
-    s_next_from = m;
+    g_refresh_next_from = m;
+    REFRESH_SETTLED(m, g_refresh_next, true);
     return;
   }
   uint64_t delta = m - g_refresh_charged_upto;
-  s_refresh_phase += delta;
-  uint64_t lines = s_refresh_phase / 1364u;
+  g_refresh_phase += delta;
+  uint64_t lines = g_refresh_phase / 1364u;
   if (lines > 4096u) {            /* teleport, not execution */
-    s_refresh_phase = 0;
+    g_refresh_phase = 0;
     g_refresh_charged_upto = m;
+    REFRESH_UNSETTLED();
     return;
   }
   if (lines) {
-    s_refresh_phase -= lines * 1364u;
+    g_refresh_phase -= lines * 1364u;
     g_cpu.master_cycles += 40u * lines;
   }
   g_refresh_charged_upto = g_cpu.master_cycles;
+  REFRESH_SETTLED(g_refresh_charged_upto,
+                  g_refresh_charged_upto + (1364u - g_refresh_phase), false);
+}
+
+void snes_refresh_charge(void) {
+#if SNESRECOMP_TIMING_HORIZON
+  if (g_timing_horizon_mode == SNES_TIMING_HORIZON_VERIFY) s_th_refresh_charges++;
+#endif
+  refresh_charge();
+}
+
+/* The rule snes_refresh_at_beam picks moved (RtlApuUseMasterClock). */
+void snes_refresh_rule_changed(void) { REFRESH_UNSETTLED(); }
+
+#if SNESRECOMP_TIMING_HORIZON
+/* WatchdogCheck below the refresh bound (timing_horizon.h). Verify mode runs
+ * the full charge and requires it to leave what the move would. */
+static void refresh_quiet_verify(void) {
+  const uint64_t m = g_cpu.master_cycles;
+  const uint64_t phase = g_snes_hz.refresh_at_beam ? g_refresh_phase
+                                                   : g_refresh_phase + (m - g_refresh_charged_upto);
+  const uint64_t next = g_refresh_next;
+  const uint64_t from = g_snes_hz.refresh_at_beam ? m : g_refresh_next_from;
+  const uint64_t bound = g_snes_hz.refresh;
+  g_snes_hz.verify_refresh++;
+  refresh_charge();
+  if (g_cpu.master_cycles != m || g_refresh_charged_upto != m || g_refresh_phase != phase ||
+      g_refresh_next != next || g_refresh_next_from != from || g_refresh_settled_at != m ||
+      g_snes_hz.refresh != bound) {
+    fprintf(stderr,
+            "[timing_horizon] VERIFY MISMATCH compiled refresh move at frame %d: master %llu->%llu "
+            "watermark ->%llu phase %llu/%llu next %llu/%llu from %llu/%llu bound %llu/%llu\n",
+            snes_frame_counter, (unsigned long long)m, (unsigned long long)g_cpu.master_cycles,
+            (unsigned long long)g_refresh_charged_upto, (unsigned long long)phase,
+            (unsigned long long)g_refresh_phase, (unsigned long long)next,
+            (unsigned long long)g_refresh_next, (unsigned long long)from,
+            (unsigned long long)g_refresh_next_from, (unsigned long long)bound,
+            (unsigned long long)g_snes_hz.refresh);
+    abort();
+  }
+}
+
+static void timing_horizon_report(void) {
+  fprintf(stderr, "[timing_horizon] verify passed: refresh %llu settled charges skipped, "
+          "%llu charged; interpreter %llu fast, %llu full; compiled refresh moves %llu, "
+          "beam points %llu, IRQ latches %llu\n",
+          (unsigned long long)s_th_refresh_skips, (unsigned long long)s_th_refresh_charges,
+          (unsigned long long)g_snes_hz.verify_fast, (unsigned long long)g_snes_hz.verify_slow,
+          (unsigned long long)g_snes_hz.verify_refresh,
+          (unsigned long long)g_snes_hz.verify_beam_point,
+          (unsigned long long)g_snes_hz.verify_irq_latch);
+}
+
+/* Verify mode: the reference charge must leave every piece of refresh state
+ * where the skip would. */
+void snes_refresh_settled_verify(void) {
+  const uint64_t m = g_cpu.master_cycles, wm = g_refresh_charged_upto;
+  const uint64_t phase = g_refresh_phase, next = g_refresh_next, from = g_refresh_next_from;
+  s_th_refresh_skips++;
+  refresh_charge();
+  if (g_cpu.master_cycles != m || g_refresh_charged_upto != wm || g_refresh_phase != phase ||
+      g_refresh_next != next || g_refresh_next_from != from || g_refresh_settled_at != m) {
+    fprintf(stderr,
+            "[timing_horizon] VERIFY MISMATCH refresh settled skip at frame %d: "
+            "master %llu->%llu watermark %llu->%llu phase %llu->%llu "
+            "next %llu->%llu from %llu->%llu settled %llu\n",
+            snes_frame_counter, (unsigned long long)m,
+            (unsigned long long)g_cpu.master_cycles, (unsigned long long)wm,
+            (unsigned long long)g_refresh_charged_upto, (unsigned long long)phase,
+            (unsigned long long)g_refresh_phase, (unsigned long long)next,
+            (unsigned long long)g_refresh_next, (unsigned long long)from,
+            (unsigned long long)g_refresh_next_from,
+            (unsigned long long)g_refresh_settled_at);
+    abort();
+  }
+}
+#endif
+
+void snes_timing_horizon_set_mode(int mode) {
+#if SNESRECOMP_TIMING_HORIZON
+  g_timing_horizon_mode = (uint8_t)(mode == SNES_TIMING_HORIZON_VERIFY ? SNES_TIMING_HORIZON_VERIFY
+                                    : mode ? SNES_TIMING_HORIZON_ON : SNES_TIMING_HORIZON_OFF);
+  REFRESH_UNSETTLED();
+  static bool reported;
+  if (g_timing_horizon_mode == SNES_TIMING_HORIZON_VERIFY && !reported) {
+    reported = true;
+    atexit(timing_horizon_report);
+  }
+#else
+  (void)mode;
+#endif
+}
+
+void snes_timing_horizon_init(void) {
+#if SNESRECOMP_TIMING_HORIZON
+  const char *e = getenv("SNESRECOMP_TIMING_HORIZON");
+  int mode = SNES_TIMING_HORIZON_ON;
+  if (e && e[0]) mode = !strcmp(e, "verify") ? SNES_TIMING_HORIZON_VERIFY
+                      : e[0] == '0' ? SNES_TIMING_HORIZON_OFF : SNES_TIMING_HORIZON_ON;
+  snes_timing_horizon_set_mode(mode);
+  fprintf(stderr, "[timing_horizon] %s\n",
+          mode == SNES_TIMING_HORIZON_VERIFY ? "verify" : mode ? "on" : "off");
+#endif
+}
+
+int snes_timing_horizon_mode(void) {
+#if SNESRECOMP_TIMING_HORIZON
+  return g_timing_horizon_mode;
+#else
+  return SNES_TIMING_HORIZON_OFF;
+#endif
 }
 
 /*
- * Rollback accessors. s_refresh_phase is the sub-scanline remainder and
+ * Rollback accessors. g_refresh_phase is the sub-scanline remainder and
  * g_refresh_charged_upto the high-water mark; together they decide how much
  * refresh tax the next block pays. Neither is in snes_saveload — they are host
  * accounting, not guest memory — so a rewind used to leave them holding the
@@ -1124,13 +1273,14 @@ void snes_refresh_charge(void) {
  * match (RB POST FORK on episode #1, same digests every run).
  */
 void snes_refresh_state_get(uint64_t *phase, uint64_t *charged_upto) {
-  if (phase) *phase = s_refresh_phase;
+  if (phase) *phase = g_refresh_phase;
   if (charged_upto) *charged_upto = g_refresh_charged_upto;
 }
 
 void snes_refresh_state_set(uint64_t phase, uint64_t charged_upto) {
-  s_refresh_phase = phase;
+  g_refresh_phase = phase;
   g_refresh_charged_upto = charged_upto;
+  REFRESH_UNSETTLED();
 }
 
 /* Called once just before the watchdog's longjmp (SNESRECOMP_ORACLE_FRAMES). */
@@ -1142,6 +1292,12 @@ void WatchdogCheck(void) {
   /* The scoped budget owns aborts here; the ordinary watchdog's longjmp
    * would bypass scope cleanup and strand the audio lock. */
   if (RtlGuestScopeActive()) return;
+#if SNESRECOMP_TIMING_HORIZON
+  if (snes_refresh_quiet(g_cpu.master_cycles)) {
+    if (g_timing_horizon_mode == SNES_TIMING_HORIZON_VERIFY) refresh_quiet_verify();
+    else snes_refresh_advance_quiet(g_cpu.master_cycles);
+  } else
+#endif
   snes_refresh_charge();
 #ifdef SNES_COSIM
   /* Co-sim WRAM watchpoint (dev, env-gated): name the recompiled function that
@@ -1280,6 +1436,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
   return NULL;
 #else
   g_snes = snes_init(g_ram);
+  snes_timing_horizon_init();
   snes_set_master_clock_charge_hook(rtl_snes_charge_master_cycles);
   snes_set_wram_write_log_hook(wlog_addr_note_direct);
   /* The CpuState's WRAM pointer is host state, not simulation state: no reset

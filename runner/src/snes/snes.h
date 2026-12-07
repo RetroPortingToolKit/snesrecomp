@@ -267,6 +267,61 @@ uint64_t snes_next_beam_point(const Snes *snes);
  * or the beam runs no HDMA). A walk to an earlier clock charges nothing. */
 uint64_t snes_next_beam_stall(const Snes *snes);
 
+/* Timing horizon (runner/src/timing_horizon.h; CMake SNESRECOMP_TIMING_HORIZON,
+ * default off). Host accounting only, never saved. */
+#ifndef SNESRECOMP_TIMING_HORIZON
+#define SNESRECOMP_TIMING_HORIZON 0
+#endif
+#if defined(SNES_COSIM) && SNESRECOMP_TIMING_HORIZON
+#undef SNESRECOMP_TIMING_HORIZON
+#define SNESRECOMP_TIMING_HORIZON 0
+#endif
+typedef struct SnesTimingHorizon {
+  /* The interpreter's post-opcode timing work (refresh, beam, coprocessor
+   * clock, APU batch) is pure counter arithmetic for an opcode that ends
+   * below `interp`, provided the clock before it is still `base` and the
+   * beam is still anchored at `beam_base`. 0 = always run it in full. */
+  uint64_t interp;
+  uint64_t base;
+  uint64_t beam_base;
+  /* A DRAM refresh charge from the watermark up to a clock below `refresh`
+   * only moves the watermark (common_cpu_infra.c); 0 = unknown. Kept by the
+   * refresh code, unchanged by such moves. */
+  uint64_t refresh;
+  /* snes_next_beam_point and the host's next H/V IRQ latch, each computed
+   * with the beam anchored at its _base clock; UINT64_MAX = not cached. */
+  uint64_t beam_point, beam_point_base;
+  uint64_t irq_latch, irq_latch_base;
+  bool refresh_at_beam;   /* the refresh rule `refresh` is for */
+  bool apu_accum;         /* the opcode's clocks join the APU batch */
+  /* The batch rule for both tiers: 0 = not known, 1 = clocks join the batch,
+   * 2 = they do not. It follows the APU frame timeline and the cart. */
+  uint8_t apu_rule;
+  bool cart_sync;         /* a coprocessor follows every instruction */
+  /* Verify mode only: interpreted opcodes the fast path would have taken
+   * (each checked against the full path) and those it would not; compiled
+   * boundaries whose refresh charge, beam point or IRQ latch came from the
+   * horizon (each checked too). */
+  uint64_t verify_fast, verify_slow;
+  uint64_t verify_refresh, verify_beam_point, verify_irq_latch;
+} SnesTimingHorizon;
+extern SnesTimingHorizon g_snes_hz;
+/* Something the horizon was computed from changed: recompute before the next
+ * fast path. */
+static inline void snes_timing_horizon_invalidate(void) {
+#if SNESRECOMP_TIMING_HORIZON
+  g_snes_hz.interp = 0;
+  g_snes_hz.beam_point_base = UINT64_MAX;
+  g_snes_hz.irq_latch_base = UINT64_MAX;
+  g_snes_hz.apu_rule = 0;
+#endif
+}
+/* The first master clock at which syncing the beam could do more than move
+ * hPos and beamMasterLast along the current line: its end, its HDMA point,
+ * its IRQ match. 0 when even the next clock might (beam held, at a line
+ * start, auto-joypad timer running, an overshoot not yet recorded). */
+uint64_t snes_beam_quiet_until(const Snes *snes);
+
 /* DRAM refresh at the beam (SNESRECOMP_REFRESH_AT_BEAM): 40 master clocks at
  * a fixed H of every line, charged per point the CPU crosses. */
 bool snes_refresh_at_beam(void);

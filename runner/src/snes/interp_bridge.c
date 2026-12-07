@@ -23,6 +23,7 @@
 #include "cosim.h"  /* cosim_insn — instruction-granular lockstep (no-op unless SNES_COSIM) */
 #include "common_cpu_infra.h"  /* cpu_take_tailcall_return_context — swallow a stale
                                 * tail-armed context on the LLE yield unwind */
+#include "timing_horizon.h"     /* snes_refresh_charge_unless_settled */
 #include "ppu_dma_trace.h"      /* ppudma_note_interrupt — per-frame tally */
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>             /* _BitScanForward64 */
@@ -773,6 +774,30 @@ static int      s_interp_bounce_owner_depth = 0;
  * Queue it beside interpreted instruction credit; elapsed bounce spans also
  * contain nested interpretation/refresh/DMA and cannot safely be re-credited.
  * The existing bridge rollback state already owns this pending accumulator. */
+/* Whether an instruction's clocks join the APU batch (the interpreted
+ * opcode's scheduling predicate). Cached with the horizon on: it changes only
+ * with the frame timeline (common_rtl.c invalidates on each change), extended
+ * frame timing (likewise) and the cart (reset/load invalidate). */
+static inline bool bridge_apu_accumulates(void) {
+#if SNESRECOMP_TIMING_HORIZON
+    if (g_timing_horizon_mode == SNES_TIMING_HORIZON_ON && g_snes_hz.apu_rule)
+        return g_snes_hz.apu_rule == 1;
+#endif
+    const bool accum = rtl_apu_extended_frame_timing() ||
+        !interp_bridge_use_absolute_apu_timeline(
+            rtl_apu_frame_timeline_active(), cart_has_sa1(g_snes->cart), false);
+#if SNESRECOMP_TIMING_HORIZON
+    if (g_timing_horizon_mode) {
+        if (g_snes_hz.apu_rule && (g_snes_hz.apu_rule == 1) != accum) {
+            fprintf(stderr, "[timing_horizon] VERIFY MISMATCH APU batch rule at frame %d: "
+                    "cached %d, fresh %d\n", snes_frame_counter, g_snes_hz.apu_rule == 1, accum);
+            abort();
+        }
+        g_snes_hz.apu_rule = accum ? 1 : 2;
+    }
+#endif
+    return accum;
+}
 static void bridge_aot_credit_master(CpuState *cpu, uint64 clocks) {
     (void)cpu;
     if (!s_interp_bridge_depth || !g_snes) return;
@@ -783,9 +808,7 @@ static void bridge_aot_credit_master(CpuState *cpu, uint64 clocks) {
      * absolute mode still needs a pending marker to schedule boundary sync;
      * bridge_apu_flush owns the absolute/relative choice and does not convert
      * this marker to relative catch-up when the absolute mapping is valid. */
-    if (!rtl_apu_extended_frame_timing() &&
-        interp_bridge_use_absolute_apu_timeline(
-            rtl_apu_frame_timeline_active(), cart_has_sa1(g_snes->cart), false)) return;
+    if (!bridge_apu_accumulates()) return;
     s_apu_pending_master += clocks;
 }
 /* The preceding native instruction is complete here. Credit callbacks run
@@ -812,6 +835,66 @@ static void bridge_aot_instruction_boundary(CpuState *cpu) {
  * stall (refresh is already settled, as after an interpreted opcode). The
  * check is snes_next_beam_point, not the exact snes_next_beam_stall: it runs
  * at every compiled instruction, and a walk that charges nothing is harmless. */
+/* snes_next_beam_point and the host's next IRQ latch, cached with the
+ * horizon on (snes.h g_snes_hz): both are functions of the beam position,
+ * the line structure and the IRQ registers, which change only when the beam
+ * moves (beamMasterLast with it) or through a path that invalidates the
+ * horizon (register access, reset, load, the snes setters). Verify mode
+ * recomputes every cached answer and aborts on a difference. */
+static inline uint64_t bridge_next_beam_point(void) {
+#if SNESRECOMP_TIMING_HORIZON
+    if (g_timing_horizon_mode) {
+        if (g_snes_hz.beam_point_base == g_snes->beamMasterLast) {
+            if (g_timing_horizon_mode == SNES_TIMING_HORIZON_VERIFY) {
+                const uint64_t fresh = snes_next_beam_point(g_snes);
+                g_snes_hz.verify_beam_point++;
+                if (fresh != g_snes_hz.beam_point) {
+                    fprintf(stderr, "[timing_horizon] VERIFY MISMATCH beam point at frame %d: "
+                            "cached %llu, fresh %llu (beam %llu h=%u v=%u)\n",
+                            snes_frame_counter, (unsigned long long)g_snes_hz.beam_point,
+                            (unsigned long long)fresh,
+                            (unsigned long long)g_snes->beamMasterLast,
+                            g_snes->hPos, g_snes->vPos);
+                    abort();
+                }
+            }
+            return g_snes_hz.beam_point;
+        }
+        g_snes_hz.beam_point = snes_next_beam_point(g_snes);
+        g_snes_hz.beam_point_base = g_snes->beamMasterLast;
+        return g_snes_hz.beam_point;
+    }
+#endif
+    return snes_next_beam_point(g_snes);
+}
+
+static inline uint64_t bridge_irq_next_latch(void) {
+#if SNESRECOMP_TIMING_HORIZON
+    if (g_timing_horizon_mode) {
+        if (g_snes_hz.irq_latch_base == g_snes->beamMasterLast) {
+            if (g_timing_horizon_mode == SNES_TIMING_HORIZON_VERIFY) {
+                const uint64_t fresh = s_irq_next_latch();
+                g_snes_hz.verify_irq_latch++;
+                if (fresh != g_snes_hz.irq_latch) {
+                    fprintf(stderr, "[timing_horizon] VERIFY MISMATCH IRQ latch at frame %d: "
+                            "cached %llu, fresh %llu (beam %llu h=%u v=%u)\n",
+                            snes_frame_counter, (unsigned long long)g_snes_hz.irq_latch,
+                            (unsigned long long)fresh,
+                            (unsigned long long)g_snes->beamMasterLast,
+                            g_snes->hPos, g_snes->vPos);
+                    abort();
+                }
+            }
+            return g_snes_hz.irq_latch;
+        }
+        g_snes_hz.irq_latch = s_irq_next_latch();
+        g_snes_hz.irq_latch_base = g_snes->beamMasterLast;
+        return g_snes_hz.irq_latch;
+    }
+#endif
+    return s_irq_next_latch();
+}
+
 static void bridge_aot_boundary_hook(CpuState *cpu) {
     /* Both from fix/ffmq-cycle-drift and #396: settle the DRAM refresh before
      * the deadline poll, as the interpreter does before each opcode, so the
@@ -820,8 +903,8 @@ static void bridge_aot_boundary_hook(CpuState *cpu) {
      * clock reaches a point where the walk can stall, so an HDMA stall lands
      * inside the instruction that crosses it. */
     if (s_interp_bridge_depth && cpu == &g_cpu)
-        snes_refresh_charge();
-    if (g_snes && cpu->master_cycles >= snes_next_beam_point(g_snes))
+        snes_refresh_charge_unless_settled();
+    if (g_snes && cpu->master_cycles >= bridge_next_beam_point())
         snes_sync_master_clock(g_snes, cpu->master_cycles);
     bridge_aot_instruction_boundary(cpu);
     if (s_irq_next_latch) {
@@ -829,6 +912,123 @@ static void bridge_aot_boundary_hook(CpuState *cpu) {
         s_aot_boundary_marked = 1;
     }
 }
+
+#if SNESRECOMP_TIMING_HORIZON
+/* Timing horizon, interpreter side (timing_horizon.h, snes.h g_snes_hz).
+ *
+ * After an interpreted opcode the reference path settles the DRAM refresh,
+ * copies the clock to the coprocessor clock, syncs the beam, syncs the
+ * coprocessors and batches the opcode's clocks for the APU. Below the
+ * horizon, refresh and beam sync are counter moves: no refresh point, line
+ * end, HDMA point or IRQ match is crossed. The fast path makes exactly
+ * those moves and keeps the coprocessor sync and APU batch as they are.
+ *
+ * It applies only while nothing else touched the clock or the beam since
+ * the last boundary (`base`, `beam_base`): an MMIO access syncs the beam,
+ * compiled code and DMA move the clock, and every other change to what the
+ * horizon was computed from calls snes_timing_horizon_invalidate. */
+static inline bool interp_hz_eligible(const CpuState *cpu, uint64_t master_step) {
+    const uint64_t m = cpu->master_cycles;
+    return cpu == &g_cpu && m < g_snes_hz.interp && m - master_step == g_snes_hz.base &&
+           g_snes->beamMasterLast == g_snes_hz.beam_base;
+}
+
+/* Exactly the stores the reference block makes below the horizon. */
+static inline void interp_hz_advance(CpuState *cpu, uint64_t master_step) {
+    const uint64_t m = cpu->master_cycles;
+    Snes *snes = g_snes;
+    snes_refresh_advance_quiet(m);
+    cpu->coprocessor_master_cycles = m;
+    snes->hPos = (uint16_t)(snes->hPos + (m - snes->beamMasterLast));
+    snes->beamMasterLast = m;
+    snes->inVblank = snes->vPos >= 225u;
+    g_snes_hz.base = m;
+    g_snes_hz.beam_base = m;
+    if (g_snes_hz.cart_sync) cart_sync_coprocessors(snes->cart, m);
+    if (g_snes_hz.apu_accum) {
+        s_apu_pending_master += master_step;
+        if (s_apu_pending_master >= bridge_bounce_flush_thresh()) bridge_apu_flush(cpu);
+    }
+}
+
+/* After the reference block: where the next fast path ends. */
+static void interp_hz_recompute(CpuState *cpu) {
+    g_snes_hz.base = cpu->master_cycles;
+    if (!g_timing_horizon_mode || cpu != &g_cpu || !g_snes) {
+        g_snes_hz.interp = 0;
+        return;
+    }
+    g_snes_hz.beam_base = g_snes->beamMasterLast;
+    /* The refresh bound holds from the watermark; the block's charge left
+     * it at the clock unless a beam stall or APU flush moved the clock on. */
+    const uint64_t refresh = g_refresh_charged_upto == cpu->master_cycles ? g_snes_hz.refresh : 0;
+    const uint64_t beam = snes_beam_quiet_until(g_snes);
+    g_snes_hz.interp = refresh < beam ? refresh : beam;
+    const Cart *cart = g_snes->cart;
+    g_snes_hz.cart_sync = cart && (cart->superfx || cart->cx4 || cart->dsp1 || cart->sdd1 || cart->sa1);
+    g_snes_hz.apu_accum = bridge_apu_accumulates();
+}
+
+/* Verify mode: what the fast path would leave, checked after the reference
+ * block ran instead. Kept out of the interpreter loop: static storage rather
+ * than a Snes-sized local in its frame, and helpers that are not inlined. */
+typedef struct {
+    Snes snes;
+    Dma dma;
+    uint64_t master, wm, phase, next, from, pending;
+    bool flush;
+} InterpHzExpect;
+static InterpHzExpect s_hz_expect;
+
+#if defined(__GNUC__) || defined(__clang__)
+#define INTERP_HZ_COLD __attribute__((noinline, cold))
+#else
+#define INTERP_HZ_COLD NOINLINE
+#endif
+
+INTERP_HZ_COLD static void interp_hz_expect(const CpuState *cpu, uint64_t master_step) {
+    InterpHzExpect *x = &s_hz_expect;
+    const uint64_t m = cpu->master_cycles;
+    memcpy(&x->snes, g_snes, sizeof x->snes);
+    if (g_snes->dma) memcpy(&x->dma, g_snes->dma, sizeof x->dma);
+    x->snes.hPos = (uint16_t)(x->snes.hPos + (m - x->snes.beamMasterLast));
+    x->snes.beamMasterLast = m;
+    x->snes.inVblank = x->snes.vPos >= 225u;
+    x->master = m;
+    x->wm = m;
+    x->phase = g_snes_hz.refresh_at_beam ? g_refresh_phase
+                                         : g_refresh_phase + (m - g_refresh_charged_upto);
+    x->next = g_refresh_next;
+    x->from = g_snes_hz.refresh_at_beam ? m : g_refresh_next_from;
+    x->pending = s_apu_pending_master + (g_snes_hz.apu_accum ? master_step : 0u);
+    x->flush = x->pending >= bridge_bounce_flush_thresh();
+}
+
+INTERP_HZ_COLD static void interp_hz_check(const CpuState *cpu, uint32_t pc) {
+    InterpHzExpect *x = &s_hz_expect;
+    /* The APU batch flush is the same code on both paths; it alone moves
+     * apuCatchupCycles. */
+    x->snes.apuCatchupCycles = g_snes->apuCatchupCycles;
+    const char *what = NULL;
+    if (cpu->master_cycles != x->master) what = "master clock";
+    else if (cpu->coprocessor_master_cycles != x->master) what = "coprocessor clock";
+    else if (g_refresh_charged_upto != x->wm) what = "refresh watermark";
+    else if (g_refresh_phase != x->phase) what = "refresh phase";
+    else if (g_refresh_next != x->next || g_refresh_next_from != x->from) what = "refresh point cache";
+    else if (g_refresh_settled_at != x->master) what = "refresh settled clock";
+    else if (!x->flush && s_apu_pending_master != x->pending) what = "APU batch";
+    else if (memcmp(&x->snes, g_snes, sizeof x->snes) != 0) what = "beam/IRQ state (Snes)";
+    else if (g_snes->dma && memcmp(&x->dma, g_snes->dma, sizeof x->dma) != 0) what = "DMA/HDMA state";
+    if (!what) return;
+    fprintf(stderr,
+            "[timing_horizon] VERIFY MISMATCH interpreter fast path at frame %d pc %06x: %s "
+            "(master %llu, horizon %llu, expected h=%u v=%u, got h=%u v=%u master %llu)\n",
+            snes_frame_counter, pc, what, (unsigned long long)x->master,
+            (unsigned long long)g_snes_hz.interp, x->snes.hPos, x->snes.vPos,
+            g_snes->hPos, g_snes->vPos, (unsigned long long)cpu->master_cycles);
+    abort();
+}
+#endif
 /* SNESRECOMP_ORACLE / SNESRECOMP_ORACLE_FRAMES (snes/aot_oracle.c): the
  * bridge side. While interp_only is set no call bounces into compiled code
  * and no paused compiled body is resumed; a nonzero exclude keeps that one
@@ -1695,7 +1895,7 @@ void interp_bridge_rb_state_load(const void *in) {
     s_irq_poll_state              = (uint8_t)s->irq_poll_state;
     s_aot_resume_n                = 0; /* host-side frames; the restored guest may not have them */
     memcpy(s_bridge_dynamic_values, s->dynamic_values,
-           sizeof(s_bridge_dynamic_values));
+           sizeof(s_bridge_dynamic_values));    snes_timing_horizon_invalidate();   /* the clock and beam came back too */
 }
 
 int interp_bridge_lle_took_wai(void) {
@@ -1723,6 +1923,7 @@ void interp_bridge_set_event_deadline(uint64_t master_clock) {
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void)) {
     s_irq_next_latch = next_latch;
     s_aot_boundary_marked = 0;
+    snes_timing_horizon_invalidate();
 }
 
 /* H/V IRQ deadline (interp_bridge.h). Only the poll that directly follows a
@@ -1745,7 +1946,7 @@ static int irq_deadline_hit(const CpuState *cpu) {
         return 0;
     if (g_snes->inIrq)
         return 1;
-    const uint64_t latch = s_irq_next_latch();
+    const uint64_t latch = bridge_irq_next_latch();
     return latch != 0 && cpu->master_cycles >= latch;
 }
 
@@ -2733,7 +2934,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * after a compiled body samples the deadline and IRQs 40 master
          * clocks early per owed line. A no-op when the previous step was
          * interpreted. */
-        snes_refresh_charge();
+        snes_refresh_charge_unless_settled();
 #ifdef SNESRECOMP_INTERP_PROFILE
         g_interp_total_steps++;
         interp_hist_init();
@@ -3949,6 +4150,17 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             cpu->master_cycles += _master;
             if (irq_poll_sees_old_i(op))
                 interp_bridge_irq_poll_sampled(cpu, i_before);
+#if SNESRECOMP_TIMING_HORIZON
+            /* Below the timing horizon: the block's stores, without its calls. */
+            const bool _hz_ok = interp_hz_eligible(cpu, _master);
+            if (_hz_ok && g_timing_horizon_mode == SNES_TIMING_HORIZON_ON) {
+                interp_hz_advance(cpu, _master);
+            } else
+#endif
+            {
+#if SNESRECOMP_TIMING_HORIZON
+            if (_hz_ok) interp_hz_expect(cpu, _master);
+#endif
             /* DRAM refresh tax — shared watermark with the AOT tier's
              * WatchdogCheck charge; see common_cpu_infra.c. */
             snes_refresh_charge();
@@ -3975,6 +4187,18 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     s_apu_pending_master += _master;
                     if (s_apu_pending_master >= bridge_bounce_flush_thresh()) bridge_apu_flush(cpu);
                 }
+            }
+#if SNESRECOMP_TIMING_HORIZON
+            if (g_timing_horizon_mode == SNES_TIMING_HORIZON_VERIFY) {
+                if (_hz_ok) {
+                    g_snes_hz.verify_fast++;
+                    interp_hz_check(cpu, pc_before);
+                } else {
+                    g_snes_hz.verify_slow++;
+                }
+            }
+            interp_hz_recompute(cpu);
+#endif
             }
             idle_cost[steps & 63].master = _master;
             idle_cost[steps & 63].step = steps;
@@ -4520,6 +4744,7 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
                                  int reset_cap_on_bounce,
                                  const uint32_t *stop_pcs, int n_stop,
                                  int stop_on_rti) {
+    snes_timing_horizon_invalidate();
     g_cpu_aot_master_credit_hook = bridge_aot_credit_master;
     g_cpu_aot_instruction_boundary_hook = bridge_aot_boundary_hook;
     int _saved = g_interp_apu_driving;
@@ -5597,6 +5822,7 @@ void interp_bridge_oracle_restore(const void *keep) {
     g_interp_apu_driving = k->apu_driving;
     s_lle_master_deadline = k->deadline; s_lle_event_deadline = k->event_deadline;
     s_irq_next_latch = k->latch;
+    snes_timing_horizon_invalidate();
 }
 
 /* Run one call to its return, interpreted alone or through its compiled
@@ -5610,6 +5836,7 @@ int interp_bridge_oracle_run_call(CpuState *cpu, uint32_t target, uint8_t frame_
     s_lle_master_deadline = interpreted ? 0 : cpu->master_cycles + budget;
     s_lle_event_deadline = 0;
     s_irq_next_latch = 0;
+    snes_timing_horizon_invalidate();
     if (interpreted) {
         s_oracle_interp_only = 1;
         const int ok = interp_bridge_run(cpu, target);

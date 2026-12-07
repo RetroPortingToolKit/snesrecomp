@@ -10,6 +10,7 @@
 #include "apu_frame_clock.h"
 #include "audio_capture_cursor.h"
 #include "common_cpu_infra.h"
+#include "timing_horizon.h"
 #include "snes/interp_bridge.h"
 #include <setjmp.h>
 #include <time.h>
@@ -263,6 +264,7 @@ double RtlLastFramePeriods(void) {
 
 void RtlEnableExtendedFrameTiming(void) {
   g_extended_frame_timing = true;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
 }
 
 bool rtl_apu_extended_frame_timing(void) {
@@ -277,6 +279,7 @@ void rtl_apu_snapshot_pacing(uint64_t *frame_start_master, uint8_t *frame_time_v
 void rtl_apu_restore_pacing(uint64_t frame_start_master, uint8_t frame_time_valid) {
   g_apu_frame_start_master = frame_start_master;
   g_apu_frame_time_valid = frame_time_valid != 0;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
 }
 
 /* Fast-forward advances the real SPC/DSP state faster than the host device can
@@ -335,6 +338,7 @@ uint8_t rtl_cpu_open_bus(void) { return g_cpu.open_bus; }
 void RtlApuUseMasterClock(bool on, uint32_t lead) {
   rtl_apu_master_clock();
   s_apu_master = on;
+  snes_refresh_rule_changed();   /* snes_refresh_at_beam follows this */
   apu_set_master_timeline(on);
   interp_bridge_set_irq_poll_delay(on);
   if (!getenv("SNESRECOMP_APU_LEAD")) s_apu_lead = lead;
@@ -646,6 +650,7 @@ static bool snapshot_check_guest(const void *data, size_t size, uint32 version) 
 void rtl_reset_host_pacing(void) {
   snes_frame_counter = 0;
   g_apu_frame_time_valid = false;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
   g_apu_frame_clock = (RtlApuFrameClock){0};
   g_apu_frame_start_master = g_cpu.master_cycles;
   g_main_cpu_cycles_estimate = 0;
@@ -1021,6 +1026,7 @@ bool RtlRunFrame(uint32 inputs) {
    * duration. */
   g_apu_frame_start_master = g_cpu.master_cycles;
   g_apu_frame_time_valid = true;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
   rtl_apu_clock_begin(&g_apu_frame_clock, g_cpu.master_cycles);
   WatchdogFrameStart();
   // Watchdog guard: WatchdogCheck() (called per-block in v2 gen) longjmps
@@ -1571,6 +1577,7 @@ static void rtl_apu_pace_resync_set(uint64_t pace, uint64_t last_sync,
   g_apu_frame_start_master = frame_start;
   g_main_cpu_cycles_estimate = main_cycles;
   g_apu_frame_time_valid = time_valid != 0;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
 }
 
 /* MMIO shadows: guest hardware state that happens to live in host globals
@@ -2172,12 +2179,17 @@ static void rtl_settle_refresh_for_access(void) {
   /* Only with refresh charged at the beam (SNESRECOMP_REFRESH_AT_BEAM / the
    * master-clock timeline): the phase-accumulated default keeps settling
    * refresh where it always has. */
-  if (g_snes && !s_guest_scope_active && snes_refresh_at_beam()) snes_refresh_charge();
+  if (g_snes && !s_guest_scope_active && !snes_refresh_is_settled() && snes_refresh_at_beam())
+    snes_refresh_charge();
 }
 
 static int _writereg_ppu_count = 0;
 static int _writereg_dma_count = 0;
 void WriteReg(uint16 reg, uint8 value) {
+  /* Register state (IRQ timers and enables, NMITIMEN, DMA) feeds the timing
+   * horizon, and this sync may not move the beam: the interpreter calls in at
+   * its instruction's start clock. */
+  snes_timing_horizon_invalidate();
   /* Advance emulated beam time before the write lands.
    *
    * AOT-compiled code never advances the PPU beam — only a $2137 read did, in
@@ -2263,6 +2275,7 @@ void WriteReg(uint16 reg, uint8 value) {
 
 
 uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
+  snes_timing_horizon_invalidate();   /* as in WriteReg: reads clear latches */
   rtl_settle_refresh_for_access();
   // Direct dispatch — bypass emulator bus
   // MSU-1 ($2000-$2007). An absent device leaves the data bus undriven.
@@ -2359,6 +2372,7 @@ uint16 ReadRegWord(uint16 reg) {
 }
 
 void WriteRegWord(uint16 reg, uint16 value) {
+  snes_timing_horizon_invalidate();   /* as in WriteReg */
   if (reg == 0x2118) {
     /* A 16-bit store to the VRAM data port is two byte writes on the bus,
      * $2118 then $2119, which is how the interpreter performs it. WriteReg

@@ -233,6 +233,18 @@ void snes_refresh_charge(void) {
     g_c.master_cycles = m;
     g_test_refresh_upto = m;
 }
+#if SNESRECOMP_TIMING_HORIZON
+/* The timing horizon (common_cpu_infra.c, snes.c) stays off in this test:
+ * these stubs move the beam point and the refresh tax without the beam state
+ * its caches are keyed on. The real runner's checks cover it. */
+uint8_t g_timing_horizon_mode;
+uint64_t g_refresh_settled_at = UINT64_MAX;
+uint64_t g_refresh_charged_upto, g_refresh_phase, g_refresh_next;
+uint64_t g_refresh_next_from = UINT64_MAX;
+SnesTimingHorizon g_snes_hz;
+void snes_refresh_settled_verify(void) {}
+uint64_t snes_beam_quiet_until(const Snes *snes) { (void)snes; return 0; }
+#endif
 /* Compiled-code boundaries sync the beam at HDMA points (snes.c); none here. */
 uint64_t snes_next_hdma_master(const Snes *snes, uint64_t after) {
     (void)snes;
