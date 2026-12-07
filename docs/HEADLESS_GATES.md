@@ -30,6 +30,15 @@ The host prints a `[pacing]` line when a scripted run under a dummy or
 offscreen video driver is still paced. Presentation benchmarks
 ([BENCHMARKING.md](BENCHMARKING.md)) stay paced on purpose.
 
+A scripted run under those drivers also skips the SDL renderer's clear,
+scale and present: nobody can see the window, and on the dummy driver the
+software scaler took about a fifth of the main thread. Frame dumps, the
+debug server and capture mode still get every frame.
+Measured on the same kind of FFMQ point (3,121 frames, unpaced, four
+interleaved pairs): 19-29% less wall time, with WRAM byte-identical every
+frame across the 17 boss fights. `SNESRECOMP_HEADLESS_PRESENT=1` keeps
+presenting, for debugging the presenter itself.
+
 ## 2. Use the cores
 
 A paced run mostly sleeps, so a job count chosen for paced runs is far too
