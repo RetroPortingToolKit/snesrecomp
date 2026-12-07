@@ -107,6 +107,9 @@ typedef enum {
 void     interp816_account(Interp816Domain domain, uint64_t cycles);
 uint64_t interp816_domain_cycles(Interp816Domain domain);
 uint64_t interp816_domain_insns(Interp816Domain domain);
+/* Put a domain's totals back to earlier values: run-ahead undoes its
+ * speculative frames' accounting along with the frames themselves. */
+void     interp816_domain_set(Interp816Domain domain, uint64_t cycles, uint64_t insns);
 
 /* Always-on interpreted-execution map, indexed by guest page (pc24 >> 8):
  * which code the interpreter is actually running, so a static-coverage

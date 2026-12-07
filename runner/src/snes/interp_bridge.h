@@ -293,6 +293,28 @@ bool   interp_bridge_rb_state_valid(const void *in, size_t size);
 void   interp_bridge_rb_state_save(void *out);
 void   interp_bridge_rb_state_load(const void *in);
 
+/*
+ * Host state for a rollback that returns to the snapshot it just took, in
+ * this process: run-ahead undoing its speculative frames. Keep it with the
+ * snapshot and restore it after the load; never after loading any other
+ * snapshot.
+ *
+ * - Compiled-resume records: frames a deadline suspended in compiled code.
+ *   They hold host function pointers, so the rollback blob, which savestates
+ *   and netplay peers also carry, does not keep them, and
+ *   interp_bridge_rb_state_load drops them. Harmless after one load (the next
+ *   compiled call records frames again), but run-ahead loads every displayed
+ *   frame: each frame started interpreted, and FFMQ's boss fights interpreted
+ *   29% more per emulated frame at run-ahead 1.
+ * - Execution-share counters (interpreted instructions and cycles, replayed
+ *   cycles, compiled resumes). The share is g_cpu.cycles, which the rollback
+ *   rewinds, less these, which it did not: a run exactly as compiled as
+ *   without run-ahead reported 18% compiled at run-ahead 1 and 0% at 2.
+ */
+#define INTERP_BRIDGE_SPECULATION_KEEP_BYTES 2048u
+void   interp_bridge_speculation_keep(void *out);     /* INTERP_BRIDGE_SPECULATION_KEEP_BYTES */
+void   interp_bridge_speculation_restore(const void *in);
+
 /* True if the most recent auto-quiescent yield was a 65816 WAI. The host
  * should deliver NMI/IRQ before resuming at interp_bridge_lle_resume_pc().
  * Sticky until read (then cleared). */

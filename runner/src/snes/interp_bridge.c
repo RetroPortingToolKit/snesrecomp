@@ -5512,6 +5512,44 @@ void Tier2CoverageWriteDefaultManifest(const char *rom_title) {
 }
 
 
+/* Host state run-ahead puts back after undoing its speculation
+ * (interp_bridge.h). The skip and capture flags travel with the records: they
+ * decide how the next resume treats the same frames, and the rollback load
+ * leaves them as the discarded speculation set them. */
+typedef struct BridgeSpeculationKeep {
+    AotResumeRec resumes[AOT_RESUME_RECS];
+    int resume_n, captured;
+    uint32_t resume_skip;
+    uint64_t domain_cycles[INTERP816_DOMAIN_COUNT], domain_insns[INTERP816_DOMAIN_COUNT];
+    uint64_t replayed_cycles, native_resumes;
+} BridgeSpeculationKeep;
+_Static_assert(sizeof(BridgeSpeculationKeep) <= INTERP_BRIDGE_SPECULATION_KEEP_BYTES,
+               "INTERP_BRIDGE_SPECULATION_KEEP_BYTES too small");
+
+void interp_bridge_speculation_keep(void *out) {
+    BridgeSpeculationKeep k;
+    memset(&k, 0, sizeof k);
+    memcpy(k.resumes, s_aot_resume, sizeof(k.resumes[0]) * (size_t)s_aot_resume_n);
+    k.resume_n = s_aot_resume_n; k.captured = s_aot_captured; k.resume_skip = s_aot_resume_skip;
+    for (int d = 0; d < INTERP816_DOMAIN_COUNT; d++) {
+        k.domain_cycles[d] = interp816_domain_cycles((Interp816Domain)d);
+        k.domain_insns[d] = interp816_domain_insns((Interp816Domain)d);
+    }
+    k.replayed_cycles = s_scpu_replayed_cycles; k.native_resumes = s_native_resumes;
+    memcpy(out, &k, sizeof k);
+}
+
+void interp_bridge_speculation_restore(const void *in) {
+    BridgeSpeculationKeep k;
+    memcpy(&k, in, sizeof k);
+    if (k.resume_n < 0 || k.resume_n > AOT_RESUME_RECS) return;
+    memcpy(s_aot_resume, k.resumes, sizeof(k.resumes[0]) * (size_t)k.resume_n);
+    s_aot_resume_n = k.resume_n; s_aot_captured = k.captured; s_aot_resume_skip = k.resume_skip;
+    for (int d = 0; d < INTERP816_DOMAIN_COUNT; d++)
+        interp816_domain_set((Interp816Domain)d, k.domain_cycles[d], k.domain_insns[d]);
+    s_scpu_replayed_cycles = k.replayed_cycles; s_native_resumes = k.native_resumes;
+}
+
 /* ── Oracle support: bridge state and one speculative call ────────────────
  * The oracle (snes/aot_oracle.c) keeps the machine with RtlOracleSave; this
  * keeps the bridge's own control state, which the rollback residue does not

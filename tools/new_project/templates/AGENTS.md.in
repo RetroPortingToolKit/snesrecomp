@@ -13,6 +13,10 @@ running and the order of porting work.
 - After every run, deal with unresolved indirect targets (dispatch misses)
   before anything else.
 - Never commit the ROM or the generated C. `.gitignore` blocks both.
+- In the game's per-frame hooks (`run_frame` and anything it calls), skip
+  host side effects such as writing files, recording input or changing a host
+  setting while `RtlSpeculativeFrame()` is true. Run-ahead runs extra frames
+  through those hooks and rewinds only the machine.
 
 ## Gates and scripted test runs
 
