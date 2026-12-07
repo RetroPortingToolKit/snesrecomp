@@ -156,8 +156,15 @@ bitwise reference. It adds 8 KiB of read-only tables in place of the byte path's
 1 KiB writable table. Per-game qualification, not component throughput, decides
 adoption.
 
-`SNESRECOMP_LTO=ON` (default off) turns on link-time optimization for the game
-target, ThinLTO with Clang. The per-instruction timing path is a chain of small
+`SNESRECOMP_LTO` controls link-time optimization for the game target, ThinLTO
+with Clang. `AUTO`, the default, turns it on for Release, RelWithDebInfo and
+MinSizeRel builds made with Clang's GNU driver and `ld.lld` on Windows or Linux,
+the combination measured below; Debug builds, other compilers and other linkers
+stay off, and so does CMake older than 3.29, which cannot tell which linker it
+has. `ON` forces it for every configuration and stops configure if the
+toolchain cannot do it; `OFF` turns it off. A build directory configured before
+`AUTO` existed keeps the `OFF` it cached until configured once with
+`-DSNESRECOMP_LTO=AUTO`. The per-instruction timing path is a chain of small
 functions in separate files: refresh charging, beam points, APU clock checks
 and deadline predicates. Without LTO each is a call; a sampling profile of FFMQ
 put about a quarter of the main thread in that machinery, spread over some
@@ -172,8 +179,13 @@ input script (main-thread CPU, interleaved runs, medians): Chrono Trigger -14%
 (3 runs each), Mega Man X -12% (3), Super Mario Kart with DSP-1 -8% (4), Super
 Mario World -6% (8) and Kirby Super Star with SA-1 -6% (4). Every pair was
 faster but one SMW run, and every title's WRAM trace was byte-identical every
-frame. LTO added 2-14 s to those ports' fresh builds (13-22 s without). GCC and
-MSVC are unmeasured; configure stops if the toolchain cannot link-time optimize.
+frame. LTO added 2-14 s to those ports' fresh builds (13-22 s without). With
+`ld.lld` the build keeps a ThinLTO cache in `<build>/thinlto-cache`, capped at
+1 GB with entries unused for a week pruned. Without it every link redoes every
+module's backend: after a one-file edit FFMQ relinked in 9.4 s, against 0.7 s
+without LTO. With it, the same edit took 0.7-0.8 s, and editing one large
+generated bank rebuilt in 1.9-2.6 s against 3.7-4.1 s without LTO; the cache
+held 33 MB. GCC and MSVC are unmeasured, so `AUTO` leaves them off.
 
 For shared-host measurements, `STATE_TRACE_START_FRAME` (with the title's
 environment prefix, e.g. `SM_STATE_TRACE_START_FRAME`) can limit an existing

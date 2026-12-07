@@ -150,7 +150,7 @@ static int snesrecomp_get_run_ahead(void) { return g_config.run_ahead; }
 static void snes_rewind_set_defaults(int enabled,int depth,int interval) {}
 static void snes_rewind_shutdown(void) {}
 static void snes_rewind_configure(void) {}
-static void keybinds_init(const char *path) {}
+static void HostKeybindsInit(const char *path) {}
 static void ReassignGamepads(void) { ++reassigned; }
 '''
     functions = '\n'.join(_function(source, name) for name in

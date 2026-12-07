@@ -187,6 +187,7 @@ struct PatchRow {
 
 struct Package {
     bool builtin_diagnostic = false; /* only constructed by the executable */
+    bool shipped = false; /* from the read-only shipped root; never removed */
     uint32_t format_version = 0;
     std::string id;
     std::string version;
@@ -289,6 +290,9 @@ uint32_t& synthetic_sram_size() {
 
 struct Runtime {
     fs::path root;
+    /* snes_mod_runtime_set_shipped_root_c: read-only packages/ listed with
+     * root's. Empty when root is the only catalog. */
+    fs::path shipped_root;
     std::string game_id;
     std::string rom_sha256;
     std::map<std::string, std::map<std::string, Package>> packages;
@@ -318,6 +322,12 @@ struct Runtime {
 
 Runtime& state() {
     static Runtime value;
+    return value;
+}
+
+/* Set before initialize, which resets Runtime, so it lives outside it. */
+fs::path& pending_shipped_root() {
+    static fs::path value;
     return value;
 }
 
@@ -1688,14 +1698,11 @@ Validation validate(Runtime& runtime) {
     return result;
 }
 
-bool scan(Runtime& runtime, std::string* error) {
-    runtime.packages.clear();
-    const fs::path packages_root = runtime.root / "packages";
+/* Add every package under <root>/packages. The shipped root is scanned
+ * first, so a copy the player installed in root replaces it. */
+bool scan_packages(Runtime& runtime, const fs::path& packages_root, bool shipped,
+                   std::string* error) {
     std::error_code ec;
-    if (!ModPaths::create_directories(packages_root, ec)) {
-        set_error(error, "cannot create mods directory: " + ec.message());
-        return false;
-    }
     const auto package_dirs = ModPaths::entries(packages_root, ec);
     for (const fs::path& package_dir : package_dirs) {
         if (ec) break;
@@ -1719,6 +1726,7 @@ bool scan(Runtime& runtime, std::string* error) {
                 return false;
             }
             package.root = version_dir;
+            package.shipped = shipped;
             runtime.packages[package.id][package.version] = std::move(package);
         }
         if (ec) break;
@@ -1727,6 +1735,25 @@ bool scan(Runtime& runtime, std::string* error) {
         set_error(error, "cannot scan mods directory: " + ec.message());
         return false;
     }
+    return true;
+}
+
+bool scan(Runtime& runtime, std::string* error) {
+    runtime.packages.clear();
+    const fs::path packages_root = runtime.root / "packages";
+    std::error_code ec;
+    if (!ModPaths::create_directories(packages_root, ec)) {
+        set_error(error, "cannot create mods directory: " + ec.message());
+        return false;
+    }
+    if (!runtime.shipped_root.empty()) {
+        const fs::path shipped = runtime.shipped_root / "packages";
+        /* Absent is an empty catalog, as root's would be; never created. */
+        if (ModPaths::is_directory(shipped) &&
+            !scan_packages(runtime, shipped, true, error))
+            return false;
+    }
+    if (!scan_packages(runtime, packages_root, false, error)) return false;
     Package diagnostic;
     diagnostic.builtin_diagnostic = true;
     diagnostic.id = kCoveragePackage;
@@ -2439,6 +2466,16 @@ int provider_remove(void*, const char* package_id,
         state().error = "Disable this package's features before removing it.";
         return 0;
     }
+    {
+        const auto by_id = state().packages.find(package_id);
+        if (by_id != state().packages.end()) {
+            const auto by_ver = by_id->second.find(version);
+            if (by_ver != by_id->second.end() && by_ver->second.shipped) {
+                state().error = "This package ships with the game and cannot be removed.";
+                return 0;
+            }
+        }
+    }
     std::error_code ec;
     const fs::path path =
         state().root / "packages" / package_id / version;
@@ -2902,6 +2939,8 @@ bool mod_runtime_initialize(const fs::path& root,
     Runtime& runtime = state();
     runtime = {};
     runtime.root = root;
+    if (!pending_shipped_root().empty() && pending_shipped_root() != root)
+        runtime.shipped_root = pending_shipped_root();
     runtime.game_id = game_id;
     runtime.rom_sha256 = rom_sha256;
     if (game_id.empty() || !valid_sha256(rom_sha256)) {
@@ -3105,6 +3144,13 @@ extern "C" int snes_mod_runtime_initialize_c(
         game_id ? game_id : "",
         rom_sha256 ? rom_sha256 : "", &error) ? 1 : 0;
     SNES_MOD_C_END(0)
+}
+
+extern "C" void snes_mod_runtime_set_shipped_root_c(const char* shipped_root) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::pending_shipped_root() =
+        shipped_root && *shipped_root ? fs::u8path(shipped_root) : fs::path();
+    SNES_MOD_C_END()
 }
 
 extern "C" int snes_mod_runtime_commit_c(const char* rom_path) {

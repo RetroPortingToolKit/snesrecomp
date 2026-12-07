@@ -132,19 +132,95 @@ unset(_SNESRECOMP_CRC32_SLICES)
 # (the game executable). The per-instruction timing path is a chain of small
 # functions in separate files (refresh charge, beam points, APU clock and
 # deadline predicates) that only the linker can inline. See PERFORMANCE.md for
-# measurements; untested toolchains and platforms stay opt-in.
-option(SNESRECOMP_LTO "Link-time optimization (ThinLTO with Clang) for the game target" OFF)
-if(SNESRECOMP_LTO)
+# measurements.
+#
+#   AUTO (default)  optimized builds (Release, RelWithDebInfo, MinSizeRel) with
+#                   Clang's GNU driver and ld.lld on Windows or Linux, the
+#                   combination measured, when the toolchain can do it;
+#                   otherwise off. Debug builds never get it. Recognizing
+#                   ld.lld needs CMake 3.29 or newer.
+#   ON              every configuration and any linker; configure stops if the
+#                   toolchain cannot link-time optimize.
+#   OFF             never.
+#
+# A build directory configured before AUTO existed keeps the OFF it cached;
+# pass -DSNESRECOMP_LTO=AUTO once to move it to the default.
+set(SNESRECOMP_LTO AUTO CACHE STRING
+    "Link-time optimization for the game target: AUTO, ON or OFF")
+set_property(CACHE SNESRECOMP_LTO PROPERTY STRINGS AUTO ON OFF)
+string(TOUPPER "${SNESRECOMP_LTO}" _snesrecomp_lto_mode)
+if(_snesrecomp_lto_mode MATCHES "^(ON|TRUE|YES|Y|1)$")
+    set(_snesrecomp_lto_mode ON)
+elseif(_snesrecomp_lto_mode MATCHES "^(OFF|FALSE|NO|N|0|)$")
+    set(_snesrecomp_lto_mode OFF)
+elseif(NOT _snesrecomp_lto_mode STREQUAL "AUTO")
+    message(FATAL_ERROR "SNESRECOMP_LTO must be AUTO, ON or OFF, not '${SNESRECOMP_LTO}'")
+endif()
+set(_snesrecomp_lto_state "off")
+set(_snesrecomp_lto_configs "")
+# Without a ThinLTO cache, ld.lld redoes every module's backend on each link:
+# a one-file edit to FFMQ relinked in 9.4 s against 0.7 s without LTO. AUTO
+# therefore turns on only where the cache below can be kept.
+set(_snesrecomp_lto_lld OFF)
+if(CMAKE_CXX_COMPILER_LINKER_ID STREQUAL "LLD" AND
+   CMAKE_CXX_COMPILER_LINKER_FRONTEND_VARIANT STREQUAL "GNU")
+    set(_snesrecomp_lto_lld ON)
+endif()
+if(_snesrecomp_lto_mode STREQUAL "AUTO" AND NOT (
+        CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+        CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" AND
+        (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT ANDROID))
+    set(_snesrecomp_lto_state "off (AUTO: not measured with this compiler or platform)")
+elseif(_snesrecomp_lto_mode STREQUAL "AUTO" AND NOT _snesrecomp_lto_lld)
+    set(_snesrecomp_lto_state "off (AUTO: the linker is not ld.lld, or CMake is older than 3.29 and cannot tell)")
+elseif(NOT _snesrecomp_lto_mode STREQUAL "OFF")
     include(CheckIPOSupported)
     check_ipo_supported(RESULT _snesrecomp_lto OUTPUT _snesrecomp_lto_why)
-    if(NOT _snesrecomp_lto)
+    if(NOT _snesrecomp_lto AND _snesrecomp_lto_mode STREQUAL "ON")
         message(FATAL_ERROR "SNESRECOMP_LTO: this toolchain cannot link-time optimize: ${_snesrecomp_lto_why}")
+    elseif(NOT _snesrecomp_lto)
+        set(_snesrecomp_lto_state "off (AUTO: this toolchain cannot link-time optimize)")
+    elseif(_snesrecomp_lto_mode STREQUAL "ON")
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+        set(_snesrecomp_lto_state "on, every configuration")
+    else()
+        set(_snesrecomp_lto_configs Release RelWithDebInfo MinSizeRel)
+        foreach(_snesrecomp_lto_config IN LISTS _snesrecomp_lto_configs)
+            string(TOUPPER "${_snesrecomp_lto_config}" _snesrecomp_lto_config)
+            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_${_snesrecomp_lto_config} ON)
+        endforeach()
+        set(_snesrecomp_lto_state "on for Release, RelWithDebInfo and MinSizeRel")
     endif()
-    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
-    unset(_snesrecomp_lto)
-    unset(_snesrecomp_lto_why)
+    # With the cache that edit relinks in 0.8 s. Bounded (1 GB, entries unused
+    # for a week pruned) so a long-lived build directory cannot grow without end.
+    if(_snesrecomp_lto AND _snesrecomp_lto_lld)
+        set(_snesrecomp_lto_cache "${CMAKE_BINARY_DIR}/thinlto-cache")
+        set(_snesrecomp_lto_flags
+            "LINKER:--thinlto-cache-dir=${_snesrecomp_lto_cache}"
+            "LINKER:--thinlto-cache-policy=cache_size_bytes=1g:prune_after=168h")
+        if(_snesrecomp_lto_configs)
+            string(REPLACE ";" "," _snesrecomp_lto_config_list "${_snesrecomp_lto_configs}")
+            foreach(_snesrecomp_lto_flag IN LISTS _snesrecomp_lto_flags)
+                add_link_options("$<$<CONFIG:${_snesrecomp_lto_config_list}>:${_snesrecomp_lto_flag}>")
+            endforeach()
+        else()
+            add_link_options(${_snesrecomp_lto_flags})
+        endif()
+        string(APPEND _snesrecomp_lto_state "; ThinLTO cache in ${_snesrecomp_lto_cache}")
+    endif()
 endif()
-message(STATUS "SNES link-time optimization: ${SNESRECOMP_LTO}")
+message(STATUS "SNES link-time optimization (${SNESRECOMP_LTO}): ${_snesrecomp_lto_state}")
+unset(_snesrecomp_lto)
+unset(_snesrecomp_lto_why)
+unset(_snesrecomp_lto_mode)
+unset(_snesrecomp_lto_state)
+unset(_snesrecomp_lto_configs)
+unset(_snesrecomp_lto_config)
+unset(_snesrecomp_lto_config_list)
+unset(_snesrecomp_lto_cache)
+unset(_snesrecomp_lto_flags)
+unset(_snesrecomp_lto_flag)
+unset(_snesrecomp_lto_lld)
 include(${SNESRECOMP_RUNNER_ROOT}/dsp1_backend.cmake)
 # The framework checkout itself (runner/..). Derived, not taken from the
 # caller's SNESRECOMP_ROOT: that one is the includer's own spelling and a
