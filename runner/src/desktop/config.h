@@ -111,6 +111,11 @@ typedef struct Config {
   // This is host presentation state, not emulated game state.
   bool widescreen;
   bool display_perf_title;
+  /* [General] RetroAchievements: Casual achievements. On by default; the host
+   * still starts the client only when a sign-in token is stored beside the
+   * executable (SnesRa_HasToken), so no token means no client and no
+   * network. RetroAchievements = 0 turns it off with a token present. */
+  bool retroachievements;
 
   // Skip the per-frame SDL_Delay pacing. Off by default (pacing on) so audio
   // stays in sync; cfg-only escape hatch (DisableFrameDelay = 1) for users on

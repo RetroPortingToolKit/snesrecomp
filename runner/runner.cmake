@@ -1220,6 +1220,51 @@ function(snesrecomp_guard_header_shadowing target)
         "cmake_language(DEFER CALL _snesrecomp_check_header_shadowing [[${target}]])")
 endfunction()
 
+# RetroAchievements (rcheevos rc_client, Casual/softcore only; see
+# runner/src/achievements/snes_ra.h and third_party/rcheevos). The network
+# backend is WinHTTP on Windows and libcurl elsewhere when it is installed;
+# without one the module builds and reports "not available". A game that
+# leaves RetroAchievements out configures with
+# -DSNESRECOMP_DISABLE_RETROACHIEVEMENTS=ON: the API is then stubs, and no
+# rcheevos code, HTTP client or token handling is compiled in.
+option(SNESRECOMP_DISABLE_RETROACHIEVEMENTS
+    "Leave the RetroAchievements client (rcheevos, network) out of this build" OFF)
+function(snesrecomp_target_retroachievements target)
+    if(SNESRECOMP_DISABLE_RETROACHIEVEMENTS)
+        target_sources(${target} PRIVATE
+            ${SNESRECOMP_RUNNER_ROOT}/src/achievements/snes_ra_disabled.c)
+        target_include_directories(${target} PRIVATE
+            ${SNESRECOMP_RUNNER_ROOT}/src/achievements)
+        target_compile_definitions(${target} PRIVATE SNESRECOMP_DISABLE_RETROACHIEVEMENTS=1)
+        message(STATUS "${target}: RetroAchievements left out (SNESRECOMP_DISABLE_RETROACHIEVEMENTS)")
+        return()
+    endif()
+    set(_rc ${SNESRECOMP_FRAMEWORK_ROOT}/third_party/rcheevos)
+    file(GLOB _rc_src
+        ${_rc}/src/rc_client.c ${_rc}/src/rc_compat.c ${_rc}/src/rc_util.c
+        ${_rc}/src/rc_version.c ${_rc}/src/rc_client_external.c
+        ${_rc}/src/rapi/*.c ${_rc}/src/rcheevos/*.c ${_rc}/src/rhash/*.c)
+    target_sources(${target} PRIVATE ${_rc_src}
+        ${SNESRECOMP_RUNNER_ROOT}/src/achievements/ra_http.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/achievements/snes_ra.c)
+    target_include_directories(${target} PRIVATE ${_rc}/include ${_rc}/src
+        ${SNESRECOMP_RUNNER_ROOT}/src/achievements)
+    set_source_files_properties(${_rc_src} PROPERTIES COMPILE_OPTIONS "-w")
+    set(_backend "none")
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE winhttp)
+        set(_backend "WinHTTP")
+    elseif(NOT ANDROID)
+        find_package(CURL QUIET)
+        if(CURL_FOUND)
+            target_compile_definitions(${target} PRIVATE SNESRECOMP_RA_CURL=1)
+            target_link_libraries(${target} PRIVATE CURL::libcurl)
+            set(_backend "libcurl")
+        endif()
+    endif()
+    message(STATUS "${target}: RetroAchievements network backend: ${_backend}")
+endfunction()
+
 function(snesrecomp_target_desktop_host target)
     # The shared desktop host owns portable shortcut bindings. A title with
     # its own host can retain its existing input model without an unused link.
@@ -1258,6 +1303,7 @@ function(snesrecomp_target_desktop_host target)
     elseif(NOT SNESRECOMP_SDL_GLES2_ONLY)
         snesrecomp_target_opengl(${target})
     endif()
+    snesrecomp_target_retroachievements(${target})
     # Run-ahead and rewind are the host's (snes_runahead.c, snes_rewind.c,
     # on the runtime's own snapshot API) and need no extra library. The
     # rollback ENGINE (lib/retcomm-rbengine) is the netplay rollback session;

@@ -97,6 +97,7 @@
 #include "snes_overlay_draw.h"
 #include "snes_osd.h"
 #include "snes_runahead.h"
+#include "snes_ra.h"
 #if SNESRECOMP_TRACE
 #include "raster_inspector_panel.h"
 #endif
@@ -1622,6 +1623,7 @@ static void NoteStateFrame(void) {
     snes_rewind_note_framebuffer(frame, width, g_snes_height);
   }
   snes_rewind_note_frame();
+  SnesRa_Frame();   /* real frames only: never called for run-ahead's speculative ones */
 }
 
 void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
@@ -2826,6 +2828,7 @@ static void RunSavestateMenuLoop(bool *running) {
      * would load a state behind the browser that is asking which state to
      * load). */
     PumpOverlayEvents(running, &snes_savestate_menu_handle_key);
+    SnesRa_Idle();
     if (!*running)
       snes_savestate_menu_close();
     OverlaySelftestPadTick(frames);
@@ -2881,6 +2884,7 @@ static void RunRewindLoop(bool *running) {
   SetAudioPaused(true);
   while (snes_rewind_is_open() && *running) {
     PumpOverlayEvents(running, &RewindKeyDown);
+    SnesRa_Idle();
     if (!*running)
       snes_rewind_close();
     OverlaySelftestPadTick(frames);
@@ -5410,6 +5414,15 @@ error_reading:;
   }
   g_state_generation = RtlStateGeneration();
 
+  /* RetroAchievements: after the mods are active (the game may have blocked
+   * it for this session), before the first frame. Only with a stored
+   * sign-in token: without one there is no client and no network at all. */
+  SnesRa_SetEnabled(g_config.retroachievements && SnesRa_HasToken());
+  if (SnesRa_Enabled()) {
+    SnesRa_Init(g_window_title, game->build_version ? game->build_version : "dev");
+    SnesRa_LoadGameFromFile(g_rom_path);
+  }
+
   snes_savestate_menu_set_compose(ComposeStateThumbnail);
   host_report_breadcrumb("entering main loop");
   RefreshGameCursor(true);
@@ -5584,6 +5597,7 @@ error_reading:;
     }
     if (g_paused && !g_savestate_menu_hotkey && !g_state_menu_pad_hotkey && !g_rewind_hotkey &&
         !g_open_launcher_hotkey) {
+      SnesRa_Idle();
       g_present_alpha = 1;
       DrawPpuFrameWithPerf();
       snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
@@ -6079,6 +6093,7 @@ error_reading:;
   snes_netplay_shutdown();
   snes_host_lobby_shutdown();
 #endif
+  SnesRa_Quit(3000);   /* unlocks earned just before quitting: up to 3 s, never a timeout */
   snes_rewind_shutdown();
   snes_runahead_shutdown();
 #if defined(SNESRECOMP_HOST_HAS_BLEND)

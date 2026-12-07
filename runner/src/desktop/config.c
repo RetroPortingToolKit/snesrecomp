@@ -678,6 +678,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return true;
     } else if (StringEqualsNoCase(key, "DisplayPerfInTitle")) {
       return ParseBool(value, &g_config.display_perf_title);
+    } else if (StringEqualsNoCase(key, "RetroAchievements")) {
+      return ParseBool(value, &g_config.retroachievements);
     } else if (StringEqualsNoCase(key, "DisableFrameDelay")) {
       return ParseBool(value, &g_config.disable_frame_delay);
     } else if (StringEqualsNoCase(key, "EnableSnes9xOracle")) {
@@ -847,6 +849,8 @@ void ParseConfigFile(const char *filename) {
    * share this framework code; per-game .ini sets it false where the
    * oracle is incompatible with the repro workflow. See config.h doc. */
   g_config.enable_snes9x_oracle = true;
+  /* RetroAchievements needs a stored sign-in token as well (see config.h). */
+  g_config.retroachievements = true;
 
   /* The config is config.ini next to the exe (cwd is anchored there
    * by main), or whatever --config said. No alternate names, no
