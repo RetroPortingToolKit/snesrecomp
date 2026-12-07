@@ -30,6 +30,32 @@ static void end(void *opaque) {
   assert(ctx->sequence++ == 3);
 }
 
+typedef struct ReplayTestContext {
+  int sequence;
+  uint32_t input;
+} ReplayTestContext;
+static void replay_begin(void *opaque) {
+  ReplayTestContext *ctx = (ReplayTestContext *)opaque;
+  assert(ctx->sequence++ == 0);
+}
+static void replay_before(void *opaque) {
+  ReplayTestContext *ctx = (ReplayTestContext *)opaque;
+  assert(ctx->sequence++ == 1);
+}
+static void replay_run(void *opaque, uint32_t input) {
+  ReplayTestContext *ctx = (ReplayTestContext *)opaque;
+  assert(ctx->sequence++ == 2);
+  ctx->input = input;
+}
+static void replay_raster(void *opaque) {
+  ReplayTestContext *ctx = (ReplayTestContext *)opaque;
+  assert(ctx->sequence++ == 3);
+}
+static void replay_end(void *opaque) {
+  ReplayTestContext *ctx = (ReplayTestContext *)opaque;
+  assert(ctx->sequence++ == 4);
+}
+
 int main(void) {
   const SnesHostFrameOps ops = {before, begin, run, end};
   FrameTestContext ctx = {0};
@@ -43,17 +69,13 @@ int main(void) {
   assert(snesrecomp_host_frame_execute(NULL, &ctx, 0, 0) == -1);
 
   {
-    int replay_sequence = 0;
-    typedef struct ReplayTestContext { int *sequence; uint32_t input; } ReplayTestContext;
-    ReplayTestContext replay = {&replay_sequence, 0};
-    void replay_begin(void *p) { ReplayTestContext *c = p; assert((*c->sequence)++ == 0); }
-    void replay_before(void *p) { ReplayTestContext *c = p; assert((*c->sequence)++ == 1); }
-    void replay_run(void *p, uint32_t input) { ReplayTestContext *c = p; assert((*c->sequence)++ == 2); c->input = input; }
-    void replay_raster(void *p) { ReplayTestContext *c = p; assert((*c->sequence)++ == 3); }
-    void replay_end(void *p) { ReplayTestContext *c = p; assert((*c->sequence)++ == 4); }
-    const SnesHostReplayOps replay_ops = {replay_begin, replay_before, replay_run, replay_raster, replay_end};
-    assert(snesrecomp_host_frame_replay(&replay_ops, &replay, 0x87654321u) == 0);
-    assert(replay_sequence == 5 && replay.input == 0x87654321u);
+    const SnesHostReplayOps replay_ops = {
+      replay_begin, replay_before, replay_run, replay_raster, replay_end
+    };
+    ReplayTestContext replay = {0};
+    assert(snesrecomp_host_frame_replay(&replay_ops, &replay,
+                                        0x87654321u) == 0);
+    assert(replay.sequence == 5 && replay.input == 0x87654321u);
     assert(snesrecomp_host_frame_replay(NULL, &replay, 0) == -1);
   }
   puts("host_frame: all checks passed");
