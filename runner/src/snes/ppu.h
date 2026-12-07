@@ -968,9 +968,14 @@ void PpuWsSetOamLeftHints(Ppu *ppu, const uint8_t *hints);
 // buffer is final and before the frame is presented.
 void PpuWsSetOamRightHints(Ppu *ppu, const uint8_t *hints);
 
-/* Publish after the corresponding XY word upload. A title using this API
- * must include fullX/valid in its title save-state extension, which is also
- * part of rollback snapshots. Enabling is a per-frame layer policy. */
+/* Publish after the corresponding XY word upload when the host draws from the
+ * live PPU. The beam frame driver draws from a field snapshot that restores
+ * OAM but not this table (and its replayed OAM writes leave the valid bits
+ * alone), so there a value published at upload time can belong to another
+ * field than the OAM being drawn: publish from a raster observer instead,
+ * for the OAM being drawn. A title using this API must include fullX/valid
+ * in its title save-state extension, which is also part of rollback
+ * snapshots. Enabling is a per-frame layer policy. */
 void PpuWsSetOamFullX(Ppu *ppu, unsigned slot, int16_t x);
 void PpuWsEnableOamFullX(Ppu *ppu, bool enabled);
 
