@@ -1138,7 +1138,14 @@ static uint64_t idle_loop_limit(const CpuState *cpu) {
         }
     }
     if (snes->beamMasterLast != cpu->master_cycles) return 0;
-    uint64_t limit = s_lle_master_deadline;
+    /* A master deadline that is not an event (the exact driver's DRAM refresh
+     * stop, a late-NMI watch step) is not a limit: the skip charges each
+     * refresh stall at the clock a step crosses it, and a wait loop makes no
+     * $4200 write for a watch step to see. The run yields at its first
+     * boundary past the deadline, as after a long instruction
+     * (interp_bridge_hle_deadline_within reads the same pair). */
+    uint64_t limit = s_lle_event_deadline > s_lle_master_deadline
+                         ? s_lle_event_deadline : s_lle_master_deadline;
     if (snes->hIrqEnabled || snes->vIrqEnabled) {
         if (snes->inIrq) return 0;
         uint64_t match;

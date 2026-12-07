@@ -228,7 +228,15 @@ Whatever fails, the run continues as if there were no table.
 The limit is the earliest of:
 
 - the run's master deadline (the frame driver puts NMI, scheduler ticks and
-  the slice end there);
+  the slice end there), or, when the host set one past it, its event deadline
+  (`interp_bridge_set_event_deadline`). The exact beam driver ends a slice at
+  each line's DRAM refresh point and a late-NMI watch step at the next
+  instruction; neither is an event. The skip charges each refresh stall at
+  the clock a step crosses it, and a wait loop makes no `$4200` write for a
+  watch step to see. The run then yields at its first boundary past the
+  master deadline, and the driver's next slice goes on from there. Bounded
+  by the slice instead, a skip leaves `margin + 1` iterations (plus the one
+  guard 3 needs) to spin in every line;
 - one clock past the next H or V IRQ match, where the beam walk latches it
   (`snes_next_irq_master`, the rule the frame driver's IRQ deadline uses).
   This bound applies even with I set: the latch ends the beam's walk at that
@@ -290,6 +298,7 @@ stalls, APU flushes and APU time, and memory:
 | step cap before the deadline | identical step-cap exit |
 | 16-bit read, D.l != 0, abs,X crossing a page into ROM | identical |
 | margin 0 | identical |
+| slices to each refresh point up to an event; with an H-IRQ; with an HDMA stall | identical, skipped across the slice deadlines, a few steps interpreted in all (the APU gets the same time in fewer flushes: each slice exit flushes) |
 | margin -1 (a skip may end past the limit) | must differ, at four deadlines and at an IRQ latch |
 | APU port read, high-WRAM-only poll, store in the body | identical, nothing skipped |
 | other bytes or widths at the head, a model that disagrees | nothing skipped; mismatch counted |

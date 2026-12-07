@@ -333,8 +333,10 @@ int interp_bridge_lle_took_quiescent(void);
 void interp_bridge_set_master_deadline(uint64_t master_clock);
 /* The first stop at or after the master deadline that is an event: the next
  * master deadline that is not a DRAM refresh point (the exact beam driver
- * slices at those). Only hle_func max_master reads it, to let a helper run
- * across a refresh-only stop (interp_bridge_hle_deadline_within). Every
+ * slices at those). hle_func max_master reads it, to let a helper run
+ * across a refresh-only stop (interp_bridge_hle_deadline_within), and so does
+ * the idle-loop fast-forward, whose skip may cross one too (docs/IDLE_POLL.md,
+ * "Limit"). Every
  * interp_bridge_set_master_deadline call clears it (0: the master deadline is
  * itself an event), so a host that does not set it keeps the old answer. */
 void interp_bridge_set_event_deadline(uint64_t master_clock);
