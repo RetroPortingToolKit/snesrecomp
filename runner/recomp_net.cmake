@@ -168,7 +168,6 @@ function(snesrecomp_enable_recomp_net target)
     if(NOT SNESRECOMP_ENABLE_NET)
         set(_snes_net_adapter_sources
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_netplay.c"
-            "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_session.c"
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_netplay_identity.c"
             "${SNESRECOMP_RUNNER_ROOT}/src/lobby/snes_lobby_client.c")
         if(NOT NET_NO_LAUNCHER)
