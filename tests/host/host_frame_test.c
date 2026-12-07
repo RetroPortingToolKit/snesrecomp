@@ -41,6 +41,21 @@ int main(void) {
   assert(snesrecomp_host_frame_execute(&ops, &ctx, 0x20u, 0x04u) == 0);
   assert(ctx.sequence == 4 && ctx.prepared_word == 0x24u);
   assert(snesrecomp_host_frame_execute(NULL, &ctx, 0, 0) == -1);
+
+  {
+    int replay_sequence = 0;
+    typedef struct ReplayTestContext { int *sequence; uint32_t input; } ReplayTestContext;
+    ReplayTestContext replay = {&replay_sequence, 0};
+    void replay_begin(void *p) { ReplayTestContext *c = p; assert((*c->sequence)++ == 0); }
+    void replay_before(void *p) { ReplayTestContext *c = p; assert((*c->sequence)++ == 1); }
+    void replay_run(void *p, uint32_t input) { ReplayTestContext *c = p; assert((*c->sequence)++ == 2); c->input = input; }
+    void replay_raster(void *p) { ReplayTestContext *c = p; assert((*c->sequence)++ == 3); }
+    void replay_end(void *p) { ReplayTestContext *c = p; assert((*c->sequence)++ == 4); }
+    const SnesHostReplayOps replay_ops = {replay_begin, replay_before, replay_run, replay_raster, replay_end};
+    assert(snesrecomp_host_frame_replay(&replay_ops, &replay, 0x87654321u) == 0);
+    assert(replay_sequence == 5 && replay.input == 0x87654321u);
+    assert(snesrecomp_host_frame_replay(NULL, &replay, 0) == -1);
+  }
   puts("host_frame: all checks passed");
   return 0;
 }
