@@ -99,8 +99,24 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/superfx.c"
 message(STATUS "SNES Super FX halted clocks: ${SNESRECOMP_SUPERFX_IDLE_IMPL}")
 option(SNESRECOMP_EXPOSE_COVERAGE_MOD "Show the default-off Coverage Capture mod" OFF)
 add_compile_definitions(SNESRECOMP_EXPOSE_COVERAGE_MOD=$<BOOL:${SNESRECOMP_EXPOSE_COVERAGE_MOD}>)
-option(SNESRECOMP_TIMING_HORIZON
-    "Skip timing work that provably does nothing (runtime SNESRECOMP_TIMING_HORIZON=0|1|verify)" ON)
+# A build folder configured while the horizon was opt-in cached OFF as the old
+# default, and a cached value outranks option()'s new one. Such an entry still
+# carries the old help text: option() rewrites the help text on every
+# configure, and a -D on this command line has already replaced it with
+# CMake's "specified on the command line" text before this runs. So an OFF
+# under the old text was not asked for now; move it to ON once, and say so.
+# An explicit -DSNESRECOMP_TIMING_HORIZON=OFF keeps it out from then on.
+set(_snesrecomp_hz_help
+    "Skip timing work that provably does nothing (default ON since 2026-12-07; runtime SNESRECOMP_TIMING_HORIZON=0|1|verify)")
+get_property(_snesrecomp_hz_cached_help CACHE SNESRECOMP_TIMING_HORIZON PROPERTY HELPSTRING)
+if(_snesrecomp_hz_cached_help STREQUAL
+       "Skip timing work that provably does nothing (runtime SNESRECOMP_TIMING_HORIZON=0|1|verify)"
+   AND NOT SNESRECOMP_TIMING_HORIZON)
+    set(SNESRECOMP_TIMING_HORIZON ON CACHE BOOL "${_snesrecomp_hz_help}" FORCE)
+    message(STATUS "SNES timing horizon: this build folder cached OFF from when it was opt-in; "
+        "moved to ON (-DSNESRECOMP_TIMING_HORIZON=OFF keeps it out)")
+endif()
+option(SNESRECOMP_TIMING_HORIZON "${_snesrecomp_hz_help}" ON)
 add_compile_definitions(SNESRECOMP_TIMING_HORIZON=$<BOOL:${SNESRECOMP_TIMING_HORIZON}>)
 if(SNESRECOMP_TIMING_HORIZON)
     message(STATUS "SNES timing horizon: compiled in (SNESRECOMP_TIMING_HORIZON=0|1|verify at run time)")

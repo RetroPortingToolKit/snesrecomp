@@ -207,7 +207,12 @@ Compiled out, every path is the reference one. Compiled in, the environment
 variable of the same name selects `0` (the reference path), `1` (the
 default) or `verify`, which runs the full path at every skip
 as well and aborts with `[timing_horizon] VERIFY MISMATCH` if it would have
-left anything different. The pieces, all host accounting that is never saved:
+left anything different. A build folder configured while it was opt-in has
+`OFF` cached, which would outrank the new default; the first configure on the
+new source moves such a folder to `ON` once and says so (ninja's own rerun of
+CMake after a repin counts). That configure leaves an explicit
+`-DSNESRECOMP_TIMING_HORIZON=OFF` alone, and the choice sticks from then on.
+The pieces, all host accounting that is never saved:
 
 - a DRAM refresh charge at the clock the last one settled at is skipped, and
   one that crosses no refresh point (or whole line of phase) only moves the
