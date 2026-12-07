@@ -333,8 +333,10 @@ int interp_bridge_lle_took_quiescent(void);
 void interp_bridge_set_master_deadline(uint64_t master_clock);
 /* The first stop at or after the master deadline that is an event: the next
  * master deadline that is not a DRAM refresh point (the exact beam driver
- * slices at those). Only hle_func max_master reads it, to let a helper run
- * across a refresh-only stop (interp_bridge_hle_deadline_within). Every
+ * slices at those). hle_func max_master reads it, to let a helper run
+ * across a refresh-only stop (interp_bridge_hle_deadline_within), and so does
+ * the idle-loop fast-forward, whose skip may cross one too (docs/IDLE_POLL.md,
+ * "Limit"). Every
  * interp_bridge_set_master_deadline call clears it (0: the master deadline is
  * itself an event), so a host that does not set it keeps the old answer. */
 void interp_bridge_set_event_deadline(uint64_t master_clock);
@@ -404,11 +406,15 @@ int interp_bridge_resume_task(CpuState *cpu, uint32_t resume_pc24,
 /* Count of tier-downs taken this run (observability / tests / Phase-2
  * manifest). */
 /* Optional host coverage hooks; NULL by default. pc_hook fires once per
- * INTERPRETED opcode (exact). bounce_hook fires once per compiled body
+ * INTERPRETED opcode (exact), and also at the start of each region-paced
+ * compiled instruction (cpu_aot_insn_begin), with g_interp_bridge_pc_hook_aot
+ * set to 1 for the length of that call: a coverage host that wants only the
+ * interpreter's work skips those. bounce_hook fires once per compiled body
  * ENTERED -- an entry, not an extent, since a compiled body runs an unknown
  * number of opcodes without reporting them. Do not treat a bounce as coverage
  * of the body interior. */
 extern void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
+extern int g_interp_bridge_pc_hook_aot;
 extern void (*g_interp_bridge_bounce_hook)(uint32_t pc24, int m_flag, int x_flag);
 
 long interp_tier_hit_count(void);

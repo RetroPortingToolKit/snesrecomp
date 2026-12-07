@@ -228,20 +228,33 @@ Whatever fails, the run continues as if there were no table.
 The limit is the earliest of:
 
 - the run's master deadline (the frame driver puts NMI, scheduler ticks and
-  the slice end there);
+  the slice end there), or, when the host set one past it, its event deadline
+  (`interp_bridge_set_event_deadline`). The exact beam driver ends a slice at
+  each line's DRAM refresh point and a late-NMI watch step at the next
+  instruction; neither is an event. The skip charges each refresh stall at
+  the clock a step crosses it, and a wait loop makes no `$4200` write for a
+  watch step to see. The run then yields at its first boundary past the
+  master deadline, and the driver's next slice goes on from there. Bounded
+  by the slice instead, a skip leaves `margin + 1` iterations (plus the one
+  guard 3 needs) to spin in every line;
 - one clock past the next H or V IRQ match, where the beam walk latches it
   (`snes_next_irq_master`, the rule the frame driver's IRQ deadline uses).
   This bound applies even with I set: the latch ends the beam's walk at that
-  clock, so a skip that crossed it would sync the beam differently;
-- while any channel runs HDMA, the next point where the beam walk may stall
-  the CPU (`snes_next_beam_stall`: a visible line's HDMA point or the next
-  line start). The stall is charged at the instruction boundary where the
-  beam reaches it; a skip across it would charge it later.
+  clock, so a skip that crossed it would sync the beam differently.
 
-APU flush thresholds and the refresh points are not limits: the skip charges
-them step by step, at the same clocks an interpreted step would. Iterations
-are charged only while the clock plus `margin + 1` iterations (each with one
-refresh stall) stays before the limit; `margin` is 1. The iterations left
+APU flush thresholds, the refresh points and HDMA are not limits: the skip
+charges them step by step, at the same clocks an interpreted step would.
+While any channel runs HDMA, the skip walks the beam at the first step
+boundary at or past each point where the walk can stall the CPU
+(`snes_next_beam_stall`: a visible line's HDMA point or the next field's
+start), as the interpreter walks it after every opcode, so the stall is
+charged at the same boundary. HDMA can reach memory a wait loop reads only
+through the WRAM port, which is refused (guard 6). Iterations are charged
+only while the clock plus `margin + 1` iterations (each with one refresh
+stall) stays before the limit; `margin` is 1. When an HDMA point falls in
+that room, it grows by 1024 clocks, more than one line's HDMA can stall
+(466 for eight indirect four-byte channels); a loop whose room would reach a
+line's length is not skipped while HDMA runs. The iterations left
 before the event run normally, so the event is met at the instruction
 boundary the spinning loop meets it at. If no whole iteration fits, the head
 is not tried again until the clock reaches that limit.
@@ -290,6 +303,7 @@ stalls, APU flushes and APU time, and memory:
 | step cap before the deadline | identical step-cap exit |
 | 16-bit read, D.l != 0, abs,X crossing a page into ROM | identical |
 | margin 0 | identical |
+| slices to each refresh point up to an event; with an H-IRQ; with an HDMA stall; HDMA on every line (18, 120, 466 clocks, three phases), alone, with an H-IRQ, to one deadline | identical, skipped across the slice deadlines, a few steps interpreted in all (the APU gets the same time in fewer flushes: each slice exit flushes) |
 | margin -1 (a skip may end past the limit) | must differ, at four deadlines and at an IRQ latch |
 | APU port read, high-WRAM-only poll, store in the body | identical, nothing skipped |
 | other bytes or widths at the head, a model that disagrees | nothing skipped; mismatch counted |
@@ -297,7 +311,7 @@ stalls, APU flushes and APU time, and memory:
 | compiled entry from the head; on a device poll | identical; refused |
 | `aot_resume` record pending above the loop's S; at its S | identical, skipped (a refusal on any pending record fails the first) |
 
-Removing the IRQ-latch bound, the HDMA bound, the stable-read check, the
+Removing the IRQ-latch bound, the HDMA walk or its room, the stable-read check, the
 live-read check, the per-step refresh charge or the per-step APU credit makes
 S30 fail.
 `tests/v2/test_idle_loops.py` covers detection: accepted shapes, rejected

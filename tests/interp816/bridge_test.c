@@ -278,14 +278,23 @@ void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
  * charges g_test_stall_clocks to the CPU, as the real charge hook does. */
 static uint64_t g_test_stall_at = UINT64_MAX;
 static uint32_t g_test_stall_clocks;
+static uint64_t g_test_hdma_stalls;
 /* When set, the stall also stores 1 to this low-WRAM byte (an HDMA write). */
 static uint32_t g_test_stall_store;
 /* The stall after it (zero clocks), if any. */
 static uint64_t g_test_stall_then = UINT64_MAX;
+/* When set, a stall of g_test_stall_clocks every this many clocks from
+ * g_test_stall_at on (HDMA on every line) instead of the one-shot pair. */
+static uint64_t g_test_stall_period;
 uint64_t snes_next_beam_point(const Snes *snes) { (void)snes; return g_test_stall_at; }
 uint64_t snes_next_beam_stall(const Snes *snes) { (void)snes; return g_test_stall_at; }
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
-    if (master_clock >= g_test_stall_at) {
+    if (g_test_stall_period && master_clock >= g_test_stall_at) {
+        g_c.master_cycles += g_test_stall_clocks;
+        master_clock = g_c.master_cycles;
+        g_test_hdma_stalls++;
+        while (g_test_stall_at <= master_clock) g_test_stall_at += g_test_stall_period;
+    } else if (master_clock >= g_test_stall_at) {
         g_c.master_cycles += g_test_stall_clocks;
         master_clock = g_c.master_cycles;
         if (g_test_stall_store) RAM[g_test_stall_store] = 1;
@@ -977,10 +986,15 @@ typedef struct {
     int rc, site; uint64_t master, cycles; uint32_t resume;
     uint16_t a, x, y, s; uint8_t p, open_bus;
     unsigned flushes, interpreted; uint64_t stalls; double apu;
-    uint32_t ram_sum; uint64_t skipped, mismatches;
+    uint32_t ram_sum; uint64_t skipped, mismatches; unsigned slices;
+    uint64_t hdma_stalls;
 } FfRun;
+/* `event`: run as the exact beam driver does instead of to one deadline --
+ * slices that end at each refresh point (master deadline one clock past it,
+ * next_refresh_stop) up to an event at +event, the refresh charged and the
+ * beam synced between slices (run_slice_at). */
 static struct { int i, m, x; uint16_t d, xr, sp; uint64_t span, irq_at, hdma_at, hdma_stall;
-                uint16_t start; uint32_t hdma_store; uint64_t hdma_then; } g_ff;
+                uint16_t start; uint32_t hdma_store; uint64_t hdma_then, event, hdma_period; } g_ff;
 static FfRun ff_run(const uint8_t *code, int len, int table) {
     FfRun r; memset(&r, 0, sizeof r);
     memset(RAM, 0, MEMSZ); init_cpu();
@@ -1001,6 +1015,8 @@ static FfRun ff_run(const uint8_t *code, int len, int table) {
     g_test_irq_master = g_ff.irq_at;
     g_test_stall_at = g_ff.hdma_at ? g_ff.hdma_at : UINT64_MAX;
     g_test_stall_clocks = (uint32_t)g_ff.hdma_stall;
+    g_test_stall_period = g_ff.hdma_period;
+    g_test_hdma_stalls = 0;
     g_test_refresh_upto = 0; g_test_refresh_stalls = 0;
     interp_bridge_set_master_deadline(1000 + g_ff.span);
     InterpIdleFfStats st0, st1;
@@ -1011,7 +1027,29 @@ static FfRun ff_run(const uint8_t *code, int len, int table) {
     g_test_stall_then = g_ff.hdma_then ? g_ff.hdma_then : UINT64_MAX;
     g_s18_steps = 0;
     g_interp_bridge_pc_hook = s18_count;
-    r.rc = interp_bridge_run_until_quiescent(&g_c, 0x008900u + g_ff.start);
+    if (!g_ff.event) {
+        r.rc = interp_bridge_run_until_quiescent(&g_c, 0x008900u + g_ff.start);
+    } else {
+        const uint64_t end = 1000 + g_ff.event;
+        uint32_t pc = 0x008900u + g_ff.start;
+        while (g_c.master_cycles < end && pc && r.slices < 4096) {
+            uint64_t stop = test_next_refresh(g_c.master_cycles) + 1u;
+            if (stop > end) stop = end;
+            interp_bridge_set_master_deadline(stop);
+            interp_bridge_set_event_deadline(end);
+            const uint64_t n0 = interp_bridge_resume_total();
+            r.rc = interp_bridge_run_until_quiescent(&g_c, pc);
+            r.slices++;
+            snes_refresh_charge();
+            g_test_snes.beamMasterLast = g_c.master_cycles;
+            InterpResumeEvent e;
+            const uint64_t n = interp_bridge_resume_total();
+            if (n > n0 && interp_bridge_resume_get(n - 1, &e) &&
+                e.site == INTERP_RESUME_SITE_IRQ_PENDING)
+                break;
+            pc = interp_bridge_lle_resume_pc();
+        }
+    }
     g_interp_bridge_pc_hook = NULL;
     interp_bridge_set_master_deadline(0);
     interp_bridge_select_idle_loops(NULL);
@@ -1027,6 +1065,8 @@ static FfRun ff_run(const uint8_t *code, int len, int table) {
     r.open_bus = g_c.open_bus;
     r.flushes = g_relative_syncs - syncs0; r.interpreted = g_s18_steps;
     r.stalls = g_test_refresh_stalls; r.apu = g_test_snes.apuCatchupCycles;
+    r.hdma_stalls = g_test_hdma_stalls;
+    g_test_stall_period = 0;
     for (uint32_t i = 0; i < 0x2000; i++) r.ram_sum = r.ram_sum * 31u + RAM[i];
     for (uint32_t i = 0; i < 0x20000; i++) r.ram_sum = r.ram_sum * 31u + RAM[0x7E0000 + i];
     r.skipped = st1.iterations - st0.iterations;
@@ -1039,8 +1079,16 @@ static int ff_same(const FfRun *a, const FfRun *b) {
     return a->rc == b->rc && a->site == b->site && a->master == b->master &&
            a->cycles == b->cycles && a->resume == b->resume && a->a == b->a &&
            a->x == b->x && a->y == b->y && a->s == b->s && a->p == b->p &&
-           a->open_bus == b->open_bus && a->flushes == b->flushes &&
-           a->stalls == b->stalls && a->apu == b->apu && a->ram_sum == b->ram_sum;
+           a->open_bus == b->open_bus &&
+           /* Each slice's exit flushes the APU, and sliced runs end
+            * different numbers of slices: there the time it got counts. */
+           (g_ff.event || a->flushes == b->flushes) &&
+           a->stalls == b->stalls && a->hdma_stalls == b->hdma_stalls &&
+           /* Split into other flushes, the stub's double sum agrees to
+            * rounding (the master-clock APU syncs the SPC to the CPU
+            * clock, so the runtime's does not depend on the split). */
+           (g_ff.event ? fabs(a->apu - b->apu) <= 1e-9 * a->apu : a->apu == b->apu) &&
+           a->ram_sum == b->ram_sum;
 }
 static void ff_print(const char *what, const FfRun *r) {
     printf("    %s: rc=%d site=%d master=%llu cycles=%llu resume=$%06X A=%04X "
@@ -1217,6 +1265,76 @@ static void idle_loop_ff_cases(void) {
     g_test_refresh_lines = 1;
     interp_bridge_idle_ff_set_margin(1);
     g_ff.span = 50000;
+
+    /* The exact driver ends a slice at every line's refresh point, which is
+     * not an event: a skip runs across those stops to the event, the run
+     * yields at its first boundary past the slice's deadline, and the slices
+     * after it go on from the boundary the spinning run reaches. */
+    printf("[S30] driver slices to each refresh point: a skip runs to the event\n");
+    ff_entry(wait_dp, sizeof wait_dp, 3, wait_dp_steps, 2);
+    { static const uint64_t ev[] = {5000, 20011, 50003, 99999};
+      for (unsigned k = 0; k < sizeof ev / sizeof *ev; k++) {
+          char what[64]; snprintf(what, sizeof what, "slices, event at +%llu", (unsigned long long)ev[k]);
+          g_ff.event = ev[k];
+          ff_case(what, wait_dp, sizeof wait_dp, 1);
+          const FfRun spin = ff_run(wait_dp, sizeof wait_dp, 0);
+          const FfRun ff = ff_run(wait_dp, sizeof wait_dp, 1);
+          /* Bounded by each slice, a skip leaves iterations to spin in every
+           * slice; bounded by the event, only around the event. */
+          CHECK(spin.slices > 3 && ff.interpreted < 32,
+                "%s: interpreted %u steps over %u slices", what, ff.interpreted, spin.slices);
+      } }
+    g_test_snes.hIrqEnabled = true; g_ff.i = 0; g_ff.event = 50000;
+    { static const uint64_t at[] = {7001, 7020, 7021, 31337};
+      for (unsigned k = 0; k < sizeof at / sizeof *at; k++) {
+          char what[64]; snprintf(what, sizeof what, "slices, H-IRQ at +%llu", (unsigned long long)at[k]);
+          g_ff.irq_at = 1000 + at[k];
+          ff_case(what, wait_dp, sizeof wait_dp, 1);
+      } }
+    g_test_snes.hIrqEnabled = false; g_ff.i = 1; g_ff.irq_at = 0;
+    g_ff.hdma_at = 1000 + 9000; g_ff.hdma_stall = 120;
+    ff_case("slices, HDMA stall", wait_dp, sizeof wait_dp, 1);
+    /* HDMA on every line (FFMQ's field): a skip walks the beam at each point
+     * it crosses, so the stalls land at the boundaries spinning puts them at
+     * and no longer end the skip. */
+    printf("[S30] HDMA on every line: a skip walks through the stalls\n");
+    g_ff.hdma_period = 1364;
+    { static const uint64_t st[] = {18, 120, 466};
+      static const uint64_t at[] = {1104, 1105, 1150};
+      for (unsigned k = 0; k < sizeof st / sizeof *st; k++)
+        for (unsigned j = 0; j < sizeof at / sizeof *at; j++) {
+          char what[80]; snprintf(what, sizeof what, "slices, %llu-clock HDMA every line at +%llu",
+                                  (unsigned long long)st[k], (unsigned long long)at[j]);
+          g_ff.hdma_stall = st[k]; g_ff.hdma_at = 1000 + at[j];
+          ff_case(what, wait_dp, sizeof wait_dp, 1);
+          const FfRun spin = ff_run(wait_dp, sizeof wait_dp, 0);
+          const FfRun ff = ff_run(wait_dp, sizeof wait_dp, 1);
+          /* Only the room kept before the event is spun (it grows by
+           * the HDMA bound when a point falls in it); stopping at each
+           * line would interpret about 10 steps per line. */
+          CHECK(spin.hdma_stalls > 30 && ff.interpreted < 64,
+                "%s: %llu stalls, interpreted %u steps", what,
+                (unsigned long long)spin.hdma_stalls, ff.interpreted);
+        } }
+    /* ... and an H-IRQ among them: the latch still bounds the skip. */
+    g_test_snes.hIrqEnabled = true; g_ff.i = 0;
+    g_ff.hdma_stall = 120; g_ff.hdma_at = 1000 + 1104;
+    { static const uint64_t at[] = {7001, 7020, 31337, 31338};
+      for (unsigned k = 0; k < sizeof at / sizeof *at; k++) {
+          char what[64]; snprintf(what, sizeof what, "HDMA every line, H-IRQ at +%llu", (unsigned long long)at[k]);
+          g_ff.irq_at = 1000 + at[k];
+          ff_case(what, wait_dp, sizeof wait_dp, 1);
+      } }
+    /* ... and to a single deadline, as the LLE scheduler runs it. */
+    g_test_snes.hIrqEnabled = false; g_ff.i = 1; g_ff.irq_at = 0; g_ff.event = 0;
+    { static const uint64_t spans[] = {5000, 20011, 50003};
+      for (unsigned k = 0; k < sizeof spans / sizeof *spans; k++) {
+          char what[64]; snprintf(what, sizeof what, "HDMA every line, deadline +%llu", (unsigned long long)spans[k]);
+          g_ff.span = spans[k];
+          ff_case(what, wait_dp, sizeof wait_dp, 1);
+      } }
+    g_ff.span = 50000;
+    g_ff.hdma_period = 0; g_ff.hdma_at = 0; g_ff.hdma_stall = 0; g_ff.event = 0;
 
     printf("[S30] negative: loops the runtime must not skip\n");
     { static const uint8_t code[] = {0xAD,0x40,0x21, 0xD0,0xFB};    /* LDA $2140 / BNE */
