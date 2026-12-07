@@ -19,8 +19,9 @@ int snesrecomp_ios_host_iterate(SnesIOSHostState *s) {
   if (s->active) {
     uint32_t p1 = s->touch[0] | s->controller[0];
     uint32_t p2 = s->touch[1] | s->controller[1];
-    if (!s->game->callbacks.run_frame(s->game->context, p1, p2)) { s->running = 0; return 0; }
-    ++s->simulation_frames;
+    int result = s->game->callbacks.run_frame(s->game->context, p1, p2);
+    if (result < SNES_IOS_FRAME_STALLED) { s->running = 0; return 0; }
+    if (result == SNES_IOS_FRAME_ADVANCED) ++s->simulation_frames;
   }
   if (s->game->callbacks.present) s->game->callbacks.present(s->game->context);
   return s->running;
