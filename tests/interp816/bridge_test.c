@@ -2345,6 +2345,53 @@ int main(int argc, char **argv) {
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
 
+    /* S8rr: run-ahead's rollback. A rollback load drops the suspended frame
+     * (its record holds a host function pointer, which the rollback blob does
+     * not carry), so the frame would go on interpreted -- here, into the zero
+     * bytes at S8R_PC. Run-ahead keeps the bridge's host state with its
+     * snapshot and restores it after loading that same snapshot; the frame
+     * then resumes compiled exactly as S8r's does, and the interpreted-cycle
+     * totals forget the speculative frames' accounting. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_resume_count = 1; g_s8r_frame = 1; g_s8r_first_poll_fired = 0;
+      g_test_irq_latch = 151;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00};   /* JSL the compiled root */
+      load(0x8000, scheduler, sizeof scheduler);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      static uint8_t keep[INTERP_BRIDGE_SPECULATION_KEEP_BYTES];
+      static uint8_t rb[INTERP_BRIDGE_STATE_CAPACITY];
+      interp_bridge_speculation_keep(keep);
+      const int paused = interp_bridge_oracle_paused();
+      const uint64_t cyc0 = interp816_domain_cycles(INTERP816_DOMAIN_SCPU);
+      const uint64_t ins0 = interp816_domain_insns(INTERP816_DOMAIN_SCPU);
+      interp_bridge_rb_state_save(rb);
+      interp816_account(INTERP816_DOMAIN_SCPU, 77);   /* a speculative frame's work */
+      interp_bridge_rb_state_load(rb);
+      const int after_load = interp_bridge_oracle_paused();
+      interp_bridge_speculation_restore(keep);
+      printf("S8rr run-ahead rollback keeps the suspended compiled frame\n");
+      CHECK(rc == 1 && paused == 1 && after_load == 0 && interp_bridge_oracle_paused() == 1,
+            "records: rc=%d suspended=%d after load=%d restored=%d exp 1/1/0/1", rc, paused,
+            after_load, interp_bridge_oracle_paused());
+      CHECK(interp816_domain_cycles(INTERP816_DOMAIN_SCPU) == cyc0 &&
+            interp816_domain_insns(INTERP816_DOMAIN_SCPU) == ins0,
+            "counters: cycles %llu insns %llu exp %llu/%llu",
+            (unsigned long long)interp816_domain_cycles(INTERP816_DOMAIN_SCPU),
+            (unsigned long long)interp816_domain_insns(INTERP816_DOMAIN_SCPU),
+            (unsigned long long)cyc0, (unsigned long long)ins0);
+      rc = interp_bridge_run_until_quiescent(&g_c, S8R_PC);
+      CHECK(rc == 1 && !g_s8r_first_poll_fired && g_c.A == 0x0103 &&
+            interp_bridge_lle_resume_pc() == S8R_PC + 1,
+            "resume: rc=%d first poll fired=%d A=%04X resume=$%06X exp 1/0/0103/$%06X",
+            rc, g_s8r_first_poll_fired, g_c.A, (unsigned)interp_bridge_lle_resume_pc(),
+            (unsigned)(S8R_PC + 1));
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
+
     /* S8s: a beam stall (HDMA) inside region-paced compiled code. The
      * interpreter walks the beam after every opcode, so a stall point crossed
      * by an instruction is charged before the next boundary's IRQ poll. Paced

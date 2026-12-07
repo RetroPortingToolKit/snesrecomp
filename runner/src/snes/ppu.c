@@ -4119,42 +4119,71 @@ bool ppu_rasterStateValid(const void *data, size_t size) {
   return true;
 }
 
+_Static_assert(sizeof(PpuRasterState) ==
+               offsetof(PpuRasterState, field) + 2 * sizeof(PpuRasterField),
+               "the raster state is its header and two fields, nothing after");
+
+/* The state keeps its full capacity on disk, but a field's entries past its
+ * count are zeros, so they are streamed rather than built in memory. */
+static void raster_state_write_zeros(SaveLoadInfo *sli, size_t size) {
+  static const uint8_t zeros[16384];
+  while (size) {
+    const size_t n = size < sizeof zeros ? size : sizeof zeros;
+    sli->func(sli, (void *)zeros, n);
+    size -= n;
+  }
+}
+
+/* Written straight from the journal, in PpuRasterState's layout and with the
+ * same bytes as building one: the header, then per field the used part (the
+ * picture, counts and entries[0..count)) and zeros for the rest. Building it
+ * cost a fresh 920 KB block, two copies and a clear per snapshot, and
+ * run-ahead takes one every displayed frame. */
 bool ppu_rasterStateSave(SaveLoadInfo *sli) {
   if (s_raster_rendering) return false;
   if (s_raster_memory && (s_field[s_raster_cur].dropped ||
       (s_raster_have_completed && s_field[s_raster_cur ^ 1].dropped))) return false;
-  /* The complete bus-access bound exceeds a normal Windows stack. */
-  PpuRasterState *state = calloc(1, sizeof(*state));
-  if (!state) return false;
-  state->magic = PPU_RASTER_STATE_MAGIC;
-  state->size = sizeof(*state);
-  state->current = s_raster_armed ? s_raster_cur : 0;
-  state->armed = s_raster_armed;
-  state->completed = s_raster_armed ? s_raster_have_completed : 0;
-  state->memory = s_raster_memory;
-  if (s_raster_armed) for (unsigned f = 0; f < 2; ++f) {
-    if (!s_raster_have_completed && f != (unsigned)s_raster_cur) continue;
-    state->field[f] = s_field[f];
+  uint8_t head[offsetof(PpuRasterState, field)];
+  const uint32_t header[6] = {
+    PPU_RASTER_STATE_MAGIC, sizeof(PpuRasterState),
+    s_raster_armed ? (uint32_t)s_raster_cur : 0, (uint32_t)s_raster_armed,
+    s_raster_armed ? (uint32_t)s_raster_have_completed : 0, (uint32_t)s_raster_memory,
+  };
+  _Static_assert(sizeof header <= sizeof head, "raster state header");
+  memset(head, 0, sizeof head);
+  memcpy(head, header, sizeof header);
+  sli->func(sli, head, sizeof head);
+  for (unsigned f = 0; f < 2; ++f) {
+    size_t used = 0;
     /* Unused entries belong to discarded fields, not this snapshot. */
-    memset(state->field[f].e + state->field[f].count, 0,
-           (PPU_RASTER_MAX - state->field[f].count) * sizeof(PpuRasterEntry));
+    if (s_raster_armed && (s_raster_have_completed || f == (unsigned)s_raster_cur)) {
+      used = offsetof(PpuRasterField, e) + (size_t)s_field[f].count * sizeof(PpuRasterEntry);
+      sli->func(sli, &s_field[f], used);
+    }
+    raster_state_write_zeros(sli, sizeof(PpuRasterField) - used);
   }
-  sli->func(sli, state, sizeof(*state));
-  free(state);
   return true;
 }
 
 bool ppu_rasterStateLoad(SaveLoadInfo *sli) {
-  PpuRasterState *state = calloc(1, sizeof(*state));
-  if (!state) return false;
-  sli->func(sli, state, sizeof(*state));
-  if (!ppu_rasterStateValid(state, sizeof(*state))) { free(state); return false; }
-  memcpy(s_field, state->field, sizeof s_field);
-  s_raster_cur = state->current;
-  s_raster_armed = state->armed;
-  s_raster_have_completed = state->completed;
-  s_raster_memory = state->memory;
-  free(state);
+  /* Staged whole, because a state is validated before it replaces anything.
+   * The buffer is kept: run-ahead loads every displayed frame, and a fresh
+   * block each time came as new pages. The header is cleared first so that a
+   * stream which fills nothing reads as invalid, as a cleared block did. */
+  static PpuRasterState *staging;
+  if (!staging && !(staging = malloc(sizeof *staging))) return false;
+  memset(staging, 0, offsetof(PpuRasterState, field));
+  sli->func(sli, staging, sizeof *staging);
+  if (!ppu_rasterStateValid(staging, sizeof *staging)) return false;
+  /* Entries past a field's count are never read (journal appends, replay and
+   * the debug dump all stop at it), so only the used part is copied. */
+  for (unsigned f = 0; f < 2; ++f)
+    memcpy(&s_field[f], &staging->field[f],
+           offsetof(PpuRasterField, e) + (size_t)staging->field[f].count * sizeof(PpuRasterEntry));
+  s_raster_cur = (int)staging->current;
+  s_raster_armed = (int)staging->armed;
+  s_raster_have_completed = (int)staging->completed;
+  s_raster_memory = (int)staging->memory;
   s_raster_rendering = s_raster_next = s_raster_hdmaen_pending = 0;
   s_raster_render = NULL;
   return true;
