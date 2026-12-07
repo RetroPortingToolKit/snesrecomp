@@ -91,6 +91,12 @@ void snes_beam_frame_driver_set_position(uint32_t pc, bool wai);
  * is a function of them. set_position clears them; set after it. */
 void snes_beam_frame_driver_get_wai_clocks(uint64_t *done, uint64_t *rise);
 void snes_beam_frame_driver_set_wai_clocks(uint64_t done, uint64_t rise);
+/* The last instruction the current slice started (0: none) and the DMA
+ * clocks charged since it started (0 with no instruction). Part of the saved
+ * state: an interrupt taken before the next instruction is timed from them,
+ * so a rollback that left them behind resumed a few clocks off. */
+void snes_beam_frame_driver_get_last_instruction(uint32_t *pc, uint64_t *dma_since);
+void snes_beam_frame_driver_set_last_instruction(uint32_t pc, uint64_t dma_since);
 struct SaveLoadInfo;
 /* Wire all of these hooks into a whole-program host's RtlGameInfo. The
  * guarded, build-specific chunk includes CPU registers/clocks and bridge
