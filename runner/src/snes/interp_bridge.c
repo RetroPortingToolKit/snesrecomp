@@ -5538,3 +5538,32 @@ void Tier2CoverageWriteDefaultManifest(const char *rom_title) {
     if (tier2_verbose())
         fprintf(stderr, "[tier2] per-run coverage manifest: %s\n", path);
 }
+
+/* Host state run-ahead puts back after undoing its speculation
+ * (interp_bridge.h). The skip and capture flags travel with the records: they
+ * decide how the next resume treats the same frames, and the rollback load
+ * leaves them as the discarded speculation set them. The execution counters
+ * stay: they total the work done, speculation included, and never rewind. */
+typedef struct BridgeSpeculationKeep {
+    AotResumeRec resumes[AOT_RESUME_RECS];
+    int resume_n, captured;
+    uint32_t resume_skip;
+} BridgeSpeculationKeep;
+_Static_assert(sizeof(BridgeSpeculationKeep) <= INTERP_BRIDGE_SPECULATION_KEEP_BYTES,
+               "INTERP_BRIDGE_SPECULATION_KEEP_BYTES too small");
+
+void interp_bridge_speculation_keep(void *out) {
+    BridgeSpeculationKeep k;
+    memset(&k, 0, sizeof k);
+    memcpy(k.resumes, s_aot_resume, sizeof(k.resumes[0]) * (size_t)s_aot_resume_n);
+    k.resume_n = s_aot_resume_n; k.captured = s_aot_captured; k.resume_skip = s_aot_resume_skip;
+    memcpy(out, &k, sizeof k);
+}
+
+void interp_bridge_speculation_restore(const void *in) {
+    BridgeSpeculationKeep k;
+    memcpy(&k, in, sizeof k);
+    if (k.resume_n < 0 || k.resume_n > AOT_RESUME_RECS) return;
+    memcpy(s_aot_resume, k.resumes, sizeof(k.resumes[0]) * (size_t)k.resume_n);
+    s_aot_resume_n = k.resume_n; s_aot_captured = k.captured; s_aot_resume_skip = k.resume_skip;
+}
