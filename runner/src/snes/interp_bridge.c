@@ -1219,6 +1219,7 @@ unsigned long long g_interp_bridge_steps = 0;
  * manufactures coverage that was never executed. Report entered variants
  * separately and join them by key instead. */
 void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag) = 0;
+int g_interp_bridge_pc_hook_aot = 0;
 void (*g_interp_bridge_bounce_hook)(uint32_t pc24, int m_flag, int x_flag) = 0;
 /* Architectural stack boundary of the currently active interpreter frame.
  * A rewritten AOT return that has already popped above this boundary belongs
@@ -2280,8 +2281,11 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     s_aot_insn.pc24 = pc24;
     s_aot_insn.start = cpu->master_cycles;
     s_aot_insn.cpu = cpu;
-    if (g_interp_bridge_pc_hook)
+    if (g_interp_bridge_pc_hook) {
+        g_interp_bridge_pc_hook_aot = 1;
         g_interp_bridge_pc_hook(pc24, cpu->m_flag ? 1 : 0, cpu->x_flag ? 1 : 0);
+        g_interp_bridge_pc_hook_aot = 0;
+    }
     static int on = -1;
     static unsigned long lo, hi;
     if (on < 0) {
