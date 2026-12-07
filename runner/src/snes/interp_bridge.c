@@ -1116,12 +1116,13 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
  * when nothing may be skipped: the run's deadline; one clock past the next H/V
  * IRQ match, where the beam walk latches it (whether or not I is set: the
  * latch ends the walk there; snes_next_irq_master, as the frame driver's
- * next_irq_latch); and the next point where the beam walk may stall the CPU
- * for HDMA (snes_next_beam_stall), unless no channel runs HDMA. NMI is the
- * driver's: its deadline already sits at the field's end. Refused outright:
- * carts with any coprocessor, DMA in progress, HDMA into the WRAM port, an
- * IRQ already latched, a beam the CPU clock is not synced to. */
-static uint64_t idle_loop_limit(const CpuState *cpu) {
+ * next_irq_latch). NMI is the driver's: its deadline already sits at the
+ * field's end. An HDMA point is not a limit: `*hdma` says a channel may run,
+ * and idle_loop_charge walks the beam at each one it crosses. Refused
+ * outright: carts with any coprocessor, DMA in progress, HDMA into the WRAM
+ * port (the only way HDMA reaches memory a wait loop can read), an IRQ already
+ * latched, a beam the CPU clock is not synced to. */
+static uint64_t idle_loop_limit(const CpuState *cpu, int *hdma_out) {
     Snes *snes = g_snes;
     if (!snes || !snes->cart || !s_lle_master_deadline) return 0;
     const Cart *cart = snes->cart;
@@ -1153,39 +1154,61 @@ static uint64_t idle_loop_limit(const CpuState *cpu) {
             match + 1u < limit)
             limit = match + 1u;
     }
-    if (hdma) {
-        const uint64_t stall = snes_next_beam_stall(snes);
-        if (stall < limit) limit = stall;
-    }
+    *hdma_out = hdma;
     return limit;
 }
+
+/* The most one line's HDMA can stall the CPU: 18 clocks of overhead, then per
+ * channel 8, 16 more for an indirect address, and 4 bytes at 8 each (466 for
+ * all eight). When an HDMA point falls inside the room kept before the limit,
+ * the room grows by this much, so a stall there cannot carry the last
+ * iterations past it. A line is at least 1360 clocks, so while the room stays
+ * under one, it holds at most one HDMA point. */
+#define IDLE_FF_HDMA_STALL_MAX 1024u
+#define IDLE_FF_SHORT_LINE 1360u
 
 /* Charge whole iterations of `c` while every instruction boundary of the
  * iteration, and of `s_idle_ff_margin` more, stays before `limit`: per step
  * the cycles, the master clocks, the refresh stall and the APU's pending time
- * with its flush at the same threshold as an interpreted step. The CPU ends
- * where it began, at the loop head. Returns the iterations charged. */
+ * with its flush at the same threshold as an interpreted step. With `hdma`,
+ * the beam is walked at the first step boundary at or past each point where
+ * its walk can stall the CPU (snes_next_beam_stall), as the interpreter walks
+ * it after every opcode: the stall lands at the same boundary, and the walks
+ * in between, which charge nothing, are not needed. The CPU ends where it
+ * began, at the loop head. Returns the iterations charged. */
 static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
-                                 uint64_t limit, uint64_t max_iterations) {
+                                 uint64_t limit, uint64_t max_iterations, int hdma) {
     const uint64_t room = s_idle_ff_margin < 0 ? 0 :
         (uint64_t)(s_idle_ff_margin + 1) * (c->iter_master + IDLE_FF_REFRESH_CLOCKS);
+    if (hdma && room + IDLE_FF_HDMA_STALL_MAX >= IDLE_FF_SHORT_LINE) return 0;
+    uint64_t stall_at = hdma ? snes_next_beam_stall(g_snes) : UINT64_MAX;
     const int apu_pending =
         rtl_apu_extended_frame_timing() ||
         !interp_bridge_use_absolute_apu_timeline(
             rtl_apu_frame_timeline_active(), cart_has_sa1(g_snes->cart), false);
     const uint64_t master0 = cpu->master_cycles;
     uint64_t n = 0;
-    while (n < max_iterations && cpu->master_cycles + room < limit) {
+    while (n < max_iterations) {
+        uint64_t need = room;
+        if (stall_at < cpu->master_cycles + room + IDLE_FF_HDMA_STALL_MAX)
+            need += IDLE_FF_HDMA_STALL_MAX;
+        if (cpu->master_cycles + need >= limit) break;
         for (int i = 0; i < c->n; i++) {
             BRIDGE_CHARGE_REPLAYED(cpu, c->cyc[i]);
             cpu->master_cycles += c->master[i];
             snes_refresh_charge();
+            if (cpu->master_cycles >= stall_at) {
+                cpu->coprocessor_master_cycles = cpu->master_cycles;
+                snes_sync_master_clock(g_snes, cpu->master_cycles);
+                stall_at = snes_next_beam_stall(g_snes);
+            }
             if (apu_pending) {
                 s_apu_pending_master += c->master[i];
                 if (s_apu_pending_master >= bridge_bounce_flush_thresh()) {
                     cpu->coprocessor_master_cycles = cpu->master_cycles;
                     snes_sync_master_clock(g_snes, cpu->master_cycles);
                     bridge_apu_flush(cpu);
+                    if (hdma) stall_at = snes_next_beam_stall(g_snes);
                 }
             }
         }
@@ -1221,8 +1244,9 @@ uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
     for (unsigned k = 0; k < n; k++) {
         IdleLoopCost c;
         if (!idle_loop_cost(&first[k], &r, &c)) continue;
-        const uint64_t limit = idle_loop_limit(cpu);
-        return limit ? idle_loop_charge(cpu, &c, limit, max_iterations) : 0;
+        int hdma = 0;
+        const uint64_t limit = idle_loop_limit(cpu, &hdma);
+        return limit ? idle_loop_charge(cpu, &c, limit, max_iterations, hdma) : 0;
     }
     return 0;
 }
@@ -1315,11 +1339,12 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
                 same = 0;
         }
         if (!same) continue;
-        const uint64_t limit = idle_loop_limit(cpu);
+        int hdma = 0;
+        const uint64_t limit = idle_loop_limit(cpu, &hdma);
         if (!limit) return 0;
         const long left = step_cap - steps - period - 1;
         if (left < period) return 0;
-        const uint64_t it = idle_loop_charge(cpu, &c, limit, (uint64_t)(left / period));
+        const uint64_t it = idle_loop_charge(cpu, &c, limit, (uint64_t)(left / period), hdma);
         if (!it) {
             *retry_at = limit;
             return 0;
