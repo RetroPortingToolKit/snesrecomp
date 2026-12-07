@@ -365,6 +365,13 @@ typedef struct SnesDesktopHostGame {
   int content_preparation_reports_progress;
   /* App battery/state base; NULL derives it from sram_path, then saves. */
   const char *save_root;
+  /* Nonzero: the in-game settings menu (snes_settings_menu.h) over the
+   * frozen game, opened by [KeyMap] SettingsMenu (default Escape) or
+   * [Controller] SettingsGesture (default Select+L). The host lists its own
+   * display, audio, RetroAchievements and system items; the title adds its
+   * own from on_machine_ready (between audio and achievements). Zero keeps
+   * existing hosts exactly as they were. */
+  int settings_menu;
 } SnesDesktopHostGame;
 
 /* The whole program. Returns the process exit code. */

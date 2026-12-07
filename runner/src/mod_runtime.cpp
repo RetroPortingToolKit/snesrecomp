@@ -4154,3 +4154,140 @@ extern "C" int snes_mod_runtime_resource_path_c(const char* package_id,
     return 1;
     SNES_MOD_C_END(0)
 }
+
+/* ---- in-game settings (see mod_runtime.h) -------------------------------- */
+namespace SNESRecomp {
+namespace {
+
+struct InGameFeature {
+    const Package* package = nullptr;
+    const Feature* feature = nullptr;
+};
+
+/* Selected packages in catalog order, without the packages a player never
+ * sees (the engine's own diagnostics). */
+std::vector<InGameFeature> in_game_features(Runtime& runtime) {
+    std::vector<InGameFeature> out;
+    for (const auto& [id, versions] : runtime.packages) {
+        (void)versions;
+        const Package* package = selected_package(runtime, id);
+        if (!package || package->builtin_diagnostic) continue;
+        for (const Feature& feature : package->features)
+            out.push_back({package, &feature});
+    }
+    return out;
+}
+
+void copy_out(char* dst, size_t cap, const std::string& src) {
+    if (dst && cap) std::snprintf(dst, cap, "%s", src.c_str());
+}
+
+}  // namespace
+}  // namespace SNESRecomp
+
+extern "C" int snes_mod_runtime_feature_count_c(void) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!runtime.initialized) return 0;
+    return (int)SNESRecomp::in_game_features(runtime).size();
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_feature_info_c(int index, SnesModFeatureInfo* out) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!out || index < 0 || !runtime.initialized) return 0;
+    const auto features = SNESRecomp::in_game_features(runtime);
+    if ((size_t)index >= features.size()) return 0;
+    const SNESRecomp::Package& package = *features[(size_t)index].package;
+    const SNESRecomp::Feature& feature = *features[(size_t)index].feature;
+    std::memset(out, 0, sizeof(*out));
+    SNESRecomp::copy_out(out->package_id, sizeof(out->package_id), package.id);
+    SNESRecomp::copy_out(out->package_name, sizeof(out->package_name),
+                         package.name.empty() ? package.id : package.name);
+    SNESRecomp::copy_out(out->feature_id, sizeof(out->feature_id), feature.id);
+    SNESRecomp::copy_out(out->name, sizeof(out->name),
+                         feature.name.empty() ? feature.id : feature.name);
+    SNESRecomp::copy_out(out->group, sizeof(out->group), feature.group);
+    SNESRecomp::copy_out(out->description, sizeof(out->description), feature.description);
+    out->enabled = SNESRecomp::feature_enabled(runtime, package, feature) ? 1 : 0;
+    out->option_count = (int)std::count_if(
+        package.options.begin(), package.options.end(),
+        [&](const SNESRecomp::Option& option) { return option.feature_id == feature.id; });
+    return 1;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_option_info_c(const char* package_id, const char* feature_id,
+                                              int index, SnesModOptionInfo* out) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!package_id || !feature_id || !out || index < 0 || !runtime.initialized) return 0;
+    const SNESRecomp::Package* package = SNESRecomp::selected_package(runtime, package_id);
+    const SNESRecomp::Feature* feature =
+        package ? SNESRecomp::find_feature(*package, feature_id) : nullptr;
+    if (!feature) return 0;
+    int n = 0;
+    for (const SNESRecomp::Option& option : package->options) {
+        if (option.feature_id != feature->id || n++ != index) continue;
+        std::memset(out, 0, sizeof(*out));
+        SNESRecomp::copy_out(out->id, sizeof(out->id), option.id);
+        SNESRecomp::copy_out(out->label, sizeof(out->label),
+                             option.label.empty() ? option.id : option.label);
+        SNESRecomp::copy_out(out->description, sizeof(out->description), option.description);
+        SNESRecomp::copy_out(out->value, sizeof(out->value),
+                             SNESRecomp::option_value(runtime, *package, *feature, option));
+        out->type = option.type == SNESRecomp::OptionType::Boolean ? SNES_MOD_OPTION_TYPE_BOOLEAN
+                  : option.type == SNESRecomp::OptionType::Choice ? SNES_MOD_OPTION_TYPE_CHOICE
+                                                                  : SNES_MOD_OPTION_TYPE_INTEGER;
+        out->min_value = option.min_value;
+        out->max_value = option.max_value;
+        out->step = option.step;
+        out->choice_count = (int)option.choices.size();
+        return 1;
+    }
+    return 0;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_option_choice_c(const char* package_id, const char* feature_id,
+                                                const char* option_id, int index,
+                                                char* value, uint32_t value_cap,
+                                                char* label, uint32_t label_cap) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!package_id || !feature_id || !option_id || index < 0 || !runtime.initialized) return 0;
+    const SNESRecomp::Package* package = SNESRecomp::selected_package(runtime, package_id);
+    const SNESRecomp::Option* option =
+        package ? SNESRecomp::find_option(*package, feature_id, option_id) : nullptr;
+    if (!option || (size_t)index >= option->choices.size()) return 0;
+    const SNESRecomp::Choice& choice = option->choices[(size_t)index];
+    SNESRecomp::copy_out(value, value_cap, choice.value);
+    SNESRecomp::copy_out(label, label_cap, choice.label.empty() ? choice.value : choice.label);
+    return 1;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_persist_feature_c(const char* package_id,
+                                                  const char* feature_id, int enabled,
+                                                  const char* option_id, const char* value) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!runtime.initialized || !package_id || !feature_id) return 0;
+    /* A lobby's plan is the match's, not the player's: never write it. */
+    if (runtime.temporary_selection) return 0;
+    if (enabled >= 0 &&
+        !SNESRecomp::provider_feature_enable(nullptr, package_id, feature_id, enabled))
+        return 0;
+    if (option_id && value &&
+        !SNESRecomp::provider_feature_set_option(nullptr, package_id, feature_id,
+                                                 option_id, value))
+        return 0;
+    std::string error;
+    if (!SNESRecomp::save_state(runtime, &error)) {
+        std::fprintf(stderr, "mods: could not save in-game change: %s\n", error.c_str());
+        return 0;
+    }
+    return 1;
+    SNES_MOD_C_END(0)
+}

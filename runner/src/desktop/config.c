@@ -107,6 +107,12 @@ void ConfigUseStateMenuDefaults(void) {
 void ConfigUseInGameLauncherDefaults(void) {
   kDefaultKbdControls[kKeys_OpenLauncher] = C(SDLK_l);
 }
+/* Escape collides with nothing in the table above (netplay's "leave the
+ * match" Escape is read before the KeyMap, and the settings menu refuses to
+ * open in a match). Unbound for a host without the menu. */
+void ConfigUseSettingsMenuDefaults(void) {
+  kDefaultKbdControls[kKeys_SettingsMenu] = _(SDLK_ESCAPE);
+}
 void ConfigUsePresentationDebugDefaults(void) {
 #if SNESRECOMP_DEBUG_RINGS
   kDefaultKbdControls[kKeys_PresentationDebug] = C(SDLK_F5);
@@ -137,6 +143,7 @@ static const KeyNameId kKeyNameId[] = {
   S(SaveStateMenu), S(Rewind), S(Screenshot), S(OpenLauncher),
   S(ToggleVSync), S(ToggleFrameBlend), S(ToggleRunAhead),
   S(PresentationDebug), S(PresentationStepForward), S(PresentationStepBack),
+  S(SettingsMenu),
 };
 #undef S
 #undef M
@@ -543,6 +550,9 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return true;
     } else if (StringEqualsNoCase(key, "LauncherGesture")) {
       snprintf(g_config.launcher_gesture, sizeof(g_config.launcher_gesture), "%s", value);
+      return true;
+    } else if (StringEqualsNoCase(key, "SettingsGesture")) {
+      snprintf(g_config.settings_gesture, sizeof(g_config.settings_gesture), "%s", value);
       return true;
     } else if (StringStartsWithNoCase(key, "SourceP") && key[7] >= '1' &&
                key[7] < '1' + kSnesHostPadSeats && !key[8]) {

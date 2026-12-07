@@ -72,6 +72,9 @@ enum {
   kKeys_PresentationDebug,
   kKeys_PresentationStepForward,
   kKeys_PresentationStepBack,
+  /* In-game settings (snes_settings_menu.c), for a host that offers it
+   * (SnesDesktopHostGame.settings_menu). Appended like the rest. */
+  kKeys_SettingsMenu,
   kKeys_Total,
 };
 
@@ -143,6 +146,9 @@ typedef struct Config {
   /* [Controller] LauncherGesture: the same syntax, opening the launcher
    * mid-game for a host that offers it (default "Select+L3"). */
   char launcher_gesture[64];
+  /* [Controller] SettingsGesture: the same syntax, opening the in-game
+   * settings for a host that offers them (default "Select+L"). */
+  char settings_gesture[64];
   /* Portable launcher pad binding; 0 uses the host default, -1 disables. */
   int state_menu_pad_binding;
   int input_action_key[3], input_action_pad[3];
@@ -248,6 +254,8 @@ void ConfigUseStateMenuDefaults(void);
 void ConfigUsePresentationDebugDefaults(void);
 /* Opt in before parsing: binds [KeyMap] OpenLauncher to Ctrl+L by default. */
 void ConfigUseInGameLauncherDefaults(void);
+/* Escape opens the in-game settings (SnesDesktopHostGame.settings_menu). */
+void ConfigUseSettingsMenuDefaults(void);
 void ParseConfigFile(const char *filename);
 // Re-apply only the [KeyMap] section (launcher hotkey editor wrote it after
 // the initial parse). Keyboard command map is rebuilt; gamepad map and all

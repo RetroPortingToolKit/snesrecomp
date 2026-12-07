@@ -253,6 +253,62 @@ int snes_mod_runtime_unapproved_cosmetics_c(char* out, uint32_t cap);
 int snes_mod_runtime_effective_set_c(char* out, uint32_t cap);
   /* Persist local preferences/resources without activating a ROM plan. */
   int snes_mod_runtime_save_preferences_c(void);
+
+/* ---- in-game settings -----------------------------------------------------
+ * The features of the selected packages, read the way the launcher's Mods
+ * page reads them but without the launcher, for an in-game menu. Packages the
+ * player never sees (the engine's own diagnostics) are left out. Indexes are
+ * stable for a session: the catalog is fixed once the runtime is up. */
+#define SNES_MOD_INFO_ID_LEN    96
+#define SNES_MOD_INFO_NAME_LEN  96
+#define SNES_MOD_INFO_DESC_LEN  640
+#define SNES_MOD_INFO_VALUE_LEN 64
+
+typedef struct SnesModFeatureInfo {
+    char package_id[SNES_MOD_INFO_ID_LEN];
+    char package_name[SNES_MOD_INFO_NAME_LEN];
+    char feature_id[SNES_MOD_INFO_ID_LEN];
+    char name[SNES_MOD_INFO_NAME_LEN];
+    char group[SNES_MOD_INFO_NAME_LEN];
+    char description[SNES_MOD_INFO_DESC_LEN];
+    int enabled;        /* the current selection (what state.toml says) */
+    int option_count;
+} SnesModFeatureInfo;
+
+#define SNES_MOD_OPTION_TYPE_BOOLEAN 0
+#define SNES_MOD_OPTION_TYPE_CHOICE  1
+#define SNES_MOD_OPTION_TYPE_INTEGER 2
+
+typedef struct SnesModOptionInfo {
+    char id[SNES_MOD_INFO_ID_LEN];
+    char label[SNES_MOD_INFO_NAME_LEN];
+    char description[SNES_MOD_INFO_DESC_LEN];
+    char value[SNES_MOD_INFO_VALUE_LEN];          /* current, resolved */
+    int type;                                     /* SNES_MOD_OPTION_TYPE_* */
+    int64_t min_value, max_value, step;           /* integer */
+    int choice_count;                             /* choice */
+} SnesModOptionInfo;
+
+int snes_mod_runtime_feature_count_c(void);
+int snes_mod_runtime_feature_info_c(int index, SnesModFeatureInfo* out);
+int snes_mod_runtime_option_info_c(const char* package_id, const char* feature_id,
+                                   int index, SnesModOptionInfo* out);
+int snes_mod_runtime_option_choice_c(const char* package_id, const char* feature_id,
+                                     const char* option_id, int index,
+                                     char* value, uint32_t value_cap,
+                                     char* label, uint32_t label_cap);
+
+/* Change a feature's selection (enabled: 0/1, or -1 to leave it) and/or one
+ * option, and write state.toml at once, so the launcher and the next launch
+ * agree with what the player picked in game. What a RUNNING game does with
+ * the change is the caller's business: plugins are not re-activated (the
+ * committed plan stays what this session started with), but
+ * snes_mod_runtime_feature_enabled_c / _option_value_c report the new
+ * selection from here on. Refused while a lobby's temporary selection is
+ * staged. Returns nonzero on success. */
+int snes_mod_runtime_persist_feature_c(const char* package_id, const char* feature_id,
+                                       int enabled, const char* option_id,
+                                       const char* value);
   /* A trusted host may negotiate this option's effective value separately.
    * Omit only that option from network selection/identity and never adopt a
    * peer's saved value for it. The feature and all other options still match. */
