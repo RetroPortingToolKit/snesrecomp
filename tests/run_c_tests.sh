@@ -39,6 +39,14 @@ echo "=== shared deterministic frame transaction ==="
     -o "$OUT/host_frame_test"
 "$OUT/host_frame_test"
 
+echo "=== native iOS host lifecycle and frame admission ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/host/ios_host_test.c" \
+    "$ROOT/runner/src/ios/ios_host.c" \
+    -o "$OUT/ios_host_test"
+"$OUT/ios_host_test"
+
 LAUNCHER_LIBS=""
 NET_LIBS=""
 GC_SECTIONS_LINKER="-Wl,--gc-sections"
