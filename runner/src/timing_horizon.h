@@ -3,10 +3,11 @@
 
 /* Timing horizon: skip timing work that provably does nothing at this clock.
  *
- * Opt-in twice. CMake SNESRECOMP_TIMING_HORIZON (default OFF) compiles it in;
- * without it every helper here is exactly today's call. With it, the runtime
- * environment variable picks the mode:
- *   SNESRECOMP_TIMING_HORIZON=0       today's path (the guards never match);
+ * Two switches. CMake SNESRECOMP_TIMING_HORIZON (default ON) compiles it in;
+ * compiled out (=OFF), every helper here is exactly the reference call. When
+ * it is compiled in, the runtime environment variable picks the mode:
+ *   SNESRECOMP_TIMING_HORIZON=0       the reference path (the guards never
+ *                                     match; slower than compiling it out);
  *   SNESRECOMP_TIMING_HORIZON=1/unset skip;
  *   SNESRECOMP_TIMING_HORIZON=verify  at every skip, run the reference anyway
  *                                     and abort with "[timing_horizon] VERIFY

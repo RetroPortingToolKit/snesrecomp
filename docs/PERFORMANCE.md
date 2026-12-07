@@ -200,11 +200,12 @@ and fresh-page work in the C runtime and `ntdll` fell from 643 to 260 samples
 snapshot itself. Rewind alone, at one snapshot in six frames, gained under 0.5%,
 inside run-to-run noise.
 
-`SNESRECOMP_TIMING_HORIZON` (CMake, default `OFF`) compiles in a timing
-horizon: per-instruction timing work that provably does nothing is skipped or
-reduced to the stores it would make. Not compiled in, every path is today's.
-Compiled in, the environment variable of the same name selects `0` (today's
-path), `1` (the default) or `verify`, which runs the full path at every skip
+`SNESRECOMP_TIMING_HORIZON` (CMake, default `ON` since 2026-12-07; `OFF`
+compiles it out) compiles in a timing horizon: per-instruction timing work
+that provably does nothing is skipped or reduced to the stores it would make.
+Compiled out, every path is the reference one. Compiled in, the environment
+variable of the same name selects `0` (the reference path), `1` (the
+default) or `verify`, which runs the full path at every skip
 as well and aborts with `[timing_horizon] VERIFY MISMATCH` if it would have
 left anything different. The pieces, all host accounting that is never saved:
 
@@ -237,6 +238,17 @@ it. With `1`, `0` and `verify`, low WRAM every frame, the last frame's whole
 state and every exit execution counter match the engine without it on all six
 titles and FFMQ's 17 boss fights (also at run-ahead 1); with the DRAM refresh
 forced to its other rule, `1` and `verify` match `0`.
+
+Before it became the default, the same check ran on five coprocessor titles:
+Super Mario RPG (SA-1), Mega Man X2 (Cx4), Star Fox Super Weekend (Super FX),
+Yoshi's Island (Super FX 2) and Pilotwings (DSP-1). Each was an
+interpreter-only build of the shared beam frame driver, run for 3,000 unpaced
+frames of attract and opening play. With `1`, `0` and `verify`, low WRAM every
+frame, the last frame's state (including the GSU run log) and every exit
+counter matched the build without it. Pilotwings ran its DSP-1 for 1,359
+frames before the DSP-1 HLE stopped on command `0a`, which it does not
+implement; the build without the horizon stops at the same point. SMK (DSP-1)
+and Kirby Super Star (SA-1) were already in the six-title set.
 
 Three more per-instruction costs are cut in every build, with the horizon or
 without it. The work done is the same, so there is no switch:

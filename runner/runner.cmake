@@ -100,10 +100,12 @@ message(STATUS "SNES Super FX halted clocks: ${SNESRECOMP_SUPERFX_IDLE_IMPL}")
 option(SNESRECOMP_EXPOSE_COVERAGE_MOD "Show the default-off Coverage Capture mod" OFF)
 add_compile_definitions(SNESRECOMP_EXPOSE_COVERAGE_MOD=$<BOOL:${SNESRECOMP_EXPOSE_COVERAGE_MOD}>)
 option(SNESRECOMP_TIMING_HORIZON
-    "Skip timing work that provably does nothing (runtime SNESRECOMP_TIMING_HORIZON=0|1|verify)" OFF)
+    "Skip timing work that provably does nothing (runtime SNESRECOMP_TIMING_HORIZON=0|1|verify)" ON)
 add_compile_definitions(SNESRECOMP_TIMING_HORIZON=$<BOOL:${SNESRECOMP_TIMING_HORIZON}>)
 if(SNESRECOMP_TIMING_HORIZON)
     message(STATUS "SNES timing horizon: compiled in (SNESRECOMP_TIMING_HORIZON=0|1|verify at run time)")
+else()
+    message(STATUS "SNES timing horizon: compiled out (the reference timing path)")
 endif()
 include(${CMAKE_CURRENT_LIST_DIR}/ppu_8bpp_backend.cmake)
 

@@ -267,8 +267,11 @@ uint64_t snes_next_beam_point(const Snes *snes);
  * or the beam runs no HDMA). A walk to an earlier clock charges nothing. */
 uint64_t snes_next_beam_stall(const Snes *snes);
 
-/* Timing horizon (runner/src/timing_horizon.h; CMake SNESRECOMP_TIMING_HORIZON,
- * default off). Host accounting only, never saved. */
+/* Timing horizon (runner/src/timing_horizon.h). Host accounting only, never
+ * saved. CMake SNESRECOMP_TIMING_HORIZON defaults to ON for every
+ * runner.cmake build (=OFF compiles it out). A build outside runner.cmake
+ * (unit tests compiling a few sources directly, cosim) has it out unless it
+ * defines it: those source lists need not carry its state. */
 #ifndef SNESRECOMP_TIMING_HORIZON
 #define SNESRECOMP_TIMING_HORIZON 0
 #endif
