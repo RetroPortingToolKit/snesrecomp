@@ -47,7 +47,7 @@
 #include "startup.h"
 #include "host_clock.h"
 #include "host_frame.h"
-#include "host_machine.h"
+#include "host_engine.h"
 #include "host_startup.h"
 #include "host_pad_binding.h"
 #ifdef __ANDROID__
@@ -1515,7 +1515,7 @@ static void NetplayReplayFrame(uint32_t inputs, uint32_t tick) {
   g_host_replaying_frame = true;
   bool was_drawing = PpuSetPixelsRequested(false);
   if (g_game->before_run_frame) g_game->before_run_frame();
-  RtlRunFrame(inputs);
+  snesrecomp_host_engine_run_frame(inputs);
   /* Raster callbacks may execute guest IRQs/HDMA. Retain those effects, but
    * neither build a native picture nor publish a discarded rollback field. */
   if (g_rtl_game_info && g_rtl_game_info->draw_ppu_frame)
@@ -1541,7 +1541,7 @@ static uint32_t SharedFrameBegin(void *context, uint32_t input, uint32_t active_
 static int SharedFrameRun(void *context, uint32_t word) {
   (void)context;
   if (g_turbo || !snes_runahead_run_frame(word)) {
-    RtlRunFrame(word);
+    snesrecomp_host_engine_run_frame(word);
     return 0;
   }
   return 1;
@@ -4356,25 +4356,6 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
 #endif
 }
 
-static void HostMachineRegisterGame(void *context,
-                                     const struct RtlGameInfo *game_info) {
-  (void)context;
-  RtlRegisterGame(game_info);
-}
-static void HostMachineSetRomPath(void *context, const char *rom_path) {
-  (void)context;
-  msu1_set_rom_path(rom_path);
-}
-static Snes *HostMachineInitialize(void *context, uint8_t *rom, uint32_t rom_size) {
-  (void)context;
-  return SnesInit(rom, rom_size);
-}
-static const SnesHostMachineOps kHostMachineOps = {
-  .register_game = HostMachineRegisterGame,
-  .set_rom_path = HostMachineSetRomPath,
-  .initialize = HostMachineInitialize,
-};
-
 static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv);
 /* Shared Gameplay Diagnostics duties, then the title's own hook. */
 static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktopHostFrameStats *st) {
@@ -5030,8 +5011,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
     kRom_SIZE = (uint32)prepared_size;
   }
-  Snes *snes = snesrecomp_host_machine_boot(
-      &kHostMachineOps, NULL,
+  Snes *snes = snesrecomp_host_engine_boot(
       game->select_game_info ? game->select_game_info() : game->game_info,
       rom_path_buf, kRom, kRom_SIZE);
   host_report_breadcrumb("SnesInit: %s", snes ? "ok" : "FAILED");
@@ -5612,7 +5592,7 @@ error_reading:;
           g_profile_frame = frameCtr + 1;
           HostProfileToken profile_start = ProfileStart();
           if (game->before_run_frame) game->before_run_frame();
-          RtlRunFrame(inputs);
+          snesrecomp_host_engine_run_frame(inputs);
           ProfileEnd(kProfileGuest, profile_start);
           frameCtr++;
           g_present_frame = frameCtr;
