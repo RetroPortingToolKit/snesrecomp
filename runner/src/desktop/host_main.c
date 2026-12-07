@@ -526,8 +526,12 @@ static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
  * immediate below, so a dropped frame tears instead of halving the rate).
  * A decoupled presentation or an explicitly disabled frame delay paces
  * elsewhere and must not also wait on the driver. */
+/* --unpaced: this run only, never written to config.ini. Pacing is host
+ * presentation; the guest runs the same frames either way. */
+static bool g_unpaced;
+
 static int VSyncInterval(void) {
-  if (PresentationDecoupled() || g_config.disable_frame_delay) return 0;
+  if (PresentationDecoupled() || g_config.disable_frame_delay || g_unpaced) return 0;
   switch (g_config.vsync) {
     case kSnesVSync_Off:      return 0;
     case kSnesVSync_Adaptive: return -1;
@@ -4451,6 +4455,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     return 3;
   }
   const int no_launcher = args.no_launcher || capture_mode;
+  g_unpaced = args.unpaced != 0;
   const int start_paused = args.start_paused;
   const char *script_file = args.script_file;
   const char *framedump_dir = args.framedump_dir;
@@ -4914,6 +4919,18 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   host_report_breadcrumb("SDL init ok: video=%s audio=%s",
                          SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
+  {
+    /* A scripted run nobody can watch, still held to real time: the usual
+     * reason a test gate takes hours. Say so where its log will show it. */
+    const char *video = SDL_GetCurrentVideoDriver();
+    const bool unseen = video && (!strcmp(video, "dummy") || !strcmp(video, "offscreen"));
+    const bool scripted = args.exit_at_frame >= 0 || args.input_script || script_file;
+    if (unseen && scripted && !capture_mode && !g_unpaced && !g_config.disable_frame_delay)
+      fprintf(stderr, "[pacing] this headless scripted run is paced to real time. For "
+                      "tests and gates pass --unpaced (or DisableFrameDelay = 1): same "
+                      "results, several times faster. See snesrecomp "
+                      "docs/HEADLESS_GATES.md.\n");
+  }
 
   /* Load (or generate) keybinds.ini next to the executable. */
   keybinds_init(program_path);
@@ -5606,7 +5623,8 @@ error_reading:;
     /* Pacing. A title that decouples presentation (presentation_hz hook)
      * gets re-presented between simulated frames from the captured field;
      * everyone else presents once per simulated frame. */
-    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !capture_mode;
+    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !g_unpaced &&
+                          !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {

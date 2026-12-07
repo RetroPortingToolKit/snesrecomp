@@ -49,6 +49,15 @@ int main(void) {
     char **av = argv;
     check(snesrecomp_host_args_parse(&argc, &av, &a), "a plain launch parses");
     check(a.resume_state == NULL, "no --resume-state means none");
+    check(!a.unpaced, "runs are paced unless --unpaced is given");
+  }
+  {
+    char *argv[] = { "game", "--unpaced", "--exit-at-frame", "300", "game.sfc", NULL };
+    int argc = 5;
+    char **av = argv;
+    check(snesrecomp_host_args_parse(&argc, &av, &a), "an unpaced gate run parses");
+    check(a.unpaced && a.exit_at_frame == 300, "--unpaced with --exit-at-frame");
+    check(argc == 1, "--unpaced is consumed, not left for the port");
   }
   {
     char *argv[] = { "game", "--resume-state", NULL };
