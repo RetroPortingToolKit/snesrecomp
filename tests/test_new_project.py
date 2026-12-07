@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -119,7 +120,7 @@ def test_scaffold_writes_the_expected_layout():
     with tempfile.TemporaryDirectory() as directory:
         project = _scaffold(pathlib.Path(directory))
         expected = [
-            "CMakeLists.txt", "VERSION", ".gitignore", "README.md", ".recomp.json",
+            "CMakeLists.txt", "VERSION", ".gitignore", "README.md", "AGENTS.md", ".recomp.json",
             "recomp/bank00.cfg", "recomp/symbols.toml", "recomp/README.md", "recomp/generate.toml",
             "src/main.c", "src/game_rtl.c", "src/game_rtl.h",
             "src/host_contract.c", "src/variables.h", "src/gen_stubs.c",
@@ -132,6 +133,23 @@ def test_scaffold_writes_the_expected_layout():
             mode = (project / script).stat().st_mode
             if os.name != "nt":  # Windows stat does not expose POSIX chmod bits.
                 assert mode & 0o111, f"{script} is not executable"
+
+
+def test_scaffold_points_agents_at_the_gate_guide():
+    """Agents working in a port read the port's AGENTS.md, not the
+    framework's, so the gate advice has to be there. Every framework path it
+    names must exist, and --unpaced must still be a flag the host parses."""
+    with tempfile.TemporaryDirectory() as directory:
+        project = _scaffold(pathlib.Path(directory))
+        agents = (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "snesrecomp/docs/HEADLESS_GATES.md" in agents
+    assert "--unpaced" in agents
+    host_args = (REPO_ROOT / "runner" / "src" / "host_args.c").read_text(encoding="utf-8")
+    assert '"--unpaced"' in host_args, "AGENTS.md names a flag the host no longer parses"
+    named = set(re.findall(r"snesrecomp/([\w./-]+\.md)", agents))
+    assert named, "AGENTS.md links no framework docs"
+    missing = sorted(p for p in named if not (REPO_ROOT / p).is_file())
+    assert not missing, f"AGENTS.md links framework docs that do not exist: {missing}"
 
 
 def test_scaffold_leaves_no_unfilled_tokens():

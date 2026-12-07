@@ -1,0 +1,31 @@
+# Agent notes: @DISPLAY_NAME@ Recomp
+
+This repository is a port built on snesrecomp, checked out as the
+`snesrecomp/` submodule. The game-specific code is in `src/` and `recomp/`;
+the shared engine is in `snesrecomp/`. [README.md](README.md) covers building,
+running and the order of porting work.
+
+## Rules
+
+- Never edit `src/gen/` by hand. It is generated: change `recomp/` or the
+  framework, then run `tools/regen.sh`.
+- Never synthesise a result to get past code that is not covered yet.
+- After every run, deal with unresolved indirect targets (dispatch misses)
+  before anything else.
+- Never commit the ROM or the generated C. `.gitignore` blocks both.
+
+## Gates and scripted test runs
+
+Before writing or running a headless gate, or any batch of scripted runs,
+read [snesrecomp/docs/HEADLESS_GATES.md](snesrecomp/docs/HEADLESS_GATES.md).
+In short:
+
+- Pass `--unpaced`. Without it every run is paced to 60 fps, headless or
+  not, and a gate that should take minutes takes hours.
+- Run about one job per physical core.
+- Cache reference results, such as the all-interpreter build's, until the
+  reference build changes.
+- Use a quick gate while iterating and the full gate once, before a push.
+
+To measure host speed, follow
+[snesrecomp/docs/PERFORMANCE.md](snesrecomp/docs/PERFORMANCE.md).
