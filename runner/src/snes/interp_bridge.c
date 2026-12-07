@@ -4467,21 +4467,33 @@ idle_replay_step_cap:
  * depth stays attributed to the bridge entry.
  *
  * Names are interned in a fixed open-addressed table: RecompStackPush keeps
- * the pointer, not a copy, so it must outlive the run. On table overflow a
- * shared static name is returned rather than evicting — attribution degrades
- * to "some interpreted code", never to a dangling pointer.
+ * the pointer, not a copy, so it must outlive the run. When a name has no
+ * room a shared static name is returned rather than evicting — attribution
+ * degrades to "some interpreted code", never to a dangling pointer.
+ *
+ * The table does fill: a frame driver that ends slices mid-routine enters
+ * the interpreter at whatever instruction the slice stopped on, so the
+ * distinct entry pcs grow with play (FFMQ filled all 4096 slots in about
+ * 500 frames). Probing is therefore bounded. An unbounded probe walked the
+ * whole full table on every entry at a new pc, about 5% of FFMQ's host time.
+ * Insertion and lookup share the bound, so every interned name stays
+ * findable.
  */
 extern const char *g_last_recomp_func; /* common_cpu_infra.c */
 
-#define INTERP_SCOPE_NAMES 4096u /* power of two; ~1400 tier sites seen in MMX */
+#define INTERP_SCOPE_BITS 12u
+#define INTERP_SCOPE_NAMES (1u << INTERP_SCOPE_BITS)
+#define INTERP_SCOPE_PROBES 16u
 static char s_interp_scope_names[INTERP_SCOPE_NAMES][20];
 static uint32_t s_interp_scope_pc[INTERP_SCOPE_NAMES];
 static uint8_t s_interp_scope_used[INTERP_SCOPE_NAMES];
 
 static const char *interp_scope_name(uint32_t pc24) {
     pc24 &= 0xFFFFFFu;
-    uint32_t h = (pc24 * 2654435761u) & (INTERP_SCOPE_NAMES - 1u);
-    for (uint32_t probe = 0; probe < INTERP_SCOPE_NAMES; probe++) {
+    /* Top bits of the product: its low bits depend only on the pc's low bits,
+     * so every bank's copy of an offset would share a home slot. */
+    uint32_t h = (pc24 * 2654435761u) >> (32u - INTERP_SCOPE_BITS);
+    for (uint32_t probe = 0; probe < INTERP_SCOPE_PROBES; probe++) {
         uint32_t slot = (h + probe) & (INTERP_SCOPE_NAMES - 1u);
         if (!s_interp_scope_used[slot]) {
             s_interp_scope_used[slot] = 1;

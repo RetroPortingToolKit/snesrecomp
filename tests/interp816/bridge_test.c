@@ -1566,6 +1566,35 @@ int main(int argc, char **argv) {
       CHECK(g_last_recomp_func == func_before,
             "g_last_recomp_func not restored after run"); }
 
+    /* S2b: attribution names when entries outnumber the table. A frame driver
+     * that ends slices mid-routine enters at arbitrary pcs, so the name table
+     * fills in normal play and probing is bounded. Every bank's copy of $8000
+     * shares the pc's low 12 bits; each must still get its own name, and a
+     * name interned before the table filled must still be found after. */
+    { uint8_t c[] = {0xA9,0x09, 0x60};
+      char want[24];
+      int named = 0, first_found = 0;
+      for (int b = 0x01; b < 0x40; b++) load(((uint32)b << 16) | 0x8000, c, sizeof c);
+      for (int i = 0; i < 5000; i++) load(0xC00000u + 4u * (uint32)i, c, sizeof c);
+      for (int b = 0x01; b < 0x40; b++) {
+        init_cpu(); cpu_push_jsr_return_frame(&g_c); g_push_count = 0;
+        interp_bridge_run(&g_c, ((uint32)b << 16) | 0x8000);
+        snprintf(want, sizeof want, "interp@$%02X8000", b);
+        named += g_push_count >= 1 && g_push_log[0] && !strcmp(g_push_log[0], want);
+      }
+      for (int i = 0; i < 5000; i++) {
+        init_cpu(); cpu_push_jsr_return_frame(&g_c);
+        interp_bridge_run(&g_c, 0xC00000u + 4u * (uint32)i);
+      }
+      init_cpu(); cpu_push_jsr_return_frame(&g_c); g_push_count = 0;
+      interp_bridge_run(&g_c, 0xC00000u);
+      first_found = g_push_count >= 1 && g_push_log[0] &&
+                    !strcmp(g_push_log[0], "interp@$C00000");
+      printf("S2b attribution names past table capacity\n");
+      CHECK(named == 0x3F, "%d of 63 bank copies of $8000 named", named);
+      CHECK(first_found, "name interned before the table filled was lost ('%s')",
+            g_push_count >= 1 && g_push_log[0] ? g_push_log[0] : "(null)"); }
+
     /* S3: JSR $8200 (NOT compiled) ; RTS  /  $8200: LDA #$33 ; RTS */
     { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
       uint8_t caller[] = {0x20,0x00,0x82, 0x60};
