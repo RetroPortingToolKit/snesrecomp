@@ -10,7 +10,7 @@ typedef struct TestContext {
   const char *rom_path;
   uint8_t *rom;
   uint32_t rom_size;
-  struct Snes machine;
+  Snes *machine;
 } TestContext;
 
 static void register_game(void *opaque, const struct RtlGameInfo *info) {
@@ -30,7 +30,7 @@ static Snes *initialize(void *opaque, uint8_t *rom, uint32_t size) {
   assert(ctx->sequence++ == 2);
   ctx->rom = rom;
   ctx->rom_size = size;
-  return &ctx->machine;
+  return ctx->machine;
 }
 
 int main(void) {
@@ -41,11 +41,12 @@ int main(void) {
     register_game, set_rom_path, initialize
   };
   TestContext ctx = {0};
+  ctx.machine = (Snes *)(uintptr_t)1;
 
   assert(snesrecomp_host_machine_boot(NULL, &ctx, game_info, "game.sfc",
                                       rom, sizeof(rom)) == NULL);
   assert(snesrecomp_host_machine_boot(&ops, &ctx, game_info, "game.sfc",
-                                      rom, sizeof(rom)) == &ctx.machine);
+                                      rom, sizeof(rom)) == ctx.machine);
   assert(ctx.sequence == 3);
   assert(ctx.registered == game_info);
   assert(ctx.rom_path != NULL && ctx.rom_path[0] == 'g');
