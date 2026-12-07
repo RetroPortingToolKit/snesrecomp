@@ -139,6 +139,10 @@ endfunction()
 
 # Link recomp-net into a game executable (and ensure it is built).
 function(snesrecomp_enable_recomp_net target)
+    cmake_parse_arguments(NET "NO_LAUNCHER" "" "" ${ARGN})
+    if(NET_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "snesrecomp_enable_recomp_net: unknown arguments: ${NET_UNPARSED_ARGUMENTS}")
+    endif()
     if(NOT TARGET ${target})
         message(FATAL_ERROR
             "snesrecomp_enable_recomp_net: '${target}' is not a CMake target. "
@@ -184,7 +188,7 @@ function(snesrecomp_enable_recomp_net target)
     # snes_host_lobby.c is a thin adapter over. There is no SNES copy to fall
     # back to: a recomp-ui that predates the backend is a configure error
     # naming what to bump, not a build that silently loses its lobby.
-    if(DEFINED RECOMP_UI_ROOT AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
+    if(NOT NET_NO_LAUNCHER AND DEFINED RECOMP_UI_ROOT AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
         target_include_directories(${target} PRIVATE "${RECOMP_UI_ROOT}/src")
         target_compile_definitions(${target} PRIVATE SNES_HOST_HAS_RECOMP_UI=1)
         if(NOT COMMAND recomp_target_launcher_netplay)
