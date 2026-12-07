@@ -31,6 +31,14 @@ echo "=== shared engine boot and guest-frame entry points ==="
     -o "$OUT/host_engine_test"
 "$OUT/host_engine_test"
 
+echo "=== shared deterministic frame transaction ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/host_frame_test.c" \
+    "$ROOT/runner/src/desktop/host_frame.c" \
+    -o "$OUT/host_frame_test"
+"$OUT/host_frame_test"
+
 LAUNCHER_LIBS=""
 NET_LIBS=""
 GC_SECTIONS_LINKER="-Wl,--gc-sections"
