@@ -7,11 +7,13 @@
 #   assets/            launcher fonts and images, from beside the built exe
 #   <runtime dirs>     e.g. mods/, translations/ -- whatever the game loads
 #                      exe-relative, from beside the built exe (--runtime-dir)
+#   <runtime files>    single files from beside the built exe, e.g. a helper
+#                      script the player runs (--runtime-file, same relative path)
 #   <source tree>      every git-tracked file, submodules included: the
 #                      launcher's Generate & rebuild recompiles THIS tree
 #   toolchain/         optional (--embed-toolchain): the cmake-clang-v1 pack,
 #                      so nothing is downloaded on first run
-#   README.txt, VERSION
+#   README.txt, VERSION  (--readme-extra FILE appends the game's own notes)
 #
 # What never goes in: the ROM, src/gen/*.c, recomp/funcs.h, or anything else
 # derived from ROM bytes. That is enforced below, not assumed.
@@ -20,7 +22,8 @@
 #   snesrecomp/tools/ci/stage_setup_host.sh \
 #       --build-dir build-ci --artifact linux-x64 \
 #       --exe-name MyGameSNESRecomp --zip-prefix mygame --display-name "My Game" \
-#       [--runtime-dir NAME]... [--rom-hint "My Game (USA).sfc"] \
+#       [--runtime-dir NAME]... [--runtime-file PATH]... \
+#       [--readme-extra FILE] [--rom-hint "My Game (USA).sfc"] \
 #       [--rom-sha256 HEX] [--rom-crc32 HEX] \
 #       [--embed-toolchain] [--toolchain-dir DIR] [--root DIR]
 #
@@ -48,10 +51,12 @@ ROM_CRC32=""
 EMBED_TOOLCHAIN=0
 TOOLCHAIN_DIR_ARG=""
 RUNTIME_DIRS=()
+RUNTIME_FILES=()
+README_EXTRA=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --build-dir) BUILD_DIR="${2:?}"; shift 2 ;;
     --artifact) ARTIFACT="${2:?}"; shift 2 ;;
     --exe-name) EXE_NAME="${2:?}"; shift 2 ;;
@@ -61,6 +66,8 @@ while [[ $# -gt 0 ]]; do
     --rom-sha256) ROM_SHA256="${2:?}"; shift 2 ;;
     --rom-crc32) ROM_CRC32="${2:?}"; shift 2 ;;
     --runtime-dir) RUNTIME_DIRS+=("${2:?}"); shift 2 ;;
+    --runtime-file) RUNTIME_FILES+=("${2:?}"); shift 2 ;;
+    --readme-extra) README_EXTRA="${2:?}"; shift 2 ;;
     --embed-toolchain) EMBED_TOOLCHAIN=1; shift ;;
     --no-embed-toolchain) EMBED_TOOLCHAIN=0; shift ;;
     --toolchain-dir) TOOLCHAIN_DIR_ARG="${2:?}"; shift 2 ;;
@@ -78,6 +85,10 @@ done
 
 ROOT="$(cd "${ROOT}" && pwd)"
 cd "${ROOT}"
+if [[ -n "${README_EXTRA}" && ! -f "${ROOT}/${README_EXTRA}" ]]; then
+  echo "error: --readme-extra ${README_EXTRA}: no such file under ${ROOT}" >&2
+  exit 2
+fi
 VERSION="${RELEASE_VERSION:-$(tr -d '[:space:]' < VERSION)}"
 if [[ -z "${VERSION}" ]]; then
   echo "error: VERSION is empty" >&2
@@ -140,6 +151,21 @@ for d in "${RUNTIME_DIRS[@]+"${RUNTIME_DIRS[@]}"}"; do
   cp -a "${EXE_DIR}/${d}/." "${STAGE}/${d}/"
   # Per-machine mod state never ships.
   rm -f "${STAGE}/${d}/state.toml" "${STAGE}/${d}/state.toml.tmp"
+done
+# Single files the build stages beside the exe (a sign-in script, ...). Taken
+# from the build, not the source tree, so anything the build fills in
+# (configure_file) ships filled in.
+for f in "${RUNTIME_FILES[@]+"${RUNTIME_FILES[@]}"}"; do
+  [[ -n "${f}" ]] || continue
+  case "${f}" in
+    /*|*..*) echo "error: --runtime-file ${f}: give a path relative to the exe, without .." >&2; exit 1 ;;
+  esac
+  if [[ ! -f "${EXE_DIR}/${f}" ]]; then
+    echo "error: --runtime-file ${f}: ${EXE_DIR}/${f} missing — build the target that stages it" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "${STAGE}/${f}")"
+  cp -a "${EXE_DIR}/${f}" "${STAGE}/${f}"
 done
 
 # ── the source tree the player's rebuild compiles ───────────────────────────
@@ -230,6 +256,10 @@ printf '%s\n' "${VERSION}" > "${STAGE}/VERSION"
   fi
   echo "  4. Generate & rebuild. The playable game is written to build/ and"
   echo "     started for you; run it from there afterwards."
+  if [[ -n "${README_EXTRA}" ]]; then
+    echo
+    cat "${ROOT}/${README_EXTRA}"
+  fi
   echo
   echo "Requirements: about 2 GB of disk during the build."
   case "${ARTIFACT}" in
