@@ -4,7 +4,7 @@ include_guard(GLOBAL)
 # including this file inside one add-game call must not miss later titles.
 macro(snesrecomp_configure_build_profile)
     set(SNESRECOMP_BUILD_PROFILE quick CACHE STRING
-        "quick: local/review builds; release: optimized distributable builds")
+        "quick: agent engineering; release: optimized human review and player builds")
     set_property(CACHE SNESRECOMP_BUILD_PROFILE PROPERTY STRINGS quick release)
     if(NOT SNESRECOMP_BUILD_PROFILE MATCHES "^(quick|release)$")
         message(FATAL_ERROR "SNESRECOMP_BUILD_PROFILE must be quick or release")

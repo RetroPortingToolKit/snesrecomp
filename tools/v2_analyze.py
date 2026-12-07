@@ -43,7 +43,11 @@ def native_analyzer_path() -> pathlib.Path:
         return pathlib.Path(configured).expanduser().resolve()
     executable = ("snesrecomp-analyze.exe" if os.name == "nt"
                   else "snesrecomp-analyze")
-    return REPO / "recompiler-rs" / "target" / "release" / executable
+    crate = REPO / "recompiler-rs"
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", crate / "target"))
+    if not target.is_absolute():
+        target = crate / target
+    return target / "release" / executable
 
 
 def ensure_native_analyzer(executable=None) -> pathlib.Path:

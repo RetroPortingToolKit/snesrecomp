@@ -6032,6 +6032,7 @@ error_reading:;
     }
     relaunch_args[n++] = "--rom";
     relaunch_args[n++] = g_relaunch.rom;
+    SnesDesktopFinishLogging();
     if (!snesrecomp_host_relaunch(n, relaunch_args)) {
       host_report_breadcrumb("in-game launcher: restart FAILED; start the game again");
       return 1;

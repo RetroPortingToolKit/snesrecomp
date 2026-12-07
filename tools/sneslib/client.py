@@ -144,6 +144,17 @@ class GameplayClient(DebugClient):
     def frame(self):
         return int(json.loads(self.q('ping'))['frame'])
 
+    def begin_frame_steps(self):
+        """Resume host playback while keeping the debugger's frame gate.
+
+        --paused parks the host independently of debugger stepping. Clearing
+        only that debugger gate cannot advance a host which is still parked.
+        """
+        self.query('pause', retry=False)
+        self.query('runtime_resume', retry=False)
+        while self.query('runtime_status', retry=False)['paused']:
+            time.sleep(.05)
+
     def wait_ready(self, timeout=None):
         while True:
             if self.frame() > 0 and 'error' not in json.loads(self.q('get_ppu_state')):
