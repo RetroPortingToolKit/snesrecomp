@@ -1235,6 +1235,7 @@ RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc24,
     }
     _dispatch_log_record(pc24, source_pc24, mx_idx, fp != NULL, via_mirror);
     if (fp == NULL) {
+        cpu_trace_event(cpu, pc24, CPU_TR_DISPATCH_MISS, (uint8_t)mx_idx, 0);
         if (known_entry) {
             /* The manifest knows this is a function boundary, but deliberately
              * emitted no body for the live M/X state.  That is not a return
@@ -1255,6 +1256,14 @@ RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc24,
          * bare entry_s here would under-pop by frame_size and leak the caller's
          * frame on every miss (the heavy-load DMA-queue-corruption softlock;
          * cf. MMX Dr Light "sprite vanish" 2026-05-24). */
+        /* A mixed-width or cross-bank return from a paired bridge body has
+         * already popped the real continuation. Hand that PC and S to the
+         * active interpreter instead of reconstructing them from the entry
+         * contract (a JSR body can finish in RTL after PHK/JML). */
+        if (interp_bridge_has_direct_paired_bounce()) {
+            cpu->PB = (uint8)(pc24 >> 16);
+            return interp_tier_dispatch_rewritten_return(cpu, pc24, source_pc24);
+        }
         cpu->S = entry_s_for_miss_restore;
         cpu->PB = (uint8)(pc24 >> 16);
         return RECOMP_RETURN_NORMAL;

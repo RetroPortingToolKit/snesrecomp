@@ -318,6 +318,14 @@ def generate(**kwargs) -> dict:
             result = _generate(**options)
             recipe.run("postprocess", rom=rom, cfg_dir=cfg_dir,
                        out_dir=transaction.staging, reporter=reporter)
+            from v2.source_graph import finalize_source_metadata
+            image = rom.read_bytes()
+            if len(image) % 1024 == 512:
+                image = image[512:]
+            if options["image_overlays"]:
+                from tools.image_overlay import verified_overlay_image
+                image, _ = verified_overlay_image(image, options["image_overlays"])
+            finalize_source_metadata(transaction.staging, image)
             transaction.publish()
             if header:
                 # Header may be on another volume; atomic_output writes its

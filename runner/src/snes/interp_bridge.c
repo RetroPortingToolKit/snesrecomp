@@ -10,6 +10,7 @@
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
 #include "tier2_capture.h"
+#include "cpu_trace.h"
 #include "snes.h"   /* Snes, apuCatchupCycles, snes_catchupApu */
 #include "apu.h"
 #include "superfx.h"
@@ -1308,7 +1309,11 @@ static void aot_resume_walk(int slot, uint32_t pc, uint16_t at_s,
             if (!cpu_entry_frame(slot, &e, &h, &tail)) { slot = base - 1; break; }
         }
         slot--;
-        at_s = (uint16_t)(entry_s + hrv);
+        /* A caller's continuation is pending until the child actually
+         * returns. JSR describes the pushed frame, not the eventual pop:
+         * PHK; JSR; JML may legitimately finish with RTL. Keep the child's
+         * entry as a lower bound, then bind the actual return PC and S. */
+        at_s = entry_s;
         pc = 0;
     }
     aot_resume_push(chain, k);
@@ -1355,12 +1360,13 @@ static void aot_resume_capture_tail(const CpuState *cpu, uint32_t pc24,
     }
     if (hrv != 2 && hrv != 3) return;
     chain[0] = (AotResumeRec){ pc24 & 0xFFFFFFu, cpu->S, entry_s, hrv };
-    aot_resume_walk(slot, 0, (uint16_t)(entry_s + hrv), chain, 1);
+    aot_resume_walk(slot, 0, entry_s, chain, 1);
 }
 
 static void aot_resume_push(const AotResumeRec *chain, int k) {
     if (!k) return;
-    while (s_aot_resume_n && s_aot_resume[s_aot_resume_n - 1].s <= chain[k - 1].s)
+    while (s_aot_resume_n &&
+           s_aot_resume[s_aot_resume_n - 1].entry_s <= chain[k - 1].entry_s)
         s_aot_resume_n--;
     for (int i = k - 1; i >= 0; i--) {
         if (s_aot_resume_n == AOT_RESUME_RECS) {
@@ -1368,6 +1374,21 @@ static void aot_resume_push(const AotResumeRec *chain, int k) {
             s_aot_resume_n--;
         }
         s_aot_resume[s_aot_resume_n++] = chain[i];
+    }
+}
+
+/* Complete a pending caller using an executed RTS/RTL, rather than guessing
+ * its pop width from the child's original entry contract. Internal returns
+ * stay at or below the child's entry S and cannot bind this continuation. */
+static void aot_resume_note_return(uint32_t pc24, uint16_t sp) {
+    while (s_aot_resume_n && sp > s_aot_resume[s_aot_resume_n - 1].entry_s)
+        --s_aot_resume_n;
+    if (s_aot_resume_n) {
+        AotResumeRec *r = &s_aot_resume[s_aot_resume_n - 1];
+        if (!r->pc && sp > r->s) {
+            r->pc = pc24 & 0xFFFFFFu;
+            r->s = sp;
+        }
     }
 }
 
@@ -2008,7 +2029,11 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
     const uint8_t *st = cpu->ram;
     const uint16_t lo = st[(uint16_t)(entry_s + 1u) & 0x1FFFu];
     const uint16_t hi = st[(uint16_t)(entry_s + 2u) & 0x1FFFu];
-    const uint32_t bank = hrv == 3 ? st[(uint16_t)(entry_s + 3u) & 0x1FFFu] : (pc24 >> 16) & 0xFFu;
+    /* For a short hardware return PB is live. A resumed body may have
+     * crossed banks since entry; its resume PC is not a return bank. Popped
+     * dispatch continuations use their actual PC through the unwind path. */
+    (void)pc24;
+    const uint32_t bank = hrv == 3 ? st[(uint16_t)(entry_s + 3u) & 0x1FFFu] : cpu->PB;
     return (bank << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
 }
 
@@ -2207,6 +2232,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           if (pct && (steps % pct) == 0)
             fprintf(stderr, "[pctrace] step=%ld pc=%06X op=%02X\n", steps,
                     (unsigned)pc_before, bridge_bus_read(cpu, pc_before)); }
+#if SNESRECOMP_TRACE
+        /* Continuous observation, with no arm, pause or stepping requirement.
+         * Match the register snapshot available for compiled block entries. */
+        sync_interp_to_cpu(&in, cpu);
+        cpu_trace_event(cpu, pc_before, CPU_TR_INTERP_INSN, 0, 0);
+#endif
 #if SNESRECOMP_REVERSE_DEBUG
         /* The reverse debugger must observe whichever execution tier owns the
          * next guest instruction. AOT blocks arrive through cpu_trace_block;
@@ -3185,6 +3216,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                     in.mf ? 1 : 0, in.xf ? 1 : 0);
         if (s_idle_poll_count) s_idle_poll_now = bridge_is_idle_poll(pc_before);
         int _cyc = interp816_runOpcode(&in);   /* executes the opcode; pushes/pops frames */
+        if (compiled_resume && is_ret)
+            aot_resume_note_return(((uint32_t)in.k << 16) | in.pc, in.sp);
         s_idle_poll_now = 0;
         if (s_interp_pctrace && steps < 4)
             fprintf(stderr, "[pctrace] step=%ld post-runOpcode cyc=%d pc=%02X:%04X\n",
@@ -3416,6 +3449,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 interp_edge_note(pc_before, target, INTERP_EDGE_AOT_CALL, op,
                                  (uint16_t)_sp_pre);
                 g_interp_wlog_pc24 = 0;
+                cpu_trace_event(cpu, target, CPU_TR_AOT_ENTER, _fs, resume_fn != NULL);
                 RecompReturn _air = resume_fn
                     ? cpu_dispatch_resume_paired(cpu, target, resume_entry_s, _fs, resume_fn)
                     : cpu_dispatch_pc_paired(cpu, target, _fs);
@@ -3444,6 +3478,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     : (pc_before & 0xFF0000u) |
                       ((pc_before + (uint32_t)call_len +
                         (uint32_t)cpu_dispatch_inline_arg_bytes(target)) & 0xFFFFu);
+                cpu_trace_event(cpu, s_lle_unwind_active ? s_lle_unwind_pc24 : ret,
+                                CPU_TR_AOT_EXIT, _air != RECOMP_RETURN_NORMAL,
+                                resume_fn != NULL);
+                if (_air == RECOMP_RETURN_NORMAL)
+                    aot_resume_note_return(ret, in.sp);
                 edge_expect = ret;
                 if (_air != RECOMP_RETURN_NORMAL) {
                     if (s_lle_unwind_active) {
@@ -4314,6 +4353,31 @@ RecompReturn interp_tier_dispatch_balanced(CpuState *cpu, uint32_t target_pc24,
     return cpu_unresolved_abandon_balanced(cpu, site_pc24, entry_s, hrv);
 }
 
+/* The routine whose RTS/RTL tiered down to interp_tier_dispatch_popped_return.
+ * Generated code pops its host frame immediately before that call
+ * (RecompStackPop), which leaves the frame record intact at
+ * g_recomp_yield_popped_top. Its entry S is the routine's own frame boundary
+ * (inherited for a tail-entered frame). The caller's miss_restore_s is that
+ * entry S plus the width of the computed RTS/RTL; a record that does not
+ * match one of those two widths belongs to another frame and is not used.
+ * Returns 1 only for an internal computed return (post-pop S at or below the
+ * entry S); a genuine inherited tail frame keeps the current-S boundary. */
+static int popped_return_routine_entry(const CpuState *cpu,
+                                       uint16_t miss_restore_s,
+                                       uint16_t *entry_s) {
+    const int slot = g_recomp_yield_popped_top;
+    uint16_t e; uint8_t h; int t;
+    if (slot < 0 || slot != g_recomp_stack_top || !cpu_entry_frame(slot, &e, &h, &t))
+        return 0;
+    const uint16_t width = (uint16_t)(miss_restore_s - e);
+    if (width != 2u && width != 3u)
+        return 0;
+    if ((uint16_t)(e - cpu->S) >= 0x8000u)
+        return 0;
+    *entry_s = e;
+    return 1;
+}
+
 RecompReturn interp_tier_dispatch_popped_return(CpuState *cpu,
                                                 uint32_t target_pc24,
                                                 uint32_t site_pc24,
@@ -4324,13 +4388,21 @@ RecompReturn interp_tier_dispatch_popped_return(CpuState *cpu,
     const uint8_t mx = tier2_entry_mx(cpu);
     tier2_discover(site_pc24, target_pc24, mx, TIER2_KIND_DISPATCH, -1);
 
-    /* cpu_dispatch_pc_from is entered after the previous compiled routine has
-     * already popped the RTS/RTL that selected target_pc24.  The target thus
-     * inherits the next guest return frame.  Starting from the current S and
-     * stopping when its RTS/RTL moves above it exactly matches an hrv=0 AOT
-     * tail dispatch; using the enclosing routine's entry_s would conflate two
-     * distinct stack frames. */
-    const uint16_t target_entry_s = cpu->S;
+    /* A real tail target inherits the next guest frame: stop after a return
+     * crosses its current S. An internal computed return (the post-pop S is
+     * still at or below the enclosing routine's entry S) is different.
+     * PHK/PEA/PEA/JML can first return through a small RTL trampoline, then
+     * execute a local suffix and its final RTS; stopping at that first RTL
+     * would skip the suffix and resume the C caller with the enclosing return
+     * frame still on the guest stack. Keep running until a return leaves S
+     * above the routine's own entry S, whatever width that return pops: a
+     * JSR-entered routine may jump through RTL and still end in RTS. The entry
+     * S is the routine's live frame record; miss_restore_s only adds the width
+     * of the computed RTS/RTL, so it cannot name the routine's own frame. */
+    uint16_t target_entry_s = cpu->S;
+    uint16_t routine_entry_s;
+    if (popped_return_routine_entry(cpu, miss_restore_s, &routine_entry_s))
+        target_entry_s = routine_entry_s;
     uint32_t landing = target_pc24;
     int ok = interp_bridge_run_ex2(cpu, target_pc24, target_entry_s, &landing,
                                    NULL, 0, 0, 0, 0, NULL, 0, 0);
@@ -4372,8 +4444,10 @@ RecompReturn interp_tier_dispatch_rewritten_return(CpuState *cpu,
         const int crossed_into_compiled_ancestor =
             s_interp_bounce_recomp_base > 0 &&
             interp_owner_crossed(cpu->S);
-        if (!crossed_into_compiled_ancestor)
+        if (!crossed_into_compiled_ancestor) {
+            aot_resume_note_return(target_pc24, cpu->S);
             return interp_bridge_lle_yield_unwind(cpu, target_pc24);
+        }
     }
 
     interp_tier_note(target_pc24);

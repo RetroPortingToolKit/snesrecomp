@@ -5,6 +5,7 @@
 
 #include "crc32.h"
 #include "sha256.h"
+#include "program_sources.h"
 #include "mod_paths.h"
 
 #include <algorithm>
@@ -3412,6 +3413,12 @@ extern "C" int snes_mod_runtime_effective_set_c(char* out, uint32_t cap) {
                 text += '\n';
             }
         }
+    }
+    const char* native = snes_program_sources_fingerprint();
+    if (native && *native) {
+        text += "native-source=";
+        text += native;
+        text += '\n';
     }
     if (text.empty())
         text = "(none)\n";

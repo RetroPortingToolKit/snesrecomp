@@ -625,6 +625,7 @@ echo "=== mod runtime: presentation_only is not compared by netplay ==="
     -I "$ROOT/runner/src" \
     -x c++ "$ROOT/tests/netplay/mod_presentation_only_test.c" \
     "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
@@ -648,6 +649,7 @@ echo "=== mod runtime: exceptions stay inside the C boundary ==="
     -I "$ROOT/runner/src" \
     "$ROOT/tests/mod_resources/c_boundary_test.cpp" \
     -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
@@ -663,6 +665,7 @@ echo "=== mod runtime: input transforms ==="
     -I "$ROOT/runner/src" \
     "$ROOT/tests/mod_resources/input_transform_test.cpp" \
     -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
@@ -678,6 +681,7 @@ echo "=== mod runtime: long and UTF-8 catalog paths ==="
     -I "$ROOT/runner/src" \
     "$ROOT/tests/mod_resources/long_path_test.cpp" \
     -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
@@ -697,6 +701,7 @@ if [ -f "$RECOMP_UI_SRC/recomp_launcher.h" ]; then
         -I "$ROOT/runner/src" -I "$RECOMP_UI_SRC" \
         "$ROOT/tests/mod_resources/feature_requires_test.cpp" \
         -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
@@ -710,6 +715,7 @@ if [ -f "$RECOMP_UI_SRC/recomp_launcher.h" ]; then
         -I "$ROOT/runner/src" -I "$RECOMP_UI_SRC" \
         "$ROOT/tests/mod_resources/exclusive_plugin_test.cpp" \
         -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
@@ -723,6 +729,7 @@ if [ -f "$RECOMP_UI_SRC/recomp_launcher.h" ]; then
         -I "$ROOT/runner/src" -I "$RECOMP_UI_SRC" \
         "$ROOT/tests/mod_resources/distinct_options_test.cpp" \
         -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
         -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
@@ -737,6 +744,7 @@ if [ -f "$RECOMP_UI_SRC/recomp_launcher.h" ]; then
         -I "$ROOT/runner/src" -I "$RECOMP_UI_SRC" \
         "$ROOT/tests/mod_resources/msu_file_selection_test.cpp" \
         -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \

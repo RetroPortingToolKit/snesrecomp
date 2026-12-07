@@ -54,19 +54,28 @@ pub fn hirom_bank_aliases(bank: u32, addr: u32) -> Vec<u32> {
 }
 
 fn header_score(data: &[u8], base: usize, expected_low_nibble: u8) -> i32 {
-    if base + 0x40 > data.len() {
+    if !crate::source_reads::available(data, base + 0x40) {
         return -1;
     }
     let mut score = 0;
-    if data[base + 0x15] & 0x0F == expected_low_nibble {
+    if crate::source_reads::byte(data, base + 0x15) & 0x0F == expected_low_nibble {
         score += 4;
     }
-    let reset = u16::from_le_bytes([data[base + 0x3C], data[base + 0x3D]]);
+    let reset = u16::from_le_bytes([
+        crate::source_reads::byte(data, base + 0x3C),
+        crate::source_reads::byte(data, base + 0x3D),
+    ]);
     if reset >= 0x8000 && reset != 0xFFFF {
         score += 2;
     }
-    let complement = u16::from_le_bytes([data[base + 0x1C], data[base + 0x1D]]);
-    let checksum = u16::from_le_bytes([data[base + 0x1E], data[base + 0x1F]]);
+    let complement = u16::from_le_bytes([
+        crate::source_reads::byte(data, base + 0x1C),
+        crate::source_reads::byte(data, base + 0x1D),
+    ]);
+    let checksum = u16::from_le_bytes([
+        crate::source_reads::byte(data, base + 0x1E),
+        crate::source_reads::byte(data, base + 0x1F),
+    ]);
     if checksum ^ complement == 0xFFFF {
         score += 2;
     }
@@ -74,14 +83,17 @@ fn header_score(data: &[u8], base: usize, expected_low_nibble: u8) -> i32 {
 }
 
 pub fn detect_rom_mapping(data: &[u8]) -> RomMapping {
-    if data.len() >= 0x8000 && data[0x7fd5] == 0x23 && matches!(data[0x7fd6], 0x34 | 0x35) {
+    if crate::source_reads::available(data, 0x8000)
+        && crate::source_reads::byte(data, 0x7fd5) == 0x23
+        && matches!(crate::source_reads::byte(data, 0x7fd6), 0x34 | 0x35)
+    {
         return RomMapping::Sa1;
     }
     let lorom_score = header_score(data, 0x7FC0, 0);
     let hirom_score = header_score(data, 0xFFC0, 1);
     if hirom_score > lorom_score {
         RomMapping::HiRom
-    } else if data.len() > 0x400000 {
+    } else if crate::source_reads::available(data, 0x400001) {
         RomMapping::Sdd1ExLoRom
     } else {
         RomMapping::LoRom
@@ -236,8 +248,9 @@ pub fn addr_to_rom_offset(
 /// Borrow a `length`-byte slice of the ROM at LoROM (bank, addr).
 pub fn rom_slice(rom: &[u8], bank: u32, addr: u32, length: usize) -> &[u8] {
     let off = lorom_offset(bank, addr);
+    crate::source_reads::request(rom, off..off.saturating_add(length));
     let end = (off + length).min(rom.len());
-    &rom[off.min(rom.len())..end]
+    crate::source_reads::slice(rom, off.min(rom.len())..end)
 }
 
 #[cfg(test)]

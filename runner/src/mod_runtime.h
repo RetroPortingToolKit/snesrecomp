@@ -200,7 +200,9 @@ int snes_mod_runtime_check_set_c(const char* want, char* reason, uint32_t cap);
 /* The effective mod set as canonical text, one line per ENABLED feature:
  *   "<package>@<version>/<feature> <option>=<value> ...\n"
  * Sorted and using resolved option values, so equal selections produce
- * byte-identical output on any machine. "(none)\n" when nothing is enabled.
+ * byte-identical output on any machine. A prepared native plan also carries
+ * "native-source=<digest>\n", covering the loaded image and selected native
+ * bodies. "(none)\n" when nothing is enabled and no image is prepared.
  * Returns the length that WOULD be written, so truncation is detectable.
  *
  * This is what netplay peers must agree on: a mod that patches guest memory is

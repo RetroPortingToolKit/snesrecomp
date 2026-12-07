@@ -103,6 +103,9 @@ class ProgramManifest:
     exit_mode_sets: Mapping[VariantKey, frozenset] = field(
         default_factory=dict)
     format_version: int = 3
+    # Provenance is a sidecar, deliberately excluded from the semantic
+    # manifest and its digest so attaching it cannot change generated code.
+    source_reads: Mapping = field(default_factory=dict, compare=False, repr=False)
 
     def to_dict(self) -> dict:
         def key_dict(key: VariantKey) -> dict:

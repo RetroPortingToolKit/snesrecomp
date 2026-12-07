@@ -452,7 +452,8 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
             force_lle=profile_force_lle,
             executable=native_path,
             max_insns=args.max_insns,
-            max_nodes=args.max_nodes)
+            max_nodes=args.max_nodes,
+            collect_source_reads=True)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(f"native analysis failed: {exc}")
     if native_output:

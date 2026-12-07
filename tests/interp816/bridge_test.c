@@ -147,8 +147,14 @@ RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24, uint16 entry
     (void)cpu; (void)pc24; (void)entry_s; (void)hrv; (void)fn;
     abort();   /* cpu_aot_resume_fn never offers a resume */
 }
+/* Frame records as common_cpu_infra.c keeps them: seeded at push, kept intact
+ * by a pop, so the frame that just left is still readable at
+ * g_recomp_yield_popped_top until the next push. */
+static uint8_t g_entry_frame_valid[64], g_entry_frame_hrv[64];
 int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail) {
-    (void)slot; (void)entry_s; (void)hrv; (void)tail; return 0;
+    if (slot < 0 || slot >= 64 || !g_entry_frame_valid[slot]) return 0;
+    *entry_s = g_cpu_entry_s[slot]; *hrv = g_entry_frame_hrv[slot]; *tail = 0;
+    return 1;
 }
 /* As common_cpu_infra.h declares it; that header cannot be included here (its g_fail is this file's). */
 typedef struct CpuTailcallContextSave { uint8_t valid; uint16_t entry_s; uint8_t hrv; } CpuTailcallContextSave;
@@ -193,8 +199,11 @@ void RecompStackPush(const char *name) {
     if (g_push_count < 16) g_push_log[g_push_count] = name;
     g_push_count++;
     g_push_depth++;
+    g_recomp_yield_popped_top = -1;
     if (g_recomp_stack_top < 64) {
         g_cpu_entry_s[g_recomp_stack_top] = g_c.S;
+        g_entry_frame_hrv[g_recomp_stack_top] = g_c.host_return_valid;
+        g_entry_frame_valid[g_recomp_stack_top] = 1;
         g_recomp_stack_top++;
     }
 }
@@ -206,6 +215,16 @@ void RecompStackPop(void) {
     if (g_push_depth <= 0) g_pop_underflow = 1;
     g_push_depth--;
     if (g_recomp_stack_top > 0) g_recomp_stack_top--;
+    g_recomp_yield_popped_top = g_recomp_stack_top;
+}
+/* A generated RTS/RTL pops its own host frame, then tiers down through
+ * interp_tier_dispatch_popped_return: model the record it leaves behind. */
+static void model_popped_routine_frame(uint16_t entry_s, uint8_t hrv) {
+    const int slot = g_recomp_stack_top;
+    g_cpu_entry_s[slot] = entry_s;
+    g_entry_frame_hrv[slot] = hrv;
+    g_entry_frame_valid[slot] = 1;
+    g_recomp_yield_popped_top = slot;
 }
 void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
@@ -2082,6 +2101,77 @@ int main(int argc, char **argv) {
         CHECK(g_c.master_cycles >= 1000 + cases[k].owed, "%s: tax not settled", cases[k].what);
       }
     }
+    /* S11b: an internal computed return still owns the enclosing guest frame.
+     * A small far-return trampoline must not skip its local suffix and RTS. */
+    { memset(RAM, 0, MEMSZ); init_cpu();
+      g_c.emulation = 0; g_c.m_flag = 0; g_c.x_flag = 0;
+      cpu_mirrors_to_p(&g_c);
+      const uint8_t trampoline[] = {0x6B};  /* RTL into the local suffix */
+      const uint8_t suffix[] = {0xA9,0x34,0x12,0x18,0x60};
+      load(0x008159, trampoline, sizeof trampoline);
+      load(0x039008, suffix, sizeof suffix);
+      /* S after the innermost RTS: RTL frame followed by enclosing JSR. */
+      g_c.S = 0x01F4;
+      RAM[0x1F5]=0x07; RAM[0x1F6]=0x90; RAM[0x1F7]=0x03;
+      RAM[0x1F8]=0x52; RAM[0x1F9]=0xC0;
+      model_popped_routine_frame(0x01F7, 2);
+      RecompReturn r = interp_tier_dispatch_popped_return(
+          &g_c, 0x008159, 0x00F9E4, 0x01F9);
+      printf("S11b computed return executes enclosing suffix before host return\n");
+      CHECK(r == RECOMP_RETURN_NORMAL, "r=%d exp NORMAL", (int)r);
+      CHECK(g_c.A == 0x1234, "A=%04X exp 1234 (suffix executed)", g_c.A);
+      CHECK(g_c.S == 0x01F9, "S=%04X exp 01F9 (enclosing frame consumed)", g_c.S);
+      CHECK(g_c.PB == 0x03 && !g_c._flag_C,
+            "PB=%02X C=%d exp 03/0", g_c.PB, g_c._flag_C); }
+
+    /* S11c-e: the boundary is the routine's own entry S, not the computed
+     * return's width. Each routine's final return is followed by a canary
+     * (LDA #$5555 and a return) that must not run. */
+    { static const struct {
+        const char *what;
+        uint16_t entry_s; uint8_t hrv;     /* routine's frame record */
+        uint16_t miss_restore;             /* entry S + computed RTS/RTL width */
+        uint32_t target;                   /* popped computed-return target */
+        uint8_t frame[3]; unsigned frame_len; /* routine's own return frame */
+        uint8_t last;                      /* routine's final return opcode */
+        uint32_t canary;                   /* where that return lands */
+        uint16_t exp_s; uint8_t exp_pb;
+      } cases[] = {
+        /* H1: JSR-entered routine jumps through RTL; its final return is RTS. */
+        {"S11c JSR-entered routine, computed RTL, final RTS",
+         0x01F7, 2, 0x01FA, 0x039008, {0x52,0xC0,0x00}, 2, 0x60, 0x03C053, 0x01F9, 0x03},
+        {"S11d JSL-entered routine, computed RTS, final RTL",
+         0x01F6, 3, 0x01F8, 0x049010, {0x00,0xA0,0x04}, 3, 0x6B, 0x04A001, 0x01F9, 0x04},
+        {"S11e JSL-entered routine, computed RTL, final RTL",
+         0x01F6, 3, 0x01F9, 0x059000, {0x00,0xA0,0x04}, 3, 0x6B, 0x04A001, 0x01F9, 0x04},
+      };
+      for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; ++k) {
+        memset(RAM, 0, MEMSZ); init_cpu();
+        g_c.emulation = 0; g_c.m_flag = 0; g_c.x_flag = 0;
+        cpu_mirrors_to_p(&g_c);
+        const uint8_t body[] = {0xA9,0x34,0x12,0x18,cases[k].last};
+        /* Canary: LDA #$5555 then a return that leaves S above the frame. */
+        const uint8_t canary[] = {0xA9,0x55,0x55,0x6B};
+        load(cases[k].target, body, sizeof body);
+        load(cases[k].canary, canary, sizeof canary);
+        g_c.S = cases[k].entry_s;          /* the computed return popped to entry */
+        for (unsigned i = 0; i < cases[k].frame_len; ++i)
+          RAM[(uint16_t)(cases[k].entry_s + 1u + i)] = cases[k].frame[i];
+        const uint16_t above = (uint16_t)(cases[k].entry_s + 1u + cases[k].frame_len);
+        RAM[above] = 0x00; RAM[(uint16_t)(above + 1u)] = 0x90; RAM[(uint16_t)(above + 2u)] = 0x06;
+        model_popped_routine_frame(cases[k].entry_s, cases[k].hrv);
+        RecompReturn r = interp_tier_dispatch_popped_return(
+            &g_c, cases[k].target, 0x039810, cases[k].miss_restore);
+        printf("%s\n", cases[k].what);
+        CHECK(r == RECOMP_RETURN_NORMAL, "%s: r=%d exp NORMAL", cases[k].what, (int)r);
+        CHECK(g_c.A == 0x1234, "%s: A=%04X exp 1234 (canary not run)", cases[k].what, g_c.A);
+        CHECK(g_c.S == cases[k].exp_s, "%s: S=%04X exp %04X (exit at the routine's return)",
+              cases[k].what, g_c.S, cases[k].exp_s);
+        CHECK(g_c.PB == cases[k].exp_pb, "%s: PB=%02X exp %02X",
+              cases[k].what, g_c.PB, cases[k].exp_pb);
+      }
+    }
+
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
     tier2_capture_close();

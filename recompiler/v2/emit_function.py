@@ -32,6 +32,7 @@ from typing import Dict, List, Optional, Tuple  # noqa: E402
 from v2.decoder import (  # noqa: E402
     DecodeKey, DecodedInsn, FunctionDecodeGraph, decode_function, addr24,
 )
+from v2.source_reads import record_generated_function
 from v2.cfg import V2Block, V2CFG, build_cfg  # noqa: E402
 from v2.lowering import lower  # noqa: E402
 from v2.codegen import emit_op, _transfer_target_expr  # noqa: E402
@@ -606,6 +607,7 @@ def scan_rts_stack_deltas(
     return next(iter(rts_deltas))
 
 
+@record_generated_function
 def emit_function(rom: bytes, bank: int, start: int,
                   entry_m: int, entry_x: int,
                   *, end: Optional[int] = None,
