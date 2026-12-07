@@ -1250,9 +1250,25 @@ static int write_windows_deferred_rebuild_helper(char* err_msg, size_t err_cap) 
             "  ping -n 2 127.0.0.1 >NUL\r\n"
             "  goto waitloop\r\n"
             ")\r\n"
-            /* The pack's env.bat is its own statement of how to use it
-             * (PATH, CC/CXX, SDL3_DIR); calling it beats a second copy. */
-            "if exist \"%%PACK%%\\env.bat\" call \"%%PACK%%\\env.bat\"\r\n"
+            /* The pack's environment, set here rather than by calling its
+             * env.bat: cmd-pack 1.0.14 ships env.bat with LF line endings,
+             * and cmd misparses a called LF batch and ABORTS THE CALLER, so
+             * this helper died before configuring (verified 2026-12-07).
+             * Same settings env.bat makes. */
+            "if not \"%%PACK%%\"==\"\" (\r\n"
+            "  set \"PATH=%%PACK%%\\bin;%%PACK%%\\python;%%PATH%%\"\r\n"
+            "  set \"CC=%%PACK%%\\bin\\clang.exe\"\r\n"
+            "  set \"CXX=%%PACK%%\\bin\\clang++.exe\"\r\n"
+            "  set \"AR=%%PACK%%\\bin\\llvm-ar.exe\"\r\n"
+            "  set \"RANLIB=%%PACK%%\\bin\\llvm-ranlib.exe\"\r\n"
+            "  set \"RETCOMM_TOOLCHAIN_DIR=%%PACK%%\"\r\n"
+            "  set \"PYTHONHOME=\"\r\n"
+            "  set \"PYTHONPATH=\"\r\n"
+            ")\r\n"
+            "if not \"%%PACK%%\"==\"\" if exist \"%%PACK%%\\deps\\include\\zlib.h\" "
+            "set \"ZLIB_ROOT=%%PACK%%\\deps\"\r\n"
+            "if not \"%%PACK%%\"==\"\" if exist \"%%PACK%%\\deps\\lib\\cmake\\SDL3\" "
+            "set \"SDL3_DIR=%%PACK%%\\deps\\lib\\cmake\\SDL3\"\r\n"
             "cd /d \"%%ROOT%%\"\r\n"
             /* A setup zip ships no build tree: configure on first rebuild. */
             "if not exist \"%%BUILD_DIR%%\\CMakeCache.txt\" (\r\n"
