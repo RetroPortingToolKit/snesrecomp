@@ -254,7 +254,8 @@ echo "=== last bus cycle of an instruction (widths, straddles, branches, stack) 
     $GC_SECTIONS_LINKER -o "$OUT/last_cycle_test"
 "$OUT/last_cycle_test"
 echo "=== beam frame driver: interrupt entry cost and poll timing ==="
-for t in interrupt_entry_test exact_rules_test; do
+for t in interrupt_entry_test exact_rules_test irq_approach_test irq_halt_test \
+         event_deadline_test late_nmi_event_test; do
 "$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -264,6 +265,25 @@ for t in interrupt_entry_test exact_rules_test; do
     $GC_SECTIONS_LINKER -lm -o "$OUT/$t"
 "$OUT/$t"
 done
+echo "=== H/V IRQ match clock against the bsnes irqPoll reference ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dma/irq_match_test.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/irq_match_test"
+"$OUT/irq_match_test"
+echo "=== WAI wake clock (6-clock idle grid, IRQ and NMI phases) ==="
+"$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/frame_driver/wai_wake_test.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/wai_wake_test"
+"$OUT/wai_wake_test" exact
+"$OUT/wai_wake_test" plain
+"$OUT/wai_wake_test" refresh
 
 echo "=== fiber snapshot (rewindable execution position) ==="
 # Darwin exposes the POSIX context API but marks it deprecated.
@@ -371,6 +391,29 @@ echo "=== DSP-1 bus/core shell ==="
     -lm \
     -o "$OUT/dsp1_firmware_test"
 "$OUT/dsp1_firmware_test"
+
+# NEC DSP-2/3/4 loader (synthetic files only); built with and without HLE.
+for hle in 0 1; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -DSNESRECOMP_DSP1_HLE=$hle \
+    "$ROOT/tests/dsp1/dsp1_variant_loader_test.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm \
+    -o "$OUT/dsp1_variant_loader_test_$hle"
+"$OUT/dsp1_variant_loader_test_$hle"
+done
+
+# Real DSP-2/3/4 firmware smoke test: skips unless SNESRECOMP_DSPn_ROM is set.
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dsp1/dsp1_variant_smoke_test.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm \
+    -o "$OUT/dsp1_variant_smoke_test"
+"$OUT/dsp1_variant_smoke_test"
 
 echo "=== SA-1 CPU, mapping and peripherals ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \

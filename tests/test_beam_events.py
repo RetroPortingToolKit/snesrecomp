@@ -37,6 +37,8 @@ def test_beam_events_and_midspan_sync(tmp_path):
         'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe)], check=True)
+    # Off the hardware IRQ rules the comparator keeps its previous timing.
+    subprocess.run([str(exe), 'legacy'], check=True)
 
 
 def test_live_hdma_cpu_stalls(tmp_path):
@@ -91,9 +93,12 @@ def test_short_line(tmp_path, mode):
 @pytest.mark.parametrize('test,extra', [
     ('dma/hvbjoy_refresh_test.c', []),
     ('dma/refresh_access_clock_test.c', []),
+    ('dma/irq_match_test.c', []),
     ('dma/last_cycle_test.c', ['runner/src/snes/last_cycle.c']),
     ('frame_driver/exact_rules_test.c', []),
     ('frame_driver/event_deadline_test.c', []),
+    ('frame_driver/irq_approach_test.c', []),
+    ('frame_driver/irq_halt_test.c', []),
 ])
 def test_exact_rules(tmp_path, test, extra):
     cc = shutil.which('gcc') or shutil.which('cc')
@@ -119,6 +124,20 @@ def test_field_end_short_line(tmp_path, mode):
         '-Irunner/src/snes', '-Itests/dma', 'tests/frame_driver/field_end_test.c',
         'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', GC_SECTIONS, '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+    subprocess.run([str(exe), mode], check=True)
+
+
+@pytest.mark.parametrize('mode', ['plain', 'exact'])
+def test_wai_wake_clock(tmp_path, mode):
+    cc = shutil.which('gcc') or shutil.which('cc')
+    if cc is None:
+        pytest.skip('C compiler unavailable')
+    exe = tmp_path / 'wai_wake.exe'
+    subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
+        '-ffunction-sections', '-fdata-sections', '-Irunner/src',
+        '-Irunner/src/snes', '-Itests/dma', 'tests/frame_driver/wai_wake_test.c',
+        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), mode], check=True)
 
 

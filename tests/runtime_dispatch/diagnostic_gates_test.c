@@ -111,6 +111,10 @@ void tier2_capture_set_build_digest(const char *digest) { (void)digest; abort();
 /* The execution report and policy (SnesInit's atexit hook) reach these. */
 struct InterpExecutionShare;
 void InterpExecutionShareGet(struct InterpExecutionShare *out) { (void)out; abort(); }
+struct InterpIdleFfStats;
+void interp_bridge_idle_ff_stats(struct InterpIdleFfStats *out) { (void)out; abort(); }
+/* SnesInit selects the module's idle-loop table (interp_bridge.c). */
+void interp_bridge_select_idle_loops(const IdleLoopTable *table) { (void)table; }
 void PpuReportFrameServices(FILE *stream) { (void)stream; abort(); }
 void SnesReplaySessionRomLoaded(const uint8_t *rom, size_t size) { (void)rom; (void)size; abort(); }
 void cpu_dispatch_found_totals(uint64_t *found1, uint64_t *found0) { (void)found1; (void)found0; abort(); }

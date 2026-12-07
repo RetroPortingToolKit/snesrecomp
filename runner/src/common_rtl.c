@@ -391,14 +391,6 @@ static int64_t rtl_apu_spc_cycle(int64_t half) {
   }
   return c;
 }
-/* The master clock at which SPC cycle c starts on the master-clock timeline (the inverse of rtl_apu_spc_cycle), for
- * the beam trace; 0 without the timeline. */
-uint64_t rtl_apu_master_of_spc_cycle(uint64_t c) {
-  if (!rtl_apu_master_clock()) return 0;
-  const uint64_t half = 2u * (uint64_t)((int64_t)c + s_apu_spc_offset);
-  return (half / RTL_SMP_HALF_PER_SEC) * RTL_MASTER_PER_SEC +
-         ((half % RTL_SMP_HALF_PER_SEC) * RTL_MASTER_PER_SEC + RTL_SMP_HALF_PER_SEC - 1) / RTL_SMP_HALF_PER_SEC;
-}
 /* A write at half-cycle h is seen by SPC accesses from half-cycle h + 2 on. */
 static uint64_t rtl_apu_write_target(void) {
   if (!rtl_apu_edges_mesen()) {
@@ -708,6 +700,7 @@ void RtlReset(int mode) {
   rtl_reset_host_pacing();
   snes_reset(g_snes, true);
   g_snes->beamMasterLast = g_cpu.master_cycles;
+  g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
   SnesEnterNativeMode();
   ppu_reset(g_ppu);
   if (!(mode & 1))
@@ -929,19 +922,8 @@ static void recomp_dspout_capture(void) {
 
 /* Opposing directions cannot be held on a real d-pad, and guest code is
  * entitled to assume it. RtlRunFrame has always filtered seats 0 and 1;
- * every other seat gets the same treatment. Recorded input (an input script:
- * a TAS, a recorded session) is delivered verbatim instead, because emulators
- * and modified controllers do send opposing directions and movies rely on it;
- * SNESRECOMP_RAW_DPAD=1 does the same for live play. */
-static bool s_rtl_raw_dpad;
-void RtlSetRawDpad(bool raw) { s_rtl_raw_dpad = raw; }
-static bool rtl_raw_dpad(void) {
-  static int env = -1;
-  if (env < 0) { const char *e = getenv("SNESRECOMP_RAW_DPAD"); env = (e && e[0] == '1') ? 1 : 0; }
-  return s_rtl_raw_dpad || env;
-}
+ * every other seat gets the same treatment. */
 static uint16 rtl_filter_dpad(uint16 buttons) {
-  if (rtl_raw_dpad()) return (uint16)(buttons & 0x0fffu);
   if ((buttons & 0x30u) == 0x30u) buttons ^= 0x30u;   /* up + down */
   if ((buttons & 0xc0u) == 0xc0u) buttons ^= 0xc0u;   /* left + right */
   return (uint16)(buttons & 0x0fffu);
@@ -1015,14 +997,12 @@ bool RtlRunFrame(uint32 inputs) {
     }
   }
 #endif
-  // Avoid up/down and left/right from being pressed at the same time (live input only, see rtl_filter_dpad)
-  if (!rtl_raw_dpad()) {
-    if ((inputs & 0x30) == 0x30) inputs ^= 0x30;
-    if ((inputs & 0xc0) == 0xc0) inputs ^= 0xc0;
-    // Player2
-    if ((inputs & 0x30000) == 0x30000) inputs ^= 0x30000;
-    if ((inputs & 0xc0000) == 0xc0000) inputs ^= 0xc0000;
-  }
+  // Avoid up/down and left/right from being pressed at the same time
+  if ((inputs & 0x30) == 0x30) inputs ^= 0x30;
+  if ((inputs & 0xc0) == 0xc0) inputs ^= 0xc0;
+  // Player2
+  if ((inputs & 0x30000) == 0x30000) inputs ^= 0x30000;
+  if ((inputs & 0xc0000) == 0xc0000) inputs ^= 0xc0000;
 
   RtlApplyMultitapEnv();
 
@@ -1402,6 +1382,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
     }
   }
   g_snes->beamMasterLast = g_cpu.master_cycles;
+  g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
   if(!s_rollback_load) snes_mod_audio_stop_all();
   PpuResetWidescreenOamHistory(g_snes->ppu);
   /* Every load, rollback corrections included (RtlStateGeneration ignores
@@ -1605,6 +1586,7 @@ static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
   g_cpu.ram = ram_ptr; /* host pointer, not simulation state */
   apu_port_sched_restore(g_snes->apu, &r->apu_port);
   g_snes->beamMasterLast = r->beam_master_last;
+  g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
   snes_frame_counter = r->frame_counter;
   rtl_apu_pace_resync_set(r->apu_pace_cycles_estimate, r->apu_last_sync_cycles,
                           r->apu_last_sync_master, r->apu_frame_start_master,

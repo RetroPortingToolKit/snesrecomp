@@ -46,6 +46,16 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
  *    instructions, and keeps the beam where the CPU is after each slice. */
 bool snes_beam_frame_driver_exact(void);
 
+/* Late-NMI event stop (opt-in; SNESRECOMP_LATE_NMI_EVENT overrides either
+ * way). While an NMI enabled inside vblank could still fire, the exact rules
+ * run one instruction per slice to find the instruction that enables it, so
+ * compiled code yields at once and the rest of vblank runs interpreted. With
+ * this on, the $4200 write that raises NMITIMEN.7 (the only CPU action that
+ * can fire it) ends the slice at the next instruction boundary instead, the
+ * NMI follows one instruction later as before, and the slices between run
+ * compiled. */
+void snes_beam_frame_driver_set_late_nmi_event(bool on);
+
 /* Host hooks for the exact rules, all optional: instrumentation and host
  * features, never needed for correctness. */
 typedef struct SnesBeamFrameHooks {
@@ -75,6 +85,12 @@ void snes_beam_frame_driver_reset(void);
 /* Execution position is host state, separate from the Snes device blob. */
 void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai);
 void snes_beam_frame_driver_set_position(uint32_t pc, bool wai);
+/* The clocks a halted WAI resumes from (beam_frame_driver.c, wai_wake): the
+ * master clock the WAI completed at and the clock the waking IRQ matched,
+ * both 0 when unknown or not halted. Part of the saved state: the resume clock
+ * is a function of them. set_position clears them; set after it. */
+void snes_beam_frame_driver_get_wai_clocks(uint64_t *done, uint64_t *rise);
+void snes_beam_frame_driver_set_wai_clocks(uint64_t done, uint64_t rise);
 struct SaveLoadInfo;
 /* Wire all of these hooks into a whole-program host's RtlGameInfo. The
  * guarded, build-specific chunk includes CPU registers/clocks and bridge

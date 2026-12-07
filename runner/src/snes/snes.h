@@ -60,6 +60,12 @@ struct Snes {
 
   // Host timing anchor; excluded from savestates and reconciled after load.
   uint64_t beamMasterLast;
+  /* Master clock of the H/V comparator match that set inIrq (0: unknown, e.g.
+   * after a load; treated as long past). Host timing like beamMasterLast. The
+   * IRQ line rises SNES_IRQ_LINE_DELAY clocks after the match ($4211 reads it
+   * from then) and the CPU sees it SNES_IRQ_SEEN_DELAY clocks after it
+   * (bsnes CPU::irqPoll: counters compared 10 clocks late, polled every 4). */
+  uint64_t irqMatchMaster;
 
   // --- saveload blob starts here (hPos .. divideResult) ---
   uint16_t hPos;
@@ -140,6 +146,10 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr);
 uint8_t snes_reg_driven_bits(uint16_t adr);
 uint8_t snes_readRegOpenBus(Snes* snes, uint16_t adr, uint8_t open_bus);
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
+/* Called by a $4200 write that raises NMITIMEN.7 while RDNMI is still set
+ * (the NMI follows the next instruction). NULL: nobody watches. The exact
+ * beam driver sets it for its late-NMI event stop (beam_frame_driver.h). */
+extern void (*g_snes_late_nmi_hook)(void);
 uint16_t SwapInputBits(uint16_t x);
 
 
@@ -199,6 +209,29 @@ void snes_set_raster_irq_beam_enabled(bool enabled);
  * hosts supplying inNmi pulses select false at setup to avoid a second beam
  * edge. Default true; host policy, outside serialized guest state. */
 void snes_set_rdnmi_beam_enabled(bool enabled);
+/* H/V IRQ timing (bsnes CPU::irqPoll): the comparator matches at H = (HTIME + 1) * 4
+ * (any H with V only: the line's start), compares counters 10 clocks behind the
+ * beam and is polled every 4 clocks (H = 2 mod 4): the line rises 10 clocks after
+ * the match and the CPU's interrupt logic sees it at the next poll, 14 after. The
+ * CPU takes it after an instruction whose last bus cycle starts at or after that
+ * point (CPU::lastCycle), the rule the NMI already follows. */
+#define SNES_IRQ_LINE_DELAY 10u
+#define SNES_IRQ_SEEN_DELAY 14u
+/* These bsnes IRQ rules (the (HTIME + 1) * 4 match, the $4211 line delay, the
+ * last-dot drop, the re-evaluation on $4200/$4207-$420A writes, and the exact
+ * driver's seen-delay approach) are engine timing changes and an explicit
+ * opt-in: snes_set_irq_hw_rules(true) from a title, or SNESRECOMP_IRQ_HW_RULES
+ * (either way). The master-clock timeline does not turn them on: FFMQ, which
+ * runs on it, goes off the rails with them. Off, the comparator matches at
+ * HTIME * 4, $4211 reads the flag at once and only the beam walk raises it. */
+bool snes_irq_hw_timing(void);
+void snes_set_irq_hw_rules(bool on);
+/* The comparator's H match point in master clocks: (HTIME + 1) * 4 under the
+ * hardware rules, HTIME * 4 otherwise; 0 with V only. */
+#define SNES_IRQ_TARGET_H(s) \
+  ((s)->hIrqEnabled ? ((uint32_t)(s)->hTimer + (snes_irq_hw_timing() ? 1u : 0u)) * 4u : 0u)
+/* True when the H/V IRQ line (not a coprocessor's) is up at master clock `now`. */
+bool snes_irq_line_up(const Snes *snes, uint64_t now);
 bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out);
 
 /* Master clocks from the current beam position to the next programmed H/V IRQ

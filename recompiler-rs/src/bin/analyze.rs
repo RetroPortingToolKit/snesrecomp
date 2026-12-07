@@ -84,6 +84,9 @@ struct NodeSummary {
     max_pc24: u32,
     demands: Vec<DemandEdge>,
     reasons: Vec<String>,
+    /// (pc24, length, m << 1 | x) of every decoded instruction, for
+    /// `--coverage-out`. Not part of the manifest wire format.
+    insns: Arc<Vec<(u32, u8, u8)>>,
 }
 
 impl NodeSummary {
@@ -684,12 +687,18 @@ fn summarize(
     let mut edges = BTreeSet::new();
     let mut reasons = BTreeSet::new();
     let mut pcs = Vec::new();
+    let mut insns = Vec::with_capacity(graph.len());
     let mut poison_reasons = BTreeSet::new();
 
     for decoded in graph.insns() {
         let insn = &decoded.insn;
         let site = insn.addr & 0xFFFFFF;
         pcs.push(site);
+        insns.push((
+            site,
+            insn.length,
+            (decoded.key.m & 1) << 1 | (decoded.key.x & 1),
+        ));
         // COP tiers to the interpreter (see lowering::_h_cop) and is M/X-
         // transparent, so it is a modelled call, not poison. BRK is not.
         if insn.mnem == "BRK"
@@ -908,6 +917,7 @@ fn summarize(
         max_pc24: pcs.iter().copied().max().unwrap_or(key.pc24),
         demands,
         reasons: reasons.into_iter().collect(),
+        insns: Arc::new(insns),
     }
 }
 
@@ -1561,6 +1571,7 @@ fn analyze(
                         max_pc24: key.pc24,
                         demands: Vec::new(),
                         reasons: vec!["decode_budget_exhausted".to_string()],
+                        insns: Arc::new(Vec::new()),
                     },
                 );
                 continue;
@@ -2116,6 +2127,71 @@ fn manifest_json(
     })
 }
 
+/// Reasons that decide `lle_only` (see `summarize`), plus the decode-failure
+/// fallback. A coverage reader uses them to say why code is not native.
+const LLE_BLOCKERS: [&str; 5] = [
+    "structural_poison",
+    "unproven_callee_exit",
+    "unstable_exit_fact",
+    "truncated_call_continuation",
+    "decode_budget_exhausted",
+];
+
+/// `--coverage-out`: every analyzed variant's decoded instructions, for the
+/// gap bracket (tools/gap_bracket.py, docs/GAP_BRACKET.md). Each instruction
+/// is [pc24, length, rom_offset, mx]; rom_offset folds mirrors and reloc
+/// regions to the physical ROM byte, or is -1 for code that has no ROM home;
+/// mx is the instruction's own width, m << 1 | x (Coverage Capture's encoding).
+fn coverage_json(
+    inputs: &Inputs,
+    nodes: &BTreeMap<VariantKey, NodeSummary>,
+    mapping: RomMapping,
+) -> Value {
+    let offset_of = |pc24: u32| -> i64 {
+        let bank = (pc24 >> 16) & 0xFF;
+        let pc = pc24 & 0xFFFF;
+        let relocated =
+            snesrecomp_analyzer::rom::addr_in_reloc_region(bank, pc, &inputs.reloc_regions)
+                .is_some();
+        if !relocated && !is_rom_address(mapping, bank, pc) {
+            return -1;
+        }
+        let offset = addr_to_rom_offset(mapping, bank, pc, &inputs.reloc_regions);
+        if offset < inputs.rom_image_size {
+            offset as i64
+        } else {
+            -1
+        }
+    };
+    let mut node_map = Map::new();
+    for (key, node) in nodes {
+        let insns: Vec<Value> = node
+            .insns
+            .iter()
+            .map(|&(pc24, length, mx)| json!([pc24, length, offset_of(pc24), mx]))
+            .collect();
+        let blockers: Vec<&str> = LLE_BLOCKERS
+            .iter()
+            .copied()
+            .filter(|b| node.reasons.iter().any(|r| r == b))
+            .collect();
+        node_map.insert(
+            key.manifest_key(),
+            json!({
+                "disposition": node.disposition,
+                "blockers": blockers,
+                "insns": insns,
+            }),
+        );
+    }
+    json!({
+        "schema": "snesrecomp native coverage v1",
+        "rom_mapping": format!("{mapping:?}"),
+        "rom_image_size": inputs.rom_image_size,
+        "nodes": node_map,
+    })
+}
+
 fn parse_root(value: &str) -> Result<VariantKey, String> {
     let parts: Vec<_> = value.split(':').collect();
     if parts.len() != 3 {
@@ -2203,6 +2279,11 @@ fn main() {
     let manifest = manifest_json(&inputs, &nodes, &exact, &sets, &helpers, &inline_args);
     let text = serde_json::to_string_pretty(&manifest).expect("serialize manifest") + "\n";
     fs::write(&manifest_path, text).expect("write manifest");
+    if let Some(coverage_path) = arg_value(&args, "--coverage-out") {
+        let coverage = coverage_json(&inputs, &nodes, mapping);
+        let text = serde_json::to_string(&coverage).expect("serialize coverage") + "\n";
+        fs::write(&coverage_path, text).expect("write coverage");
+    }
     let edge_count: usize = nodes.values().map(|node| node.demands.len()).sum();
     let lle = nodes
         .values()

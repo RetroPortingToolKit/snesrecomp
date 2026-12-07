@@ -29,7 +29,7 @@ static void upload(bool legacy,bool no_host) {
   uint64_t begin=g_cpu.master_cycles;
   /* IRQ while CPU is halted must latch without making later DMA bus effects
    * occur at the stopped comparator or skipping the following HDMA request. */
-  s.hIrqEnabled=irq_probe;s.hTimer=275;s.autoJoyTimer=4000;
+  s.hIrqEnabled=irq_probe;s.hTimer=274;/* H=(274+1)*4=1100 */s.autoJoyTimer=4000;
   if(no_host)snes_set_master_clock_charge_hook(NULL);
   snes_writeReg(&s,0x420b,2);
   REQUIRE(s.inIrq==irq_probe && !s.dma->dmaBusy && !s.dma->channel[1].dmaActive && !s.dma->dmaTimer);
@@ -89,7 +89,9 @@ static void phase_controls(void) {
     REQUIRE(g_cpu.master_cycles==before+(aligned?0:12));finish();
   }
 }
+#include "irq_hw_rules.h"
 int main(int argc,char **argv) {
+  test_enable_irq_hw_rules(1);   /* its H-IRQ timing is #365's */
   if(argc==2 && !strcmp(argv[1],"--order-only")) {irq_probe=false;upload(false,false);puts("DMA order: PASS independent of IRQ preemption");return 0;}
   if(argc==2 && !strcmp(argv[1],"--legacy-only")) {upload(true,false);puts("legacy DMA: PASS unchanged bulk/IRQ-debt contract");return 0;}
   if(argc==2 && !strcmp(argv[1],"--field-only")) {field_read();puts("DMA field read: PASS ordered latch at field cut");return 0;}

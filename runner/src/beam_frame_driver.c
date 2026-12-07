@@ -125,12 +125,109 @@ static uint64_t next_irq_latch(void) {
   return to_irq ? g_snes->beamMasterLast + to_irq + 1u : 0;
 }
 
+static uint32_t s_last_pc;
+
 /* Parked time: the beam, APU and coprocessors advance; the CPU does not. */
 static void advance_parked(uint64_t until) {
+  if (snes_irq_hw_timing()) s_last_pc = 0; /* no instruction ran: nothing to finish before an interrupt */
   g_cpu.master_cycles = until;
   snes_refresh_exempt();
   snes_sync_master_clock_parked(g_snes, g_cpu.master_cycles);
   cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+}
+
+/* ── WAI wake clock ──────────────────────────────────────────────────────────
+ * The 65816 idles in whole 6-clock cycles after WAI's opcode fetch and tests
+ * the interrupt transition at the start of each one. A line that rises inside
+ * idle cycle k is therefore seen by the start of cycle k+1, which still
+ * completes; one more idle cycle follows the loop, and then the next
+ * instruction or the interrupt sequence begins. WAI itself is the fetch plus
+ * two idle cycles, so with the line already up it ends at BFD_WAI_TAIL_CLOCKS
+ * after the fetch, which is what the CPU clock holds when it halts here.
+ *
+ * Waking at the rise clock itself (or one clock past it, as the IRQ park step
+ * does) loses the 0..5 clocks to the end of the idle cycle and the 12 of the
+ * two cycles after it: every interrupt out of WAI entered early by that much,
+ * by a different amount for every phase of the rise against the cycle grid. */
+#define BFD_WAI_IDLE_CLOCKS 6u
+#define BFD_WAI_TAIL_CLOCKS (2u * BFD_WAI_IDLE_CLOCKS)
+
+/* Master clock the CPU halted at (WAI complete), 0 when not known (a state
+ * loaded while halted): such a wake is not quantized. */
+static uint64_t s_wai_done;
+/* Clock the IRQ comparator matched while parked in WAI, 0 when none. */
+static uint64_t s_wai_rise;
+
+static void wai_halt(void) {
+  s_wai_halted = true;
+  s_wai_done = g_cpu.master_cycles;
+  s_wai_rise = 0;
+}
+
+/* DRAM refresh inside a halted WAI: the refresh point stretches the idle
+ * cycle it falls in by the 40-clock stall, so every later cycle of the grid
+ * moves by 40 (4 clocks against the 6-clock cycle). */
+static bool wai_refresh_in(uint64_t b, uint64_t e) {
+  return snes_refresh_at_beam() && snes_next_refresh(g_snes, b) <= e;
+}
+
+/* One idle cycle from the boundary `b`: where it ends. */
+static uint64_t wai_idle_cycle(uint64_t b) {
+  const uint64_t e = b + BFD_WAI_IDLE_CLOCKS;
+  return wai_refresh_in(b, e) ? e + 40u : e;
+}
+
+/* The end of the first idle cycle from the boundary `b` that ends at or after
+ * `at`, stepping from refresh point to refresh point. */
+static uint64_t wai_idle_until(uint64_t b, uint64_t at) {
+  while (b < at) {
+    const uint64_t p = snes_refresh_at_beam() ? snes_next_refresh(g_snes, b) : UINT64_MAX;
+    const uint64_t to = p < at ? p : at;
+    b += ((to - b + BFD_WAI_IDLE_CLOCKS - 1u) / BFD_WAI_IDLE_CLOCKS) * BFD_WAI_IDLE_CLOCKS;
+    if (p <= b) b += 40u;
+  }
+  return b;
+}
+
+/* The clock a halted CPU resumes at for a line that rose at `rise` (0: up
+ * before the WAI ran): the cycle that sees it and one more. */
+static uint64_t wai_resume_clock(uint64_t done, uint64_t rise) {
+  const uint64_t start = done - BFD_WAI_TAIL_CLOCKS; /* end of the fetch */
+  const uint64_t seen = rise > start ? wai_idle_until(start, rise) : start;
+  return wai_idle_cycle(wai_idle_cycle(seen));
+}
+
+/* End the halt for a line that rose at `rise`, moving the CPU clock on to
+ * where hardware resumes; the beam and coprocessors run on with it. */
+static void wai_wake(uint64_t rise) {
+  s_wai_halted = false;
+  if (!snes_irq_hw_timing() || !s_wai_done) return;   /* the opt-in rules (snes.h) */
+  const uint64_t at = wai_resume_clock(s_wai_done, rise);
+  if (at > g_cpu.master_cycles) advance_parked(at);
+}
+
+/* The rise clock of the line that just asserted under a halted CPU. */
+static uint64_t wai_irq_rise(void) {
+  if (s_wai_rise) return s_wai_rise;
+  /* No park step ran: it was up already. Otherwise a coprocessor line seen at
+   * the park stop. */
+  return g_cpu.master_cycles > s_wai_done ? g_cpu.master_cycles : 0;
+}
+
+/* Clocks from a comparator match to the CPU's interrupt logic seeing the line:
+ * where the beam models bsnes's late compare and 4-clock poll (snes.h), that
+ * delay; the line is seen at the match otherwise. */
+#ifdef SNES_IRQ_SEEN_DELAY
+#define BFD_WAI_IRQ_SEEN_CLOCKS SNES_IRQ_SEEN_DELAY
+#else
+#define BFD_WAI_IRQ_SEEN_CLOCKS 0u
+#endif
+
+/* A park step from `from` to `next` passes the comparator match `to_match`
+ * clocks ahead of `from` (0: none); the CPU sees the line that much later. */
+static void wai_note_rise(uint32_t to_match, uint64_t from, uint64_t next) {
+  if (s_wai_halted && to_match && from + to_match < next)
+    s_wai_rise = from + to_match + BFD_WAI_IRQ_SEEN_CLOCKS;
 }
 
 static void run_interrupt(uint32_t vector, uint64_t deadline) {
@@ -210,7 +307,6 @@ void snes_beam_frame_driver_deadlines(uint64_t *deadline, uint64_t *hard) {
 
 /* The instructions a slice starts: the last one decides the field's NMI. */
 static void (*s_prev_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
-static uint32_t s_last_pc;
 static uint64_t s_last_dma; /* g_snes_dma_charged as the last instruction started */
 uint32_t snes_beam_frame_driver_last_pc(void) { return s_last_pc; }
 static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
@@ -236,7 +332,7 @@ static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard, uint6
   const bool taken_back = s_hooks && s_hooks->slice_end && s_hooks->slice_end();
   update_resume_pc();
   if (interp_bridge_lle_took_wai())
-    s_wai_halted = true;
+    wai_halt();
   /* The beam where the CPU is: RDNMI and $4212 for the next decision. */
   snes_sync_master_clock(g_snes, g_cpu.master_cycles);
   return taken_back;
@@ -314,8 +410,73 @@ static void finish_nmi_approach(uint64_t frame_end) {
   (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
 }
 
+/* The H/V IRQ is taken after the instruction whose last bus cycle starts at or
+ * after the CPU sees the line (snes.h, SNES_IRQ_SEEN_DELAY after the match), as
+ * the NMI is (finish_nmi_approach); the bridge yields at the first boundary past
+ * the match, so the instruction it stopped after may still run ahead of the
+ * handler, and with a short instruction one more. A coprocessor's IRQ line keeps
+ * its own rule, as does a CPU that ran no instruction (parked, WAI). */
+static bool irq_seen_by_last_instruction(void) {
+  if (cart_irq_pending() || !g_snes->inIrq || !g_snes->irqMatchMaster || !s_last_pc) return true;
+  const uint64_t seen = g_snes->irqMatchMaster + SNES_IRQ_SEEN_DELAY;
+  const uint64_t dma = g_snes_dma_charged - s_last_dma;
+  const unsigned last = snes_last_cycle_clocks(s_last_pc, s_resume_pc);
+  return g_cpu.master_cycles - dma - last >= seen;
+}
+
+static void finish_irq_approach(void) {
+  for (int ran = 0, tries = 0; ran < 4 && tries < 8 && irq_wanted() && !irq_seen_by_last_instruction(); tries++) {
+    /* A slice can end with no instruction run: the bridge stopped at the
+     * pending IRQ with the instruction still to execute (a compiled routine
+     * that handed its first instruction back to the interpreter). The
+     * instruction that ran before it is still the last one, and the next slice
+     * runs it. Without this, no last instruction reads as "parked" and the IRQ
+     * is taken one instruction early. */
+    const uint64_t before = g_cpu.master_cycles, dma = s_last_dma;
+    const uint32_t last_pc = s_last_pc;
+    (void)run_slice(before + 1u, before + 1u, before + 1u);
+    if (g_cpu.master_cycles == before && !s_last_pc) {
+      s_last_pc = last_pc;
+      s_last_dma = dma;
+    } else {
+      ran++;
+    }
+  }
+}
+
 /* NMI can still fire late in this field: it is off and RDNMI is still set. */
 static bool late_nmi_possible(void) { return !g_snes->nmiEnabled && g_snes->rdnmiPending; }
+
+/* Late-NMI event stop (beam_frame_driver.h). */
+static bool s_late_nmi_event_host;
+void snes_beam_frame_driver_set_late_nmi_event(bool on) { s_late_nmi_event_host = on; }
+static bool late_nmi_event_on(void) {
+  static int env = -2;
+  if (env == -2) {
+    const char *e = getenv("SNESRECOMP_LATE_NMI_EVENT");
+    env = e ? e[0] != '0' : -1;
+  }
+  return env >= 0 ? env : s_late_nmi_event_host;
+}
+/* The enabling write's instruction is running: end the slice at the next
+ * boundary, in either tier. The NMI is an event there, so no hle_func helper
+ * may run across it either. */
+static void stop_after_nmi_enable(void) {
+  const uint64_t now = g_cpu.master_cycles;
+  if (!s_deadline || now >= s_deadline) return;
+  s_deadline = now;
+  if (now < s_hard_deadline) s_hard_deadline = now;
+  interp_bridge_set_master_deadline(now);
+  interp_bridge_set_event_deadline(now);
+}
+
+/* The field's NMI line rises at H=BFD_NMI_LINE_CLOCKS of V=225. */
+static void wai_wake_for_nmi(void) {
+  if (!s_wai_halted || !snes_irq_hw_timing()) return;
+  const bool at_field_start = g_snes->vPos == BFD_VBLANK_LINE && g_snes->hPos == 0;
+  wai_wake(at_field_start ? g_snes->beamMasterLast + BFD_NMI_LINE_CLOCKS
+                          : g_cpu.master_cycles);
+}
 
 /* Clocks from the beam to its next V=225. On V=225 H=0 itself that is a whole
  * field, which is not always 357,368 clocks: with the short line
@@ -344,6 +505,8 @@ static void run_frame_exact(void) {
   snes_set_raster_irq_beam_enabled(true);
   ppu_rasterBeginPicture(g_ppu);
   if (booting) ppu_runLineState(g_ppu, 0);
+  if (!booting && g_snes->nmiEnabled)
+    wai_wake_for_nmi();
   if (!booting && g_snes->nmiEnabled &&
       !(s_hooks && s_hooks->field_nmi && s_hooks->field_nmi(frame_end)))
     take_nmi(frame_end);
@@ -351,19 +514,33 @@ static void run_frame_exact(void) {
   const uint64_t cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
   while (g_cpu.master_cycles < cpu_end && slices++ < BFD_MAX_SLICES_PER_FIELD) {
     if (s_wai_halted && irq_line_asserted())
-      s_wai_halted = false;
+      wai_wake(wai_irq_rise());
     if (!s_wai_halted && !irq_wanted()) {
-      /* While a late NMI is possible, one instruction per slice. */
-      const bool watch = !booting && late_nmi_possible() && late_steps < BFD_MAX_LATE_NMI_STEPS;
+      /* While a late NMI is possible, one instruction per slice, or (event
+       * stop) ordinary slices that the enabling write ends. */
+      const bool late = !booting && late_nmi_possible();
+      const bool event = late && late_nmi_event_on();
+      const bool watch = late && !event && late_steps < BFD_MAX_LATE_NMI_STEPS;
       const uint64_t before = g_cpu.master_cycles;
       uint64_t deadline = watch ? before + 1u : next_refresh_stop(before);
       if (deadline > cpu_end) deadline = cpu_end;
       /* A refresh stop before the field end: only the field end is hard. A
        * watch step is hard, but only the CPU can act at it. */
       const uint64_t hard = watch || deadline >= frame_end ? deadline : frame_end;
+      if (event) g_snes_late_nmi_hook = stop_after_nmi_enable;
       if (run_slice(deadline, hard, deadline < frame_end ? frame_end : hard))
         slices--;
+      if (event) g_snes_late_nmi_hook = NULL;
       if (!s_wai_halted) finish_nmi_approach(frame_end);
+      if (event && g_cpu.master_cycles > before && g_cpu.master_cycles < frame_end &&
+          g_snes->nmiEnabled && g_snes->rdnmiPending) {
+        /* The slice ended after the enabling write: as the watch step below. */
+        slices--;
+        (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u,
+                        g_cpu.master_cycles + 1u);
+        take_nmi(frame_end);
+        continue;
+      }
       if (watch && g_cpu.master_cycles > before && g_cpu.master_cycles < frame_end) {
         late_steps++;
         slices--;
@@ -381,6 +558,13 @@ static void run_frame_exact(void) {
         continue;
       }
     }
+    /* A WAI that began with its line already up wakes now, not after a park
+     * step. */
+    if (s_wai_halted && irq_line_asserted() && snes_irq_hw_timing())
+      continue;
+    if (g_cpu.master_cycles >= frame_end)
+      break;
+    if (!s_wai_halted && snes_irq_hw_timing()) finish_irq_approach();
     if (g_cpu.master_cycles >= frame_end)
       break;
     if (irq_wanted()) {
@@ -393,14 +577,17 @@ static void run_frame_exact(void) {
       cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
       continue;
     }
-    uint32_t to_irq = snes_master_clocks_until_irq(g_snes);
+    /* A parked CPU wakes where it sees the line. */
+    const uint32_t match = snes_master_clocks_until_irq(g_snes);
+    uint32_t to_irq = match;
     if (to_irq)
-      to_irq += 1;
+      to_irq += snes_irq_hw_timing() ? SNES_IRQ_SEEN_DELAY : 1u;
     if (to_irq == 0 || to_irq > BFD_MASTER_CYCLES_PER_LINE)
       to_irq = BFD_MASTER_CYCLES_PER_LINE;
     uint64_t next = g_cpu.master_cycles + to_irq;
     if (next > frame_end)
       next = frame_end;
+    wai_note_rise(match, g_cpu.master_cycles, next);
     advance_parked(next);
   }
 
@@ -484,6 +671,7 @@ static void run_frame_body(void) {
   /* NMITIMEN gates NMI; nothing is delivered before reset has run, since
    * there is no instruction stream to interrupt yet. */
   if (!booting && g_snes->nmiEnabled) {
+    wai_wake_for_nmi();
     g_snes->inNmi = true;
     s_wai_halted = false;
     run_interrupt(nmi_vector(), frame_end);
@@ -504,7 +692,7 @@ static void run_frame_body(void) {
      * of WAIs (`WAI / DEX / BPL`), which then ran out within the first field
      * and skipped the title. */
     if (s_wai_halted && irq_line_asserted())
-      s_wai_halted = false;
+      wai_wake(wai_irq_rise());
     if (!s_wai_halted && !irq_wanted()) {
       interp_bridge_set_master_deadline(frame_end);
       interp_bridge_set_irq_deadline(next_irq_latch);
@@ -513,13 +701,15 @@ static void run_frame_body(void) {
       interp_bridge_set_master_deadline(0);
       update_resume_pc();
       if (interp_bridge_lle_took_wai())
-        s_wai_halted = true;
+        wai_halt();
     }
     /* Past the boundary, an interrupt belongs to the next frame. Delivering
      * one with the deadline already spent made the handler yield on its first
      * instruction, and the next delivery stacked a second interrupt frame on
      * top: Doom's bottom split DMAs from line 199 across V=225 (the forced-
      * blank borders exist to give it that time), so this was every field. */
+    if (s_wai_halted && irq_line_asserted() && snes_irq_hw_timing())
+      continue;
     if (g_cpu.master_cycles >= frame_end)
       break;
     if (irq_wanted()) {
@@ -541,7 +731,8 @@ static void run_frame_body(void) {
      * match when it is nearer than a line (+1: the comparator window excludes
      * its end), a line otherwise, so a raster IRQ or a GSU STOP is seen
      * within a line of hardware raising it. */
-    to_irq = snes_master_clocks_until_irq(g_snes);
+    const uint32_t match = snes_master_clocks_until_irq(g_snes);
+    to_irq = match;
     if (to_irq)
       to_irq += 1;
     if (to_irq == 0 || to_irq > BFD_MASTER_CYCLES_PER_LINE)
@@ -549,6 +740,7 @@ static void run_frame_body(void) {
     next = g_cpu.master_cycles + to_irq;
     if (next > frame_end)
       next = frame_end;
+    wai_note_rise(match, g_cpu.master_cycles, next);
     advance_parked(next);
   }
 
@@ -626,7 +818,19 @@ void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai) {
   *wai = s_wai_halted;
 }
 
+void snes_beam_frame_driver_get_wai_clocks(uint64_t *done, uint64_t *rise) {
+  *done = s_wai_halted ? s_wai_done : 0;
+  *rise = s_wai_halted ? s_wai_rise : 0;
+}
+
+void snes_beam_frame_driver_set_wai_clocks(uint64_t done, uint64_t rise) {
+  s_wai_done = s_wai_halted ? done : 0;
+  s_wai_rise = s_wai_halted ? rise : 0;
+}
+
 void snes_beam_frame_driver_set_position(uint32_t pc, bool wai) {
   s_resume_pc = pc;
   s_wai_halted = wai;
+  s_wai_done = 0; /* the halt clocks follow in set_wai_clocks */
+  s_wai_rise = 0;
 }

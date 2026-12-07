@@ -64,7 +64,9 @@ static uint64_t stall_walk(Snes *s) {
   return execute(s, 1);
 }
 
+#include "irq_hw_rules.h"
 int main(void) {
+  test_enable_irq_hw_rules(1);   /* its H-IRQ timing is #365's */
   Snes s; Dma d;
   setup(&s, &d);
   ram[0x100] = 0x82; ram[0x101] = 0x11; ram[0x102] = 0x22;
@@ -135,7 +137,7 @@ int main(void) {
   ram[0x100] = 0x81; ram[0x101] = 0x44; ram[0x102] = 0;
   channel(&d, 0, 0, 0x100, 0x26);
   dma_startDma(&d, 1, true); dma_initHdma(&d);
-  s.hPos = 1090; s.hIrqEnabled = true; s.hTimer = 278; /* H=1112 */
+  s.hPos = 1090; s.hIrqEnabled = true; s.hTimer = 277; /* H=(277+1)*4=1112 */
   CHECK(execute(&s, 14) == 34 && s.inIrq && s.hPos == 1113,
         "IRQ during HDMA stall latches without dropping CPU clocks or debt");
   CHECK(g_cpu.master_cycles - s.beamMasterLast == 25 && charged == 34,
