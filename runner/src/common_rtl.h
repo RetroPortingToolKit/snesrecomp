@@ -430,8 +430,13 @@ size_t RtlSaveSnapshotToMemory(void *data, size_t capacity);
  * modified. No save callback is called to validate input. Input must remain
  * stable until this synchronous call returns. */
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size);
-/* The same for a snapshot this session made (rewind): restored state is not
- * foreign (g_rtl_state_restored_observer's from_file is false). */
+/* The same snapshot for a blob that never leaves the process (the rewind
+ * ring; the rollback ring through RtlRollbackSaveToMemoryLocal). A guarded
+ * title's envelope is written without its CRC, and only the session loader
+ * accepts it: files, peers and anything else that crosses the process boundary
+ * use the pair above. The restored state is not foreign
+ * (g_rtl_state_restored_observer's from_file is false). */
+size_t RtlSaveSessionSnapshotToMemory(void *data, size_t capacity);
 bool RtlLoadSessionSnapshotFromMemory(const void *data, size_t size);
 /* True only while a rollback restore invokes the game's load callbacks.
  * Preserve presentation cue acknowledgements in this context; an ordinary
@@ -496,6 +501,13 @@ void RtlGuestScopeCheckpoint(void);
  */
 size_t RtlRollbackSaveToMemory(void *data, size_t capacity);
 bool RtlRollbackLoadFromMemory(const void *data, size_t size);
+/* The same snapshot for a blob that never leaves the process (the rollback
+ * ring, run-ahead, the offline probe): the guest blob carries the local
+ * envelope from RtlSaveSessionSnapshotToMemory, and only
+ * RtlRollbackLoadFromMemoryLocal accepts it. RtlRollbackLoadFromMemory
+ * refuses it before touching the machine, so a peer can never hand one in. */
+size_t RtlRollbackSaveToMemoryLocal(void *data, size_t capacity);
+bool RtlRollbackLoadFromMemoryLocal(const void *data, size_t size);
 /* Netplay: snapshots two peers in the same guest state write byte-for-byte
  * alike (the live audio output ring is blanked while writing). The memory
  * form is the rollback format -- load it with RtlRollbackLoadFromMemory,

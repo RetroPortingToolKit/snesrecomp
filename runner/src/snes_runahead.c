@@ -165,7 +165,7 @@ int snes_runahead_run_frame(uint32_t inputs)
      * below is the one the player sees. */
     s_capture(s_capture_ctx, 0);
 
-    len = RtlRollbackSaveToMemory(s_blob, s_cap);
+    len = RtlRollbackSaveToMemoryLocal(s_blob, s_cap);
     if (!len) {
         /* The real raster has already executed its guest IRQ/HDMA effects.
          * Replaying it to get pixels would execute those effects twice.
@@ -210,7 +210,7 @@ int snes_runahead_run_frame(uint32_t inputs)
      * The rollback loader preserves the live queue and resampler atomically. */
     RtlAudioRewindProducer(audio_cursor);
 
-    if (!RtlRollbackLoadFromMemory(s_blob, len)) {
+    if (!RtlRollbackLoadFromMemoryLocal(s_blob, len)) {
         /* The guest is now N frames ahead of where the host thinks it is, and
          * there is no way back. Loud, and run-ahead turns itself off rather
          * than corrupting every subsequent frame the same way. */
