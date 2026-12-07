@@ -19,6 +19,7 @@ from typing import Iterable, Mapping
 from snes65816 import vector_table_offset, rom_offset
 
 from .atomic_output import AtomicOutputDir, write_if_changed
+from .cfg_loader import is_wram_pc24
 from .codegen import (
     set_force_variant_at,
     set_emitted_names,
@@ -33,6 +34,7 @@ from .codegen import (
 from .decoder import (
     clear_decode_cache,
     set_active_inline_arg_map,
+    set_active_longjmp_slots,
     set_decode_cache_enabled,
 )
 from .emit_bank import BankEntry, emit_bank, _default_file_header
@@ -851,7 +853,8 @@ def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
         "",
     ])
 
-    # RAM-routine guards: for a WRAM-resident AOT body ($7E/$7F), runtime
+    # RAM-routine guards: for a WRAM-resident AOT body ($7E/$7F or the low-RAM
+    # mirror, see cfg_loader.is_wram_pc24), runtime
     # dispatch is allowed ONLY when the live WRAM bytes still hash-match the
     # exact snapshot that was recompiled. Any mismatch -> the faithful
     # interpreter floor runs the real bytes (loud fallback). A RAM dispatch row
@@ -867,8 +870,7 @@ def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
     regions = sorted((rr.pc24, rr.pc24 + len(rr.data), rr.data)
                      for rr in ram_routines)
     guards = []
-    for pc24 in sorted(k for k in emitted_variants
-                       if ((k >> 16) & 0xFF) in (0x7E, 0x7F)):
+    for pc24 in sorted(k for k in emitted_variants if is_wram_pc24(k)):
         covering = next(((b, e, d) for (b, e, d) in regions if b <= pc24 < e),
                         None)
         if covering is None:
@@ -1098,6 +1100,9 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
         set_valid_variants(emitted, authoritative=True)
         set_trampoline_returns(set())
         set_active_inline_arg_map(dict(inline_arg_map) or None)
+        set_active_longjmp_slots(
+            slot for cfg in cfg_by_bank.values()
+            for slot in getattr(cfg, 'longjmp_slots', ()))
         take_unresolved_call_targets()
         take_rejected_call_targets()
         take_trampoline_returns()

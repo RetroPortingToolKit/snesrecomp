@@ -194,8 +194,11 @@ def _load_cfgs(cfg_dir: pathlib.Path):
         raise ValueError(f"no bank*.cfg under {cfg_dir}")
     from v2.hirom_cfg import expand_hirom_cfgs
     parsed = expand_hirom_cfgs(parsed)
-    from v2.decoder import set_instruction_authority
+    from v2.decoder import set_instruction_authority, set_active_longjmp_slots
     set_instruction_authority(parsed)
+    set_active_longjmp_slots(
+        slot for _bank, _path, cfg in parsed
+        for slot in getattr(cfg, 'longjmp_slots', ()))
     return parsed
 
 
