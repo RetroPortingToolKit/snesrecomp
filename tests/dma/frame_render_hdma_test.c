@@ -58,10 +58,11 @@ static void draw(void) {
   REQUIRE(!memcmp(&actual,&expected,offsetof(PpuRollbackResidue,wsOamMotionLastLine)));
   REQUIRE(!memcmp(g_snes->dma,&final_dma,sizeof(final_dma)));
 }
-typedef struct {SaveLoadInfo base;uint8_t *bytes;size_t size;bool save;} Stream;
+typedef struct {SaveLoadInfo base;uint8_t *bytes;size_t size,position;bool save;} Stream;
 static void transfer(SaveLoadInfo *base,void *data,size_t size) {
-  Stream *s=(Stream *)base;REQUIRE(size==s->size);
-  if(s->save)memcpy(s->bytes,data,size);else memcpy(data,s->bytes,size);
+  Stream *s=(Stream *)base;REQUIRE(size<=s->size-s->position);
+  if(s->save)memcpy(s->bytes+s->position,data,size);else memcpy(data,s->bytes+s->position,size);
+  s->position+=size;
 }
 #ifndef SNES_TEST_PICTURE_NO_MAIN
 int main(void) {
@@ -87,10 +88,10 @@ int main(void) {
   park(5*1364);snes_writeBBus(&s,0x21,0);snes_writeBBus(&s,0x22,0xff);snes_writeBBus(&s,0x22,3);
   final_ppu=p;final_dma=*s.dma;uint64_t clock=g_cpu.master_cycles,beam=s.beamMasterLast,cost=charged;
   size_t size=ppu_rasterStateSize();uint8_t *saved=malloc(size);REQUIRE(saved);
-  Stream stream={{transfer},saved,size,true};REQUIRE(ppu_rasterStateSave(&stream.base));
+  Stream stream={{transfer,NULL},saved,size,0,true};REQUIRE(ppu_rasterStateSave(&stream.base));REQUIRE(stream.position==size);
   draw();REQUIRE(g_cpu.master_cycles==clock && s.beamMasterLast==beam && charged==cost);
   memcpy(first_pixels,pixels,sizeof pixels);draw();REQUIRE(!memcmp(first_pixels,pixels,sizeof pixels));
-  ppu_rasterReset();p=final_ppu;*s.dma=final_dma;stream.save=false;
+  ppu_rasterReset();p=final_ppu;*s.dma=final_dma;stream.save=false;stream.position=0;
   REQUIRE(ppu_rasterStateLoad(&stream.base));draw();REQUIRE(!memcmp(first_pixels,pixels,sizeof pixels));
   free(saved);dma_free(s.dma);snes_set_master_clock_charge_hook(NULL);
   puts("BFD picture: PASS real timed CPU/HDMA order, pixels, live status, no second DMA, final ports/memory and current-build replay");return 0;
