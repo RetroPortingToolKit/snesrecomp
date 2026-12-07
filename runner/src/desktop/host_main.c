@@ -27,6 +27,7 @@
 #include <windows.h>
 #include <direct.h>
 #else
+#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -3042,6 +3043,96 @@ static void SetAspectSet(void *ud, int v) {
   SetWideWrite(&s);
 }
 static int SetAspectDimmed(void *ud) { return !SetWideGet(ud); }
+
+/* Pixel shape and shader: both read by the presenter on every frame, so a
+ * change shows at once; config.ini keeps them (written as the menu closes). */
+static int SetPixelShapeGet(void *ud) { (void)ud; return SnesDisplayAspect_Clamp(g_config.display_aspect); }
+static void SetPixelShapeSet(void *ud, int v) {
+  (void)ud;
+  g_config.display_aspect = (uint8)SnesDisplayAspect_Clamp(v);
+  g_config_dirty = true;
+}
+
+/* "NONE" then every assets/shaders/<name>.glslp beside the exe (the host runs
+ * from the exe's folder), sorted by name; paths stay relative so the game
+ * folder can move. */
+enum { kMaxShaderChoices = 32 };
+static const char *g_shader_labels[kMaxShaderChoices];
+static char g_shader_label_buf[kMaxShaderChoices][40];
+static char g_shader_paths[kMaxShaderChoices][96];
+static int g_shader_count;
+
+static void ShaderAdd(const char *file) {
+  size_t n = strlen(file);
+  if (g_shader_count >= kMaxShaderChoices || n < 6 || n > 60) return;
+  if (strcmp(file + n - 6, ".glslp") != 0 && strcmp(file + n - 6, ".GLSLP") != 0) return;
+  int i = g_shader_count++;
+  snprintf(g_shader_paths[i], sizeof(g_shader_paths[i]), "assets/shaders/%s", file);
+  size_t k = 0;
+  for (; k < n - 6 && k + 1 < sizeof(g_shader_label_buf[i]); k++) {
+    char c = file[k];
+    g_shader_label_buf[i][k] = (c == '_') ? ' ' : (char)((c >= 'a' && c <= 'z') ? c - 32 : c);
+  }
+  g_shader_label_buf[i][k] = 0;
+  g_shader_labels[i] = g_shader_label_buf[i];
+}
+
+static void ShaderScan(void) {
+  g_shader_count = 0;
+  snprintf(g_shader_label_buf[0], sizeof(g_shader_label_buf[0]), "NONE");
+  g_shader_paths[0][0] = 0;
+  g_shader_labels[0] = g_shader_label_buf[0];
+  g_shader_count = 1;
+#ifdef _WIN32
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA("assets\\shaders\\*.glslp", &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ShaderAdd(fd.cFileName); }
+    while (FindNextFileA(h, &fd));
+    FindClose(h);
+  }
+#else
+  DIR *d = opendir("assets/shaders");
+  if (d) {
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) ShaderAdd(e->d_name);
+    closedir(d);
+  }
+#endif
+  /* Sort the presets (not NONE) by label. */
+  for (int a = 1; a < g_shader_count; a++)
+    for (int b = a + 1; b < g_shader_count; b++)
+      if (strcmp(g_shader_label_buf[a], g_shader_label_buf[b]) > 0) {
+        char t[96];
+        memcpy(t, g_shader_label_buf[a], sizeof(g_shader_label_buf[a]));
+        memcpy(g_shader_label_buf[a], g_shader_label_buf[b], sizeof(g_shader_label_buf[a]));
+        memcpy(g_shader_label_buf[b], t, sizeof(g_shader_label_buf[a]));
+        memcpy(t, g_shader_paths[a], sizeof(t));
+        memcpy(g_shader_paths[a], g_shader_paths[b], sizeof(t));
+        memcpy(g_shader_paths[b], t, sizeof(t));
+      }
+  for (int i = 0; i < g_shader_count; i++) g_shader_labels[i] = g_shader_label_buf[i];
+}
+
+static int SetShaderGet(void *ud) {
+  (void)ud;
+  const char *cur = g_config.shader ? g_config.shader : "";
+  if (!cur[0]) return 0;
+  for (int i = 1; i < g_shader_count; i++) {
+    /* Match by file name, so an older absolute or ./ path still selects. */
+    const char *a = strrchr(cur, '/'), *b = strrchr(cur, '\\');
+    const char *base = a > b ? a + 1 : b ? b + 1 : cur;
+    const char *mine = strrchr(g_shader_paths[i], '/') + 1;
+    if (strcmp(base, mine) == 0) return i;
+  }
+  return 0;
+}
+static void SetShaderSet(void *ud, int v) {
+  (void)ud;
+  if (v < 0 || v >= g_shader_count) v = 0;
+  g_config.shader = v ? g_shader_paths[v] : NULL;
+  g_config_dirty = true;
+}
 static int SetVolumeGet(void *ud) { (void)ud; return g_config.volume; }
 static void SetVolumeSet(void *ud, int v) {
   (void)ud;
@@ -3097,6 +3188,22 @@ static void RegisterHostSettings(void) {
     it.get = SetAspectGet; it.set = SetAspectSet; it.choices = kAspects; it.count = 4;
     it.dimmed = SetAspectDimmed;
     it.help = "HOW WIDE THE PICTURE GETS. FIT WINDOW FILLS THE WINDOW YOU HAVE.";
+    snes_settings_menu_add(&it);
+  }
+  if (g_game->display_aspect_supported) {
+    static const char *const kShapes[] = {"TV (4:3)", "SQUARE (8:7)", "SQUARE FRAME (1:1)"};
+    memset(&it, 0, sizeof(it));
+    it.kind = kSnesSetting_Choice; it.label = "PIXEL SHAPE";
+    it.get = SetPixelShapeGet; it.set = SetPixelShapeSet; it.choices = kShapes; it.count = 3;
+    it.help = "TV STRETCHES PIXELS LIKE A CRT DID. SQUARE KEEPS EVERY PIXEL SQUARE.";
+    snes_settings_menu_add(&it);
+  }
+  if (g_game->shader_supported) {
+    ShaderScan();
+    memset(&it, 0, sizeof(it));
+    it.kind = kSnesSetting_Choice; it.label = "SHADER";
+    it.get = SetShaderGet; it.set = SetShaderSet; it.choices = g_shader_labels; it.count = g_shader_count;
+    it.help = "A PICTURE FILTER: CRT, LCD, SHARP PIXELS OR SMOOTH UPSCALERS. NEEDS OPENGL OUTPUT.";
     snes_settings_menu_add(&it);
   }
   SettingsHeader("AUDIO");
