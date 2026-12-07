@@ -15,6 +15,7 @@ inputs `v2_emit` folds into its generator digest.
 from __future__ import annotations
 
 import hashlib
+import os
 import pathlib
 from typing import Optional
 
@@ -57,3 +58,11 @@ def read_stamp(binary: pathlib.Path) -> Optional[str]:
 
 def write_stamp(binary: pathlib.Path, digest: str) -> None:
     stamp_path(binary).write_text(digest + "\n", encoding="ascii")
+
+
+def target_dir(crate: pathlib.Path) -> pathlib.Path:
+    """Resolve Cargo's configured output exactly as Cargo does from the crate."""
+    crate=pathlib.Path(crate).resolve()
+    configured=os.environ.get('CARGO_TARGET_DIR')
+    target=pathlib.Path(configured).expanduser() if configured else crate/'target'
+    return target.resolve() if target.is_absolute() else (crate/target).resolve()
