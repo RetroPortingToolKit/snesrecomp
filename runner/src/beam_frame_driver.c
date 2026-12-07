@@ -793,6 +793,8 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
 void snes_beam_frame_driver_reset(void) {
   s_resume_pc = 0;
   s_wai_halted = false;
+  s_last_pc = 0; /* as a fresh process: no instruction has started */
+  s_last_dma = 0;
 }
 
 const RtlGameInfo *snes_beam_frame_driver_game_info(
@@ -833,4 +835,16 @@ void snes_beam_frame_driver_set_position(uint32_t pc, bool wai) {
   s_wai_halted = wai;
   s_wai_done = 0; /* the halt clocks follow in set_wai_clocks */
   s_wai_rise = 0;
+}
+
+/* The DMA counter is a host total that no state carries: the saved form is
+ * the clocks charged since the instruction started, 0 with no instruction. */
+void snes_beam_frame_driver_get_last_instruction(uint32_t *pc, uint64_t *dma_since) {
+  *pc = s_last_pc;
+  *dma_since = s_last_pc ? g_snes_dma_charged - s_last_dma : 0;
+}
+
+void snes_beam_frame_driver_set_last_instruction(uint32_t pc, uint64_t dma_since) {
+  s_last_pc = pc;
+  s_last_dma = g_snes_dma_charged - (pc ? dma_since : 0);
 }
