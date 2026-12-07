@@ -664,6 +664,14 @@ static double WantedPresentationHz(double refresh) {
 }
 static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
 
+/* --unpaced: this run only, never written to config.ini. Pacing is host
+ * presentation; the guest runs the same frames either way. */
+static bool g_unpaced;
+/* A scripted run on the dummy or offscreen video driver, not capturing: no one
+ * can see the window, so the SDL renderer skips clearing, scaling and
+ * presenting frames (SdlRenderer_EndDraw). Set once at startup. */
+static bool g_present_unseen;
+
 /* The swap interval this host wants: 0 immediate, 1 wait for the panel, -1
  * late-swap-tearing ("adaptive" in the launcher -- sync above the refresh,
  * immediate below, so a dropped frame tears instead of halving the rate).
@@ -673,7 +681,7 @@ static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
  * on both clocks can otherwise stretch a game frame across two refreshes.
  * Keep the saved Off/On/Adaptive choice for a matching display. */
 static int VSyncInterval(void) {
-  if (PresentationDecoupled() || g_config.disable_frame_delay || g_turbo) return 0;
+  if (PresentationDecoupled() || g_config.disable_frame_delay || g_unpaced || g_turbo) return 0;
   double refresh = DisplayRefresh();
   if (refresh > 0 && fabs(refresh - g_simulation_hz) > 1.5) return 0;
   switch (g_config.vsync) {
@@ -3615,7 +3623,13 @@ static bool StandardReviewBegin(unsigned *frame,bool *running) {
 static void SdlRenderer_EndDraw(void) {
   HostProfileToken phase=ProfileStart();
   SDL_UnlockTexture(g_texture);
-  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);phase=ProfileStart();
+  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);
+  /* Nothing on screen to update. Frame dumps, the debug server and
+   * presentation history read the locked buffer before this; save-state and
+   * rewind thumbnails read the PPU's own; a review capture draws the kept
+   * texture again itself. */
+  if (g_present_unseen) return;
+  phase=ProfileStart();
   SDL_RenderClear(g_renderer);
   ProfileEnd(SNES_HOST_CLEAR,phase);phase=ProfileStart();
   /* SDL3's SDL_RenderTexture takes SDL_FRect, not SDL_Rect. */
@@ -4844,6 +4858,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   /* Capture can also be switched on from the environment. */
   if (capture_mode) snesrecomp_notice_configure(true, HostMessageBox);
   const int no_launcher = args.no_launcher || capture_mode;
+  g_unpaced = args.unpaced != 0;
   const int start_paused = args.start_paused;
   const char *script_file = args.script_file;
   const char *framedump_dir = args.framedump_dir;
@@ -5356,6 +5371,23 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   host_report_breadcrumb("SDL init ok: video=%s audio=%s",
                          SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
+  {
+    /* A scripted run nobody can watch, still held to real time: the usual
+     * reason a test run takes hours. Say so where its log will show it. */
+    const char *video = SDL_GetCurrentVideoDriver();
+    const bool unseen = video && (!strcmp(video, "dummy") || !strcmp(video, "offscreen"));
+    const bool scripted = args.exit_at_frame >= 0 || args.input_script || script_file;
+    if (unseen && scripted && !capture_mode && !g_unpaced && !g_config.disable_frame_delay)
+      fprintf(stderr, "[pacing] this headless scripted run is paced to real time. For "
+                      "tests pass --unpaced (or DisableFrameDelay = 1): same results, "
+                      "several times faster.\n");
+    /* A frame capture reads the rendered window back, so it keeps drawing;
+     * SNESRECOMP_HEADLESS_PRESENT=1 keeps it too, for debugging the
+     * presenter itself on an offscreen driver. */
+    const char *present = getenv("SNESRECOMP_HEADLESS_PRESENT");
+    g_present_unseen = unseen && scripted && !capture_mode &&
+                       !(present && present[0] && present[0] != '0');
+  }
 
   /* Load (or generate) keybinds.ini next to the executable. */
   keybinds_init(HostKeybindsAnchor(program_path));
@@ -6169,7 +6201,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     /* Pacing. A title that decouples presentation (presentation_hz hook)
      * gets re-presented between simulated frames from the captured field;
      * everyone else presents once per simulated frame. */
-    bool paced_realtime = !prepare_frame && !g_turbo && !g_config.disable_frame_delay && !capture_mode;
+    bool paced_realtime = !prepare_frame && !g_turbo && !g_config.disable_frame_delay &&
+                          !g_unpaced && !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {
