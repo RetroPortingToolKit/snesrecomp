@@ -1196,3 +1196,36 @@ function(snesrecomp_target_content_packs target)
         "${SNESRECOMP_RUNNER_ROOT}/src/content_pack.c"
         "${SNESRECOMP_RUNNER_ROOT}/src/content_patch.c")
 endfunction()
+
+# Native iOS host support. This is deliberately separate from the legacy SDL
+# callback helper above: no SDL, desktop host loop, or launcher is added here.
+function(snesrecomp_target_ios_native_host target)
+    if(NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        message(FATAL_ERROR
+            "snesrecomp_target_ios_native_host(${target}) requires an iOS toolchain")
+    endif()
+    if(NOT TARGET ${target})
+        message(FATAL_ERROR
+            "snesrecomp_target_ios_native_host: '${target}' is not a target")
+    endif()
+
+    # runner.cmake's canonical list intentionally serves desktop executables
+    # too. Derive a clean native subset rather than mutating that shared list.
+    set(_ios_runner_sources ${SNESRECOMP_RUNNER_SOURCES})
+    list(FILTER _ios_runner_sources EXCLUDE REGEX
+        "/src/desktop/|/src/launcher\\.c$|/src/launcher_cache\\.c$|/src/launcher_picker\\.c$|/src/host_args\\.c$")
+    target_sources(${target} PRIVATE
+        ${_ios_runner_sources}
+        ${SNESRECOMP_RUNNER_ROOT}/src/host_engine.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_host.c)
+    target_include_directories(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios
+        ${SNESRECOMP_RUNNER_INCLUDE_DIRS})
+    target_link_libraries(${target} PRIVATE ${SNESRECOMP_RUNNER_LIBRARIES})
+    target_compile_features(${target} PRIVATE c_std_11 cxx_std_17)
+    target_compile_definitions(${target} PRIVATE SNESRECOMP_IOS_NATIVE_HOST=1)
+    if(NOT MSVC)
+        target_link_libraries(${target} PRIVATE m)
+    endif()
+endfunction()
