@@ -5932,7 +5932,9 @@ static void cmd_get_superfx_state(const char *args) {
         pos += snprintf(buf + pos, sizeof(buf) - pos, "%s\"0x%04x\"",
                         i ? "," : "", f->r[i].data);
     if (pos > 0 && pos < (int)sizeof(buf))
-        pos += snprintf(buf + pos, sizeof(buf) - pos, "],\"trace\":[");
+        pos += snprintf(buf + pos, sizeof(buf) - pos, "],\"trace_enabled\":%s,\"trace\":[",
+                        SNESRECOMP_DEBUG_RINGS ? "true" : "false");
+#if SNESRECOMP_DEBUG_RINGS
     uint64_t first = instruction_count > 16 ? instruction_count - 15 : 1;
     for (uint64_t sequence = first;
          sequence <= instruction_count && pos > 0 && pos < (int)sizeof(buf);
@@ -5946,6 +5948,7 @@ static void cmd_get_superfx_state(const char *args) {
                         (unsigned long long)t->sequence, t->pbr, t->r15,
                         t->opcode, t->sfr);
     }
+#endif
     if (pos > 0 && pos < (int)sizeof(buf) - 2) {
         buf[pos++] = ']';
         buf[pos++] = '}';

@@ -36,6 +36,10 @@
 
 #include "saveload.h"
 
+/* Physical execution totals, excluded from guest snapshots. */
+static uint64_t s_cx4_instructions;
+uint64_t cx4_interpreted_instructions(void) { return s_cx4_instructions; }
+
 /* Explicit width masks — see the porting note above. */
 #define M1  0x1u
 #define M2  0x3u
@@ -533,6 +537,7 @@ static void insn_rdrom(Cx4 *c, uint32_t index) {
 }
 
 static void cx4_execute_opcode(Cx4 *c, uint16_t opcode) {
+  s_cx4_instructions++;
   /* shift amounts selected by the 2-bit `ss` field of shifted-ALU opcodes */
   static const uint8_t shifts[4] = {0, 1, 8, 16};
 

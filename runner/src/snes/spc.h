@@ -56,4 +56,8 @@ int spc_runOpcode(Spc* spc);
 int spc_probePortCycle(Spc* spc);
 void spc_saveload(Spc *spc, SaveLoadInfo *sli);
 
+/* Physical process totals, including speculative/presentation execution. */
+uint64_t spc_interpreted_instructions(void);
+uint64_t spc_interpreted_probe_instructions(void);
+
 #endif

@@ -2,11 +2,12 @@
 #define SNES_DSP1_H
 
 #include <stdint.h>
+#include <stdio.h>
 
-/* Standalone builds retain the instruction-level floor by default. CMake
- * resolves SNESRECOMP_DSP1_IMPL once and supplies this numeric definition. */
+/* Native command handling is the default, including standalone callers.
+ * CMake fixes the explicit HLE/LLE selection once per build directory. */
 #ifndef SNESRECOMP_DSP1_HLE
-#define SNESRECOMP_DSP1_HLE 0
+#define SNESRECOMP_DSP1_HLE 1
 #endif
 #if SNESRECOMP_DSP1_HLE != 0 && SNESRECOMP_DSP1_HLE != 1
 #error "SNESRECOMP_DSP1_HLE must be 0 (LLE) or 1 (HLE)"
@@ -40,6 +41,8 @@ uint64_t dsp1_instructions_executed(const Dsp1 *d);
 uint64_t dsp1_host_reads(const Dsp1 *d);
 uint64_t dsp1_host_writes(const Dsp1 *d);
 uint64_t dsp1_command_count(const Dsp1 *d, uint8_t command);
+/* Process-lifetime diagnostics, excluded from guest snapshots. */
+void dsp1_report_unsupported(FILE *stream);
 
 void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *sli);
 /* Execution snapshots also restore the master-clock synchronization origin. */

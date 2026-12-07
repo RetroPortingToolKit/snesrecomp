@@ -1,3 +1,7 @@
+#include "snes/cx4.h"
+#include "snes/superfx.h"
+#include "snes/spc.h"
+#include "snes/dsp1.h"
 #include "common_cpu_infra.h"
 #include "diagnostics/replay_session.h"
 #include "audio_trace.h"
@@ -87,10 +91,47 @@ static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
 
 /* Every host registers its game here, including custom presentation loops.
  * Use the existing functional counters; no trace history or listener is needed. */
+static void rtl_report_interpreted_processor(FILE *stream, const char *processor,
+                                              const char *unit, uint64_t work) {
+  fprintf(stream, "{\"snesrecomp_processor\":{\"processor\":\"%s\","
+      "\"unit\":\"%s\",\"native\":0,\"interpreted\":%llu,"
+      "\"native_percent\":0,\"interpreted_percent\":%.4f,"
+      "\"observed\":%s,\"scope\":\"physical work including speculation/replays; native hook jobs are separate\"}}\n",
+      processor, unit, (unsigned long long)work, work ? 100.0 : 0.0, work ? "true" : "false");
+}
+
+static void rtl_report_processors(FILE *stream, const InterpExecutionShare *s) {
+  fprintf(stream, "{\"snesrecomp_processor\":{\"processor\":\"S-CPU\","
+      "\"unit\":\"modeled S-CPU bus cycles\",\"native\":%llu,"
+      "\"interpreted\":%llu,\"idle_replayed\":%llu,"
+      "\"native_percent\":%.4f,\"interpreted_percent\":%.4f,\"idle_percent\":%.4f,"
+      "\"physical_clock_cycles\":%llu,\"accounted_cycles\":%llu,\"guest_position_cycles\":%llu,"
+      "\"rounding_excess\":%llu,\"clock_rebases\":%llu,\"untracked_clock_rebases\":%llu,"
+      "\"observed\":%s,\"native_basis\":\"physical S-CPU cycles minus S-CPU interpreted and idle-replayed cycles; not host time\"}}\n",
+      (unsigned long long)s->native_cycles, (unsigned long long)s->interp_cycles,
+      (unsigned long long)s->scpu_replayed_cycles, s->aot_cycle_pct, s->interp_cycle_pct, s->idle_cycle_pct,
+      (unsigned long long)s->physical_cpu_cycles, (unsigned long long)s->accounted_cpu_cycles,
+      (unsigned long long)s->cpu_cycles, (unsigned long long)s->cycle_rounding_excess,
+      (unsigned long long)s->clock_rebases, (unsigned long long)s->untracked_clock_rebases,
+      s->accounted_cpu_cycles ? "true" : "false");
+  rtl_report_interpreted_processor(stream, "SA-1", "modeled SA-1 cycles", s->sa1_interp_cycles);
+  rtl_report_interpreted_processor(stream, "SPC700", "instructions",
+      spc_interpreted_instructions() + spc_interpreted_probe_instructions());
+  rtl_report_interpreted_processor(stream, "Super FX", "instructions", superfx_interpreted_instructions());
+  rtl_report_interpreted_processor(stream, "Cx4", "instructions", cx4_interpreted_instructions());
+  fprintf(stream, "{\"snesrecomp_processor_work_detail\":{\"spc700_primary_instructions\":%llu,"
+      "\"spc700_port_probe_instructions\":%llu,\"superfx_native_hook_handled_entries\":%llu,"
+      "\"scope\":\"hook entries are not guest instructions or a time share\"}}\n",
+      (unsigned long long)spc_interpreted_instructions(),
+      (unsigned long long)spc_interpreted_probe_instructions(),
+      (unsigned long long)superfx_native_hook_entries());
+}
+
 static void rtl_report_execution_at_exit(void) {
   snes_program_sources_report(stderr);
   PpuReportFrameServices(stderr);
   dsp_reportServices(stderr, dsp_referenceClocks());
+  dsp1_report_unsupported(stderr);
   InterpExecutionShare share;
   uint64_t native_dispatches, misses;
   InterpExecutionShareGet(&share);
@@ -122,6 +163,7 @@ static void rtl_report_execution_at_exit(void) {
       (unsigned long long)share.sa1_interp_cycles,
       (unsigned long long)share.sa1_interp_insns,
       (unsigned long long)share.native_resumes);
+  rtl_report_processors(stderr, &share);
 }
 
 void RtlRegisterGame(const RtlGameInfo *info) {
@@ -1281,7 +1323,9 @@ Snes *SnesInit(const uint8 *data, int data_size) {
    * with rax = 0). The machine is being built here; the pointer belongs here.
    * A port's own cpu_state_init() in its initialize hook, below, is harmless
    * -- same call, same moment, before snes_reset(). */
+  InterpExecutionObserveCpu();
   cpu_state_init(&g_cpu, g_ram);
+  InterpExecutionRebaseCpu();
   cart_set_master_clock_source(g_snes->cart,
                                &g_cpu.coprocessor_master_cycles);
   g_snes_cpu = g_snes->cpu;

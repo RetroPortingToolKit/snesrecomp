@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef SNESRECOMP_DEBUG_RINGS
+#define SNESRECOMP_DEBUG_RINGS 0
+#endif
+
 typedef struct SuperFxReg {
   uint16_t data;
   bool modified;
@@ -220,5 +224,9 @@ bool superfx_get_widescreen_frame(const SuperFx *fx, const uint8_t **pixels,
 /* Promote the most recently completed replay after the current PPU picture
  * has consumed the previously presented generation. */
 void superfx_latch_widescreen_frame(SuperFx *fx);
+
+/* Physical process totals, including speculative/presentation execution. */
+uint64_t superfx_interpreted_instructions(void);
+uint64_t superfx_native_hook_entries(void);
 
 #endif

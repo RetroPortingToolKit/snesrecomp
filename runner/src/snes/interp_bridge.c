@@ -239,6 +239,24 @@ static int s_idle_poll_now;
  * hand-synthesized wait loop below. They are neither interpreted nor compiled. */
 static uint64_t s_scpu_replayed_cycles;
 static uint64_t s_native_resumes;
+/* Host work counters are not guest clock positions and never rewind. */
+static uint64_t s_scpu_physical_cycles, s_scpu_cycle_origin;
+static uint64_t s_scpu_clock_rebases, s_scpu_untracked_rebases;
+void InterpExecutionObserveCpu(void) {
+    extern CpuState g_cpu;
+    const uint64_t now = g_cpu.cycles;
+    if (now >= s_scpu_cycle_origin)
+        s_scpu_physical_cycles += now - s_scpu_cycle_origin;
+    else
+        s_scpu_untracked_rebases++;
+    s_scpu_cycle_origin = now;
+}
+void InterpExecutionRebaseCpu(void) {
+    extern CpuState g_cpu;
+    s_scpu_cycle_origin = g_cpu.cycles;
+    s_scpu_clock_rebases++;
+}
+
 #define BRIDGE_CHARGE_REPLAYED(cpu_, n_) do { \
         (cpu_)->cycles += (n_); s_scpu_replayed_cycles += (n_); } while (0)
 
@@ -4632,6 +4650,7 @@ void InterpExecutionShareGet(InterpExecutionShare *out) {
     /* The S-CPU's own terms only. The SA-1 core runs the same interpreter but
      * on its own clock; it is reported separately and never enters the
      * S-CPU's share. */
+    InterpExecutionObserveCpu();
     out->interp_insns = interp816_domain_insns(INTERP816_DOMAIN_SCPU);
     out->interp_cycles = interp816_domain_cycles(INTERP816_DOMAIN_SCPU);
     out->scpu_replayed_cycles = s_scpu_replayed_cycles;
@@ -4641,20 +4660,22 @@ void InterpExecutionShareGet(InterpExecutionShare *out) {
     out->cpu_cycles = g_cpu.cycles;
     out->master_cycles = g_cpu.master_cycles;
     out->frame = snes_frame_counter;
-    /* Every cycle charged to g_cpu.cycles is interpreted (charged per opcode
-     * above), replayed (charged without an opcode), or compiled (the rest), so
-     * the subtraction cannot go negative unless g_cpu.cycles was reset while
-     * these counters were not. Guard that one case instead of wrapping. */
+    out->physical_cpu_cycles = s_scpu_physical_cycles;
+    out->clock_rebases = s_scpu_clock_rebases;
+    out->untracked_clock_rebases = s_scpu_untracked_rebases;
+    /* Physical interpreter/replay work survives restored guest clocks. Derive
+     * native modeled cycles from that same accumulated S-CPU clock domain. */
     const uint64_t not_native = out->interp_cycles + out->scpu_replayed_cycles;
-    out->native_cycles = out->cpu_cycles > not_native
-        ? out->cpu_cycles - not_native : 0;
-    double pct = out->cpu_cycles
-        ? 100.0 * (double)out->interp_cycles / (double)out->cpu_cycles : 0.0;
-    /* The interpreter's bus-cycle rounding can put it a hair over the total;
-     * a headline above 100% is a sub-percent accounting artifact. */
-    if (pct > 100.0) pct = 100.0;
-    out->interp_cycle_pct = pct;
-    out->aot_cycle_pct = out->cpu_cycles ? 100.0 - pct : 0.0;
+    out->native_cycles = out->physical_cpu_cycles > not_native
+        ? out->physical_cpu_cycles - not_native : 0;
+    out->accounted_cpu_cycles = out->native_cycles + not_native;
+    out->cycle_rounding_excess = not_native > out->physical_cpu_cycles
+        ? not_native - out->physical_cpu_cycles : 0;
+    const double scale = out->accounted_cpu_cycles
+        ? 100.0 / (double)out->accounted_cpu_cycles : 0.0;
+    out->interp_cycle_pct = (double)out->interp_cycles * scale;
+    out->aot_cycle_pct = (double)out->native_cycles * scale;
+    out->idle_cycle_pct = (double)out->scpu_replayed_cycles * scale;
 }
 
 void InterpExecutionShareDumpJson(FILE *f) {
@@ -4677,6 +4698,12 @@ void InterpExecutionShareDumpJson(FILE *f) {
             (unsigned long long)s.sa1_interp_insns,
             (unsigned long long)s.sa1_interp_cycles,
             (unsigned long long)s.native_resumes);
+    fprintf(f, "  \"execution_physical\": {\"cpu_cycles\": %llu, \"accounted_cycles\": %llu, "
+        "\"guest_position_cycles\": %llu, \"idle_cycle_pct\": %.4f, "
+        "\"rounding_excess\": %llu, \"clock_rebases\": %llu, \"untracked_clock_rebases\": %llu},\n",
+        (unsigned long long)s.physical_cpu_cycles, (unsigned long long)s.accounted_cpu_cycles,
+        (unsigned long long)s.cpu_cycles, s.idle_cycle_pct, (unsigned long long)s.cycle_rounding_excess,
+        (unsigned long long)s.clock_rebases, (unsigned long long)s.untracked_clock_rebases);
 }
 
 void Tier2CoverageDumpJson(FILE *f) {
