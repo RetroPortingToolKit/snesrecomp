@@ -304,6 +304,13 @@ struct Ppu {
   // margins. Layer bits use the PPU window layer numbering (BG1..BG4, OBJ,
   // color); window bits select W1/W2. Zero is the hardware-authentic default.
   uint8_t wsWindowExpandLayers, wsWindowExpandWindows;
+  // Presentation-only scaling of game-authored window edges across the
+  // widened frame, about the window's own centre c: native [0, c] maps onto
+  // [-extraLeftCur, c] and [c, 256] onto [c, 256 + extraRightCur]. A
+  // full-screen wipe (an iris or a shrinking box) then closes over the whole
+  // widened picture, on the same point, instead of cutting the margins off
+  // on its first frame. Same bit layout as Expand; Scale wins.
+  uint8_t wsWindowScaleLayers, wsWindowScaleWindows;
   // Strict decode of ambiguous left-margin OAM positions. A NULL hint pointer
   // disables strict mode; a zeroed hint array enables strict mode with no slots
   // explicitly allowed.
@@ -1008,6 +1015,13 @@ void PpuSetWidescreenLayerClamp(Ppu *ppu, uint8_t mask);
 // changed. Re-apply per frame; zero masks disable the policy.
 void PpuSetWidescreenWindowExpansion(Ppu *ppu, uint8_t layer_mask,
                                      uint8_t window_mask);
+
+// Scale selected game-authored PPU windows across the widened frame about
+// their own centre (see wsWindowScaleLayers). For full-screen wipes; a window
+// that frames one object would move off it. Re-apply per frame; zero masks
+// disable.
+void PpuSetWidescreenWindowScale(Ppu *ppu, uint8_t layer_mask,
+                                 uint8_t window_mask);
 
 // Fill Mode-1 background margins by reflecting or cyclically repeating the
 // authentic rendered scanline. Rendering remains layer-, priority-, window-,

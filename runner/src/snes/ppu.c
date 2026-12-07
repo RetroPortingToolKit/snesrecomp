@@ -387,6 +387,8 @@ static inline void PpuResetLayerPolicies(Ppu *ppu) {
   memset(ppu->wsViewportInsetR, 0, sizeof(ppu->wsViewportInsetR));
   ppu->wsWindowExpandLayers = 0;
   ppu->wsWindowExpandWindows = 0;
+  ppu->wsWindowScaleLayers = 0;
+  ppu->wsWindowScaleWindows = 0;
   ppu->wsViewAnchor = 0;
   ppu->wsOamFullXOn = 0;
 }
@@ -577,6 +579,12 @@ void PpuSetWidescreenWindowExpansion(Ppu *ppu, uint8_t layer_mask,
                                      uint8_t window_mask) {
   ppu->wsWindowExpandLayers = layer_mask & 0x3f;
   ppu->wsWindowExpandWindows = window_mask & 0x03;
+}
+
+void PpuSetWidescreenWindowScale(Ppu *ppu, uint8_t layer_mask,
+                                 uint8_t window_mask) {
+  ppu->wsWindowScaleLayers = layer_mask & 0x3f;
+  ppu->wsWindowScaleWindows = window_mask & 0x03;
 }
 
 void PpuSetWidescreenLayerMirror(Ppu *ppu, uint8_t mask) {
@@ -1229,6 +1237,21 @@ static void PpuWindows_Clear(PpuWindows *win, Ppu *ppu, uint layer, int y) {
   win->bits = 0;
 }
 
+// Window [l, r] of the native screen, scaled across the widened frame
+// [lo, hi) about its own centre c: [0, c] maps onto [lo, c] and [c, 256] onto
+// [c, hi]. A full-screen window becomes the full frame, and a box closing on
+// a point (an iris on the hero) still closes on that point.
+static void PpuWidescreenScaleWindow(int l, int r, int lo, int hi,
+                                     int edge_lo, int edge_hi, int *out_l,
+                                     int *out_r) {
+  const int c2 = l + r + 1;  // twice the centre
+  int nl = l, nr1 = r + 1;
+  if (c2 > 0) nl = lo + l * (c2 - 2 * lo) / c2;
+  if (c2 < 512) nr1 = (c2 + (2 * (r + 1) - c2) * (2 * hi - c2) / (512 - c2)) / 2;
+  *out_l = IntMax(nl, edge_lo);
+  *out_r = IntMin(nr1 - 1, edge_hi - 1);
+}
+
 static void PpuWindows_CalcWithExtra(PpuWindows *win, Ppu *ppu, uint layer,
                                      int y, int extra_left, int extra_right) {
   // Evaluate which spans to render based on the window settings.
@@ -1260,6 +1283,19 @@ static void PpuWindows_CalcWithExtra(PpuWindows *win, Ppu *ppu, uint layer,
       w2l = IntMax(w2l - extra_left, win->edges[0]);
       w2r = IntMin(w2r + extra_right, window_right - 1);
     }
+  }
+  if ((ppu->wsWindowScaleLayers & (1u << layer)) &&
+      (ppu->extraLeftCur || ppu->extraRightCur)) {
+    const int lo = -(int)ppu->extraLeftCur;
+    const int hi = 256 + ppu->extraRightCur;
+    if ((ppu->wsWindowScaleWindows & 1u) &&
+        ppu->window1left <= ppu->window1right)
+      PpuWidescreenScaleWindow(ppu->window1left, ppu->window1right, lo, hi,
+                               win->edges[0], window_right, &w1l, &w1r);
+    if ((ppu->wsWindowScaleWindows & 2u) &&
+        ppu->window2left <= ppu->window2right)
+      PpuWidescreenScaleWindow(ppu->window2left, ppu->window2right, lo, hi,
+                               win->edges[0], window_right, &w2l, &w2r);
   }
   bool w1_ena = (winflags & kWindow1Enabled) && w1l <= w1r;
   if (w1_ena) {
