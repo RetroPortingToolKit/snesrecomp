@@ -196,6 +196,19 @@ not depend on the training matching the play. Code the training never ran is
 optimized as cold, so train on play that reaches the parts of the game that
 matter.
 
+Run-ahead saves and loads a whole-machine snapshot every displayed frame, and
+rewind saves one every six. On a beam-frame-driver title 921,720 of the
+snapshot's 1,246,799 bytes (FFMQ) are the PPU raster journal: two fields of
+65,536 entries, almost all unused, kept at full capacity so a state is one
+size. The journal used to build that state in a fresh block, copy it, clear the
+unused entries and copy it again, on both save and load. It now streams the used
+entries and zeros straight into the snapshot and loads through one kept staging
+buffer; the bytes are unchanged. Sampling FFMQ at run-ahead 1, memory copying
+and fresh-page work in the C runtime and `ntdll` fell from 643 to 260 samples
+(about 10% to 4.5% of the main thread); the rest is copying the fixed-size
+snapshot itself. Rewind alone, at one snapshot in six frames, gained under 0.5%,
+inside run-to-run noise.
+
 For shared-host measurements, `STATE_TRACE_START_FRAME` (with the title's
 environment prefix, e.g. `SM_STATE_TRACE_START_FRAME`) can limit an existing
 state trace to the final frame. Default behavior still traces every frame.
