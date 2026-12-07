@@ -89,6 +89,14 @@ argument after `COP`/`JSR`); check those regions before trusting them.
   separately.
 - A capture's cost table is bounded; dropped samples are warned about and
   undercount the misses.
+- An instruction compiled code hands back to the interpreter (an MMIO
+  access, `MMIO remains authoritative LLE` in the generated code) counts as
+  "compiled at this width, not re-entered", and so does the rest of its
+  frame, which compiled resume does not take back. On FFMQ with compiled
+  resume and the late-NMI event stop, that was most of what remained in
+  this cause, led by an APU upload loop. Resuming right after each
+  hand-back moved 40% of it to compiled code, but cost 4-5% more host
+  time, so it was not kept.
 - The floor is what the analyzer decoded for compiled variants. On Illusion
   of Gaia, 7 of 13,018 floor locations (0.05%) sit inside instructions the
   game was recorded executing, i.e. decoded at a width or alignment the game
