@@ -365,7 +365,13 @@ function(snesrecomp_add_ios_game target)
         set(GAME_CFG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/recomp")
     endif()
 
-    add_library(${target} STATIC ${GAME_SOURCES})
+    set(_ios_game_sources ${GAME_SOURCES})
+    list(FILTER _ios_game_sources EXCLUDE REGEX
+        "(^|/)desktop/|(^|/)launcher[^/]*\\.c$|(^|/)main\\.c$")
+    if(NOT _ios_game_sources)
+        message(FATAL_ERROR "${target}: no platform-neutral iOS game sources remain after excluding desktop entry/host sources")
+    endif()
+    add_library(${target} STATIC ${_ios_game_sources})
     snesrecomp_target_ios_native_host(${target})
     target_include_directories(${target} PRIVATE
         "${GAME_GENERATED_DIR}" "${GAME_CFG_DIR}"
