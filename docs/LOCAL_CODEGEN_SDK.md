@@ -131,7 +131,7 @@ never needed:
 |------|-----------|
 | project root | also searched upward from the **executable's directory**, not just the cwd — a double-clicked zip has an unrelated cwd |
 | toolchain | `setup_needs_toolchain` + `toolchain_is_ready` / `ensure_toolchain_with_progress` / `toolchain_update_available`: finds a `cmake-clang-v1` pack (`RETCOMM_TOOLCHAIN_DIR`, `toolchain/` beside the exe, the RetComM cache) or downloads it from `TechnicallyComputers/retcomm-toolchains` into that cache; falls back to cmake/cc/python on `PATH` |
-| configure | when `build/CMakeCache.txt` is absent, `cmake -S -B -G Ninja -DCMAKE_BUILD_TYPE=Release` runs before `--build`, with the pack's `env.sh` sourced (POSIX) or `env.bat` called (the Windows deferred helper) |
+| configure | when `build/CMakeCache.txt` is absent, `cmake -S -B -G Ninja -DCMAKE_BUILD_TYPE=Release` runs before `--build`, with the pack's `env.sh` sourced (POSIX) or the settings of its `env.bat` made by the Windows deferred helper itself |
 
 `setup_wizard_supported` is set by `apply()`; without it recomp-ui keeps the
 wizard dark even with every callback wired, which is what an SNES host built
