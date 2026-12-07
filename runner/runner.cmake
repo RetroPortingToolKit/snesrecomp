@@ -1217,10 +1217,12 @@ function(snesrecomp_target_ios_native_host target)
     target_sources(${target} PRIVATE
         ${_ios_runner_sources}
         ${SNESRECOMP_RUNNER_ROOT}/src/host_engine.c
-        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_host.c)
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_host.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_post_mortem.c)
     target_include_directories(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src
         ${SNESRECOMP_RUNNER_ROOT}/src/ios
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop
         ${SNESRECOMP_RUNNER_INCLUDE_DIRS})
     target_link_libraries(${target} PRIVATE ${SNESRECOMP_RUNNER_LIBRARIES})
     target_compile_features(${target} PRIVATE c_std_11 cxx_std_17)
