@@ -8,7 +8,7 @@
 static int sequence;
 static const struct RtlGameInfo *registered_game;
 static const char *registered_rom_path;
-static uint8_t *initialized_rom;
+static const uint8_t *initialized_rom;
 static uint32_t initialized_rom_size;
 static int guest_frames;
 static uint32_t last_input;
@@ -23,10 +23,10 @@ void msu1_set_rom_path(const char *rom_path) {
   assert(sequence++ == 1);
   registered_rom_path = rom_path;
 }
-Snes *SnesInit(uint8_t *rom, uint32_t rom_size) {
+Snes *SnesInit(const uint8_t *rom, int rom_size) {
   assert(sequence++ == 2);
   initialized_rom = rom;
-  initialized_rom_size = rom_size;
+  initialized_rom_size = (uint32_t)rom_size;
   return machine;
 }
 bool RtlRunFrame(uint32_t inputs) {
