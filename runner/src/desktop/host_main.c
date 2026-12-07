@@ -1587,6 +1587,25 @@ static const SnesHostFrameOps kSharedFrameOps = {
   .end = SharedFrameEnd,
 };
 
+/* Delay-sync/netplay forward ticks use the same deterministic transaction,
+ * but intentionally bypass local Lua input transforms and run-ahead. */
+static uint32_t NetplayFrameBegin(void *context, uint32_t input,
+                                  uint32_t active_mask) {
+  (void)context;
+  return input | active_mask;
+}
+static int NetplayFrameRun(void *context, uint32_t word) {
+  (void)context;
+  snesrecomp_host_engine_run_frame(word);
+  return 0;
+}
+static const SnesHostFrameOps kNetplayFrameOps = {
+  .before = SharedFrameBefore,
+  .begin = NetplayFrameBegin,
+  .run = NetplayFrameRun,
+  .end = NULL,
+};
+
 /* Run-ahead's view of the capture above. It calls this after its last
  * speculative frame and before rewinding, so the picture the player sees is
  * the speculated one rather than the frame redrawn from the rewound state.
@@ -5619,8 +5638,8 @@ error_reading:;
           uint32 inputs = snes_netplay_published_inputs() | snes_netplay_active_mask();
           g_profile_frame = frameCtr + 1;
           HostProfileToken profile_start = ProfileStart();
-          if (game->before_run_frame) game->before_run_frame();
-          snesrecomp_host_engine_run_frame(inputs);
+          (void)snesrecomp_host_frame_execute(&kNetplayFrameOps, NULL,
+                                              inputs, 0);
           ProfileEnd(kProfileGuest, profile_start);
           frameCtr++;
           g_present_frame = frameCtr;
