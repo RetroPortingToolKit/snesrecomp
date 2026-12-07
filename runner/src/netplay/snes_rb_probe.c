@@ -16,6 +16,9 @@
  *
  * Offline. Never arm it in a netplay session — the extra frames it simulates
  * are invisible to the peer.
+ *
+ * Its snapshots use the rollback ring's own Local pair (no CRC), so it checks
+ * the format the ring stores; none of them leaves the process.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -184,7 +187,7 @@ void snes_rb_probe_after_frame(uint32_t inputs)
     snap = (uint8_t *)malloc(bound);
     if (!snap)
         return;
-    len = RtlRollbackSaveToMemory(snap, bound);
+    len = RtlRollbackSaveToMemoryLocal(snap, bound);
     if (len == 0) {
         fprintf(stderr, "rb_probe: FAIL frame=%d — snapshot save returned 0\n",
                 snes_frame_counter);
@@ -228,11 +231,11 @@ void snes_rb_probe_after_frame(uint32_t inputs)
         uint8_t *ctrl = (uint8_t *)malloc(bound);
         uint8_t *reblob = (uint8_t *)malloc(bound);
         if (ctrl && reblob) {
-            size_t ctrl_len = RtlRollbackSaveToMemory(ctrl, bound);
+            size_t ctrl_len = RtlRollbackSaveToMemoryLocal(ctrl, bound);
             size_t relen = 0;
             size_t volatile_n = 0;
-            if (RtlRollbackLoadFromMemory(snap, len))
-                relen = RtlRollbackSaveToMemory(reblob, bound);
+            if (RtlRollbackLoadFromMemoryLocal(snap, len))
+                relen = RtlRollbackSaveToMemoryLocal(reblob, bound);
             if (ctrl_len == len) {
                 size_t k;
                 for (k = 0; k < len; ++k)
@@ -282,7 +285,7 @@ void snes_rb_probe_after_frame(uint32_t inputs)
     {
         SnesStateDigestParts at_save, at_restore;
         snes_state_digest_parts(&at_save);
-        if (!RtlRollbackLoadFromMemory(snap, len)) {
+        if (!RtlRollbackLoadFromMemoryLocal(snap, len)) {
             fprintf(stderr, "rb_probe: FAIL frame=%d — round-trip restore "
                     "refused\n", snes_frame_counter);
             free(snap);
@@ -324,7 +327,7 @@ void snes_rb_probe_after_frame(uint32_t inputs)
             memcpy(tail1 + (size_t)i * tail_len,
                    (const uint8_t *)&g_snes->hPos, tail_len);
     }
-    if (!RtlRollbackLoadFromMemory(snap, len)) {
+    if (!RtlRollbackLoadFromMemoryLocal(snap, len)) {
         fprintf(stderr, "rb_probe: FAIL frame=%d — snapshot restore refused\n",
                 base_frame);
         s_active = 0;
@@ -354,7 +357,7 @@ void snes_rb_probe_after_frame(uint32_t inputs)
         SnesStateDigestParts p3;
         ProbeCycles c0, c1;
         int same23 = 1;
-        if (RtlRollbackLoadFromMemory(snap, len)) {
+        if (RtlRollbackLoadFromMemoryLocal(snap, len)) {
 #if RB_PROBE_HAVE_STATICS
             if (bad >= 0)
                 rb_probe_statics_diff(statics2);
@@ -448,7 +451,7 @@ void snes_rb_probe_after_frame(uint32_t inputs)
     }
     /* Land back where the caller left off: the probe must not consume guest
      * time, or the game it is measuring runs at the wrong speed. */
-    (void)RtlRollbackLoadFromMemory(snap, len);
+    (void)RtlRollbackLoadFromMemoryLocal(snap, len);
     s_active = 0;
     free(snap);
     free(wram1);
