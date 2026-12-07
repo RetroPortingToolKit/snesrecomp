@@ -321,3 +321,78 @@ function(snesrecomp_add_game target)
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}-package-$<CONFIG>.json"
         CONTENT "{\n  \"executable\": \"$<TARGET_FILE_NAME:${target}>\",\n  \"version\": \"${_version}\",\n  \"profile\": \"${SNESRECOMP_BUILD_PROFILE}\",\n  \"engine_path\": \"${SNESRECOMP_ENGINE_PATH}\",\n  \"debug_rings\": $<IF:${SNESRECOMP_DEBUG_RINGS},true,false>\n}\n")
 endfunction()
+
+# Native iOS engine/game archive. The caller supplies only platform-neutral
+# title sources (not its desktop main.c). The framework owns the runner subset,
+# generated program, identity, and netplay/rollback linkage.
+function(snesrecomp_add_ios_game target)
+    cmake_parse_arguments(GAME ""
+        "METADATA;GENERATED_DIR;CFG_DIR"
+        "SOURCES;INCLUDE_DIRECTORIES;DEFINITIONS;LIBRARIES"
+        ${ARGN})
+    if(GAME_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "snesrecomp_add_ios_game: unknown arguments: ${GAME_UNPARSED_ARGUMENTS}")
+    endif()
+    if(NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        message(FATAL_ERROR "snesrecomp_add_ios_game(${target}) requires an iOS toolchain")
+    endif()
+    if(NOT GAME_METADATA)
+        set(GAME_METADATA "${CMAKE_CURRENT_SOURCE_DIR}/title.json")
+    endif()
+    file(READ "${GAME_METADATA}" _ios_metadata)
+    foreach(_field executable name players identity widescreen netplay)
+        string(JSON _${_field} ERROR_VARIABLE _error GET "${_ios_metadata}" "${_field}")
+        if(_error)
+            message(FATAL_ERROR "${GAME_METADATA}: required field '${_field}': ${_error}")
+        endif()
+    endforeach()
+    if(NOT target STREQUAL _executable)
+        message(FATAL_ERROR "${GAME_METADATA}: executable '${_executable}' differs from target '${target}'")
+    endif()
+    if(NOT _players MATCHES "^[1-8]$")
+        message(FATAL_ERROR "${GAME_METADATA}: players must be 1 through 8")
+    endif()
+    if(NOT GAME_SOURCES)
+        message(FATAL_ERROR "${target}: pass platform-neutral title sources with SOURCES (exclude desktop main.c)")
+    endif()
+    if(NOT GAME_GENERATED_DIR)
+        set(GAME_GENERATED_DIR "${SNESRECOMP_GENERATED_DIR}")
+    endif()
+    if(NOT GAME_GENERATED_DIR)
+        set(GAME_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    endif()
+    if(NOT GAME_CFG_DIR)
+        set(GAME_CFG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/recomp")
+    endif()
+
+    add_library(${target} STATIC ${GAME_SOURCES})
+    snesrecomp_target_ios_native_host(${target})
+    target_include_directories(${target} PRIVATE
+        "${GAME_GENERATED_DIR}" "${GAME_CFG_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}"
+        ${GAME_INCLUDE_DIRECTORIES})
+    target_compile_features(${target} PRIVATE c_std_11 cxx_std_17)
+    target_compile_definitions(${target} PRIVATE
+        SNESRECOMP_APPLICATION_ID="${target}"
+        SNESRECOMP_GAME_NAME="${_name}"
+        SNESRECOMP_TITLE_PLAYERS=${_players}
+        SNESRECOMP_TITLE_WIDESCREEN=$<BOOL:${_widescreen}>
+        SYSTEM_VOLUME_MIXER_AVAILABLE=0 SNESRECOMP_REVERSE_DEBUG=0
+        ${GAME_DEFINITIONS})
+    target_link_libraries(${target} PRIVATE ${GAME_LIBRARIES})
+
+    string(JSON _foreign_controllers ERROR_VARIABLE _no_foreign GET "${_ios_metadata}" foreign_controllers)
+    if(NOT _no_foreign AND _foreign_controllers)
+        target_sources(${target} PRIVATE "${SNESRECOMP_RUNNER_ROOT}/src/foreign_controller.c")
+    endif()
+    snesrecomp_target_generated_code(${target} "${GAME_GENERATED_DIR}")
+    snesrecomp_rom_identity(${target} "${CMAKE_CURRENT_SOURCE_DIR}/${_identity}")
+
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _ios_version)
+    string(STRIP "${_ios_version}" _ios_version)
+    target_compile_definitions(${target} PRIVATE SNESRECOMP_BUILD_VERSION="${_ios_version}")
+
+    if(_netplay)
+        snesrecomp_enable_recomp_net(${target} NO_LAUNCHER)
+    endif()
+endfunction()
