@@ -314,6 +314,9 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
     assert_release_sources(title, build_dir)
     payloads = title_payloads(title, metadata)
+    if cmake_cache(build_dir).get("SNESRECOMP_GAMEPLAY_CONTROL", "OFF").upper() not in ("OFF", "FALSE", "NO", "0", ""):
+        raise ValueError("Player packages require gameplay controls off; rebuild with SNESRECOMP_GAMEPLAY_CONTROL=OFF")
+
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (stage, output)):
         raise ValueError("Choose release paths outside C:")
     profile = json.loads((build_dir / "snesrecomp-profile-Release.json").read_text())
@@ -477,6 +480,7 @@ def main():
     if not args.package_only:
         metadata = build(args.title, args.rom, args.build_dir, args.cache,
                          profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake,
+                         definitions=("-DSNESRECOMP_GAMEPLAY_CONTROL=OFF",),
                          metadata_file=args.metadata, content_inputs=args.content_input, content_variant=variant)
     from generated_content import prepare
     content=prepare(args.title,args.build_dir,args.rom,metadata,variant=variant,inputs=args.content_input)

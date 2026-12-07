@@ -55,7 +55,10 @@ def main() -> int:
     _run(command)
 
     profile = "debug" if args.debug else "release"
-    binary = CRATE / "target" / profile / BINARY_NAME
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", CRATE / "target"))
+    if not target.is_absolute():
+        target = CRATE / target
+    binary = target / profile / BINARY_NAME
     if not binary.is_file():
         raise RuntimeError(f"Cargo succeeded but did not create {binary}")
     # Record which sources this binary is, so a later framework update cannot

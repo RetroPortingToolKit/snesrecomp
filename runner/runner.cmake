@@ -1104,6 +1104,8 @@ function(snesrecomp_guard_header_shadowing target)
 endfunction()
 
 function(snesrecomp_target_desktop_host target)
+    find_package(Threads REQUIRED)
+    target_link_libraries(${target} PRIVATE Threads::Threads)
     # The shared desktop host owns portable shortcut bindings. A title with
     # its own host can retain its existing input model without an unused link.
     if(NOT TARGET recomp_input_core)
