@@ -203,6 +203,20 @@ uint64_t s_interp816_opcodes_run = 0; /* dev perf: per-bridge-call opcode count 
 uint64_t interp816_insns_total(void)  { return s_interp816_insns; }
 uint64_t interp816_cycles_total(void) { return s_interp816_cycles; }
 
+static uint64_t s_domain_cycles[INTERP816_DOMAIN_COUNT];
+static uint64_t s_domain_insns[INTERP816_DOMAIN_COUNT];
+void interp816_account(Interp816Domain domain, uint64_t cycles) {
+  if ((unsigned)domain >= INTERP816_DOMAIN_COUNT) return;
+  s_domain_cycles[domain] += cycles;
+  s_domain_insns[domain]++;
+}
+uint64_t interp816_domain_cycles(Interp816Domain domain) {
+  return (unsigned)domain < INTERP816_DOMAIN_COUNT ? s_domain_cycles[domain] : 0;
+}
+uint64_t interp816_domain_insns(Interp816Domain domain) {
+  return (unsigned)domain < INTERP816_DOMAIN_COUNT ? s_domain_insns[domain] : 0;
+}
+
 /* ── Always-on interpreted-execution map, by 256-byte guest page ───────────
  *
  * interp_stats answers "how much of the guest is interpreted"; it cannot

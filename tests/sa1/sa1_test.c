@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "sa1.h"
+#include "interp816.h"
 
 static int check(int condition, const char *message) {
   if (!condition) {
@@ -125,6 +126,16 @@ int main(void) {
                  "SA-1 synchronizes to the requested master clock");
   fails += check(sa1_instructions_executed(sa1) > 10,
                  "SA-1 interpreter executed the reset program");
+  /* Execution accounting: the SA-1's interpreted work lands in its own
+   * domain and never in the S-CPU's. */
+  fails += check(interp816_domain_insns(INTERP816_DOMAIN_SA1) >=
+                 sa1_instructions_executed(sa1) &&
+                 interp816_domain_cycles(INTERP816_DOMAIN_SA1) >=
+                 interp816_domain_insns(INTERP816_DOMAIN_SA1),
+                 "SA-1 interpreted cycles/instructions are counted");
+  fails += check(interp816_domain_insns(INTERP816_DOMAIN_SCPU) == 0 &&
+                 interp816_domain_cycles(INTERP816_DOMAIN_SCPU) == 0,
+                 "SA-1 work is not counted as S-CPU interpreted work");
 
   sa1_reset(sa1);
   sa1_cpu_write(sa1, 0, 0x2203, 0);

@@ -95,18 +95,44 @@ static void rtl_report_execution_at_exit(void) {
   uint64_t native_dispatches, misses;
   InterpExecutionShareGet(&share);
   cpu_dispatch_found_totals(&native_dispatches, &misses);
-  uint64_t native_cycles = share.cpu_cycles > share.interp_cycles
-      ? share.cpu_cycles - share.interp_cycles : 0;
+  /* interpreted_*, native_bus_cycles: S-CPU only (g_cpu.cycles units). The
+   * SA-1 core's interpreter work is reported under sa1_*; it used to be summed
+   * into interpreted_* and clamp native_bus_cycles to 0 on SA-1 titles. */
   fprintf(stderr, "{\"snesrecomp_execution\":{\"event\":\"exit\","
       "\"frame\":%d,\"native_dispatches\":%llu,\"dispatch_misses\":%llu,"
       "\"native_bus_cycles\":%llu,\"interpreted_bus_cycles\":%llu,"
       "\"interpreted_instructions\":%llu,\"tier_downs\":%ld,"
-      "\"native_service_fallbacks\":%u}}\n",
+      "\"native_service_fallbacks\":%u,"
+      "\"scpu_interpreted_cycles\":%llu,"
+      "\"scpu_interpreted_instructions\":%llu,"
+      "\"scpu_native_cycles\":%llu,"
+      "\"scpu_idle_replayed_cycles\":%llu,"
+      "\"sa1_interpreted_cycles\":%llu,"
+      "\"sa1_interpreted_instructions\":%llu,"
+      "\"native_resumes\":%llu}}\n",
       share.frame, (unsigned long long)native_dispatches,
-      (unsigned long long)misses, (unsigned long long)native_cycles,
+      (unsigned long long)misses, (unsigned long long)share.native_cycles,
       (unsigned long long)share.interp_cycles,
       (unsigned long long)share.interp_insns, interp_tier_hit_count(),
-      snesrecomp_execution_fallback_count());
+      snesrecomp_execution_fallback_count(),
+      (unsigned long long)share.interp_cycles,
+      (unsigned long long)share.interp_insns,
+      (unsigned long long)share.native_cycles,
+      (unsigned long long)share.scpu_replayed_cycles,
+      (unsigned long long)share.sa1_interp_cycles,
+      (unsigned long long)share.sa1_interp_insns,
+      (unsigned long long)share.native_resumes);
+  /* Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops"): the detail
+   * behind scpu_idle_replayed_cycles above. */
+  InterpIdleFfStats ff;
+  interp_bridge_idle_ff_stats(&ff);
+  fprintf(stderr, "{\"snesrecomp_idle_ff\":{\"skips\":%llu,\"iterations\":%llu,"
+      "\"instructions\":%llu,\"cycles\":%llu,\"master_clocks\":%llu,"
+      "\"model_mismatches\":%llu}}\n",
+      (unsigned long long)ff.skips, (unsigned long long)ff.iterations,
+      (unsigned long long)ff.steps, (unsigned long long)ff.cycles,
+      (unsigned long long)ff.master_clocks,
+      (unsigned long long)ff.model_mismatches);
 }
 
 void RtlRegisterGame(const RtlGameInfo *info) {
@@ -1301,6 +1327,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
           module ? module->program_digest : "",
           type < sizeof mappers/sizeof *mappers ? mappers[type] : "unknown");
       tier2_capture_set_build_digest(module ? module->build_digest : "");
+      interp_bridge_select_idle_loops(module ? module->idle_loops : NULL);
     }
 
     assert(g_rtl_game_info && "RtlRegisterGame must be called before SnesInit");
