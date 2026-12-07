@@ -62,6 +62,17 @@ class NameDecl:
     name: str
 
 
+def is_wram_pc24(pc24: int) -> bool:
+    """WRAM as the CPU addresses it: banks $7E/$7F, or $0000-$1FFF of a system
+    bank ($00-$3F, $80-$BF), which mirrors $7E:0000-$1FFF. A game that runs a
+    routine copied to low RAM usually calls it through the mirror
+    (`JSL $00:014F`), so the `ram_routine` must be declared at that address.
+    Peer: is_wram_pc24 in recompiler-rs/src/cfg.rs."""
+    bank = (pc24 >> 16) & 0xFF
+    addr = pc24 & 0xFFFF
+    return bank in (0x7E, 0x7F) or ((bank & 0x40) == 0 and addr < 0x2000)
+
+
 @dataclass
 class RamRoutine:
     """A `ram_routine <pc24> <MmXn> <hexbytes>` line: a deterministic
@@ -71,7 +82,7 @@ class RamRoutine:
     path decodes it unchanged; runtime dispatch is guarded by a live byte-match
     (g_ram_routine_guards). Source of truth: tier2_coverage.json ram_routines[]
     (deterministic, terminated entries only)."""
-    pc24: int          # absolute 24-bit WRAM entry (bank $7E/$7F)
+    pc24: int          # absolute 24-bit WRAM entry (see is_wram_pc24)
     entry_m: int       # entry M flag to emit + gate on
     entry_x: int       # entry X flag to emit + gate on
     data: bytes        # captured snapshot (length = routine length)
@@ -118,6 +129,11 @@ class BankCfg:
     exit_mx_at_per_variant: List[Tuple[int, int, int, int, int, int]] = field(default_factory=list)
     # Keep authored facts separate from auto-derived exits during regen refresh.
     declared_exit_mx_at_per_variant: List[Tuple[int, int, int, int, int, int]] = field(default_factory=list)
+    # `longjmp_slot <abs16>`: an absolute slot that only ever holds a stack
+    # pointer saved by `TSC; STA slot` in an enclosing frame. A TCS that
+    # reloads it in a function that did not save it leaves for that frame.
+    # Peer: BankCfg::longjmp_slots in recompiler-rs/src/cfg.rs.
+    longjmp_slots: List[int] = field(default_factory=list)
 
     # `exit_mx_set` directives: (bank, addr16, entry_m, entry_x, frozenset of
     # (exit_m, exit_x)). Declares that a callee entered at one variant returns
@@ -1131,6 +1147,18 @@ def load_bank_cfg(path: str) -> BankCfg:
                 cfg.exit_mx_at.append((bank_id, addr16, m_val, x_val))
                 continue
 
+            # longjmp_slot <abs16>
+            if head == 'longjmp_slot':
+                if len(tokens) != 2:
+                    raise ValueError(f"{path}: longjmp_slot needs <abs16>")
+                slot = _parse_hex(tokens[1])
+                if not 0 <= slot <= 0xFFFF:
+                    raise ValueError(
+                        f"{path}: longjmp_slot needs a 16-bit absolute address")
+                if slot not in cfg.longjmp_slots:
+                    cfg.longjmp_slots.append(slot)
+                continue
+
             # exit_mx_variant <addr24> <entry_m> <entry_x> <exit_m> <exit_x>
             if head == 'exit_mx_variant':
                 if len(tokens) != 6:
@@ -1219,11 +1247,15 @@ def load_bank_cfg(path: str) -> BankCfg:
                 if not data:
                     raise ValueError(
                         f"{path}: ram_routine {pc24:06X} has empty byte blob")
-                bank = (pc24 >> 16) & 0xFF
-                if bank not in (0x7E, 0x7F):
+                if not is_wram_pc24(pc24):
                     raise ValueError(
-                        f"{path}: ram_routine {pc24:06X} not in WRAM bank "
-                        f"$7E/$7F")
+                        f"{path}: ram_routine {pc24:06X} not in WRAM ($7E/$7F, "
+                        f"or the $0000-$1FFF low-RAM mirror of a system bank)")
+                window = 0x10000 if ((pc24 >> 16) & 0xFF) in (0x7E, 0x7F) else 0x2000
+                if (pc24 & 0xFFFF) + len(data) > window:
+                    raise ValueError(
+                        f"{path}: ram_routine {pc24:06X} runs past the end of "
+                        f"its WRAM window")
                 cfg.ram_routines.append(
                     RamRoutine(pc24=pc24, entry_m=mx[0], entry_x=mx[1],
                                data=data))

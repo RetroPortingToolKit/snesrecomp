@@ -11,7 +11,7 @@
 
 mod pointer_recovery;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -259,6 +259,39 @@ pub struct DecodeEnv<'a> {
     /// the caller graph at an unknown direct call until a later fixed-point
     /// round supplies an exact or multi-mode exit fact.
     pub stop_on_unknown_callee_exit: bool,
+    /// Probe decodes only (with `stop_on_unknown_callee_exit` false). The
+    /// exit widths discovered so far for each callee whose exit is not yet
+    /// proven: the code after such a call is decoded for exactly these widths,
+    /// and not at all for a callee with none yet. This is the tabulation
+    /// algorithm's summary-edge rule (Reps, Horwitz, Sagiv, POPL 1995): a
+    /// return site is reached only through exits already found, and each new
+    /// exit is fed back on the next round. `None` keeps the older probe
+    /// behaviour (assume the callee returns in the width it was entered with).
+    pub callee_exit_discovered: Option<&'a HashMap<(u32, u8, u8), Vec<(u8, u8)>>>,
+    /// cfg `longjmp_slot` addresses (16-bit absolute).
+    pub longjmp_slots: Option<&'a HashSet<u32>>,
+    /// Record every unknown callee exit the decode assumed through in
+    /// `unknown_callee_exit_sites`, even when not stopping at it, so the
+    /// analyzer can list each assumption the probe made.
+    pub record_unknown_callee_exits: bool,
+}
+
+/// Exit widths a probe decode may continue with after an unproven call:
+/// `None` without a discovered-exit map, else the discovered set (possibly
+/// empty, meaning no return has been found yet).
+fn discovered_callee_exits(
+    env: &DecodeEnv,
+    mapping: RomMapping,
+    target: u32,
+    m: u8,
+    x: u8,
+) -> Option<Vec<(u8, u8)>> {
+    let discovered = env.callee_exit_discovered?;
+    let found = discovered.get(&(target, m & 1, x & 1)).or_else(|| {
+        execution_mirror_bank(mapping, (target >> 16) & 0xFF)
+            .and_then(|_| discovered.get(&(target ^ 0x800000, m & 1, x & 1)))
+    });
+    Some(found.cloned().unwrap_or_default())
 }
 
 /// `indirect_call_tables` value shape: {'base': int, 'count': int, 'kind': str}.
@@ -965,13 +998,37 @@ fn labeled_successors(
                 }
             }
         }
-        if env.stop_on_unknown_callee_exit && !callee_exit_known {
+        if !callee_exit_known {
             if let Some(target_pc24) = target_pc24 {
-                let item = (insn.addr & 0xFFFFFF, target_pc24, post_m & 1, post_x & 1);
-                if !unknown_callee_exit_sites.contains(&item) {
-                    unknown_callee_exit_sites.push(item);
+                if env.stop_on_unknown_callee_exit || env.record_unknown_callee_exits {
+                    let item = (insn.addr & 0xFFFFFF, target_pc24, post_m & 1, post_x & 1);
+                    if !unknown_callee_exit_sites.contains(&item) {
+                        unknown_callee_exit_sites.push(item);
+                    }
                 }
-                return vec![];
+                if env.stop_on_unknown_callee_exit {
+                    return vec![];
+                }
+                if let Some(mut found) =
+                    discovered_callee_exits(env, mapping, target_pc24, post_m, post_x)
+                {
+                    found.sort();
+                    found.dedup();
+                    return found
+                        .into_iter()
+                        .map(|(em, ex)| {
+                            (
+                                DecodeKey::with_stack(
+                                    addr24(bank, eff_next_pc),
+                                    em & 1,
+                                    ex & 1,
+                                    post_p_stack.clone(),
+                                ),
+                                "fall",
+                            )
+                        })
+                        .collect();
+                }
             }
         }
         return vec![(
@@ -1005,19 +1062,48 @@ pub fn decode_function(
     // RTS looks like an outer-caller return (issue #323). Decode such
     // siblings through, as for a pending PHP, until no split site holds a
     // positive local stack delta.
+    //
+    // An RTS that pops a word this function pushed (PEA <cont-1> ... RTS, or
+    // a cfg `rtsstack` PHA) is a local goto, not a return. Which RTSes do
+    // that is a property of the decoded graph, so decode, solve the pushed
+    // words, and decode again with those RTSes as gotos until the set is
+    // stable. A set that keeps changing is abandoned: those RTSes stay
+    // returns and the variant keeps its unproven-nonlocal-return dependency.
     let mut through: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    let mut rts_gotos: HashMap<DecodeKey, Vec<u32>> = HashMap::new();
+    let mut rts_rounds = 0usize;
+    let mut rts_abandoned = false;
     loop {
-        let graph = decode_function_pass(rom, bank, start, entry_m, entry_x, end, env, &through);
-        let Some(sib) = env.sibling_entry_pcs else {
-            return graph;
-        };
-        let before = through.len();
-        through.extend(sibling_splits_with_pending_push(&graph, sib));
-        if through.len() == before {
+        let graph = decode_function_pass(
+            rom, bank, start, entry_m, entry_x, end, env, &through, &rts_gotos,
+        );
+        let mut changed = false;
+        if let Some(sib) = env.sibling_entry_pcs {
+            let before = through.len();
+            through.extend(sibling_splits_with_pending_push(&graph, sib));
+            changed |= through.len() != before;
+        }
+        if !rts_abandoned {
+            let found = rts_continuation_targets(&graph, env);
+            if found != rts_gotos {
+                rts_rounds += 1;
+                if rts_rounds > RTS_GOTO_MAX_ROUNDS {
+                    rts_abandoned = true;
+                    rts_gotos.clear();
+                } else {
+                    rts_gotos = found;
+                }
+                changed = true;
+            }
+        }
+        if !changed {
             return graph;
         }
     }
 }
+
+/// Re-decode rounds allowed for the pushed-continuation RTS set to settle.
+const RTS_GOTO_MAX_ROUNDS: usize = 16;
 
 /// 16-bit sibling entry PCs this graph splits at while the jumping path
 /// holds a positive local stack delta.
@@ -1054,6 +1140,7 @@ fn decode_function_pass(
     end: Option<u32>,
     env: &DecodeEnv,
     through: &std::collections::BTreeSet<u32>,
+    rts_gotos: &HashMap<DecodeKey, Vec<u32>>,
 ) -> FunctionDecodeGraph {
     let mapping = env.rom_mapping;
     let reloc: &[RelocRegion] = env.reloc_regions.unwrap_or(&[]);
@@ -1610,15 +1697,26 @@ fn decode_function_pass(
                                 None => missing_targets.push(target),
                             }
                         }
-                        if !missing_targets.is_empty() && env.stop_on_unknown_callee_exit {
-                            for target in missing_targets {
+                        if !missing_targets.is_empty()
+                            && (env.stop_on_unknown_callee_exit || env.record_unknown_callee_exits)
+                        {
+                            for &target in &missing_targets {
                                 let item = (insn.addr & 0xFFFFFF, target, site_m, site_x);
                                 if !graph.unknown_callee_exit_sites.contains(&item) {
                                     graph.unknown_callee_exit_sites.push(item);
                                 }
                             }
-                        } else {
-                            if !missing_targets.is_empty() || return_modes.is_empty() {
+                        }
+                        if missing_targets.is_empty() || !env.stop_on_unknown_callee_exit {
+                            for &target in &missing_targets {
+                                match discovered_callee_exits(env, mapping, target, site_m, site_x) {
+                                    Some(found) => return_modes.extend(found),
+                                    None => {
+                                        return_modes.insert((site_m, site_x));
+                                    }
+                                }
+                            }
+                            if return_modes.is_empty() && env.callee_exit_discovered.is_none() {
                                 return_modes.insert((site_m, site_x));
                             }
                             let mut modes: Vec<_> = return_modes.into_iter().collect();
@@ -1680,6 +1778,37 @@ fn decode_function_pass(
                 entry_x: kx,
             });
             continue;
+        }
+
+        // RTS that pops a word this function pushed (see decode_function):
+        // a value-matched local goto to popped+1. Widths and the PHP stack
+        // carry over unchanged; the two popped bytes leave the local frame.
+        if insn.mnem == "RTS" {
+            if let Some(targets) = rts_gotos.get(&key) {
+                insn.dispatch_entries = Some(targets.clone());
+                insn.dispatch_kind = Some("short".to_string());
+                insn.dispatch_idx_reg = Some('X');
+                insn.dispatch_terminal = true;
+                insn.dispatch_local_goto = true;
+                insn.dispatch_rts_pop = true;
+                let successors: Vec<DecodeKey> = targets
+                    .iter()
+                    .map(|&target| {
+                        DecodeKey::with_stack(target, key.m, key.x, key.p_stack.clone())
+                    })
+                    .collect();
+                graph.insert(DecodedInsn {
+                    key: key.clone(),
+                    insn,
+                    successors: successors.clone(),
+                });
+                for successor in successors {
+                    if !graph.contains(&successor) {
+                        worklist.push((successor, "dispatch", pc as i64));
+                    }
+                }
+                continue;
+            }
         }
 
         // Explicit PEI;RTS internal computed transfer. DKC2 stores a
@@ -1744,10 +1873,33 @@ fn decode_function_pass(
             }
         }
 
-        // cfg indirect_dispatch for RTS-stack PHA dispatchers.
+        // cfg indirect_dispatch for RTS-stack PHA dispatchers. An `rtsstack`
+        // PHA is not one: it only names the values the PHA pushes, which the
+        // pushed-word solver (stack_state_dataflow) reads.
+        if insn.mnem == "TCS" && (key.m & 1) == 0 && pc >= 3 {
+            let lda = try_rom_offset(mapping, bank, pc - 3, reloc)
+                .and_then(|o| rom.get(o..o + 3))
+                .filter(|b| b[0] == 0xAD)
+                .map(|b| u32::from(b[1]) | (u32::from(b[2]) << 8));
+            insn.longjmp_restore = lda
+                .is_some_and(|slot| env.longjmp_slots.is_some_and(|s| s.contains(&slot)));
+        }
+        if insn.mnem == "PHA" {
+            if let Some(site) = env
+                .indirect_dispatch
+                .and_then(|m| m.get(&((bank << 16) | pc)))
+                .filter(|site| site.rts_stack)
+            {
+                insn.rts_push_targets = site.targets.clone();
+            }
+        }
         if insn.mnem == "PHA" {
             let site_pc24 = (bank << 16) | pc;
-            if let Some(site) = env.indirect_dispatch.and_then(|m| m.get(&site_pc24)) {
+            if let Some(site) = env
+                .indirect_dispatch
+                .and_then(|m| m.get(&site_pc24))
+                .filter(|site| !site.rts_stack)
+            {
                 if let Some(entries) = resolve_indirect_dispatch_targets(
                     rom,
                     mapping,
@@ -1899,17 +2051,29 @@ fn decode_function_pass(
                             None => missing_targets.push(target_pc24),
                         }
                     }
+                    if !missing_targets.is_empty()
+                        && (env.stop_on_unknown_callee_exit || env.record_unknown_callee_exits)
+                    {
+                        for &target_pc24 in &missing_targets {
+                            let item = (insn.addr & 0xFFFFFF, target_pc24, site_m, site_x);
+                            if !graph.unknown_callee_exit_sites.contains(&item) {
+                                graph.unknown_callee_exit_sites.push(item);
+                            }
+                        }
+                    }
                     let labeled_succ =
                         if !missing_targets.is_empty() && env.stop_on_unknown_callee_exit {
-                            for target_pc24 in missing_targets {
-                                let item = (insn.addr & 0xFFFFFF, target_pc24, site_m, site_x);
-                                if !graph.unknown_callee_exit_sites.contains(&item) {
-                                    graph.unknown_callee_exit_sites.push(item);
-                                }
-                            }
                             Vec::new()
                         } else {
-                            if !missing_targets.is_empty() || return_modes.is_empty() {
+                            for &target_pc24 in &missing_targets {
+                                match discovered_callee_exits(env, mapping, target_pc24, site_m, site_x) {
+                                    Some(found) => return_modes.extend(found),
+                                    None => {
+                                        return_modes.insert((site_m, site_x));
+                                    }
+                                }
+                            }
+                            if return_modes.is_empty() && env.callee_exit_discovered.is_none() {
                                 return_modes.insert((site_m, site_x));
                             }
                             let mut modes: Vec<_> = return_modes.into_iter().collect();
@@ -2433,6 +2597,72 @@ fn entry_stack_restore_tcs_keys(graph: &FunctionDecodeGraph) -> HashSet<DecodeKe
     restores
 }
 
+/// Prove the frame-discard idiom `TSC; CLC; ADC #n; TCS` (also with the CLC
+/// before the TSC, and the `SEC; SBC #n` allocation form). The new S is the
+/// old S plus or minus a constant, so the local stack delta moves by that
+/// constant instead of becoming indeterminate. FFMQ drops pushed argument
+/// blocks this way before PLD/PLP/RTS. Every link must be straight-line
+/// (one predecessor), so nothing can change S or A inside the window.
+fn stack_adjust_tcs_deltas(graph: &FunctionDecodeGraph) -> HashMap<DecodeKey, i32> {
+    let mut predecessors: HashMap<DecodeKey, Vec<DecodeKey>> = HashMap::new();
+    for di in graph.insns() {
+        for successor in &di.successors {
+            if graph.contains(successor) {
+                predecessors
+                    .entry(successor.clone())
+                    .or_default()
+                    .push(di.key.clone());
+            }
+        }
+    }
+    let sole_pred = |key: &DecodeKey| -> Option<&DecodedInsn> {
+        match predecessors.get(key).map(|preds| preds.as_slice()) {
+            Some([only]) => graph.get(only),
+            _ => None,
+        }
+    };
+    let mut adjustments = HashMap::new();
+    for di in graph.insns() {
+        if di.insn.mnem != "TCS" {
+            continue;
+        }
+        let Some(arith) = sole_pred(&di.key) else {
+            continue;
+        };
+        let op = &arith.insn;
+        let (carry, sign) = match op.mnem {
+            "ADC" => ("CLC", -1),
+            "SBC" => ("SEC", 1),
+            _ => continue,
+        };
+        if op.mode != Mode::Imm || (op.m_flag & 1) != 0 || arith.successors.len() != 1 {
+            continue;
+        }
+        let Some(before) = sole_pred(&arith.key) else {
+            continue;
+        };
+        let proven = match before.insn.mnem {
+            // TSC; CLC; ADC #n; TCS
+            m if m == carry => {
+                before.successors.len() == 1
+                    && sole_pred(&before.key)
+                        .is_some_and(|tsc| tsc.insn.mnem == "TSC" && tsc.successors.len() == 1)
+            }
+            // CLC; TSC; ADC #n; TCS
+            "TSC" => {
+                before.successors.len() == 1
+                    && sole_pred(&before.key)
+                        .is_some_and(|flag| flag.insn.mnem == carry && flag.successors.len() == 1)
+            }
+            _ => false,
+        };
+        if proven {
+            adjustments.insert(di.key.clone(), sign * (op.operand & 0xFFFF) as i32);
+        }
+    }
+    adjustments
+}
+
 /// Local guest-stack deltas reaching each architectural return instruction.
 /// `None` is an indeterminate height after TCS/TXS.
 fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSet<Option<i32>>> {
@@ -2448,88 +2678,623 @@ fn stack_delta_dataflow(
     HashMap<DecodeKey, HashSet<Option<i32>>>,
     HashMap<u32, HashSet<Option<i32>>>,
 ) {
-    fn local_delta(ins: &Insn) -> Option<i32> {
-        if ins.dispatch_consumed_stack_bytes != 0 {
-            return Some(-(ins.dispatch_consumed_stack_bytes as i32));
+    // A mid-function `TSC; STA slot ... LDA slot; TCS` puts S back where it
+    // was saved, so the TCS sets the local height to the saved height. That
+    // holds only when the dataflow proves a single saved height and that DB
+    // (or D) is unchanged between save and restore; see proven_stack_restores.
+    proven_stack_restores(graph).1
+}
+
+/// DB value as seen by `db_holds_across_window`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DbValue {
+    /// The DB the save ran under.
+    AtSave,
+    Unknown,
+}
+
+/// Whether DB is provably the save's DB when the restore reads the slot.
+/// Forward over the window from the save's STA: PHB records the current DB
+/// at the byte it pushes, PLB takes back the byte it pops (unknown unless a
+/// window PHB recorded it and nothing has pushed over it since), MVN/MVP
+/// make DB unknown. Heights come from the stack dataflow; an instruction
+/// with more than one height, or an unfollowable one, forgets every
+/// recorded byte. Calls are trusted to leave DB alone, as the slot rule
+/// already trusts them with the slot.
+fn db_holds_across_window(
+    graph: &FunctionDecodeGraph,
+    c: &SavedStackRestore,
+    out_states: &HashMap<DecodeKey, HashSet<Option<i32>>>,
+    adjusting_tcs: &HashMap<DecodeKey, i32>,
+) -> bool {
+    type State = (DbValue, BTreeMap<i32, DbValue>);
+    fn merge(into: &mut State, from: &State) -> bool {
+        let before = into.clone();
+        if into.0 != from.0 {
+            into.0 = DbValue::Unknown;
         }
-        if ins.callee_stack_args != 0 {
-            return Some(-(ins.callee_stack_args as i32));
+        into.1.retain(|h, v| from.1.get(h) == Some(v));
+        *into != before
+    }
+    let single = |key: &DecodeKey| -> Option<i32> {
+        let states = out_states.get(key)?;
+        match states.iter().collect::<Vec<_>>().as_slice() {
+            [Some(h)] => Some(*h),
+            _ => None,
         }
-        if ins.mnem == "PEI" && ins.dispatch_stack_pointer {
-            return Some(0);
-        }
-        // The decoded PHA tail dispatcher consumes the synthetic PHA/RTS
-        // pair and applies SEP #$30 before its successors. The handler sees
-        // the inherited caller frame, with no additional local stack bytes.
-        if ins.mnem == "PHA" && ins.dispatch_terminal && ins.dispatch_entries.is_some() {
-            return Some(0);
-        }
-        match ins.mnem {
-            "PEA" | "PEI" | "PER" | "PHD" => Some(2),
-            "PHP" | "PHB" | "PHK" => Some(1),
-            "PHA" => Some(if (ins.m_flag & 1) != 0 { 1 } else { 2 }),
-            "PHX" | "PHY" => Some(if (ins.x_flag & 1) != 0 { 1 } else { 2 }),
-            "PLD" => Some(-2),
-            "PLP" | "PLB" => Some(-1),
-            "PLA" => Some(if (ins.m_flag & 1) != 0 { -1 } else { -2 }),
-            "PLX" | "PLY" => Some(if (ins.x_flag & 1) != 0 { -1 } else { -2 }),
-            "TCS" | "TXS" => None,
-            _ => Some(0),
+    };
+    let Some(store) = graph.get(&c.store) else {
+        return false;
+    };
+    let mut in_states: HashMap<DecodeKey, State> = HashMap::new();
+    let mut worklist = Vec::new();
+    for successor in &store.successors {
+        if c.window.contains(successor) || *successor == c.tcs {
+            in_states.insert(successor.clone(), (DbValue::AtSave, BTreeMap::new()));
+            worklist.push(successor.clone());
         }
     }
+    while let Some(key) = worklist.pop() {
+        if key == c.tcs {
+            continue;
+        }
+        let Some(d) = graph.get(&key) else {
+            continue;
+        };
+        let (mut db, mut bytes) = in_states[&key].clone();
+        let ins = &d.insn;
+        let out = single(&key);
+        let delta = adjusting_tcs.get(&key).copied().or_else(|| local_stack_delta(ins));
+        match (out, delta) {
+            (Some(top), Some(delta)) => {
+                if ins.mnem == "PLB" {
+                    db = bytes.get(&(top + 1)).copied().unwrap_or(DbValue::Unknown);
+                }
+                bytes.retain(|&h, _| h <= top);
+                if delta > 0 {
+                    for h in top - delta + 1..=top {
+                        bytes.remove(&h);
+                    }
+                    if ins.mnem == "PHB" {
+                        bytes.insert(top, db);
+                    }
+                }
+            }
+            _ => {
+                bytes.clear();
+                if ins.mnem == "PLB" {
+                    db = DbValue::Unknown;
+                }
+            }
+        }
+        if matches!(ins.mnem, "MVN" | "MVP") {
+            db = DbValue::Unknown;
+        }
+        let state = (db, bytes);
+        for successor in &d.successors {
+            if !(c.window.contains(successor) || *successor == c.tcs) {
+                continue;
+            }
+            match in_states.get_mut(successor) {
+                Some(existing) => {
+                    if merge(existing, &state) {
+                        worklist.push(successor.clone());
+                    }
+                }
+                None => {
+                    in_states.insert(successor.clone(), state.clone());
+                    worklist.push(successor.clone());
+                }
+            }
+        }
+    }
+    in_states.get(&c.tcs).is_some_and(|(db, _)| *db == DbValue::AtSave)
+}
 
-    let restoring_tcs = entry_stack_restore_tcs_keys(graph);
-    let Some(entry) = graph.entry.as_ref() else {
-        return (HashMap::new(), HashMap::new());
+/// The saved-stack restores (`TSC; STA slot ... LDA slot; TCS`) the height
+/// dataflow proves, each with the local height it restores, and the dataflow
+/// solved under them.
+///
+/// A candidate is kept when the TSC sees exactly one height H and, for an
+/// absolute slot whose window touches DB, DB is provably back at its save
+/// value when the slot is read (db_holds_across_window): then the slot still
+/// addresses the byte the save wrote. Heights come from the dataflow itself,
+/// so solve, check, and solve again until the kept set is stable.
+#[allow(clippy::type_complexity)]
+fn proven_stack_restores(
+    graph: &FunctionDecodeGraph,
+) -> (
+    HashMap<DecodeKey, i32>,
+    (
+        HashMap<DecodeKey, HashSet<Option<i32>>>,
+        HashMap<u32, HashSet<Option<i32>>>,
+    ),
+) {
+    let mut candidates = saved_stack_restore_candidates(graph);
+    let mut restores: HashMap<DecodeKey, i32> = HashMap::new();
+    for round in 0.. {
+        let result = stack_delta_dataflow_with(graph, &restores);
+        // A restore whose height keeps moving feeds back into its own save;
+        // give up on all of them rather than pick one.
+        if round > 8 {
+            let empty = HashMap::new();
+            let result = stack_delta_dataflow_with(graph, &empty);
+            return (empty, result);
+        }
+        let single = |key: &DecodeKey| -> Option<i32> {
+            let states = result.0.get(key)?;
+            match states.iter().collect::<Vec<_>>().as_slice() {
+                [Some(h)] => Some(*h),
+                _ => None,
+            }
+        };
+        let adjusting_tcs = stack_adjust_tcs_deltas(graph);
+        let mut next: HashMap<DecodeKey, i32> = HashMap::new();
+        candidates.retain(|c| {
+            let Some(saved) = single(&c.tsc) else {
+                return false;
+            };
+            let plbs_restore_db =
+                !c.db_must_hold || db_holds_across_window(graph, c, &result.0, &adjusting_tcs);
+            if plbs_restore_db {
+                next.insert(c.tcs.clone(), saved);
+            }
+            plbs_restore_db
+        });
+        if next == restores {
+            return (restores, result);
+        }
+        restores = next;
+    }
+    unreachable!()
+}
+
+/// One pushed 16-bit word: the values it may hold, or `None` when unknown.
+type PushedWord = Option<BTreeSet<u16>>;
+/// Words this function pushed and still holds, keyed by the local stack
+/// height just after the push (the word occupies heights h-1 and h).
+type PushedWords = BTreeMap<i32, PushedWord>;
+
+/// RTSes that pop a word this function pushed, with the local-goto targets
+/// (popped value + 1, in the RTS's bank).
+///
+/// A small value-set analysis over abstract stack locations (Balakrishnan &
+/// Reps, "Analyzing Memory Accesses in x86 Executables", CC 2004), on top of
+/// the height dataflow: each local height may hold a word whose possible
+/// values are known. `PEA #imm` pushes `{imm}`; a PHA at a cfg `rtsstack`
+/// site pushes its declared targets minus one; any other two-byte push is
+/// unknown. Pulls and frame discards drop the words above the new height;
+/// an unfollowable S rewrite drops everything; `STA d,S` / `STA (d,S),Y`
+/// make every held word unknown. Calls are trusted to be stack-balanced and
+/// to leave the caller's words alone, as everywhere else in this decoder.
+/// An RTS qualifies only if every height reaching it is at least 2 and the
+/// word on top is known on every path. Codegen matches the popped value at
+/// run time and hands anything unlisted to the interpreter.
+fn rts_continuation_targets(
+    graph: &FunctionDecodeGraph,
+    env: &DecodeEnv,
+) -> HashMap<DecodeKey, Vec<u32>> {
+    let mut out = HashMap::new();
+    if graph.mod_hook_barrier || !graph.insns().iter().any(|d| d.insn.mnem == "RTS") {
+        return out;
+    }
+    let (stack_restores, _) = proven_stack_restores(graph);
+    let in_states = stack_state_dataflow(graph, &stack_restores).in_states;
+
+    let mapping = graph.rom_mapping;
+    let reloc: &[RelocRegion] = env.reloc_regions.unwrap_or(&[]);
+    for di in graph.insns() {
+        if di.insn.mnem != "RTS" {
+            continue;
+        }
+        let Some(states) = in_states.get(&di.key) else {
+            continue;
+        };
+        let bank = (di.insn.addr >> 16) & 0xFF;
+        let mut targets: BTreeSet<u32> = BTreeSet::new();
+        let resolved = !states.is_empty()
+            && states.iter().all(|(height, words)| {
+                let Some(h) = *height else {
+                    return false;
+                };
+                let Some(Some(values)) = words.get(&h).filter(|_| h >= 2) else {
+                    return false;
+                };
+                values.iter().all(|&value| {
+                    let t16 = (value as u32).wrapping_add(1) & 0xFFFF;
+                    let ok = (0x8000..=0xFFFF).contains(&t16) && is_rom_address(mapping, bank, t16)
+                        || addr_in_reloc_region(bank, t16, reloc).is_some();
+                    if ok {
+                        targets.insert(addr24(bank, t16));
+                    }
+                    ok
+                })
+            });
+        if resolved {
+            out.insert(di.key.clone(), targets.into_iter().collect());
+        }
+    }
+    out
+}
+
+/// Candidate `(TCS, TSC)` pairs for a stack pointer saved to a scratch slot
+/// and restored from it later in the same function (FFMQ $00:BCEA/$00:BCFE
+/// keeps S in $0105 across a call). The entry-save form is handled by
+/// `entry_stack_restore_tcs_keys`. Nothing between the save and the restore
+/// may write the slot or change the register its address depends on (DB for
+/// absolute, D for direct page); calls are trusted to leave it alone, as
+/// every call here is trusted to be stack-balanced. A PLB in the window is
+/// recorded rather than refused: proven_stack_restores keeps the pair only
+/// if each such PLB provably puts back the DB of the save.
+struct SavedStackRestore {
+    tcs: DecodeKey,
+    tsc: DecodeKey,
+    /// The save's STA.
+    store: DecodeKey,
+    /// Instructions strictly between the save's STA and the restore.
+    window: HashSet<DecodeKey>,
+    /// Absolute slot: DB must be proven back at its save value (PLB/MVN/MVP
+    /// in the window). Direct-page slots refuse PLD/TCD outright.
+    db_must_hold: bool,
+}
+
+fn saved_stack_restore_candidates(graph: &FunctionDecodeGraph) -> Vec<SavedStackRestore> {
+    if graph.mod_hook_barrier {
+        return Vec::new();
+    }
+    let mut predecessors: HashMap<DecodeKey, Vec<DecodeKey>> = HashMap::new();
+    for di in graph.insns() {
+        for successor in &di.successors {
+            if graph.contains(successor) {
+                predecessors
+                    .entry(successor.clone())
+                    .or_default()
+                    .push(di.key.clone());
+            }
+        }
+    }
+    // (mode, slot) -> (TSC key, STA key); a slot saved twice is ambiguous.
+    let mut saves: HashMap<(Mode, u32), Option<(DecodeKey, DecodeKey)>> = HashMap::new();
+    for di in graph.insns() {
+        if di.insn.mnem != "TSC" || Some(&di.key) == graph.entry.as_ref() {
+            continue;
+        }
+        let [store_key] = di.successors.as_slice() else {
+            continue;
+        };
+        let Some(store) = graph.get(store_key) else {
+            continue;
+        };
+        let st = &store.insn;
+        if st.mnem != "STA" || (st.m_flag & 1) != 0 || !matches!(st.mode, Mode::Abs | Mode::Dp) {
+            continue;
+        }
+        let slot = (st.mode, st.operand & 0xFFFF);
+        saves
+            .entry(slot)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some((di.key.clone(), store_key.clone())));
+    }
+    let reach = |start: &DecodeKey, forward: bool| -> HashSet<DecodeKey> {
+        let mut seen = HashSet::from([start.clone()]);
+        let mut stack = vec![start.clone()];
+        while let Some(key) = stack.pop() {
+            let next: Vec<DecodeKey> = if forward {
+                graph.get(&key).map(|d| d.successors.clone()).unwrap_or_default()
+            } else {
+                predecessors.get(&key).cloned().unwrap_or_default()
+            };
+            for k in next {
+                if graph.contains(&k) && seen.insert(k.clone()) {
+                    stack.push(k);
+                }
+            }
+        }
+        seen
     };
-    let mut in_states: HashMap<DecodeKey, HashSet<Option<i32>>> =
-        HashMap::from([(entry.clone(), HashSet::from([Some(0)]))]);
+    let mut out = Vec::new();
+    for di in graph.insns() {
+        if di.insn.mnem != "TCS" {
+            continue;
+        }
+        let Some([load_key]) = predecessors.get(&di.key).map(|p| p.as_slice()) else {
+            continue;
+        };
+        let Some(load) = graph.get(load_key) else {
+            continue;
+        };
+        let ld = &load.insn;
+        if ld.mnem != "LDA" || (ld.m_flag & 1) != 0 {
+            continue;
+        }
+        let slot = (ld.mode, ld.operand & 0xFFFF);
+        let Some(Some((tsc, store))) = saves.get(&slot) else {
+            continue;
+        };
+        let after_save = reach(store, true);
+        let before_restore = reach(load_key, false);
+        let window: HashSet<DecodeKey> = after_save
+            .intersection(&before_restore)
+            .filter(|key| *key != store)
+            .cloned()
+            .collect();
+        let mut moves_db = false;
+        let mut stack_relative_store = false;
+        let clean = window.iter().filter_map(|key| graph.get(key)).all(|d| {
+            let ins = &d.insn;
+            let writes_slot = matches!(
+                ins.mnem,
+                "STA" | "STX" | "STY" | "STZ" | "INC" | "DEC" | "ASL" | "LSR" | "ROL"
+                    | "ROR" | "TRB" | "TSB"
+            ) && ins.mode == slot.0
+                && (ins.operand & 0xFFFF) == slot.1;
+            stack_relative_store |= ins.mnem == "STA" && matches!(ins.mode, Mode::Stk | Mode::StkIy);
+            let moves_base = match slot.0 {
+                Mode::Dp => matches!(ins.mnem, "PLD" | "TCD"),
+                _ => {
+                    moves_db |= matches!(ins.mnem, "PLB" | "MVN" | "MVP");
+                    false
+                }
+            };
+            !writes_slot && !moves_base
+        });
+        // A stack-relative store could rewrite a byte a PHB pushed.
+        if clean && !(stack_relative_store && moves_db) {
+            out.push(SavedStackRestore {
+                tcs: di.key.clone(),
+                tsc: tsc.clone(),
+                store: store.clone(),
+                window,
+                db_must_hold: moves_db,
+            });
+        }
+    }
+    out
+}
+
+#[allow(clippy::type_complexity)]
+fn stack_delta_dataflow_with(
+    graph: &FunctionDecodeGraph,
+    stack_restores: &HashMap<DecodeKey, i32>,
+) -> (
+    HashMap<DecodeKey, HashSet<Option<i32>>>,
+    HashMap<u32, HashSet<Option<i32>>>,
+) {
+    let flow = stack_state_dataflow(graph, stack_restores);
+    (flow.out_heights, flow.returns)
+}
+
+/// Result of `stack_state_dataflow`.
+struct StackFlow {
+    /// Local heights after each non-return instruction executes.
+    out_heights: HashMap<DecodeKey, HashSet<Option<i32>>>,
+    /// Heights reaching each architectural return, by pc.
+    returns: HashMap<u32, HashSet<Option<i32>>>,
+    /// Height -> held pushed words, reaching each instruction.
+    in_states: HashMap<DecodeKey, BTreeMap<Option<i32>, PushedWords>>,
+}
+
+/// Local stack heights, and the words this function pushed and still holds
+/// (a small value-set analysis over abstract stack locations: Balakrishnan &
+/// Reps, "Analyzing Memory Accesses in x86 Executables", CC 2004).
+///
+/// `PEA #imm` pushes `{imm}`; a cfg `rtsstack` PHA pushes its declared
+/// targets minus one; any other two-byte push is unknown. Pulls and frame
+/// discards drop the words above the new height; an unfollowable S rewrite
+/// drops everything; `STA d,S` / `STA (d,S),Y` make every held word unknown.
+/// Calls are trusted to be stack-balanced and to leave the caller's words
+/// alone, as everywhere else in this decoder. An RTS already resolved as a
+/// local goto routes each state only to the targets its popped word can
+/// select, as the emitted switch does: a state never reaches a continuation
+/// its own stack could not have named.
+fn stack_state_dataflow(
+    graph: &FunctionDecodeGraph,
+    stack_restores: &HashMap<DecodeKey, i32>,
+) -> StackFlow {
+    fn merge_words(into: &mut PushedWords, from: &PushedWords) -> bool {
+        let mut changed = false;
+        let heights: BTreeSet<i32> = into.keys().chain(from.keys()).copied().collect();
+        for h in heights {
+            let merged = match (into.get(&h), from.get(&h)) {
+                (Some(Some(a)), Some(Some(b))) => Some(a.union(b).copied().collect()),
+                _ => None,
+            };
+            if into.get(&h) != Some(&merged) {
+                into.insert(h, merged);
+                changed = true;
+            }
+        }
+        changed
+    }
+    let mut flow = StackFlow {
+        out_heights: HashMap::new(),
+        returns: HashMap::new(),
+        in_states: HashMap::new(),
+    };
+    let restoring_tcs = entry_stack_restore_tcs_keys(graph);
+    let adjusting_tcs = stack_adjust_tcs_deltas(graph);
+    let longjmps = longjmp_restore_keys(graph);
+    let Some(entry) = graph.entry.as_ref() else {
+        return flow;
+    };
+    flow.in_states
+        .insert(entry.clone(), BTreeMap::from([(Some(0), PushedWords::new())]));
     let mut worklist = vec![entry.clone()];
-    let mut returns: HashMap<u32, HashSet<Option<i32>>> = HashMap::new();
-    let mut out_states: HashMap<DecodeKey, HashSet<Option<i32>>> = HashMap::new();
     while let Some(key) = worklist.pop() {
         let Some(di) = graph.get(&key) else {
             continue;
         };
-        let states = in_states.get(&key).cloned().unwrap_or_default();
+        let states = flow.in_states.get(&key).cloned().unwrap_or_default();
         if states.is_empty() {
             continue;
         }
         let ins = &di.insn;
-        if matches!(ins.mnem, "RTS" | "RTL" | "RTI") {
-            returns
+        if is_function_return(ins) {
+            flow.returns
                 .entry(ins.addr & 0xFFFFFF)
                 .or_default()
-                .extend(states);
+                .extend(states.keys().copied());
             continue;
         }
-        let mut next_states = HashSet::new();
-        if restoring_tcs.contains(&key) {
-            next_states.insert(Some(0));
-        } else {
-            let delta = local_delta(ins);
-            for state in states {
-                next_states.insert(match (state, delta) {
-                    (Some(value), Some(change)) => Some((value + change).clamp(-64, 64)),
-                    _ => None,
-                });
+        let delta = adjusting_tcs.get(&key).copied().or_else(|| local_stack_delta(ins));
+        let pushed_value: PushedWord = match ins.mnem {
+            "PEA" => Some(BTreeSet::from([(ins.operand & 0xFFFF) as u16])),
+            "PHA" if !ins.rts_push_targets.is_empty() => Some(
+                ins.rts_push_targets
+                    .iter()
+                    .map(|&t| ((t & 0xFFFF) as u16).wrapping_sub(1))
+                    .collect(),
+            ),
+            _ => None,
+        };
+        let clobbers_stack = ins.mnem == "STA" && matches!(ins.mode, Mode::Stk | Mode::StkIy);
+        // (state after this instruction, the word an RTS goto popped)
+        let mut next: Vec<(Option<i32>, PushedWords, Option<BTreeSet<u16>>)> = Vec::new();
+        for (height, words) in states {
+            let mut popped = None;
+            let (new_height, mut new_words) = if restoring_tcs.contains(&key) {
+                (Some(0), PushedWords::new())
+            } else if let Some(&saved) = stack_restores.get(&key) {
+                let mut w = words.clone();
+                w.retain(|&at, _| at <= saved);
+                // Words between the saved height and here are discarded; a
+                // path that reached the restore below the saved height has
+                // lost what it would re-expose.
+                if height.is_none_or(|h| h < saved) {
+                    w.clear();
+                }
+                (Some(saved), w)
+            } else if longjmps.contains(&key) {
+                (Some(OUTER_FRAME_HEIGHT), PushedWords::new())
+            } else {
+                match (height, delta) {
+                    (Some(h), Some(d)) => {
+                        if ins.dispatch_rts_pop {
+                            popped = words.get(&h).cloned().flatten();
+                        }
+                        let nh = (h + d).clamp(-64, 64);
+                        let mut w = words.clone();
+                        w.retain(|&at, _| at <= nh);
+                        if d == 2 {
+                            w.insert(nh, pushed_value.clone());
+                        }
+                        (Some(nh), w)
+                    }
+                    _ => (None, PushedWords::new()),
+                }
+            };
+            if clobbers_stack {
+                for word in new_words.values_mut() {
+                    *word = None;
+                }
             }
+            flow.out_heights.entry(key.clone()).or_default().insert(new_height);
+            next.push((new_height, new_words, popped));
         }
-        out_states.entry(key.clone()).or_default().extend(next_states.iter().copied());
         for successor in &di.successors {
             if !graph.contains(successor) {
                 continue;
             }
-            let old = in_states.get(successor).cloned().unwrap_or_default();
-            let mut merged = old.clone();
-            merged.extend(next_states.iter().copied());
-            if merged != old {
-                in_states.insert(successor.clone(), merged);
+            let selector = ((successor.pc & 0xFFFF) as u16).wrapping_sub(1);
+            let target = flow.in_states.entry(successor.clone()).or_default();
+            let mut changed = false;
+            for (height, words, popped) in &next {
+                if popped.as_ref().is_some_and(|values| !values.contains(&selector)) {
+                    continue;
+                }
+                match target.get_mut(height) {
+                    Some(existing) => changed |= merge_words(existing, words),
+                    None => {
+                        target.insert(*height, words.clone());
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
                 worklist.push(successor.clone());
             }
         }
     }
-    (out_states, returns)
+    flow
+}
+
+/// Local height for S reloaded into an enclosing frame (a longjmp). It sits
+/// at the clamp floor, so everything after it reads as an outer caller's
+/// frame: its returns belong to that caller (return_site_is_partial_nlr),
+/// exactly as for any return that has already consumed caller bytes.
+const OUTER_FRAME_HEIGHT: i32 = -64;
+
+/// TCS keys that reload a cfg `longjmp_slot` (sole predecessor the LDA the
+/// decoder stamped them for). A proven local save/restore of the same slot
+/// takes precedence (proven_stack_restores is consulted first).
+fn longjmp_restore_keys(graph: &FunctionDecodeGraph) -> HashSet<DecodeKey> {
+    let stamped: Vec<&DecodedInsn> =
+        graph.insns().iter().filter(|d| d.insn.longjmp_restore).collect();
+    if stamped.is_empty() {
+        return HashSet::new();
+    }
+    let mut predecessors: HashMap<&DecodeKey, Vec<&DecodedInsn>> = HashMap::new();
+    for di in graph.insns() {
+        for successor in &di.successors {
+            predecessors.entry(successor).or_default().push(di);
+        }
+    }
+    stamped
+        .into_iter()
+        .filter(|tcs| {
+            let lda_pc = (tcs.insn.addr & 0xFFFFFF).wrapping_sub(3);
+            predecessors.get(&tcs.key).is_some_and(|preds| {
+                !preds.is_empty()
+                    && preds.iter().all(|p| {
+                        p.insn.mnem == "LDA"
+                            && p.insn.mode == Mode::Abs
+                            && (p.insn.addr & 0xFFFFFF) == lda_pc
+                    })
+            })
+        })
+        .map(|tcs| tcs.key.clone())
+        .collect()
+}
+
+/// An architectural return from the function being summarized. An RTS the
+/// decoder proved to pop this function's own pushed word is a local goto.
+fn is_function_return(ins: &Insn) -> bool {
+    matches!(ins.mnem, "RTS" | "RTL" | "RTI") && !ins.dispatch_rts_pop
+}
+
+/// Local guest-stack height change of one decoded instruction; `None` for an
+/// S rewrite the dataflow cannot follow (TCS/TXS).
+fn local_stack_delta(ins: &Insn) -> Option<i32> {
+    if ins.dispatch_rts_pop {
+        return Some(-2);
+    }
+    if ins.dispatch_consumed_stack_bytes != 0 {
+        return Some(-(ins.dispatch_consumed_stack_bytes as i32));
+    }
+    if ins.callee_stack_args != 0 {
+        return Some(-(ins.callee_stack_args as i32));
+    }
+    if ins.mnem == "PEI" && ins.dispatch_stack_pointer {
+        return Some(0);
+    }
+    // The decoded PHA tail dispatcher consumes the synthetic PHA/RTS
+    // pair and applies SEP #$30 before its successors. The handler sees
+    // the inherited caller frame, with no additional local stack bytes.
+    if ins.mnem == "PHA" && ins.dispatch_terminal && ins.dispatch_entries.is_some() {
+        return Some(0);
+    }
+    match ins.mnem {
+        "PEA" | "PEI" | "PER" | "PHD" => Some(2),
+        "PHP" | "PHB" | "PHK" => Some(1),
+        "PHA" => Some(if (ins.m_flag & 1) != 0 { 1 } else { 2 }),
+        "PHX" | "PHY" => Some(if (ins.x_flag & 1) != 0 { 1 } else { 2 }),
+        "PLD" => Some(-2),
+        "PLP" | "PLB" => Some(-1),
+        "PLA" => Some(if (ins.m_flag & 1) != 0 { -1 } else { -2 }),
+        "PLX" | "PLY" => Some(if (ins.x_flag & 1) != 0 { -1 } else { -2 }),
+        "TCS" | "TXS" => None,
+        _ => Some(0),
+    }
 }
 
 /// Deterministic structured diagnostic for the env-gated solver snapshot.
@@ -2573,13 +3338,18 @@ fn return_site_is_partial_nlr(
         )
 }
 
+/// Exit-equation dependency recorded when some RTS/RTL may pop a frame this
+/// variant did not receive (an unproven nonlocal return). It names no callee:
+/// it can never become known, so the variant's exit stays unsolved.
+pub const NONLOCAL_RETURN_DEPENDENCY: (u32, u8, u8) = (0xFFFF_FFFF, 0, 0);
+
 fn has_unproven_nonlocal_return(
     graph: &FunctionDecodeGraph,
     states_by_pc: &HashMap<u32, HashSet<Option<i32>>>,
 ) -> bool {
     for di in graph.insns() {
         let ins = &di.insn;
-        if !matches!(ins.mnem, "RTS" | "RTL" | "RTI") {
+        if !is_function_return(ins) {
             continue;
         }
         let frame = return_frame_size(ins);
@@ -2610,12 +3380,12 @@ pub fn function_exit_mx_equation(
     let mut dependencies = HashSet::new();
     let return_states = return_stack_delta_states(graph);
     if has_unproven_nonlocal_return(graph, &return_states) {
-        dependencies.insert((0xFFFFFFFF, 0, 0));
+        dependencies.insert(NONLOCAL_RETURN_DEPENDENCY);
     }
 
     for di in graph.insns() {
         let ins = &di.insn;
-        if matches!(ins.mnem, "RTS" | "RTL" | "RTI") {
+        if is_function_return(ins) {
             if return_site_is_partial_nlr(ins, &return_states) {
                 continue;
             }
@@ -2752,7 +3522,7 @@ pub fn analyze_function_exit_mx(
 
     for di in graph.insns() {
         let ins = &di.insn;
-        if ins.mnem == "RTS" || ins.mnem == "RTL" || ins.mnem == "RTI" {
+        if is_function_return(ins) {
             if return_site_is_partial_nlr(ins, &return_states) {
                 continue;
             }
@@ -2876,7 +3646,7 @@ pub fn analyze_function_exit_mx_modes_with_sets(
     let mut modes: HashSet<(u8, u8)> = HashSet::new();
     for di in graph.insns() {
         let ins = &di.insn;
-        if ins.mnem == "RTS" || ins.mnem == "RTL" || ins.mnem == "RTI" {
+        if is_function_return(ins) {
             if return_site_is_partial_nlr(ins, &return_states) {
                 continue;
             }
@@ -4651,6 +5421,41 @@ mod tests {
     }
 
     #[test]
+    fn tsc_adc_tcs_discards_a_known_frame() {
+        // REP #$30 ; PHD ; PEA ; PEA ; <discard 4> ; PLD ; RTS -- FFMQ drops a
+        // pushed argument block with TSC/CLC/ADC #n/TCS before returning.
+        let frame = |discard: [u8; 2]| {
+            let mut bytes = vec![
+                0xC2, 0x30, // REP #$30
+                0x0B, // PHD
+                0xF4, 0x34, 0x12, // PEA $1234
+                0xF4, 0x78, 0x56, // PEA $5678
+            ];
+            bytes.extend_from_slice(&discard); // TSC ; CLC (either order)
+            bytes.extend_from_slice(&[
+                0x69, 0x04, 0x00, // ADC #$0004
+                0x1B, // TCS
+                0x2B, // PLD
+                0x60, // RTS at $8010
+            ]);
+            rom_at_8000(&bytes)
+        };
+        for (discard, expected) in [
+            ([0x3B, 0x18], Some(0)), // TSC ; CLC
+            ([0x18, 0x3B], Some(0)), // CLC ; TSC
+            ([0x3B, 0xEA], None),    // TSC ; NOP -- carry unknown
+        ] {
+            let rom = frame(discard);
+            let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+            assert_eq!(
+                function_return_stack_delta_states(&graph).get(&0x008010),
+                Some(&vec![expected]),
+                "discard bytes {discard:02X?}"
+            );
+        }
+    }
+
+    #[test]
     fn hle_pc_is_a_boundary_for_fall_through_and_in_range_jumps() {
         // $8000: NOP ; NOP falls into $8002 (hle). $8010: BRA $8002 from a
         // function whose explicit end: range covers the hle PC.
@@ -5326,5 +6131,175 @@ mod tests {
             .insn
             .dispatch_entries
             .is_none());
+    }
+
+    /// The one decoded instruction at 24-bit `pc24`.
+    fn insn_at(graph: &FunctionDecodeGraph, pc24: u32) -> &DecodedInsn {
+        let found: Vec<_> = graph
+            .insns()
+            .iter()
+            .filter(|d| d.insn.addr & 0xFFFFFF == pc24)
+            .collect();
+        assert_eq!(found.len(), 1, "{pc24:06X}");
+        found[0]
+    }
+
+    fn pea_continuation_rom() -> Vec<u8> {
+        rom_at_8000(&[
+            0xF4, 0x05, 0x80, // PEA $8005 ; continuation $8006
+            0x60, // RTS ; local goto
+            0x00, 0x00, // never executed
+            0xC2, 0x20, // $8006: REP #$20
+            0x60, // RTS ; the real return
+        ])
+    }
+
+    #[test]
+    fn pea_rts_is_a_local_goto() {
+        let graph = decode_function(&pea_continuation_rom(), 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        let goto = insn_at(&graph, 0x008003);
+        assert!(goto.insn.dispatch_rts_pop);
+        assert_eq!(goto.insn.dispatch_entries, Some(vec![0x008006]));
+        assert_eq!(analyze_function_exit_mx(&graph, None), (Some(0), Some(1)));
+        let (local_modes, dependencies) = function_exit_mx_equation(&graph);
+        assert_eq!(local_modes, HashSet::from([(0, 1)]));
+        assert!(!dependencies.contains(&NONLOCAL_RETURN_DEPENDENCY));
+    }
+
+    #[test]
+    fn unknown_pushed_word_stays_an_unproven_return() {
+        let rom = rom_at_8000(&[
+            0xC2, 0x20, // REP #$20
+            0xAD, 0x00, 0x02, // LDA $0200
+            0x48, // PHA
+            0x60, // RTS
+        ]);
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        assert!(!insn_at(&graph, 0x008006).insn.dispatch_rts_pop);
+        assert!(function_exit_mx_equation(&graph).1.contains(&NONLOCAL_RETURN_DEPENDENCY));
+    }
+
+    #[test]
+    fn rtsstack_pha_names_its_pushed_continuations() {
+        let mut bytes = vec![0u8; 0x10];
+        bytes[..9].copy_from_slice(&[
+            0xC2, 0x20, // REP #$20
+            0xAD, 0x00, 0x02, // LDA $0200 ; target-1, from RAM
+            0x48, // PHA ; cfg rtsstack
+            0xE2, 0x20, // SEP #$20
+            0x60, // RTS
+        ]);
+        bytes[0x0C] = 0x60;
+        bytes[0x0E] = 0x60;
+        let rom = rom_at_8000(&bytes);
+        let dispatch = HashMap::from([(
+            0x008005,
+            IndirectDispatchSite {
+                count: 2,
+                idx_reg: 'X',
+                table_bases: vec![],
+                ptr_call: false,
+                return_pc: None,
+                frame_size: None,
+                pointer_match: false,
+                popped_call_frame: false,
+                rts_stack: true,
+                targets: vec![0x00800C, 0x00800E],
+            },
+        )]);
+        let env = DecodeEnv {
+            indirect_dispatch: Some(&dispatch),
+            ..DecodeEnv::default()
+        };
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &env);
+        assert_eq!(insn_at(&graph, 0x008005).insn.rts_push_targets, vec![0x00800C, 0x00800E]);
+        let goto = insn_at(&graph, 0x008008);
+        assert!(goto.insn.dispatch_rts_pop);
+        assert_eq!(goto.insn.dispatch_entries, Some(vec![0x00800C, 0x00800E]));
+        assert_eq!(analyze_function_exit_mx(&graph, None), (Some(1), Some(1)));
+    }
+
+    #[test]
+    fn goto_routes_each_stack_only_to_its_own_target() {
+        // Path A has an extra word under its continuation. Routing keeps it
+        // away from $8019, so both final RTSes are balanced returns.
+        let rom = rom_at_8000(&[
+            0xC2, 0x30, // REP #$30
+            0xAD, 0x00, 0x02, // LDA $0200
+            0xF0, 0x08, // BEQ $800F
+            0x48, // PHA ; path A: extra word
+            0xF4, 0x15, 0x80, // PEA $8015 ; continuation $8016
+            0x4C, 0x12, 0x80, // JMP $8012
+            0x00,
+            0xF4, 0x18, 0x80, // $800F: PEA $8018 ; continuation $8019
+            0x60, // $8012: RTS ; joined goto
+            0x00, 0x00, 0x00,
+            0x68, // $8016: PLA
+            0x60, // $8017: RTS
+            0x00,
+            0x60, // $8019: RTS
+        ]);
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        let goto = insn_at(&graph, 0x008012);
+        assert!(goto.insn.dispatch_rts_pop);
+        assert_eq!(goto.insn.dispatch_entries, Some(vec![0x008016, 0x008019]));
+        let (local_modes, dependencies) = function_exit_mx_equation(&graph);
+        assert_eq!(local_modes, HashSet::from([(0, 0)]));
+        assert!(!dependencies.contains(&NONLOCAL_RETURN_DEPENDENCY));
+    }
+
+    #[test]
+    fn saved_stack_restore_across_phb_plb() {
+        let rom = rom_at_8000(&[
+            0xC2, 0x20, // REP #$20
+            0x3B, // TSC
+            0x8D, 0x05, 0x01, // STA $0105
+            0xF4, 0x00, 0x00, // PEA $0000
+            0x8B, // PHB
+            0xAB, // PLB ; puts back the byte its own PHB pushed
+            0xAD, 0x05, 0x01, // LDA $0105
+            0x1B, // TCS
+            0x60, // RTS
+        ]);
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        assert_eq!(analyze_function_exit_mx(&graph, None), (Some(0), Some(1)));
+    }
+
+    #[test]
+    fn saved_stack_restore_refused_when_plb_changes_db() {
+        let rom = rom_at_8000(&[
+            0xC2, 0x20, // REP #$20
+            0x3B, // TSC
+            0x8D, 0x05, 0x01, // STA $0105
+            0xF4, 0x00, 0x00, // PEA $0000
+            0xAB, // PLB ; DB := a pushed constant byte
+            0xAD, 0x05, 0x01, // LDA $0105
+            0x1B, // TCS
+            0x60, // RTS
+        ]);
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        assert_eq!(analyze_function_exit_mx(&graph, None), (None, None));
+    }
+
+    #[test]
+    fn longjmp_slot_tcs_returns_to_an_outer_frame() {
+        let rom = rom_at_8000(&[
+            0xC2, 0x20, // REP #$20
+            0xAD, 0x05, 0x01, // LDA $0105 ; S saved by an enclosing frame
+            0x1B, // TCS
+            0x6B, // RTL
+        ]);
+        let plain = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        assert!(function_exit_mx_equation(&plain).1.contains(&NONLOCAL_RETURN_DEPENDENCY));
+        let slots = HashSet::from([0x0105u32]);
+        let env = DecodeEnv {
+            longjmp_slots: Some(&slots),
+            ..DecodeEnv::default()
+        };
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &env);
+        assert!(insn_at(&graph, 0x008005).insn.longjmp_restore);
+        let (local_modes, dependencies) = function_exit_mx_equation(&graph);
+        assert!(local_modes.is_empty());
+        assert!(!dependencies.contains(&NONLOCAL_RETURN_DEPENDENCY));
     }
 }

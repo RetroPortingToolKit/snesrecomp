@@ -61,6 +61,16 @@ pub struct NameDecl {
     pub name: String,
 }
 
+/// WRAM as the CPU addresses it: banks $7E/$7F, or $0000-$1FFF of a system
+/// bank ($00-$3F, $80-$BF), which mirrors $7E:0000-$1FFF. A game that runs a
+/// routine copied to low RAM usually calls it through the mirror (`JSL
+/// $00:014F`), so the `ram_routine` must be declared at that address.
+pub fn is_wram_pc24(pc24: u32) -> bool {
+    let bank = (pc24 >> 16) & 0xFF;
+    let addr = pc24 & 0xFFFF;
+    bank == 0x7E || bank == 0x7F || ((bank & 0x40) == 0 && addr < 0x2000)
+}
+
 /// A `ram_routine <pc24> <MmXn> <hexbytes>` directive: a deterministic
 /// runtime-generated routine resident in WRAM ($7E/$7F) whose captured bytes
 /// are literally recompiled (LLE) as an AOT body. The bytes are appended to the
@@ -70,7 +80,7 @@ pub struct NameDecl {
 /// ram_routines[] (deterministic, terminated entries only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RamRoutine {
-    pub pc24: u32,      // absolute 24-bit WRAM entry (bank $7E/$7F)
+    pub pc24: u32,      // absolute 24-bit WRAM entry (see is_wram_pc24)
     pub entry_m: u8,    // entry M flag to emit + gate on
     pub entry_x: u8,    // entry X flag to emit + gate on
     pub bytes: Vec<u8>, // captured snapshot (length = routine length)
@@ -127,6 +137,10 @@ pub struct BankCfg {
     /// width per variant) can express. Feeds `callee_exit_mx_modes`, which the
     /// decoder already forks the post-call continuation on.
     pub exit_mx_set: Vec<(u8, u32, u8, u8, Vec<(u8, u8)>)>,
+    /// `longjmp_slot <abs16>`: an absolute slot that only ever holds a stack
+    /// pointer saved by `TSC; STA slot` in an enclosing frame. A TCS that
+    /// reloads it in a function that did not save it leaves for that frame.
+    pub longjmp_slots: Vec<u32>,
     pub auto_vectors: bool,
     pub indirect_dispatch: Vec<IndirectDispatch>,
     pub inline_dispatch_loops: BTreeSet<u32>,
@@ -964,6 +978,20 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
             }
             continue;
         }
+        // longjmp_slot <abs16>
+        if head == "longjmp_slot" {
+            if tokens.len() != 2 {
+                return Err(format!("{path}: longjmp_slot needs <abs16>"));
+            }
+            let slot = parse_hex(tokens[1])?;
+            if slot > 0xffff {
+                return Err(format!("{path}: longjmp_slot needs a 16-bit absolute address"));
+            }
+            if !cfg.longjmp_slots.contains(&slot) {
+                cfg.longjmp_slots.push(slot);
+            }
+            continue;
+        }
         // exit_mx_variant <addr24> <entry_m> <entry_x> <exit_m> <exit_x>
         if head == "exit_mx_variant" {
             if tokens.len() != 6 {
@@ -1104,10 +1132,17 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                     "{path}: ram_routine {pc24:06X} has empty byte blob"
                 ));
             }
-            let bank = (pc24 >> 16) & 0xFF;
-            if bank != 0x7E && bank != 0x7F {
+            if !is_wram_pc24(pc24) {
                 return Err(format!(
-                    "{path}: ram_routine {pc24:06X} not in WRAM bank $7E/$7F"
+                    "{path}: ram_routine {pc24:06X} not in WRAM ($7E/$7F, or the                      $0000-$1FFF low-RAM mirror of a system bank)"
+                ));
+            }
+            if (pc24 & 0xFFFF) as usize + bytes.len() > 0x10000
+                || (!matches!((pc24 >> 16) & 0xFF, 0x7E | 0x7F)
+                    && (pc24 & 0xFFFF) as usize + bytes.len() > 0x2000)
+            {
+                return Err(format!(
+                    "{path}: ram_routine {pc24:06X} runs past the end of its WRAM window"
                 ));
             }
             cfg.ram_routines.push(RamRoutine {
@@ -1325,6 +1360,33 @@ mod tests {
         assert!(parse_bank_cfg("bank = 00\nram_routine 7F8000 M1X1 A9F0F\n", "t").is_err());
         // Bad variant token is rejected.
         assert!(parse_bank_cfg("bank = 00\nram_routine 7F8000 Q9Z9 6B\n", "t").is_err());
+    }
+
+    #[test]
+    fn ram_routine_accepts_the_low_ram_mirror() {
+        // A routine copied to low WRAM and called through a system bank's
+        // $0000-$1FFF mirror (FFMQ's JSL $00:014F stubs).
+        let cfg = parse_bank_cfg("bank = 00
+ram_routine 00014F M0X0 229F96006B
+", "t").unwrap();
+        assert_eq!(cfg.ram_routines[0].pc24, 0x00014F);
+        assert!(parse_bank_cfg("bank = 00
+ram_routine 801FFC M1X1 EAEAEA6B
+", "t").is_ok());
+        // Past the 8 KiB mirror, or in a bank with no WRAM mirror: rejected.
+        assert!(parse_bank_cfg("bank = 00
+ram_routine 001FFE M1X1 EAEA6B
+", "t").is_err());
+        assert!(parse_bank_cfg("bank = 00
+ram_routine 00200 M1X1 6B
+", "t").is_ok());
+        assert!(parse_bank_cfg("bank = 00
+ram_routine 002000 M1X1 6B
+", "t").is_err());
+        assert!(parse_bank_cfg("bank = 00
+ram_routine 40014F M1X1 6B
+", "t").is_err());
+        assert!(is_wram_pc24(0x7E2000) && is_wram_pc24(0xBF0000) && !is_wram_pc24(0xC00000));
     }
 
     #[test]

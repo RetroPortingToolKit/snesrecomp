@@ -1569,7 +1569,13 @@ def _emit_indirect_dispatch(insn) -> List[str]:
         lines = [
             "{ /* local computed-goto dispatch: recovered same-function runway */",
         ]
-        if getattr(insn, 'dispatch_stack_pointer', False):
+        if getattr(insn, 'dispatch_rts_pop', False):
+            lines.append("  uint16 _target;")
+            lines += [f"  {ln}" for ln in emitter_helpers.pop_word_assign("_target")]
+            lines.append(
+                "  _target = (uint16)(_target + 1u);"
+                "  /* RTS pops this function's pushed continuation-1 */")
+        elif getattr(insn, 'dispatch_stack_pointer', False):
             lines.append(
                 f"  uint16 _target = (uint16)(cpu_read16(cpu, 0x00, "
                 f"(uint16)(cpu->D + 0x{ptr:04x})) + 1u);"

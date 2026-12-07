@@ -21,6 +21,11 @@ _BUS_CALL = re.compile(r"\bcpu_(?:read|write)(8|16)\(")
 def data_bytes(insn):
     """Known architectural data bytes, or None for conservative fallback."""
     name, mode = insn.mnem, insn.mode
+    if name == "RTS" and getattr(insn, "dispatch_rts_pop", False):
+        # A pushed-continuation RTS goto (decoder _rts_continuation_targets)
+        # makes exactly a plain RTS's bus accesses: one two-byte stack pull.
+        # Its target is matched from that pulled value; no pointer is read.
+        return 2
     if name in _SPECIAL or getattr(insn, "dispatch_entries", None):
         return None
     if name in {"JSR", "JMP"} and mode not in {d.ABS, d.LONG}:
