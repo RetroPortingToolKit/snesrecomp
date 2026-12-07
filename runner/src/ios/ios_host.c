@@ -3,7 +3,11 @@
 int snesrecomp_ios_host_start(SnesIOSHostState *s, const SnesIOSHostGame *g) {
   if (!s || !g || !g->display_name || !g->callbacks.run_frame) return -1;
   memset(s, 0, sizeof(*s)); s->game = g; s->running = s->active = 1;
-  if (g->callbacks.start && g->callbacks.start(g->context) != 0) { s->running = 0; return -1; }
+  if (g->callbacks.start && g->callbacks.start(g->context) != 0) {
+    if (g->callbacks.stop) g->callbacks.stop(g->context);
+    s->running = 0;
+    return -1;
+  }
   s->started = 1;
   if (g->callbacks.set_active) g->callbacks.set_active(g->context, 1);
   return 0;
