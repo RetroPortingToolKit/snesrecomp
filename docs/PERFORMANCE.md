@@ -166,8 +166,14 @@ makes no calls, and `snes_refresh_charge` absorbs the refresh-point helpers.
 On FFMQ (Clang 22, MinGW, `ld.lld`; compiled resume and the late-NMI event
 stop; two bridged 3,000-frame points, three runs each) main-thread CPU time
 fell 7.6% and 10.1% (medians), and WRAM was byte-identical every frame at three
-points. The FFMQ build took 32-45 s either way. Other titles, GCC and MSVC are
-unmeasured; configure stops if the toolchain cannot link-time optimize.
+points. The FFMQ build took 32-45 s either way. Five more titles, each a fresh
+`setup_project.sh` port built both ways and run 6,000 frames from boot on one
+input script (main-thread CPU, interleaved runs, medians): Chrono Trigger -14%
+(3 runs each), Mega Man X -12% (3), Super Mario Kart with DSP-1 -8% (4), Super
+Mario World -6% (8) and Kirby Super Star with SA-1 -6% (4). Every pair was
+faster but one SMW run, and every title's WRAM trace was byte-identical every
+frame. LTO added 2-14 s to those ports' fresh builds (13-22 s without). GCC and
+MSVC are unmeasured; configure stops if the toolchain cannot link-time optimize.
 
 For shared-host measurements, `STATE_TRACE_START_FRAME` (with the title's
 environment prefix, e.g. `SM_STATE_TRACE_START_FRAME`) can limit an existing
