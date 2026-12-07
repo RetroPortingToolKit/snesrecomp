@@ -1,6 +1,7 @@
 #include "host_engine.h"
 
 #include <limits.h>
+#include <stddef.h>
 
 #include "common_cpu_infra.h"
 #include "common_rtl.h"
