@@ -23,6 +23,14 @@ echo "=== shared machine boot transaction ==="
     -o "$OUT/host_machine_test"
 "$OUT/host_machine_test"
 
+echo "=== shared engine boot and guest-frame entry points ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/host_engine_test.c" \
+    "$ROOT/runner/src/desktop/host_engine.c" \
+    -o "$OUT/host_engine_test"
+"$OUT/host_engine_test"
+
 LAUNCHER_LIBS=""
 NET_LIBS=""
 GC_SECTIONS_LINKER="-Wl,--gc-sections"
