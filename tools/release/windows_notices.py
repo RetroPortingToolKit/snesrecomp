@@ -10,6 +10,8 @@ import re
 import shutil
 import sys
 
+from .static_notices import static_third_party
+
 
 def digest(path):
     with path.open('rb') as stream:
@@ -184,37 +186,6 @@ def static_library_evidence(stage, attributed):
             evidence += sorted(s for s in symbols if re.search(pattern, s))[:3]
             if evidence:
                 found.setdefault(library, []).append((relative, evidence[:3]))
-    return found
-
-
-def static_third_party(stage, attributed):
-    """Committed upstream notices for third-party code found in shipped PEs.
-
-    The catalog pins the exact version by binary evidence. Code that is
-    recognised but at an unreviewed version stops packaging.
-    """
-    root = Path(__file__).with_name('licenses') / 'static'
-    catalog = json.loads((root / 'SOURCES.json').read_text(encoding='utf-8'))
-    found = []
-    for binary in sorted(stage.rglob('*')):
-        relative = binary.relative_to(stage).as_posix()
-        if (not binary.is_file() or binary.is_symlink() or relative in attributed or
-                relative.split('/', 1)[0] == 'licenses'):
-            continue
-        with binary.open('rb') as stream:
-            if stream.read(2) != b'MZ':
-                continue
-        data = binary.read_bytes()
-        for name, entry in catalog.items():
-            if not any(re.search(marker.encode('latin-1'), data) for marker in entry['markers']):
-                continue
-            if not all(re.search(item.encode('latin-1'), data) for item in entry['evidence']):
-                raise ValueError(f'Unreviewed version of statically linked {entry["component"]} in {relative}')
-            for notice in entry['notices']:
-                source = root / notice['file']
-                if source.is_symlink() or not source.is_file() or digest(source) != notice['sha256']:
-                    raise ValueError(f'Static library notice differs from its provenance: {notice["file"]}')
-            found.append((relative, name, entry))
     return found
 
 

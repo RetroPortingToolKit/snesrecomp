@@ -286,7 +286,7 @@ def bundle_linux_runtime(executable, stage, *, write_launcher=True):
     # Keep the system's C runtime and graphics/audio drivers. Bundle the rest
     # of the ELF dependency closure resolved for this build, including SDL.
     system = re.compile(r"^(linux-vdso|ld-linux|lib(c|m|dl|pthread|rt|resolv|util)\.so|lib(GL|EGL|GLX|GLdispatch|vulkan|drm|asound|pulse|wayland|X11|xcb))")
-    pending, copied = [executable], set()
+    pending, copied, libraries = [executable], set(), {}
     while pending:
         result = subprocess.run(["ldd", str(pending.pop())], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
@@ -300,7 +300,10 @@ def bundle_linux_runtime(executable, stage, *, write_launcher=True):
             destination = stage / "lib" / match[1]
             destination.parent.mkdir(exist_ok=True)
             shutil.copy2(Path(match[2]).resolve(), destination)
+            libraries[match[1]] = Path(match[2])
             pending.append(destination)
+    from release.linux_notices import collect_linux_notices
+    collect_linux_notices(stage, libraries)
     if write_launcher:
         launcher = stage / "Run.sh"
         launcher.write_text('#!/bin/sh\nset -eu\ncd -- "$(dirname -- "$0")"\n'

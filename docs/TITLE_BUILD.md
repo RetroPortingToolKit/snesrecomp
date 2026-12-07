@@ -136,6 +136,10 @@ checks the executable's version and local source/build paths, then reads the
 archive back and compares every member's hash. It never publishes a release.
 Dependency notices come from the engine, recomp-ui, ImGui and the dependency
 source directories recorded by that build's CMake cache, under `licenses/`.
+Linux release packaging also requires `dpkg-query` and the installed Debian-family
+package notices for bundled runtime libraries. It includes their referenced
+common-license texts and records package versions and hashes. Missing ownership
+or notice data stops packaging before an archive is written.
 Title-specific extra data is a `payload` array of objects with `source`
 (`title` only), `path` and optional `destination`. Build-tree payloads are
 refused. Files and directories must match tracked title files exactly, with
