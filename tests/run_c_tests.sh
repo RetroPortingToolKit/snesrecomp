@@ -15,6 +15,14 @@ echo "=== shared host startup descriptor ==="
     -o "$OUT/host_startup_test"
 "$OUT/host_startup_test"
 
+echo "=== shared machine boot transaction ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/host_machine_test.c" \
+    "$ROOT/runner/src/desktop/host_machine.c" \
+    -o "$OUT/host_machine_test"
+"$OUT/host_machine_test"
+
 LAUNCHER_LIBS=""
 NET_LIBS=""
 GC_SECTIONS_LINKER="-Wl,--gc-sections"
