@@ -4213,7 +4213,11 @@ static const char *RestartReason(const Config *before, const char *rom,
 static void RunInGameLauncher(bool *running, const char **exit_reason) {
 #if !defined(RECOMP_LAUNCHER)
   (void)running; (void)exit_reason;
+  /* Built without recomp-ui: there is no window to open. Tell the player
+   * where they are looking instead of ignoring the key; settings live in
+   * config.ini, which an external launcher edits between runs. */
   host_report_breadcrumb("in-game launcher: this build has no launcher");
+  snes_osd_push("Settings menu not included in this build", 3000);
 #else
   host_report_breadcrumb("in-game launcher OPEN - guest frozen until RESUME "
                          "(or closing the launcher window)");
@@ -4616,19 +4620,14 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       snprintf(reason,sizeof(reason),"Unable to start Mods: %s",snes_mod_runtime_last_error_c());
       Die(reason);
     }
-    const RecompLauncherCModProvider *provider = g_mods_ready ?
-        snes_mod_runtime_launcher_provider_c() : NULL;
+    /* Ask the runtime, not recomp-ui's Mods provider: a build without the
+     * launcher has no provider (and no provider types), and this check must
+     * still refuse a partial extraction there. Installed at any version is
+     * the same answer the provider gave, because a manifest without
+     * features is rejected when the catalog is scanned. */
     for (const char *const *required = game->required_mod_packages; *required; ++required) {
-      int found = 0;
-      if (provider && provider->feature_count && provider->feature_get) {
-        int count = provider->feature_count(provider->ctx);
-        for (int i = 0; i < count; ++i) {
-          RecompLauncherCModFeature feature = {0};
-          if (provider->feature_get(provider->ctx, i, &feature) &&
-              !strcmp(feature.package_id, *required)) { found = 1; break; }
-        }
-      }
-      if (!found) Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
+      if (snes_mod_runtime_have_package_c(*required, NULL, NULL, 0) != 1)
+        Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
     }
   }
 #endif
@@ -4651,13 +4650,19 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     if (!have_positional)
       FindRomBesideExe(beside_exe, sizeof(beside_exe));
 
+    /* A dummy video driver means CI or a screenshot harness: there is no
+     * one to answer a GUI, and blocking on one would hang the job. That
+     * holds for recomp-ui's window and for the console resolver's native
+     * file picker alike -- and a build without recomp-ui reaches the picker
+     * on every launch that names no ROM and finds none. */
+    const char *vd = getenv("SDL_VIDEODRIVER");
+    const int headless = start_paused || (script_file != NULL) ||
+                         (framedump_dir != NULL) || capture_mode ||
+                         (vd && strcmp(vd, "dummy") == 0);
+    snesrecomp_launcher_set_interactive(!headless);
+
 #if defined(RECOMP_LAUNCHER)
     {
-      /* A dummy video driver means CI or a screenshot harness: there is no
-       * one to answer a GUI, and blocking on one would hang the job. */
-      const char *vd = getenv("SDL_VIDEODRIVER");
-      int headless = start_paused || (script_file != NULL) || (framedump_dir != NULL) ||
-                     (vd && strcmp(vd, "dummy") == 0);
       const char *env_no_launcher = getenv("SNESRECOMP_NO_LAUNCHER");
       int want_launcher = !headless && !no_launcher && !(env_no_launcher && *env_no_launcher) &&
                           (force_launcher || !have_positional);
@@ -4757,7 +4762,12 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       }
     }
 #else
-    (void)force_launcher; (void)no_launcher;
+    (void)no_launcher;
+    /* An external launcher may pass --launcher by habit. Booting the game is
+     * still the right answer, but say why no launcher appeared. */
+    if (force_launcher)
+      fprintf(stderr, "--launcher: this build has no built-in launcher "
+                      "(built without recomp-ui); starting the game\n");
 #endif
 
     if (!rom_resolved_by_launcher) {
@@ -4773,10 +4783,18 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       if (!snesrecomp_launcher_resolve_rom_identity(la_argc, la_argv, rom_path_buf,
                                                     sizeof(rom_path_buf),
                                                     &rom_policy)) {
-        /* User cancelled the picker or repeatedly chose a non-matching ROM. */
-        snesrecomp_host_args_usage(program_path, NULL);
-        fprintf(stderr, "\nYou must legally own a copy of %s.\n",
-                game->display_name);
+        /* A named ROM that could not be opened (the resolver has said which
+         * file), a cancelled picker, or no ROM anywhere on a run that cannot
+         * show a picker. The usage text only helps when no ROM was named.
+         * The breadcrumb puts the reason in last_run_report.json, which an
+         * external launcher that did not capture stderr can still read. */
+        host_report_breadcrumb("exit: no usable ROM (%s)",
+                               arg_rom ? arg_rom : "none named or found");
+        if (!arg_rom) {
+          snesrecomp_host_args_usage(program_path, NULL);
+          fprintf(stderr, "\nYou must legally own a copy of %s.\n",
+                  game->display_name);
+        }
         return 1;
       }
     }
