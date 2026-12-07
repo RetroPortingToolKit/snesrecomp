@@ -3,6 +3,15 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* run_frame reports the simulation result, not application liveness. A held
+ * co-op frame is STALLED and must not terminate the app or advance its count. */
+typedef enum SnesIOSHostFrameResult {
+  SNES_IOS_FRAME_ERROR = -1,
+  SNES_IOS_FRAME_STALLED = 0,
+  SNES_IOS_FRAME_ADVANCED = 1
+} SnesIOSHostFrameResult;
+
 typedef struct SnesIOSHostCallbacks {
   int (*start)(void *context);
   int (*run_frame)(void *context, uint32_t player1, uint32_t player2);
