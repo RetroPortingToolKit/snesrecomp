@@ -88,6 +88,7 @@ void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
 '''
     source += timeline
     source += _c_function(bridge, "bridge_apu_flush")
+    source += _c_function(bridge, "bridge_apu_accumulates")   # credit_master's predicate
     source += _c_function(bridge, "bridge_aot_credit_master")
     source += _c_function(bridge, "bridge_aot_instruction_boundary")
     source += _c_function(runtime, "cpu_add_aot_master_cycles")
