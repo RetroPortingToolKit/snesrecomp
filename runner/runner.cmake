@@ -1116,6 +1116,7 @@ function(snesrecomp_target_desktop_host target)
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_frame.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_machine.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_engine.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_startup.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/content_prepare.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_clock.c
@@ -1174,6 +1175,7 @@ function(snesrecomp_target_ios_host target)
     target_sources(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_frame.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_machine.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_engine.c
         ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_host.c
         ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_sdl_app.c)
     target_include_directories(${target} PRIVATE
