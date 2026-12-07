@@ -1193,7 +1193,8 @@ static const uint8 *rtl_split_msu1_trailer(const void *data, size_t *size, size_
   return bytes + *size;
 }
 
-static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1);
+static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1,
+                                       bool local);
 
 bool RtlSaveSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
@@ -1202,11 +1203,11 @@ bool RtlSaveSnapshot(const char *filename) {
    * Count first: game extensions may contain a runtime-sized actor roster. */
   if (g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity &&
       g_rtl_game_info->snapshot_guard_identity()) {
-    size_t capacity=rtl_save_snapshot_memory(NULL,0,true);
+    size_t capacity=rtl_save_snapshot_memory(NULL,0,true,false);
     if (!capacity) return false;
     void *bytes=malloc(capacity);
     if (!bytes) return false;
-    size_t size=rtl_save_snapshot_memory(bytes,capacity,true);
+    size_t size=rtl_save_snapshot_memory(bytes,capacity,true,false);
     bool ok=false;
     if (size) {
       FILE *out=fopen(filename,"wb");
@@ -1239,7 +1240,8 @@ bool RtlSaveSnapshot(const char *filename) {
   return !fs.error && close_ok;
 }
 
-static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file);
+static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file,
+                                     bool local);
 
 bool RtlLoadSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
@@ -1255,7 +1257,7 @@ bool RtlLoadSnapshot(const char *filename) {
   if (!bytes) { fclose(f); return false; }
   bool ok = fread(bytes, 1, (size_t)end, f) == (size_t)end;
   if (fclose(f)) ok = false;
-  if (ok) ok = rtl_load_snapshot_memory(bytes, (size_t)end, true);
+  if (ok) ok = rtl_load_snapshot_memory(bytes, (size_t)end, true, false);
   free(bytes);
   return ok;
 }
@@ -1286,10 +1288,17 @@ size_t RtlSnapshotGuestSize(uint32 *version_out) {
 }
 
 size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
-  return rtl_save_snapshot_memory(data, capacity, false);
+  return rtl_save_snapshot_memory(data, capacity, false, false);
 }
 
-static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1) {
+/* For a blob that never leaves the process: the guard envelope without its
+ * CRC, loadable only by RtlLoadSnapshotFromMemoryLocal. */
+size_t RtlSaveSnapshotToMemoryLocal(void *data, size_t capacity) {
+  return rtl_save_snapshot_memory(data, capacity, false, true);
+}
+
+static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1,
+                                       bool local) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return 0;
   const char *guard=g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
@@ -1310,8 +1319,9 @@ static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_ms
   if (with_msu1) rtl_write_msu1_trailer(&memory.base);
   RtlApuUnlock();
   if (memory.error) return 0;
-  return guard ? snes_snapshot_guard_finish(data,capacity,memory.position-prefix,guard)
-               : memory.position;
+  if (!guard) return memory.position;
+  return local ? snes_snapshot_guard_finish_local(data,capacity,memory.position-prefix,guard)
+               : snes_snapshot_guard_finish(data,capacity,memory.position-prefix,guard);
 }
 
 static bool s_rollback_load;
@@ -1320,16 +1330,22 @@ static bool s_rollback_save;
 bool RtlIsRollbackSave(void) {return s_rollback_save;}
 
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
-  return rtl_load_snapshot_memory(data, size, false);
+  return rtl_load_snapshot_memory(data, size, false, false);
 }
 
-static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file) {
+bool RtlLoadSnapshotFromMemoryLocal(const void *data, size_t size) {
+  return rtl_load_snapshot_memory(data, size, false, true);
+}
+
+static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file,
+                                     bool local) {
   if (!data || size > RTL_SAV_MAX_SIZE) return false;
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return false;
   const char *guard=g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
       ? g_rtl_game_info->snapshot_guard_identity() : NULL;
-  if(!snes_snapshot_guard_open(data,size,guard,&data,&size)) return false;
+  if (local ? !snes_snapshot_guard_open_local(data,size,guard,&data,&size)
+            : !snes_snapshot_guard_open(data,size,guard,&data,&size)) return false;
   if (!data || size < sizeof(uint32) * 2) return false;
   uint32 hdr[2];
   memcpy(hdr, data, sizeof hdr);

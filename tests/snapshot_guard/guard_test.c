@@ -27,6 +27,26 @@ int main(void) {
     assert(!snes_snapshot_guard_finish(data,4,128,id));
     assert(!snes_snapshot_guard_finish(NULL,0,SIZE_MAX,id));
     assert(!snes_snapshot_guard_identity_valid("12345678901234567890123456789012"));
-    puts("snapshot guard: integrity, mode identity, bounds and unguarded compatibility passed");
+    /* Local envelope (rewind ring): identity, size and header checked, no CRC,
+     * and never accepted by the ordinary opener that files and peers use. The
+     * local opener still checks the CRC of an envelope that carries one. */
+    assert(snes_snapshot_guard_open_local(data,n,id,&payload,&size));
+    data[n-1]^=1;assert(!snes_snapshot_guard_open_local(data,n,id,&payload,&size));data[n-1]^=1;
+    size_t l=snes_snapshot_guard_finish_local(data,sizeof(data),128,id);
+    assert(l==n && snes_snapshot_guard_finish_local(NULL,0,128,id)==n);
+    assert(snes_snapshot_guard_open_local(data,l,id,&payload,&size));
+    assert(size==128 && payload==data+SNES_SNAPSHOT_GUARD_PREFIX);
+    for(unsigned i=0;i<128;++i)assert(((const uint8_t *)payload)[i]==(uint8_t)i);
+    assert(!snes_snapshot_guard_open(data,l,id,&payload,&size));
+    assert(!snes_snapshot_guard_open(data,l,NULL,&payload,&size));
+    assert(!snes_snapshot_guard_open_local(data,l,"different/mode",&payload,&size));
+    assert(!snes_snapshot_guard_open_local(data,l,NULL,&payload,&size));
+    for(size_t i=0;i<SNES_SNAPSHOT_GUARD_PREFIX;++i) {
+        data[i]^=1;assert(!snes_snapshot_guard_open_local(data,l,id,&payload,&size));data[i]^=1;
+    }
+    for(size_t i=0;i<l;++i)assert(!snes_snapshot_guard_open_local(data,i,id,&payload,&size));
+    assert(!snes_snapshot_guard_open_local(data,l+1,id,&payload,&size));
+    assert(!snes_snapshot_guard_finish_local(data,4,128,id));
+    puts("snapshot guard: integrity, mode identity, bounds, unguarded compatibility and local envelopes passed");
     return 0;
 }
