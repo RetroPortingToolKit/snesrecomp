@@ -47,6 +47,7 @@
 #include "startup.h"
 #include "host_clock.h"
 #include "host_frame.h"
+#include "host_machine.h"
 #include "host_startup.h"
 #include "host_pad_binding.h"
 #ifdef __ANDROID__
@@ -4355,6 +4356,25 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
 #endif
 }
 
+static void HostMachineRegisterGame(void *context,
+                                     const struct RtlGameInfo *game_info) {
+  (void)context;
+  RtlRegisterGame(game_info);
+}
+static void HostMachineSetRomPath(void *context, const char *rom_path) {
+  (void)context;
+  msu1_set_rom_path(rom_path);
+}
+static Snes *HostMachineInitialize(void *context, uint8_t *rom, uint32_t rom_size) {
+  (void)context;
+  return SnesInit(rom, rom_size);
+}
+static const SnesHostMachineOps kHostMachineOps = {
+  .register_game = HostMachineRegisterGame,
+  .set_rom_path = HostMachineSetRomPath,
+  .initialize = HostMachineInitialize,
+};
+
 static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv);
 /* Shared Gameplay Diagnostics duties, then the title's own hook. */
 static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktopHostFrameStats *st) {
@@ -5010,9 +5030,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
     kRom_SIZE = (uint32)prepared_size;
   }
-  RtlRegisterGame(game->select_game_info ? game->select_game_info() : game->game_info);
-  msu1_set_rom_path(rom_path_buf);
-  Snes *snes = SnesInit(kRom, kRom_SIZE);
+  Snes *snes = snesrecomp_host_machine_boot(
+      &kHostMachineOps, NULL,
+      game->select_game_info ? game->select_game_info() : game->game_info,
+      rom_path_buf, kRom, kRom_SIZE);
   host_report_breadcrumb("SnesInit: %s", snes ? "ok" : "FAILED");
   if (snes == NULL) {
 error_reading:;
