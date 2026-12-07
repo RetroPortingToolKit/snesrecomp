@@ -1509,19 +1509,47 @@ static void CaptureSimulationFrame(unsigned number) {
 }
 
 #if defined(SNESRECOMP_NET_ROLLBACK)
-static void NetplayReplayFrame(uint32_t inputs, uint32_t tick) {
-  (void)tick;
-  bool was_replaying = g_host_replaying_frame;
+typedef struct SnesDesktopReplayContext {
+  bool was_replaying;
+  bool was_drawing;
+} SnesDesktopReplayContext;
+static void DesktopReplayBegin(void *opaque) {
+  SnesDesktopReplayContext *ctx = (SnesDesktopReplayContext *)opaque;
+  ctx->was_replaying = g_host_replaying_frame;
   g_host_replaying_frame = true;
-  bool was_drawing = PpuSetPixelsRequested(false);
+  ctx->was_drawing = PpuSetPixelsRequested(false);
+}
+static void DesktopReplayBefore(void *opaque) {
+  (void)opaque;
   if (g_game->before_run_frame) g_game->before_run_frame();
+}
+static void DesktopReplayRun(void *opaque, uint32_t inputs) {
+  (void)opaque;
   snesrecomp_host_engine_run_frame(inputs);
+}
+static void DesktopReplayRaster(void *opaque) {
+  (void)opaque;
   /* Raster callbacks may execute guest IRQs/HDMA. Retain those effects, but
    * neither build a native picture nor publish a discarded rollback field. */
   if (g_rtl_game_info && g_rtl_game_info->draw_ppu_frame)
     g_rtl_game_info->draw_ppu_frame();
-  PpuSetPixelsRequested(was_drawing);
-  g_host_replaying_frame = was_replaying;
+}
+static void DesktopReplayEnd(void *opaque) {
+  SnesDesktopReplayContext *ctx = (SnesDesktopReplayContext *)opaque;
+  PpuSetPixelsRequested(ctx->was_drawing);
+  g_host_replaying_frame = ctx->was_replaying;
+}
+static const SnesHostReplayOps kDesktopReplayOps = {
+  .begin = DesktopReplayBegin,
+  .before = DesktopReplayBefore,
+  .run = DesktopReplayRun,
+  .raster = DesktopReplayRaster,
+  .end = DesktopReplayEnd,
+};
+static void NetplayReplayFrame(uint32_t inputs, uint32_t tick) {
+  (void)tick;
+  SnesDesktopReplayContext context = {0};
+  (void)snesrecomp_host_frame_replay(&kDesktopReplayOps, &context, inputs);
 }
 #endif
 
