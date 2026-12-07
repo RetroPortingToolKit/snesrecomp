@@ -312,7 +312,7 @@ def bundle_linux_runtime(executable, stage, *, write_launcher=True):
     # Keep the system's C runtime and graphics/audio drivers. Bundle the rest
     # of the ELF dependency closure resolved for this build, including SDL.
     system = re.compile(r"^(linux-vdso|ld-linux|lib(c|m|dl|pthread|rt|resolv|util)\.so|lib(GL|EGL|GLX|GLdispatch|vulkan|drm|asound|pulse|wayland|X11|xcb))")
-    pending, copied = [executable], set()
+    pending, copied, libraries = [executable], set(), {}
     while pending:
         result = subprocess.run(["ldd", str(pending.pop())], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
@@ -326,7 +326,10 @@ def bundle_linux_runtime(executable, stage, *, write_launcher=True):
             destination = stage / "lib" / match[1]
             destination.parent.mkdir(exist_ok=True)
             shutil.copy2(Path(match[2]).resolve(), destination)
+            libraries[match[1]] = Path(match[2])
             pending.append(destination)
+    from release.linux_notices import collect_linux_notices
+    collect_linux_notices(stage, libraries)
     if write_launcher:
         launcher = stage / "Run.sh"
         launcher.write_text('#!/bin/sh\nset -eu\ncd -- "$(dirname -- "$0")"\n'
@@ -345,6 +348,9 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     if purpose == "review" and not output.name.endswith((".review.zip", ".review.tar.gz")):
         raise ValueError("A private review archive must use a .review name")
     payloads = title_payloads(title, metadata)
+    if cmake_cache(build_dir).get("SNESRECOMP_GAMEPLAY_CONTROL", "OFF").upper() not in ("OFF", "FALSE", "NO", "0", ""):
+        raise ValueError("Player packages require gameplay controls off; rebuild with SNESRECOMP_GAMEPLAY_CONTROL=OFF")
+
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (stage, output)):
         raise ValueError("Choose release paths outside C:")
     profile = json.loads((build_dir / "snesrecomp-profile-Release.json").read_text())
@@ -511,7 +517,8 @@ def main():
         metadata = build(args.title, args.rom, args.build_dir, args.cache,
                          profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake,
                          metadata_file=args.metadata, content_inputs=args.content_input, content_variant=variant,
-                         definitions=("-DSNESRECOMP_PRIVATE_REVIEW=ON",) if args.private_review_controls else ())
+                         definitions=("-DSNESRECOMP_GAMEPLAY_CONTROL=OFF",
+                                      "-DSNESRECOMP_PRIVATE_REVIEW=" + ("ON" if args.private_review_controls else "OFF")))
     from generated_content import prepare
     content=prepare(args.title,args.build_dir,args.rom,metadata,variant=variant,inputs=args.content_input)
     assert_release_sources(args.title, args.build_dir)

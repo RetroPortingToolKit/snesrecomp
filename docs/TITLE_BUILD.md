@@ -29,11 +29,17 @@ original ROM and a separate build directory. Metadata declares `cfg_dir`,
 `executable` and optionally `generated_dir`; the same build and packager
 commands handle them.
 
-`quick` is the default engine profile, with `-O1`. The driver selects Debug
-for local/review builds. `release` uses `-O3` and Release. Debug histories
+`quick` is the default engine profile, with `-O1` and Debug, for agent engineering.
+Every human review and player build uses `release`, with `-O3` and Release. Debug histories
 follow the actual configuration: on in Debug/development and qa-stop, off
 in player Release builds. Functional counters, mods and input recording
 remain available independently. Do not set engine profiles in a title.
+
+For an optimized native QA selector, add
+`--define=-DSNESRECOMP_GAMEPLAY_CONTROL=ON` to the Release build. This retains
+the existing TCP input, RAM, current-build state, screenshot and runtime
+pause/resume/quit commands. Forensic histories and their hot-path callbacks
+remain disabled. The option does not bypass the normal launcher's Play action.
 
 The native HLE path is the default. Every build links the counted fallback
 interpreter. `--engine-path lle` selects the reference build;
@@ -130,6 +136,10 @@ checks the executable's version and local source/build paths, then reads the
 archive back and compares every member's hash. It never publishes a release.
 Dependency notices come from the engine, recomp-ui, ImGui and the dependency
 source directories recorded by that build's CMake cache, under `licenses/`.
+Linux release packaging also requires `dpkg-query` and the installed Debian-family
+package notices for bundled runtime libraries. It includes their referenced
+common-license texts and records package versions and hashes. Missing ownership
+or notice data stops packaging before an archive is written.
 Title-specific extra data is a `payload` array of objects with `source`
 (`title` only), `path` and optional `destination`. Build-tree payloads are
 refused. Files and directories must match tracked title files exactly, with

@@ -4,14 +4,18 @@
 #include <stdint.h>
 #include "desktop/review_control.h"
 
-// SNESRECOMP_TRACE gates the debug-server runtime. When 0 (Production
-// builds), every public debug_server_* function declaration below is
+// Forensic builds carry the full server. Optimized developer/review builds
+// may retain its gameplay controls without enabling those histories.
+// With neither feature, every public declaration below is
 // replaced with a `static inline` no-op stub so call sites in main.c
 // and common_rtl.c compile to nothing. debug_server.c can then be
 // excluded from the build, dropping ~140 MB of static buffers + heavy
 // snprintf code from the link.
 #ifndef SNESRECOMP_TRACE
 #define SNESRECOMP_TRACE 0
+#endif
+#ifndef SNESRECOMP_CONTROL_SERVER
+#define SNESRECOMP_CONTROL_SERVER SNESRECOMP_TRACE
 #endif
 
 // Reverse debugger build flag. See snesrecomp/REVERSE_DEBUGGER.md.
@@ -28,7 +32,7 @@
 #define SNESRECOMP_REVERSE_DEBUG 1
 #endif
 
-#if SNESRECOMP_TRACE
+#if SNESRECOMP_CONTROL_SERVER
 
 typedef struct CpuState CpuState;
 typedef struct SnesRasterInspectionView SnesRasterInspectionView;
@@ -63,7 +67,11 @@ void debug_server_wait_if_paused(void);
 // Called from cpu_trace_block() in normal trace builds. Lets the TCP
 // breakpoint commands park on generated basic-block PCs without requiring
 // reverse-debug WRAM-store instrumentation.
+#if SNESRECOMP_TRACE || defined(SNESRECOMP_DEBUG_SERVER_IMPLEMENTATION)
 void debug_server_on_trace_block(CpuState *cpu, uint32_t pc24);
+#else
+static inline void debug_server_on_trace_block(CpuState *cpu, uint32_t pc24) { (void)cpu; (void)pc24; }
+#endif
 
 // Returns slot number (0-11) if a loadstate was requested via TCP, or -1 if none.
 // Consumes the request (only returns it once).
@@ -101,6 +109,7 @@ void debug_server_set_game_command_handler(DebugServerGameCommandHandler handler
 // MMIO register-write trace. Call from snes_write paths after the write
 // completes. Captures entries for addresses in [s_reg_trace_lo, s_reg_trace_hi).
 // Disabled by default; enable via the "trace_reg <lo> <hi>" TCP command.
+#if SNESRECOMP_TRACE || defined(SNESRECOMP_DEBUG_SERVER_IMPLEMENTATION)
 void debug_server_on_reg_write(uint16_t adr, uint8_t val);
 
 // VRAM byte-write trace. Call from every path that mutates ppu->vram —
@@ -132,6 +141,15 @@ void debug_server_on_oam_render(void);
 // before scanline rendering. Queried through the TCP `ppu_lines` command.
 void debug_server_on_ppu_line(int line);
 void debug_server_publish_raster_frame(uint32_t frame);
+#else
+static inline void debug_server_on_reg_write(uint16_t adr, uint8_t val) { (void)adr; (void)val; }
+static inline void debug_server_on_vram_write(uint32_t byte_addr, uint8_t value) { (void)byte_addr; (void)value; }
+static inline void debug_server_on_oracle_vram_write(uint32_t byte_addr, uint8_t value) { (void)byte_addr; (void)value; }
+static inline void debug_server_on_oam_write(int is_high, uint16_t index, uint16_t value) { (void)is_high; (void)index; (void)value; }
+static inline void debug_server_on_oam_render(void) { }
+static inline void debug_server_on_ppu_line(int line) { (void)line; }
+static inline void debug_server_publish_raster_frame(uint32_t frame) { (void)frame; }
+#endif
 
 // The frame a TITLE-OWNED presenter actually composed, published every time
 // the desktop host's draw_frame hook returns one. Without this the debug
@@ -149,6 +167,7 @@ void debug_server_note_composed_frame(const void *argb, unsigned pitch,
 // HDMA, so this is not redundant with the $2105 captured at line start --
 // the two answer different questions, and a disagreement between the two
 // renderers shows up as a difference here and nowhere else.
+#if SNESRECOMP_TRACE || defined(SNESRECOMP_DEBUG_SERVER_IMPLEMENTATION)
 void debug_server_on_ppu_line_drawn(int line, int renderer, unsigned bgmode);
 // Capture the renderer's computed window spans after host widescreen policy
 // has been applied. `edges` contains nr+1 signed screen-space boundaries.
@@ -160,8 +179,16 @@ void debug_server_on_ppu_window(int line, int layer, const int16_t *edges,
 // function names and the frame they were latched at.
 void debug_server_profile_push(const char *name);
 void debug_server_profile_latch(int frame_num);
+#else
+static inline void debug_server_on_ppu_line_drawn(int line, int renderer, unsigned bgmode) { (void)line; (void)renderer; (void)bgmode; }
+static inline void debug_server_on_ppu_window(int line, int layer, const int16_t *edges, unsigned nr, uint8_t bits) {
+  (void)line; (void)layer; (void)edges; (void)nr; (void)bits;
+}
+static inline void debug_server_profile_push(const char *name) { (void)name; }
+static inline void debug_server_profile_latch(int frame_num) { (void)frame_num; }
+#endif
 
-#else  /* SNESRECOMP_TRACE = 0 — Production: no-op every call. */
+#else  /* No control server: compile every call away. */
 
 static inline int debug_server_init(int port) { (void)port; return 0; }
 static inline void debug_server_poll(void) { }
@@ -204,7 +231,7 @@ static inline void debug_server_on_ppu_window(int line, int layer,
 static inline void debug_server_profile_push(const char *name) { (void)name; }
 static inline void debug_server_profile_latch(int frame_num) { (void)frame_num; }
 
-#endif  /* SNESRECOMP_TRACE */
+#endif  /* SNESRECOMP_CONTROL_SERVER */
 
 #if SNESRECOMP_REVERSE_DEBUG
 // Tier-1 reverse-debugger WRAM write hooks. Called from every WRAM store

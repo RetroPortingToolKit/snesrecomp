@@ -36,6 +36,7 @@ typedef int socket_t;
 #include <stdatomic.h>
 #include <limits.h>
 #include <errno.h>
+#define SNESRECOMP_DEBUG_SERVER_IMPLEMENTATION 1
 #include "debug_server.h"
 #include "program_sources.h"
 
@@ -621,7 +622,11 @@ static void dma_tripwire_check(uint8_t mdmaen) {
         s_dma_tripwire.triggered = 1;
         s_dma_tripwire.frame = snes_frame_counter;
         s_dma_tripwire.main_cycles = g_main_cpu_cycles_estimate;
+#if SNESRECOMP_TRACE
         s_dma_tripwire.trace_idx = g_cpu_trace_idx;
+#else
+        s_dma_tripwire.trace_idx = 0;
+#endif
         s_dma_tripwire.channel = (uint8_t)ch;
         s_dma_tripwire.dmap   = reg_latest_value((uint16_t)(base + 0));
         s_dma_tripwire.bbus   = bbus;
@@ -1412,7 +1417,13 @@ void debug_server_profile_latch(int frame_num) {
 // smaller big-state ring). The small-state ring still holds ~100s
 // of every-frame CPU/PPU/DMA/CGRAM/OAM/zeropage/wram_1000 without
 // the 196KB/frame adds.
+#if SNESRECOMP_TRACE
 #define FRAME_HISTORY_SIZE 6000
+#else
+/* Existing history command implementations can compile with the gameplay
+ * server, but no full-state history is allocated or recorded in that build. */
+#define FRAME_HISTORY_SIZE 1
+#endif
 
 // Key RAM addresses snapshotted each frame (must match oracle debug_server.c)
 #define SNAP_BYTES 64
@@ -1748,6 +1759,9 @@ void debug_server_record_frame(int frame) {
 frange_done: ;
     }
 
+#if !SNESRECOMP_TRACE
+    return; /* frame gates and explicit captures work without frame histories */
+#endif
     lock_mutex();
 
     FrameRecord *r = &s_frame_history[s_history_write_idx];
@@ -2335,7 +2349,16 @@ static void request_runtime_control(int control) {
 }
 static void cmd_runtime_pause(const char *args) { (void)args; request_runtime_control(1); }
 static void cmd_runtime_resume(const char *args) { (void)args; request_runtime_control(2); }
-static void cmd_runtime_quit(const char *args) { (void)args; request_runtime_control(3); }
+static void cmd_runtime_quit(const char *args) {
+    (void)args;
+    request_runtime_control(3);
+    /* The host consumes this request on its own thread. Let that thread
+     * leave an explicit debugger/frame-step stop so normal shutdown can
+     * drain recordings and saves without another client command. */
+    s_run_to_frame_target = -1;
+    s_step_remaining = 0;
+    s_paused = 0;
+}
 static void cmd_runtime_refresh(const char *args) { (void)args; request_runtime_control(4); }
 static void cmd_runtime_status(const char *args) {
     (void)args;
@@ -8337,6 +8360,7 @@ static void cmd_post_mortem_dump(const char *args) {
 }
 
 // ---- task #7 focused OAM-overflow trace commands ----
+#if SNESRECOMP_TRACE || SNESRECOMP_REVERSE_DEBUG
 static void cmd_oamblk_range(const char *args) {
     unsigned int lo = 0, hi = 0;
     if (sscanf(args, "%x %x", &lo, &hi) < 2 || hi < lo) {
@@ -8414,6 +8438,7 @@ static void cmd_get_rtstrace(const char *args) {
     send_line(buf);
 }
 
+#endif
 /* ---- Audio observability (always-on rings in audio_trace.c) ---- */
 #include "audio_trace.h"
 #include <math.h>  /* sqrt/log10 for cmd_audio_shadow_div */
@@ -8979,6 +9004,7 @@ static void cmd_spc_dump(const char *args) {
 
 typedef struct { const char *name; void (*handler)(const char *args); } CmdEntry;
 static const CmdEntry s_commands[] = {
+#if SNESRECOMP_TRACE
     {"game",          cmd_game},
     {"cyc_anchor",       cmd_cyc_anchor},
     {"cyc_region",       cmd_cyc_region},
@@ -9190,6 +9216,36 @@ static const CmdEntry s_commands[] = {
     {"muldiv_check",   cmd_muldiv_check},
     {"get_frame_extended", cmd_get_frame_extended},
     {"get_frame_range_extended", cmd_get_frame_range_extended},
+#else
+    {"game", cmd_game},
+    {"ping", cmd_ping},
+    {"frame", cmd_frame},
+    {"read_ram", cmd_read_ram},
+    {"write_ram", cmd_write_ram},
+    {"dump_ram", cmd_dump_ram},
+    {"read_sram", cmd_read_sram},
+    {"get_v2_cpu", cmd_get_v2_cpu},
+    {"get_ppu_state", cmd_get_ppu_state},
+    {"interp_stats", cmd_interp_stats},
+    {"interp_profile", cmd_interp_profile},
+    {"pause", cmd_pause},
+    {"continue", cmd_continue},
+    {"step", cmd_step},
+    {"run_to_frame", cmd_run_to_frame},
+    {"runtime_pause", cmd_runtime_pause},
+    {"runtime_resume", cmd_runtime_resume},
+    {"runtime_quit", cmd_runtime_quit},
+    {"runtime_refresh", cmd_runtime_refresh},
+    {"runtime_status", cmd_runtime_status},
+    {"set_controller", cmd_set_controller},
+    {"get_controller", cmd_get_controller},
+    {"clear_controller", cmd_clear_controller},
+    {"save_state", cmd_save_state},
+    {"load_state", cmd_load_state},
+    {"savestate", cmd_savestate},
+    {"loadstate", cmd_loadstate},
+    {"screenshot", cmd_screenshot},
+#endif
     {NULL, NULL}
 };
 
@@ -9268,6 +9324,7 @@ int debug_server_init(int port) {
      * ~30 MB, render ring ~170 KB), unlike the REVERSE_DEBUG-gated VRAM
      * rings. They record from this point so probes query a recent window
      * rather than arm-then-capture. */
+#if SNESRECOMP_TRACE
     s_oam_wr.log = (OamWriteEntry *)calloc(OAM_WRITE_RING_ENTRIES, sizeof(OamWriteEntry));
     s_oam_rd.log = (OamRenderEntry *)calloc(OAM_RENDER_RING_ENTRIES, sizeof(OamRenderEntry));
     fprintf(stderr,
@@ -9277,6 +9334,9 @@ int debug_server_init(int port) {
         OAM_RENDER_RING_ENTRIES,
         (unsigned long long)(((uint64_t)OAM_RENDER_RING_ENTRIES * sizeof(OamRenderEntry)) >> 10),
         (s_oam_wr.log && s_oam_rd.log) ? "" : " [ALLOC FAILED]");
+#else
+    fprintf(stderr, "[debug_server] gameplay controls; forensic histories disabled\n");
+#endif
 
 #if SNESRECOMP_REVERSE_DEBUG
     // Always-on WRAM trace: arm a single full-WRAM range so every store
