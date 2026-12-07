@@ -1164,8 +1164,9 @@ void snes_refresh_rule_changed(void) { REFRESH_UNSETTLED(); }
 
 #if SNESRECOMP_TIMING_HORIZON
 /* WatchdogCheck below the refresh bound (timing_horizon.h). Verify mode runs
- * the full charge and requires it to leave what the move would. */
-static void refresh_quiet_verify(void) {
+ * the full charge and requires it to leave what the move would. Cold: kept
+ * out of WatchdogCheck, whose common path then needs no saved registers. */
+SNESRECOMP_COLD static void refresh_quiet_verify(void) {
   const uint64_t m = g_cpu.master_cycles;
   const uint64_t phase = g_snes_hz.refresh_at_beam ? g_refresh_phase
                                                    : g_refresh_phase + (m - g_refresh_charged_upto);
@@ -1286,8 +1287,82 @@ void snes_refresh_state_set(uint64_t phase, uint64_t charged_upto) {
 /* Called once just before the watchdog's longjmp (SNESRECOMP_ORACLE_FRAMES). */
 void (*g_watchdog_pre_jump_hook)(void) = NULL;
 
-// Called at loop headers in generated code — detect infinite loops
-void WatchdogCheck(void) {
+/* The rare parts of WatchdogCheck, out of line: its per-block path then
+ * saves no registers for the clock() arithmetic, the report or the boot
+ * sampling. */
+#if SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS
+/* Boot-spin sampling (see WatchdogCheck). */
+SNESRECOMP_COLD static void watchdog_boot_sample(void) {
+  static long    boot_calls = 0;
+  static clock_t boot_first = 0, boot_last_print = 0;
+  static double  boot_first_secs = -1.0;
+  if (boot_first == 0) boot_first = clock();
+  if (++boot_calls % 2000 != 0) return;   /* throttle clock() reads */
+  if (boot_first_secs < 0.0) {
+    const char *e = getenv("SNESRECOMP_BOOT_WATCHDOG_SECS");
+    boot_first_secs = e ? atof(e) : 8.0;
+  }
+  clock_t now = clock();
+  double since_start = (double)(now - boot_first) / CLOCKS_PER_SEC;
+  double since_print = (double)(now - boot_last_print) / CLOCKS_PER_SEC;
+  if (since_start > boot_first_secs && since_print > 3.0) {
+    boot_last_print = now;
+    fprintf(stderr,
+      "[boot-watchdog] %.1fs in boot (frame 0); recomp depth=%d, "
+      "top=%s\n", since_start, g_recomp_stack_top,
+      g_recomp_stack_top > 0 ? g_recomp_stack[g_recomp_stack_top - 1]
+                             : (g_last_recomp_func ? g_last_recomp_func
+                                                   : "(none)"));
+    for (int i = g_recomp_stack_top - 1, n = 0; i >= 0 && n < 16; i--, n++)
+      fprintf(stderr, "    [%d] %s\n", n, g_recomp_stack[i]);
+    fflush(stderr);
+  }
+}
+#endif
+
+/* Every 10000th check of a frame: the clock() read and the timeout report. */
+SNESRECOMP_COLD static void watchdog_frame_timeout_check(void) {
+  g_watchdog_counter = 0;
+  double elapsed = (double)(clock() - g_frame_start_clock) / CLOCKS_PER_SEC;
+  /* Boot has no watchdog. I_RESET runs once and uploads the SPC
+   * engine + samples through the IPL handshake, which is real-time
+   * paced by the audio thread (the SPC bootROM can only echo bytes
+   * at ~1 MHz). For SMW the upload is ~12 KB and naturally takes
+   * tens of seconds wall time; that's expected, not a hang. After
+   * I_RESET returns the runtime falls into the normal per-frame
+   * cadence (I_NMI + Internal) which completes comfortably under 5 s.
+   *
+   * Detecting "still in boot" via snes_frame_counter == 0 is robust:
+   * the recompiled NMI handler increments snes_frame_counter, and
+   * the very first NMI only fires after I_RESET returns and frame 1
+   * starts. */
+  if (snes_frame_counter == 0) return;
+  if (elapsed > 5.0) {
+    fprintf(stderr,
+      "\n=== WATCHDOG: Frame %d exceeded %.1fs ===\n"
+      "Game mode: %d | WatchdogCheck calls: %d\n"
+      "Call stack (most recent first):\n",
+      snes_frame_counter, elapsed, g_ram[0x100], g_watchdog_counter * 10000);
+    for (int i = g_recomp_stack_top - 1; i >= 0; i--)
+      fprintf(stderr, "  [%d] %s\n", g_recomp_stack_top - 1 - i, g_recomp_stack[i]);
+    if (g_recomp_stack_top == 0)
+      fprintf(stderr, "  (empty — last was %s)\n", g_last_recomp_func);
+    fprintf(stderr, "\n");
+    RecompStackBalDumpStderr(15);
+    fflush(stderr);
+    g_watchdog_enabled = 0;
+    g_watchdog_tripped = 1;
+    { extern int snes_frame_counter;
+      debug_server_profile_latch(snes_frame_counter); }
+    if (g_watchdog_pre_jump_hook) g_watchdog_pre_jump_hook();
+    longjmp(g_watchdog_jmp, 1);
+  }
+}
+
+// Called at loop headers in generated code — detect infinite loops.
+// Not inlined: generated code calls it once per block, and its common path
+// copied into every block would grow the generated code instead.
+SNESRECOMP_NOINLINE void WatchdogCheck(void) {
   RtlGuestScopeCheckpoint();
   /* The scoped budget owns aborts here; the ordinary watchdog's longjmp
    * would bypass scope cleanup and strand the audio lock. */
@@ -1353,71 +1428,14 @@ void WatchdogCheck(void) {
    * 8 s, then every 3 s). Shared across every game's bring-up. */
   if (snes_frame_counter == 0) {
 #if SNESRECOMP_BOOT_WATCHDOG_DIAGNOSTICS
-    static long    boot_calls = 0;
-    static clock_t boot_first = 0, boot_last_print = 0;
-    static double  boot_first_secs = -1.0;
-    if (boot_first == 0) boot_first = clock();
-    if (++boot_calls % 2000 != 0) return;   /* throttle clock() reads */
-    if (boot_first_secs < 0.0) {
-      const char *e = getenv("SNESRECOMP_BOOT_WATCHDOG_SECS");
-      boot_first_secs = e ? atof(e) : 8.0;
-    }
-    clock_t now = clock();
-    double since_start = (double)(now - boot_first) / CLOCKS_PER_SEC;
-    double since_print = (double)(now - boot_last_print) / CLOCKS_PER_SEC;
-    if (since_start > boot_first_secs && since_print > 3.0) {
-      boot_last_print = now;
-      fprintf(stderr,
-        "[boot-watchdog] %.1fs in boot (frame 0); recomp depth=%d, "
-        "top=%s\n", since_start, g_recomp_stack_top,
-        g_recomp_stack_top > 0 ? g_recomp_stack[g_recomp_stack_top - 1]
-                               : (g_last_recomp_func ? g_last_recomp_func
-                                                     : "(none)"));
-      for (int i = g_recomp_stack_top - 1, n = 0; i >= 0 && n < 16; i--, n++)
-        fprintf(stderr, "    [%d] %s\n", n, g_recomp_stack[i]);
-      fflush(stderr);
-    }
+    watchdog_boot_sample();
 #endif
     return;
   }
   if (!g_watchdog_enabled) return;
   // Only check clock() every 10000 iterations to avoid overhead
   if (++g_watchdog_counter < 10000) return;
-  g_watchdog_counter = 0;
-  double elapsed = (double)(clock() - g_frame_start_clock) / CLOCKS_PER_SEC;
-  /* Boot has no watchdog. I_RESET runs once and uploads the SPC
-   * engine + samples through the IPL handshake, which is real-time
-   * paced by the audio thread (the SPC bootROM can only echo bytes
-   * at ~1 MHz). For SMW the upload is ~12 KB and naturally takes
-   * tens of seconds wall time; that's expected, not a hang. After
-   * I_RESET returns the runtime falls into the normal per-frame
-   * cadence (I_NMI + Internal) which completes comfortably under 5 s.
-   *
-   * Detecting "still in boot" via snes_frame_counter == 0 is robust:
-   * the recompiled NMI handler increments snes_frame_counter, and
-   * the very first NMI only fires after I_RESET returns and frame 1
-   * starts. */
-  if (snes_frame_counter == 0) return;
-  if (elapsed > 5.0) {
-    fprintf(stderr,
-      "\n=== WATCHDOG: Frame %d exceeded %.1fs ===\n"
-      "Game mode: %d | WatchdogCheck calls: %d\n"
-      "Call stack (most recent first):\n",
-      snes_frame_counter, elapsed, g_ram[0x100], g_watchdog_counter * 10000);
-    for (int i = g_recomp_stack_top - 1; i >= 0; i--)
-      fprintf(stderr, "  [%d] %s\n", g_recomp_stack_top - 1 - i, g_recomp_stack[i]);
-    if (g_recomp_stack_top == 0)
-      fprintf(stderr, "  (empty — last was %s)\n", g_last_recomp_func);
-    fprintf(stderr, "\n");
-    RecompStackBalDumpStderr(15);
-    fflush(stderr);
-    g_watchdog_enabled = 0;
-    g_watchdog_tripped = 1;
-    { extern int snes_frame_counter;
-      debug_server_profile_latch(snes_frame_counter); }
-    if (g_watchdog_pre_jump_hook) g_watchdog_pre_jump_hook();
-    longjmp(g_watchdog_jmp, 1);
-  }
+  watchdog_frame_timeout_check();
 }
 
 Snes *SnesInit(const uint8 *data, int data_size) {

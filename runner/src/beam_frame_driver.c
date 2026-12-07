@@ -309,10 +309,22 @@ void snes_beam_frame_driver_deadlines(uint64_t *deadline, uint64_t *hard) {
 static void (*s_prev_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
 static uint64_t s_last_dma; /* g_snes_dma_charged as the last instruction started */
 uint32_t snes_beam_frame_driver_last_pc(void) { return s_last_pc; }
-static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
-  if (s_prev_pc_hook) s_prev_pc_hook(pc24, m_flag, x_flag);
+static inline void record_pc_here(uint32_t pc24) {
   s_last_pc = pc24;
   s_last_dma = g_snes_dma_charged;
+}
+/* An outer hook (a coverage host) is rare. Out of line, so the per-
+ * instruction call without one needs no frame to keep pc24 across a call. */
+SNESRECOMP_COLD static void record_pc_chained(uint32_t pc24, int m_flag, int x_flag) {
+  s_prev_pc_hook(pc24, m_flag, x_flag);
+  record_pc_here(pc24);
+}
+static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
+  if (s_prev_pc_hook) {
+    record_pc_chained(pc24, m_flag, x_flag);
+    return;
+  }
+  record_pc_here(pc24);
 }
 
 /* One CPU slice to `deadline`; `hard` is the first stop that is not a DRAM

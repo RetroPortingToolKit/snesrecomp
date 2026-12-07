@@ -238,6 +238,37 @@ state and every exit execution counter match the engine without it on all six
 titles and FFMQ's 17 boss fights (also at run-ahead 1); with the DRAM refresh
 forced to its other rule, `1` and `verify` match `0`.
 
+Three more per-instruction costs are cut in every build, with the horizon or
+without it. The work done is the same, so there is no switch:
+
+- The interpreter's idle detector packs each record's 65816 registers into two
+  words and compares those, and buckets records by a multiply-xor hash of the
+  packed words and the two epochs it already compares. A bucket is only an
+  index (equal states always share one), so the same candidates match in the
+  same order.
+- An interpreted bus access charges its cycles and master clocks and records
+  its access lead in one helper (`bridge_bus_access`), which looks the region
+  speed up once instead of twice.
+- Compiled code's per-instruction calls (`WatchdogCheck`, the boundary hook,
+  the deadline poll, `cpu_aot_insn_begin` and the frame driver's pc record)
+  keep their rare work out of line in cold helpers: diagnostics, the
+  watchdog's clock reads and timeout, the chained pc record, the APU rule
+  report and `SNESRECOMP_CYC_WATCH`. The common call then saves no registers.
+  With the horizon at `1`, a boundary where the refresh has settled at the
+  current clock, the cached beam point is still ahead and the APU's pending
+  time is under its read threshold only marks the boundary.
+
+Measured 2026-12-07 the same way, against the same engine without them, with
+the horizon at `1` on both sides: 5.9%, 6.4%, 6.3%, 6.1%, 6.3% and 4.6% faster
+on CT, KSS, MMX, SMK, SMW and FFMQ (spread under 4.5%). With the horizon
+compiled out, all six were again faster by median, 4.2-9.6% paired, but that
+run shared the machine with another title's gate (spreads up to 40%), so
+those figures are indicative only. With the horizon at `1`, `0` and `verify`,
+and compiled out, low WRAM every frame, the last frame's state and every exit
+counter match on all six titles and FFMQ's 17 boss fights. With
+`SNESRECOMP_IDLE_FF=1` forced on, the idle-loop skips, their counters and the
+end state are identical with and without the cuts.
+
 For shared-host measurements, `STATE_TRACE_START_FRAME` (with the title's
 environment prefix, e.g. `SM_STATE_TRACE_START_FRAME`) can limit an existing
 state trace to the final frame. Default behavior still traces every frame.
