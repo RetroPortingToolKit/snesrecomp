@@ -192,5 +192,20 @@ int main(void) {
     FILE *file=fopen("valid.sav","wb"); assert(file);
     assert(fwrite(snapshot,1,size,file)==size && !fclose(file));
     assert(RtlLoadSnapshot("valid.sav"));
+    /* The rewind ring's local envelope (no CRC): same length, round-trips
+     * through the local loader, and is refused, untouched, by the loaders that
+     * files and peers use. A CRC-checked snapshot still loads locally. */
+    assert(RtlLoadSnapshotFromMemoryLocal(snapshot,size));
+    const uint16_t saved_a=cpu.a;
+    size_t local=RtlSaveSnapshotToMemoryLocal(snapshot,1024*1024);
+    assert(local==size);
+    cpu.a=0x4321;
+    assert(!RtlLoadSnapshotFromMemory(snapshot,local) && cpu.a==0x4321);
+    file=fopen("local.sav","wb"); assert(file);
+    assert(fwrite(snapshot,1,local,file)==local && !fclose(file));
+    assert(!RtlLoadSnapshot("local.sav") && cpu.a==0x4321);
+    assert(RtlLoadSnapshotFromMemoryLocal(snapshot,local) && cpu.a==saved_a);
+    snapshot[16]^=1;   /* first identity byte */
+    cpu.a=0x4321; assert(!RtlLoadSnapshotFromMemoryLocal(snapshot,local) && cpu.a==0x4321);
     free(snapshot); return 0;
 }

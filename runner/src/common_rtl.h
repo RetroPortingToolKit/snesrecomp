@@ -389,6 +389,12 @@ size_t RtlSaveSnapshotToMemory(void *data, size_t capacity);
  * modified. No save callback is called to validate input. Input must remain
  * stable until this synchronous call returns. */
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size);
+/* The same snapshot for a blob that never leaves the process (the rewind
+ * ring): a guarded title's envelope is written without its CRC, and only
+ * RtlLoadSnapshotFromMemoryLocal accepts it. Files, peers and anything else
+ * that crosses the process boundary use the pair above. */
+size_t RtlSaveSnapshotToMemoryLocal(void *data, size_t capacity);
+bool RtlLoadSnapshotFromMemoryLocal(const void *data, size_t size);
 /* True only while a rollback restore invokes the game's load callbacks.
  * Preserve presentation cue acknowledgements in this context; an ordinary
  * save-state load still ends the old presentation timeline. */

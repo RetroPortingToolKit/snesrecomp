@@ -34,7 +34,9 @@ def test_rejected_snapshot_preserves_machine_and_host(tmp_path):
         parts.append(function(dsp, name))
     parts.append(snes[snes.index('static uint32_t s_saveload_version'):snes.index('void snes_reset(')])
     parts.append(rtl[rtl.index('#define RTL_SAV_MAGIC'):rtl.index('/* Host-side state that paces')])
-    parts.append(rtl[rtl.index('bool RtlSaveSnapshot('):rtl.rfind('/*', 0, rtl.index('See common_rtl.h for why the guest'))])
+    # From the MSU-1 trailer helpers: the save and load paths call them, and the
+    # forward declarations of the shared save/load bodies sit just after them.
+    parts.append(rtl[rtl.index('/* MSU-1 chunk: an optional trailer'):rtl.rfind('/*', 0, rtl.index('See common_rtl.h for why the guest'))])
     parts.append(Path(__file__).with_name('transaction_test.c').read_text(encoding='utf-8'))
     source = tmp_path / 'transaction.c'
     source.write_text('\n'.join(parts), encoding='utf-8')
