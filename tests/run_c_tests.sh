@@ -214,10 +214,9 @@ echo "=== PPU register fidelity (CGRAM 15 bits, PPU2 open bus, render-time write
     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" \
     "$ROOT/runner/src/snes/ppu_legacy.c" -lm -o "$OUT/ppu_register_fidelity_test"
 # Every switch on, then each one off by itself.
-for off in "" cgram15 ppu2bus cgramwrites vramwrites; do
+for off in "" cgram15 ppu2bus vramwrites; do
     env SNESRECOMP_CGRAM_15BIT=$([ "$off" = cgram15 ] && echo 0 || echo 1) \
         SNESRECOMP_PPU2_OPEN_BUS=$([ "$off" = ppu2bus ] && echo 0 || echo 1) \
-        SNESRECOMP_PPU_RENDER_CGRAM_WRITES=$([ "$off" = cgramwrites ] && echo 0 || echo 1) \
         SNESRECOMP_PPU_RENDER_VRAM_WRITES=$([ "$off" = vramwrites ] && echo 0 || echo 1) \
         "$OUT/ppu_register_fidelity_test" ${off:+"$off"}
 done
@@ -518,6 +517,10 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_timing_test.c" \
+    -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
+    "$OUT/mod_core_runtime.o" $MOD_CXX_LIB \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
     -o "$OUT/sa1_timing_test"

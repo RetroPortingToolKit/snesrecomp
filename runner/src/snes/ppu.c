@@ -3688,20 +3688,6 @@ bool ppu_vramWritable(const Ppu *ppu, uint16_t adr) {
   return !ppu_vramBusy(ppu, (uint8_t)adr);
 }
 
-/* ---- What a write to CGRAM does while the PPU renders ----
- * A $2122 write that completes a colour while the PPU uses CGRAM (outside
- * vblank, forced blank, line 0 and H-blank) lands on the colour the PPU is
- * fetching, not on the CPU's address, which still advances (anomie's and
- * fullsnes' notes on CGRAM access during rendering; MesenCE does the same).
- * Partial, as for reads (ppu_renderCgramIndex): only the backdrop case is
- * modelled. SNESRECOMP_PPU_RENDER_CGRAM_WRITES=0 writes to the CPU's
- * address. Replayed raster writes keep theirs. */
-static int ppu_renderCgramWriteIndex(const Ppu *ppu) {
-  static int on = -1;
-  if (!ppu_switchOn("SNESRECOMP_PPU_RENDER_CGRAM_WRITES", &on) || g_ppu_wlog_src == kPpuWlogReplay) return -1;
-  return ppu_renderCgramIndex(ppu, 0x2122);
-}
-
 /* Whether VRAM is out of the CPU's reach for the access to B-bus register
  * `adr` ($16-$19, $39, $3A) being made now: the display is on and the beam is
  * on a visible line (V < 225, or < 240 with overscan; every H clock of it,
@@ -4498,8 +4484,10 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
          * stored (fullsnes; MesenCE does the same), so a $213B read-back
          * gets PPU2 open bus there. SNESRECOMP_CGRAM_15BIT=0 keeps it. */
         if (ppu_cgram15On()) val &= 0x7f;
-        const int render = ppu_renderCgramWriteIndex(ppu);
-        ppu->cgram[render >= 0 ? render : ppu->cgramPointer] = (val << 8) | ppu->cgramBuffer;
+        /* The read-side backdrop approximation does not identify the PPU's
+         * write-time palette address. Keep the CPU target until that bus
+         * address is actually modeled; redirecting it corrupts live palettes. */
+        ppu->cgram[ppu->cgramPointer] = (val << 8) | ppu->cgramBuffer;
         ppu->cgramPointer++;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;

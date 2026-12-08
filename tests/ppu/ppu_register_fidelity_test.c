@@ -49,15 +49,13 @@ int main(int argc, char **argv) {
     p->vCount = 0x100; p->vCountSecond = true;
     assert(ppu_read(p, 0x3d) == (bus ? 0x23 : 0x01)); /* bits 1-7 from $23 */
 
-    /* A colour completed during rendering lands on the one the PPU reads (the
-     * backdrop, no sub screen layer); the CPU's address still advances. */
-    const bool cgw = rule_on(argc, argv, "cgramwrites");
+    /* The read-side backdrop approximation must not redirect palette writes. */
     g_ppu_beam_hook = beam;
     ppu_write(p, 0, 0x0f);
     p->screenEnabled[1] = 0;
     p->cgram[0] = 0x1111; p->cgram[6] = 0x2222;
     cgram_write(p, 6, 0x45, 0x23);
-    assert(p->cgram[0] == (cgw ? 0x2345 : 0x1111) && p->cgram[6] == (cgw ? 0x2222 : 0x2345));
+    assert(p->cgram[0] == 0x1111 && p->cgram[6] == 0x2345);
     assert(p->cgramPointer == 7);
     p->cgram[0] = 0x1111;
     clock_h = 1096; cgram_write(p, 6, 0x67, 0x45); /* H-blank */
