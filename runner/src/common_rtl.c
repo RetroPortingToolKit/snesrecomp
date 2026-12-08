@@ -1518,6 +1518,7 @@ static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
   g_cpu.ram = ram_ptr; /* host pointer, not simulation state */
   apu_port_sched_restore(g_snes->apu, &r->apu_port);
   g_snes->beamMasterLast = r->beam_master_last;
+  g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
   snes_frame_counter = r->frame_counter;
   rtl_apu_pace_resync_set(r->apu_pace_cycles_estimate, r->apu_last_sync_cycles,
                           r->apu_last_sync_master, r->apu_frame_start_master,

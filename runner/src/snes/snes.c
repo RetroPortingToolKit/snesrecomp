@@ -115,13 +115,26 @@ static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, in
   if (short_out) *short_out = snes_line_clocks(snes, (uint32_t)v, parity) != 1364u;
 }
 
+/* bsnes irqPoll also requires that the counters 6 clocks behind the beam are not
+ * both zero ("IRQs cannot trigger on the last dot of fields"). The comparator
+ * reads the position 10 clocks behind, so a match 4 clocks before the end of
+ * the field's last line is dropped: that line's H match at its last dot. One
+ * rule for the beam walk, snes_next_irq_master and the write re-evaluation. */
+static bool snes_irq_match_blocked(uint32_t v, uint32_t h_match, uint32_t line_len) {
+  return v == 261u && h_match + 4u == line_len;
+}
+
+bool snes_irq_line_up(const Snes *snes, uint64_t now) {
+  if (!snes->inIrq) return false;
+  return !snes->irqMatchMaster || now >= snes->irqMatchMaster + SNES_IRQ_LINE_DELAY;
+}
+
 bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out) {
   if (!snes || !out) return false;
   if (!snes->hIrqEnabled && !snes->vIrqEnabled) return false;
   /* Mirrors the match test in snes_advance_beam(): the comparator fires when
    * the beam crosses target_h on a line the V comparator accepts. */
-  const uint32_t target_h =
-      snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
+  const uint32_t target_h = SNES_IRQ_TARGET_H(snes);
   if (target_h >= 1364u) return false;
 
   uint32_t h = snes->hPos;
@@ -131,7 +144,8 @@ bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out) {
   for (uint32_t scanned = 0; scanned <= 262u; scanned++) {
     const uint32_t len = snes_line_clocks(snes, v, parity);
     const bool line_matches = !snes->vIrqEnabled || v == snes->vTimer;
-    if (line_matches && target_h >= h && target_h < len) {
+    if (line_matches && target_h >= h && target_h < len &&
+        !snes_irq_match_blocked(v, target_h, len)) {
       *out = now + delta + (uint64_t)(target_h - h);
       return true;
     }
@@ -767,7 +781,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
     if (check_irq && !s_raster_irq_beam_off &&
         (snes->hIrqEnabled || snes->vIrqEnabled)) {
       bool line_matches = !snes->vIrqEnabled || v == snes->vTimer;
-      uint32_t target = snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
+      uint32_t target = SNES_IRQ_TARGET_H(snes);
       /* Overshoot detection, exact. We are ON the target line but the beam is
        * already PAST the target column, so the window test below cannot fire
        * and the walk will leave this line without an interrupt. That is a lost
@@ -785,8 +799,10 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
         snes->dbgLastOvershotLine = (uint16_t)v;
         snes->dbgLastOvershotBy = (uint16_t)(h - target);
       }
-      if (line_matches && target < len && target >= h && target < h + span) {
+      if (line_matches && target < len && target >= h && target < h + span &&
+          !snes_irq_match_blocked(v, target, len)) {
         uint32_t upto = target - h + 1u;   /* stop one clock past the match */
+        snes->irqMatchMaster = snes->beamMasterLast + consumed + (target - h);
         snes->inIrq = true;
         snes->dbgIrqLatches++;
         snes->dbgLatchedThisField = 1;
@@ -948,7 +964,7 @@ uint32_t snes_master_clocks_until_irq(const Snes *snes) {
 
   uint32_t h = snes->hPos;
   uint32_t v = snes->vPos;
-  uint32_t target_h = snes->hIrqEnabled ? (uint32_t)snes->hTimer * 4u : 0u;
+  uint32_t target_h = SNES_IRQ_TARGET_H(snes);
   if (target_h >= 1364u) return 0;                 /* unreachable H target */
 
   if (!snes->vIrqEnabled) {
@@ -1208,6 +1224,9 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
       return val;
     }
     case 0x4211: {
+      /* TIMEUP is the IRQ line: up SNES_IRQ_LINE_DELAY clocks after the match. */
+      extern uint64_t rtl_cpu_master_now(void);
+      if (!snes_irq_line_up(snes, rtl_cpu_master_now())) return 0;
       uint8_t val = snes->inIrq << 7;
       snes->inIrq = false;
       return val;
@@ -1340,7 +1359,69 @@ static int snes_reg_trace_enabled(void) {
   return v;
 }
 
+/* The H/V IRQ condition (bsnes CPU::irqPoll's `irqValid`) for the given
+ * settings, as bsnes evaluates it at master clock `at`: either enable bit set,
+ * V (if enabled) equal to VTIME and H (if enabled) equal to the H match point,
+ * both counters read SNES_IRQ_LINE_DELAY clocks behind `at`. With H disabled the
+ * condition holds for the whole of line VTIME. */
+static bool snes_irq_condition(const Snes *snes, bool h_en, bool v_en, uint16_t h_timer,
+                               uint16_t v_timer, uint64_t at) {
+  if (!h_en && !v_en) return false;
+  int64_t h;
+  int v;
+  snes_beam_at_clock(snes, at - SNES_IRQ_LINE_DELAY, &h, &v, NULL);
+  if (v_en && v != (int)v_timer) return false;
+  if (h_en && h != ((int64_t)h_timer + 1) * 4) return false;
+  if (snes_irq_match_blocked((uint32_t)v, (uint32_t)h,
+                            snes_line_clocks(snes, (uint32_t)v, snes->fieldParity)))
+    return false;
+  return true;
+}
+
+/* A write that changes the H/V IRQ settings ($4200, $4207-$420A) re-evaluates
+ * the condition, and raises the IRQ when it has just become true (a rising edge
+ * of the condition, as bsnes' `irqValid.raise`; a condition that was already
+ * true and stays true raises nothing). The beam walk only matches a comparator
+ * the beam has yet to cross, so this covers what it cannot: V-only enabled, or
+ * VTIME moved, while the beam already is on the matching line.
+ *
+ * bsnes polls directly from the HTIME/VTIME writes, so the evaluation is at the
+ * write's own clock; a $4200 write is only seen by the next regular poll
+ * (H = 2 mod 4, at most 4 clocks later). The line then rises at that evaluation,
+ * which is SNES_IRQ_LINE_DELAY clocks after the match the walk would have set.
+ * The write has synced the beam, so beamMasterLast is the write's clock. */
+static void snes_irq_reevaluate(Snes *snes, bool old_h_en, bool old_v_en, uint16_t old_h_timer,
+                                uint16_t old_v_timer, bool wait_for_poll) {
+  if (snes->inIrq || s_raster_irq_beam_off) return;
+  uint64_t at = snes->beamMasterLast;
+  if (wait_for_poll) {
+    int64_t h;
+    int v;
+    snes_beam_at_clock(snes, at, &h, &v, NULL);
+    at += (uint64_t)(((2 - (h & 3)) & 3) ? ((2 - (h & 3)) & 3) : 4);
+  }
+  if (snes_irq_condition(snes, old_h_en, old_v_en, old_h_timer, old_v_timer, at) ||
+      !snes_irq_condition(snes, snes->hIrqEnabled, snes->vIrqEnabled, snes->hTimer,
+                          snes->vTimer, at))
+    return;
+  snes->irqMatchMaster = at - SNES_IRQ_LINE_DELAY;
+  snes->inIrq = true;
+  snes->dbgIrqLatches++;
+  snes->dbgLatchedThisField = 1;
+}
+
+static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val);
+
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
+  const bool irq_reg = adr == 0x4200 || (adr >= 0x4207 && adr <= 0x420a);
+  const bool old_h_en = snes->hIrqEnabled, old_v_en = snes->vIrqEnabled;
+  const uint16_t old_h_timer = snes->hTimer, old_v_timer = snes->vTimer;
+  snes_write_reg_apply(snes, adr, val);
+  if (irq_reg)
+    snes_irq_reevaluate(snes, old_h_en, old_v_en, old_h_timer, old_v_timer, adr == 0x4200);
+}
+
+static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
   switch(adr) {
     case 0x4016:
       joypad_write_strobe(snes, val);
@@ -1378,8 +1459,10 @@ void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
       if(!snes->hIrqEnabled && !snes->vIrqEnabled) {
         snes->inIrq = false;
       }
-      // TODO: enabling nmi during vblank with inNmi still set generates nmi
-      //   enabling virq (and not h) on the vPos that vTimer is at generates irq (?)
+      /* A rising NMITIMEN.7 while RDNMI is still set (vblank, $4210 unread)
+       * raises the NMI (bsnes nmitimenUpdate): hosts take it from
+       * nmiEnabled && rdnmiPending, so nothing is latched here. A V-IRQ
+       * enabled on its line is re-evaluated by snes_writeReg. */
       break;
     }
     case 0x4201: {
