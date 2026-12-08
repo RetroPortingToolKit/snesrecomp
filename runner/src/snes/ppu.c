@@ -122,7 +122,10 @@ static void SnesHdCaptureLine(SnesHdCapture *capture, Ppu *ppu, unsigned line);
 static void SnesHdCaptureDetach(SnesHdCapture *capture, Ppu *ppu);
 static uint16_t ppu_getVramRemap(Ppu* ppu);
 static void PpuUpdateWidescreenOamHistory(Ppu *ppu, int line);
-static void raster_note_read(Ppu *ppu, uint8_t adr);
+static void raster_note_read(Ppu *ppu, uint8_t adr, bool vram_busy);
+/* Set while the raster journal replays an access the PPU was drawing during
+ * when it was made: the beam is not there to ask any more. */
+static bool s_replay_vram_busy;
 static void raster_note_line0(Ppu *ppu);
 
 
@@ -207,7 +210,7 @@ void PpuResetWidescreenOamHistory(Ppu *ppu) {
   F(scrollPrev) F(scrollPrev2) F(m7prev) F(mosaicStartLine) \
   F(m7startX) F(m7startY) F(hCount) F(vCount) F(hCountSecond) \
   F(vCountSecond) F(countersLatched) F(timeOver) F(rangeOver) F(evenFrame) \
-  F(frameOverscan) F(frameInterlace)
+  F(frameOverscan) F(frameInterlace) F(ppu1Mdr) F(ppu2Mdr)
 
 void ppu_rb_residue_get(const Ppu *ppu, PpuRollbackResidue *out) {
   if (!ppu || !out)
@@ -1839,7 +1842,7 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
   const unsigned hscroll = ppu->hScroll[layer];
   const unsigned vscroll = ppu->vScroll[layer];
   const unsigned opt_hscroll = ppu->hScroll[2];
-  const unsigned opt_vscroll = ppu->vScroll[2] - 1u;
+  const unsigned opt_vscroll = ppu->vScroll[2];
   const int opt_hrow = (opt_vscroll & opt_coord_mask) >> opt_shift;
   const int opt_vrow = ((opt_vscroll + 8) & opt_coord_mask) >> opt_shift;
   const uint16 enable = (uint16)(0x2000u << layer);
@@ -1864,8 +1867,10 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
       if (source_screen_x < 8 - (int)(hscroll & 7)) {
         /* The SNES cannot apply OPT to the leftmost source-tile column. */
       } else {
+        const unsigned opt_sx =
+            (source_screen_x >= 256) ? 255u : (unsigned)source_screen_x;
         const unsigned opt_pos =
-            (opt_hscroll + (unsigned)source_screen_x - 1) & opt_coord_mask;
+            (opt_hscroll + opt_sx - 1u) & opt_coord_mask;
         const int opt_x = opt_pos >> opt_shift;
         const uint16 hcell = PpuReadTilemapEntry(ppu, 2, opt_x, opt_hrow);
         const uint16 vcell = PpuReadTilemapEntry(ppu, 2, opt_x, opt_vrow);
@@ -3315,17 +3320,45 @@ bool PpuComposeExtraObjects(const PpuExtraObject *objects,size_t count,
   return added;
 }
 
+/* ---- Sprite geometry: one source for the renderer and the $213E model ---- */
+typedef struct PpuObjPos { int16_t x; uint8_t y, w, h; } PpuObjPos;
+
+static void ppu_objPosition(const Ppu *ppu, uint8_t i, PpuObjPos *o) {
+  /* OBSEL size pairs; bit 3 of the index is the sprite's large bit. */
+  static const uint8_t w[16] = { 8, 8, 8, 16, 16, 32, 16, 16, 16, 32, 64, 32, 64, 64, 32, 32 };
+  static const uint8_t h[16] = { 8, 8, 8, 16, 16, 32, 32, 32, 16, 32, 64, 32, 64, 64, 64, 32 };
+  uint8_t hi = ppu->highOam[i >> 2] >> ((i & 3) << 1);
+  o->x = (int16_t)(((hi & 1) ? 0xff00 : 0) | (ppu->oam[i << 1] & 0xff));
+  o->y = ppu->oam[i << 1] >> 8;
+  uint8_t mode = (uint8_t)(PPU_objSize(ppu) | ((hi & 2) << 2));
+  o->w = w[mode];
+  o->h = h[mode];
+}
+
+/* The horizontal range rule: some column within 0..255, or X = -256, which
+ * counts as on the line although every column of it is off screen. */
+static bool ppu_objInRangeX(const PpuObjPos *o) {
+  return o->x == -256 || (o->x + o->w > 0 && o->x <= 255);
+}
+
+/* Vertical flip of a row (0..h-1) within the sprite. A rectangular sprite
+ * (h = 2 * w) flips each square half in place instead of the whole height. */
+static int ppu_objFlipRow(const PpuObjPos *o, int row) {
+  if (o->w == o->h) return o->h - 1 - row;
+  return row < o->w ? o->w - 1 - row : 3 * o->w - 1 - row;
+}
+
+static bool ppu_objInRange(const Ppu *ppu, const PpuObjPos *o, int line) {
+  if (!ppu_objInRangeX(o)) return false;
+  uint16_t endY = (uint16_t)(o->y + (PPU_objInterlace(ppu) ? o->h >> 1 : o->h));
+  return (line >= o->y && line < endY) || ((uint8_t)endY < o->y && line < (uint8_t)endY);
+}
+
 static bool ppu_evaluateSprites(Ppu* ppu, int line) {
   if(ppu->extraObjectCount) {
     memset(ppu->objectColors,0,sizeof(ppu->objectColors));
     memset(ppu->objectOrder,0xff,sizeof(ppu->objectOrder));
   }
-  static const uint8 spriteSizes[8][2] = {
-    {8, 16}, {8, 32}, {8, 64}, {16, 32},
-    {16, 64}, {32, 64}, {16, 32}, {16, 32}
-  };
-
-  // TODO: rectangular sprites, wierdness with sprites at -256
   uint8_t index = PPU_objPriority(ppu) ? (ppu->oamaddl & 0xfe) : 0;
   unsigned first_slot=index>>1;
   int spritesFound = 0;
@@ -3343,11 +3376,17 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
   for(int i = 0; i < 128; i++) {
     uint8_t y = ppu->oam[index] >> 8;
     uint8_t row = line - y;
-    int spriteSize = spriteSizes[PPU_objSize(ppu)][(ppu->highOam[index >> 3] >> ((index & 7) + 1)) & 1];
-    int spriteHeight = PPU_objInterlace(ppu) ? spriteSize / 2 : spriteSize;
+    PpuObjPos geo;
+    ppu_objPosition(ppu, index >> 1, &geo);
+    const int spriteSize = geo.w;
+    int spriteHeight = PPU_objInterlace(ppu) ? geo.h / 2 : geo.h;
     if(row < spriteHeight) {
       int x = PpuDecodeOamX(ppu, index);
-      const bool native_sprite = x + spriteSize > 0 && x < 256;
+      /* X = -256 counts toward the range limit and fetches its tiles, but
+       * draws nothing. */
+      const bool edge256 = geo.x == -256;
+      const bool native_sprite =
+          edge256 || (x + spriteSize > 0 && x < 256);
       const int left_extra =
           PpuWidescreenHudOamSlot(ppu, index, y) &&
                   (ppu->wsHudSplitHeight & 0x80)
@@ -3356,7 +3395,7 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
       if (PpuWidescreenOamLeftHintAllows(ppu, index, x, spriteSize,
                                           left_extra)) {
         x = PpuAdjustWidescreenHudOamX(ppu, index, y, x);
-        if(x + spriteSize > -left_extra) {
+        if(edge256 || x + spriteSize > -left_extra) {
           /* Margin residency must not evict an authentic native sprite or
            * leak widened range-over flags into the guest. Count before HUD
            * relocation so moving the HUD does not free its native quota. */
@@ -3376,7 +3415,10 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
   for(int i = spritesFound; i > 0; i--) {
     index = foundSprites[i - 1];
     uint8_t row = line - (ppu->oam[index] >> 8);
-    int spriteSize = spriteSizes[PPU_objSize(ppu)][(ppu->highOam[index >> 3] >> ((index & 7) + 1)) & 1];
+    PpuObjPos geo;
+    ppu_objPosition(ppu, index >> 1, &geo);
+    const int spriteSize = geo.w;
+    const bool edge256 = geo.x == -256;
     int x = PpuDecodeOamX(ppu, index);
     const int native_x = x;
     const uint8_t sprite_y = ppu->oam[index] >> 8;
@@ -3391,29 +3433,34 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
         if(PPU_objInterlace(ppu)) row = row * 2 + (ppu->evenFrame ? 0 : 1);
         int oam1 = ppu->oam[index + 1];
         int objAdr = (oam1 & 0x100) ? PPU_objTileAdr2(ppu) : PPU_objTileAdr1(ppu);
-        if(oam1 & 0x8000) row = spriteSize - 1 - row;
+        if(oam1 & 0x8000) row = ppu_objFlipRow(&geo, row);
         int paletteBase = (int)PpuObjPaletteBase((uint16_t)oam1);
         int prio = SPRITE_PRIO_TO_PRIO((oam1 & 0x3000) >> 12, (oam1 & 0x800) == 0);
         PpuZbufType z = paletteBase + (prio << 8);
 
         for(int col = 0; col < spriteSize; col += 8) {
-      if(col + x <= -8 - left_extra ||
-         col + x >= 256 + right_extra)
+      const bool clipped = col + x <= -8 - left_extra ||
+                           col + x >= 256 + right_extra;
+      if(clipped && !edge256)
         continue;
             /* The original 34-sliver fetch budget covers the native view.
              * Additional margin columns render in OAM order without taking
              * that budget from native columns. Genuine native overflow still
              * drops later native fetches, including within a large sprite. */
-            const bool native_tile = col + native_x > -8 && col + native_x < 256;
+            const bool native_tile =
+                edge256 || (col + native_x > -8 && col + native_x < 256);
             if(native_tile && ++nativeTilesFound > 34 &&
                !(ppu->renderFlags & kPpuRenderFlags_NoSpriteLimits)) {
               ppu->timeOver = true;
               if (!extra_view) break;
               continue;
             }
+            /* An X = -256 tile used its fetch slot but is off screen. */
+            if(clipped) continue;
             tilesFound++;
             int usedCol = oam1 & 0x4000 ? spriteSize - 1 - col : col;
-      int usedTile = ((((oam1 & 0xff) >> 4) + (row >> 3)) << 4) |
+      /* The character page is 16x16 tiles: row and column wrap within it. */
+      int usedTile = (((((oam1 & 0xff) >> 4) + (row >> 3)) & 0xf) << 4) |
                      (((oam1 & 0xf) + (usedCol >> 3)) & 0xf);
             const uint16 *addr = &PpuRenderVram(ppu)[(objAdr + usedTile * 16 + (row & 0x7)) & 0x7fff];
             uint32 plane = addr[0] | addr[8] << 16;
@@ -3533,26 +3580,6 @@ static uint16_t ppu_getVramRemap(Ppu* ppu) {
  *    the pixel's own palette entry is not modelled (the CPU's address is used).
  * On only while the beam hook answers (snes.c: with the master-clock APU
  * timeline). Switch: SNESRECOMP_PPU_RENDER_READS=0 restores CPU addresses. */
-typedef struct PpuObjPos { int16_t x; uint8_t y, w, h; } PpuObjPos;
-
-static void ppu_objPosition(const Ppu *ppu, uint8_t i, PpuObjPos *o) {
-  /* OBSEL size pairs; bit 3 of the index is the sprite's large bit. */
-  static const uint8_t w[16] = { 8, 8, 8, 16, 16, 32, 16, 16, 16, 32, 64, 32, 64, 64, 32, 32 };
-  static const uint8_t h[16] = { 8, 8, 8, 16, 16, 32, 32, 32, 16, 32, 64, 32, 64, 64, 64, 32 };
-  uint8_t hi = ppu->highOam[i >> 2] >> ((i & 3) << 1);
-  o->x = (int16_t)(((hi & 1) ? 0xff00 : 0) | (ppu->oam[i << 1] & 0xff));
-  o->y = ppu->oam[i << 1] >> 8;
-  uint8_t mode = (uint8_t)(PPU_objSize(ppu) | ((hi & 2) << 2));
-  o->w = w[mode];
-  o->h = h[mode];
-}
-
-static bool ppu_objInRange(const Ppu *ppu, const PpuObjPos *o, int line) {
-  if (o->x != -256 && (o->x + o->w <= 0 || o->x > 255)) return false;
-  uint16_t endY = (uint16_t)(o->y + (PPU_objInterlace(ppu) ? o->h >> 1 : o->h));
-  return (line >= o->y && line < endY) || ((uint8_t)endY < o->y && line < (uint8_t)endY);
-}
-
 static uint16_t ppu_oamByteAddress(const Ppu *ppu) {
   return ppu->oamInHigh ? (uint16_t)(0x200 | ((ppu->oamAdr & 0xf) << 1) | ppu->oamSecondWrite)
                         : (uint16_t)((ppu->oamAdr << 1) | ppu->oamSecondWrite);
@@ -3598,6 +3625,17 @@ static uint8_t ppu_objTimeIndex(const Ppu *ppu, int line, int last, uint8_t held
   return t;
 }
 
+/* An accuracy switch, read once: on unless its variable starts with '0'. */
+static bool ppu_switchOn(const char *name, int *cache) {
+  if (*cache < 0) { const char *e = getenv(name); *cache = !(e && e[0] == '0'); }
+  return *cache != 0;
+}
+
+static bool ppu_cgram15On(void) {
+  static int on = -1;
+  return ppu_switchOn("SNESRECOMP_CGRAM_15BIT", &on);
+}
+
 static int ppu_renderReadsOn(void) {
   static int on = -1;
   if (on < 0) { const char *e = getenv("SNESRECOMP_PPU_RENDER_READS"); on = !(e && e[0] == '0'); }
@@ -3618,24 +3656,73 @@ static int ppu_renderOamAddress(const Ppu *ppu) {
   return held << 2;
 }
 
-/* The CGRAM word index the PPU reads for a $213B read now, or -1 when the CPU's. */
-static int ppu_renderCgramAddress(const Ppu *ppu) {
+/* The CGRAM word index the PPU itself uses during an access to `adr` now, or
+ * -1 when the CPU's address. A partial model: on hardware the PPU fetches
+ * whatever colour the pixel at the beam needs; this knows only the backdrop
+ * (colour 0) while no sub screen layer is on, and the H window 88..1096 is
+ * the span measured against MesenCE.
+ * TODO: the colour the PPU fetches with sub screen layers on (now the CPU's
+ * address). */
+static int ppu_renderCgramIndex(const Ppu *ppu, uint16_t adr) {
   uint16_t hc, v;
-  if (!ppu_renderReadsOn() || !g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
-  if (!g_ppu_beam_hook(0x213b, &hc, &v) || v == 0 || v >= (PPU_overscan(ppu) ? 240 : 225)) return -1;
+  if (!g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
+  if (!g_ppu_beam_hook(adr, &hc, &v) || v == 0 || v >= (PPU_overscan(ppu) ? 240 : 225)) return -1;
   if (hc < 88 || hc >= 1096) return -1;
   if ((ppu->screenEnabled[1] & 0x1f) == 0) return 0;
   return -1;
 }
 
+/* The CGRAM word index the PPU reads for a $213B read now, or -1 when the CPU's. */
+static int ppu_renderCgramAddress(const Ppu *ppu) {
+  return ppu_renderReadsOn() ? ppu_renderCgramIndex(ppu, 0x213b) : -1;
+}
+
+/* ---- Writes to VRAM while the PPU renders ----
+ * Outside vblank and forced blank a $2118/$2119 write is dropped; the address
+ * still advances (fullsnes: VRAM is accessible only in V-Blank or Forced
+ * Blank; MesenCE does the same). H-blank does not help. A compiled 16-bit
+ * store to $2118 asks once for both bytes (WriteVramWord).
+ * SNESRECOMP_PPU_RENDER_VRAM_WRITES=0 stores it. Replayed raster writes and
+ * hosts without the beam hook store it as before. */
+bool ppu_vramWritable(const Ppu *ppu, uint16_t adr) {
+  return !ppu_vramBusy(ppu, (uint8_t)adr);
+}
+
+/* Whether VRAM is out of the CPU's reach for the access to B-bus register
+ * `adr` ($16-$19, $39, $3A) being made now: the display is on and the beam is
+ * on a visible line (V < 225, or < 240 with overscan; every H clock of it,
+ * and line 0 which draws nothing). The PPU owns the VRAM bus then. Write
+ * ports drop the data and still advance the address; the read prefetch loads
+ * 0 (ares sfc/ppu/io.cpp readVRAM, writeVRAM; bsnes ppu/io.cpp the same).
+ * The beam is the exact one at the access: it is asked from the host, which
+ * answers with the master-clock timeline. Only a beam-owned PPU makes that
+ * position authoritative for VRAM: render-owned hosts can deliver NMI at
+ * their own frame boundary. They retain ungated access. HDMA, scratch PPUs
+ * and isolated loaders are not gated, and
+ * a journal replay repeats what the live access found. */
+bool ppu_vramBusy(const Ppu *ppu, uint8_t adr) {
+  static int writes_on = -1;
+  if ((adr == 0x18 || adr == 0x19) &&
+      !ppu_switchOn("SNESRECOMP_PPU_RENDER_VRAM_WRITES", &writes_on)) return false;
+  if (g_ppu_wlog_src == kPpuWlogReplay) return s_replay_vram_busy;
+  uint16_t hc, v;
+  if (PPU_forcedBlank(ppu) || !g_ppu_beam_hook || s_guest_scope ||
+      g_ppu_wlog_src == kPpuWlogHdma || !g_snes || !g_snes->ppuBeamState ||
+      ppu != g_snes->ppu)
+    return false;
+  if (!g_ppu_beam_hook((uint16_t)(0x2100u | adr), &hc, &v)) return false;
+  return v < (PPU_overscan(ppu) ? 240 : 225);
+}
+
 uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
-  raster_note_read(ppu, adr);
+  const bool vram_busy = (adr == 0x39 || adr == 0x3a) && ppu_vramBusy(ppu, adr);
+  raster_note_read(ppu, adr, vram_busy);
   switch(adr) {
   case 0x34:
   case 0x35:
   case 0x36: {
     int result = ppu->m7matrix[0] * (ppu->m7matrix[1] >> 8);
-    return (result >> (8 * (adr - 0x34))) & 0xff;
+    return ppu->ppu1Mdr = (result >> (8 * (adr - 0x34))) & 0xff;
   }
     case 0x37: {
       /* SLHV latches the live beam. LLE advances Snes::hPos/vPos from the
@@ -3676,23 +3763,23 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       if (render >= 0)
         ret = render < 0x200 ? (uint8_t)(ppu->oam[render >> 1] >> ((render & 1) << 3))
                              : ppu->highOam[render & 0x1f];
-      return ret;
+      return ppu->ppu1Mdr = ret;
     }
     case 0x39: {
       uint16_t val = ppu->vramReadBuffer;
       if(!ppu->vramIncrementOnHigh) {
-        ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
+        ppu->vramReadBuffer = vram_busy ? 0 : ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
         ppu->vramPointer += ppu->vramIncrement;
       }
-      return val & 0xff;
+      return ppu->ppu1Mdr = val & 0xff;
     }
     case 0x3a: {
       uint16_t val = ppu->vramReadBuffer;
       if(ppu->vramIncrementOnHigh) {
-        ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
+        ppu->vramReadBuffer = vram_busy ? 0 : ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
         ppu->vramPointer += ppu->vramIncrement;
       }
-      return val >> 8;
+      return ppu->ppu1Mdr = val >> 8;
     }
     case 0x3b: {
       uint8_t ret = 0;
@@ -3701,37 +3788,37 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       if(!ppu->cgramSecondWrite) {
         ret = color & 0xff;
       } else {
-        ret = ((color >> 8) & 0x7f);
+        ret = ((color >> 8) & 0x7f) | (ppu->ppu2Mdr & 0x80);
         ppu->cgramPointer++;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
-      return ret;
+      return ppu->ppu2Mdr = ret;
     }
     case 0x3c: {
       uint8_t val = 0;
       if(ppu->hCountSecond) {
-        val = ((ppu->hCount >> 8) & 1);
+        val = ((ppu->hCount >> 8) & 1) | (ppu->ppu2Mdr & 0xfe);
       } else {
         val = ppu->hCount & 0xff;
       }
       ppu->hCountSecond = !ppu->hCountSecond;
-      return val;
+      return ppu->ppu2Mdr = val;
     }
     case 0x3d: {
       uint8_t val = 0;
       if(ppu->vCountSecond) {
-        val = ((ppu->vCount >> 8) & 1);
+        val = ((ppu->vCount >> 8) & 1) | (ppu->ppu2Mdr & 0xfe);
       } else {
         val = ppu->vCount & 0xff;
       }
       ppu->vCountSecond = !ppu->vCountSecond;
-      return val;
+      return ppu->ppu2Mdr = val;
     }
     case 0x3e: {
       uint8_t val = 0x1; // ppu1 version (4 bit)
       val |= ppu->rangeOver << 6;
       val |= ppu->timeOver << 7;
-      return val;
+      return ppu->ppu1Mdr = val | (ppu->ppu1Mdr & 0x10);
     }
     case 0x3f: {
       uint8_t val = 0x3; // ppu2 version (4 bit), bit 4: ntsc/pal
@@ -3740,12 +3827,25 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       ppu->countersLatched = false; // TODO: only when ppulatch is set
       ppu->hCountSecond = false;
       ppu->vCountSecond = false;
-      return val;
+      return ppu->ppu2Mdr = val | (ppu->ppu2Mdr & 0x20);
     }
-    default: {
-      assert(0);
-      return 0;
-    }
+    case 0x04: case 0x05: case 0x06: case 0x08: case 0x09: case 0x0a:
+    case 0x14: case 0x15: case 0x16: case 0x18: case 0x19: case 0x1a:
+    case 0x24: case 0x25: case 0x26: case 0x28: case 0x29: case 0x2a:
+      return ppu->ppu1Mdr;  /* write-only registers on PPU1's bus */
+    default:
+      return 0;  /* not driven: the bus side reads open bus (ppu_reg_drives_bus) */
+  }
+}
+
+bool ppu_reg_drives_bus(uint8_t adr) {
+  switch (adr) {
+    case 0x04: case 0x05: case 0x06: case 0x08: case 0x09: case 0x0a:
+    case 0x14: case 0x15: case 0x16: case 0x18: case 0x19: case 0x1a:
+    case 0x24: case 0x25: case 0x26: case 0x28: case 0x29: case 0x2a:
+      return true;
+    default:
+      return adr >= 0x34 && adr < 0x40 && adr != 0x37;
   }
 }
 
@@ -3837,7 +3937,12 @@ static uint16_t raster_key(uint16_t line) {
   return (uint16_t)(line >= 225 ? line - 225 : line + (262 - 225));
 }
 
+/* Set in the journaled register of a VRAM port access the PPU was drawing
+ * during (ppu_vramBusy). No journaled register has bit 12 set. */
+#define RASTER_VRAM_BUSY 0x1000u
+
 static int raster_reg_journaled(uint16_t reg, bool memory) {
+  reg &= (uint16_t)~RASTER_VRAM_BUSY;
   if (reg == 0x2000u) return memory; /* physical pre-render field event */
   if (reg & 0x8000u)
     return memory && reg >= 0xa138u && reg <= 0xa13bu;
@@ -3951,9 +4056,10 @@ void ppu_rasterRecord(uint16_t reg, uint16_t line, uint8_t val) {
   f->count++;
 }
 
-static void raster_note_read(Ppu *ppu, uint8_t adr) {
+static void raster_note_read(Ppu *ppu, uint8_t adr, bool vram_busy) {
   if (s_raster_memory && ppu == raster_machine_ppu() && adr >= 0x38 && adr <= 0x3b)
-    ppu_rasterRecord((uint16_t)(0xa100u | adr), g_snes->vPos, 0);
+    ppu_rasterRecord((uint16_t)(0xa100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)),
+                     g_snes->vPos, 0);
 }
 
 static void raster_note_line0(Ppu *ppu) {
@@ -3998,12 +4104,15 @@ void ppu_rasterRenderBegin(Ppu *ppu) {
 static void raster_replay(Ppu *ppu, uint16_t reg, uint8_t val) {
   const uint8_t saved_src = g_ppu_wlog_src;
   g_ppu_wlog_src = kPpuWlogReplay;
+  s_replay_vram_busy = (reg & RASTER_VRAM_BUSY) != 0;
+  reg &= (uint16_t)~RASTER_VRAM_BUSY;
   if (reg == 0x2000u) {
     PpuPrepareMosaic(ppu);
     ppu->rangeOver = ppu->timeOver = false;
     ppu->evenFrame = !ppu->evenFrame;
   } else if (reg & 0x8000u) (void)ppu_read(ppu, (uint8_t)reg);
   else ppu_write(ppu, (uint8_t)(reg & 0xFF), val);
+  s_replay_vram_busy = false;
   g_ppu_wlog_src = saved_src;
 }
 
@@ -4184,8 +4293,10 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
   /* Every path into the PPU -- CPU stores, DMA, beam HDMA -- is history the
    * raster journal must see; recording here rather than in one caller is
    * what makes that true. */
+  const bool vram_busy = adr >= 0x16 && adr <= 0x19 && ppu_vramBusy(ppu, adr);
   if (ppu == raster_machine_ppu())
-    ppu_rasterRecord((uint16_t)(0x2100u | adr), g_snes->vPos, val);
+    ppu_rasterRecord((uint16_t)(0x2100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)),
+                     g_snes->vPos, val);
 //  if (adr != 24 && adr != 25)
 //    printf("ppu_write(%d, %d)\n", adr, val);
   switch(adr) {
@@ -4239,7 +4350,6 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     }
     case BGMODE & 0xff:
-      assert((val & 0xf0) == 0);
       ppu->bgmode = val;
       break;
     case MOSAIC & 0xff:
@@ -4297,16 +4407,20 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
     }
     case 0x16: {
       ppu->vramPointer = (ppu->vramPointer & 0xff00) | val;
-      ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
+      ppu->vramReadBuffer = vram_busy ? 0 : ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
       break;
     }
     case 0x17: {
       ppu->vramPointer = (ppu->vramPointer & 0x00ff) | (val << 8);
-      ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
+      ppu->vramReadBuffer = vram_busy ? 0 : ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
       break;
     }
     case 0x18: {
-      // TODO: vram access during rendering (also cgram and oam)
+      // TODO: oam access during rendering
+      if (vram_busy) {  /* the data is lost, the address still advances */
+        if(!ppu->vramIncrementOnHigh) ppu->vramPointer += ppu->vramIncrement;
+        break;
+      }
       uint16_t vramAdr = ppu_getVramRemap(ppu);
       ppu->vram[vramAdr & 0x7fff] = (ppu->vram[vramAdr & 0x7fff] & 0xff00) | val;
       ppu->vramWriteCount++;
@@ -4325,6 +4439,10 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     }
     case 0x19: {
+      if (vram_busy) {
+        if(ppu->vramIncrementOnHigh) ppu->vramPointer += ppu->vramIncrement;
+        break;
+      }
       uint16_t vramAdr = ppu_getVramRemap(ppu);
       ppu->vram[vramAdr & 0x7fff] = (ppu->vram[vramAdr & 0x7fff] & 0x00ff) | (val << 8);
       ppu->vramWriteCount++;
@@ -4365,7 +4483,15 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       if(!ppu->cgramSecondWrite) {
         ppu->cgramBuffer = val;
       } else {
-        ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
+        /* CGRAM is 15 bits wide (BGR555): the high byte's bit 7 is not
+         * stored (fullsnes; MesenCE does the same), so a $213B read-back
+         * gets PPU2 open bus there. SNESRECOMP_CGRAM_15BIT=0 keeps it. */
+        if (ppu_cgram15On()) val &= 0x7f;
+        /* The read-side backdrop approximation does not identify the PPU's
+         * write-time palette address. Keep the CPU target until that bus
+         * address is actually modeled; redirecting it corrupts live palettes. */
+        ppu->cgram[ppu->cgramPointer] = (val << 8) | ppu->cgramBuffer;
+        ppu->cgramPointer++;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
       break;

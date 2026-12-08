@@ -83,6 +83,14 @@ uint8_t joypad_read_port(struct Snes *snes, unsigned port);
  * the automatic read completes.
  */
 void joypad_auto_read(struct Snes *snes);
+/*
+ * The host calls this right after it published new pad state at the start of a frame. The runner's frame
+ * ends at the vblank start, so the automatic read of that vblank has already run with the previous frame's
+ * pads; on hardware it samples the pads at that very moment. When automatic read is enabled, redo it with
+ * the new state (no guest code has run in between). When the game has disabled it nothing is latched and
+ * $4218-$421B keep the stale value, as on hardware.
+ */
+void joypad_input_updated(struct Snes *snes);
 /* $4218-$421F. reg is the register address. */
 uint8_t joypad_auto_read_reg_addr(struct Snes *snes, uint16_t reg);
 

@@ -6,6 +6,9 @@
 #include "sa1.h"
 #include "interp816.h"
 
+/* sa1.c reads the savestate version (snes.c); these tests save none. */
+uint32_t snes_saveload_get_version(void) { return 16; }
+
 static int check(int condition, const char *message) {
   if (!condition) {
     fprintf(stderr, "FAIL: %s\n", message);
@@ -152,6 +155,56 @@ int main(void) {
   fails += check(log.calls == 4, "disabled observer receives no calls");
 
   sa1_destroy(sa1);
+
+  {
+    /* IRQ is a level. An S-CPU IRQ to the SA-1 is taken through CIV; the
+     * handler (I set) acknowledges it at $220B and then executes CLI. No IRQ
+     * may follow: a request left over from before the acknowledge would be
+     * taken with no source, i.e. without the CIV override, through the
+     * header's $FFEE (here $8200, which marks I-RAM[1]). */
+    static const uint8_t reset_code[] = {        /* $00:8000 */
+        0x18, 0xfb,                              /* CLC; XCE: native */
+        0xa9, 0xff, 0x8d, 0x2a, 0x22,            /* CIWP = ff */
+        0xa9, 0x80, 0x8d, 0x0a, 0x22,            /* SIE: S-CPU IRQ enable */
+        0x58,                                    /* CLI */
+        0x80, 0xfe                               /* BRA $ */
+    };
+    static const uint8_t irq_code[] = {          /* $00:8100 (CIV) */
+        0xee, 0x00, 0x30,                        /* INC I-RAM[0] */
+        0xa9, 0x80, 0x8d, 0x0b, 0x22,            /* SIC: acknowledge */
+        0x58,                                    /* CLI */
+        0xea, 0xea,                              /* NOP; NOP */
+        0x80, 0xfe                               /* BRA $ */
+    };
+    static const uint8_t stray_code[] = {        /* $00:8200 ($FFEE) */
+        0xa9, 0xee, 0x8d, 0x01, 0x30, 0x80, 0xfe /* I-RAM[1] = ee; BRA $ */
+    };
+    uint8_t *irq_rom = (uint8_t *)calloc(1, rom_size);
+    uint8_t *irq_bwram = (uint8_t *)calloc(1, 32u * 1024u);
+    if (!irq_rom || !irq_bwram) return 2;
+    memcpy(irq_rom, reset_code, sizeof(reset_code));
+    memcpy(irq_rom + 0x100, irq_code, sizeof(irq_code));
+    memcpy(irq_rom + 0x200, stray_code, sizeof(stray_code));
+    irq_rom[0x7fee] = 0x00; irq_rom[0x7fef] = 0x82;
+    Sa1 *irq = sa1_create(irq_rom, (uint32_t)rom_size, irq_bwram, 32u * 1024u);
+    if (!irq) return 2;
+    sa1_cpu_write(irq, 0, 0x2203, 0x00);
+    sa1_cpu_write(irq, 0, 0x2204, 0x80);
+    sa1_cpu_write(irq, 0, 0x2207, 0x00);
+    sa1_cpu_write(irq, 0, 0x2208, 0x81);
+    sa1_cpu_write(irq, 0, 0x2200, 0x00);
+    sa1_sync(irq, 2000);
+    sa1_cpu_write(irq, 0, 0x2200, 0x80);          /* S-CPU IRQ to the SA-1 */
+    sa1_sync(irq, 6000);
+    fails += check(sa1_cpu_read(irq, 0, 0x3000, 0xff) == 1,
+                   "S-CPU IRQ is taken once through CIV");
+    fails += check(sa1_cpu_read(irq, 0, 0x3001, 0xff) == 0,
+                   "acknowledged IRQ does not fire again after CLI");
+    sa1_destroy(irq);
+    free(irq_bwram);
+    free(irq_rom);
+  }
+
   free(bwram);
   free(rom);
   if (fails) return 1;

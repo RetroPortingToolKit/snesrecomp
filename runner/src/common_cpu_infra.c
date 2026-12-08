@@ -1397,7 +1397,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
      * other way into a fresh machine and has to agree with it: two entry
      * points must not disagree about what "cold boot" means. */
     rtl_reset_host_pacing();
-    g_snes->beamMasterLast = g_cpu.master_cycles;
+    snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
     SnesEnterNativeMode();
   } else {
     g_snes->cart->ramSize = 2048;

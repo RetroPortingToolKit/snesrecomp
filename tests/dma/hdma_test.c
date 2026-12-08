@@ -126,8 +126,10 @@ static int test_indirect_hdma(void) {
     failures += check(bbus[0x0e] == 0xbb, "indirect mode wrote offset byte");
     failures += check(dma->channel[1].terminated, "indirect line consumed terminator");
     failures += check(!dma->channel[1].doTransfer, "indirect terminator reports no transfer");
-    failures += check(dma->channel[1].size == 0x1236, "indirect pointer advanced by transfer length");
-    failures += check(dma->channel[1].tableAdr == 0x8104, "indirect table consumed terminator");
+    /* The final channel also reads one indirect byte after the terminator,
+     * latching it as the pointer's high byte (the cleared table contains 0). */
+    failures += check(dma->channel[1].size == 0, "indirect terminator latched pointer high byte");
+    failures += check(dma->channel[1].tableAdr == 0x8105, "indirect table consumed terminator and pointer byte");
 
     dma_free(dma);
     return failures;

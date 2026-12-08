@@ -32,9 +32,12 @@ def test_rejected_snapshot_preserves_machine_and_host(tmp_path):
     dsp = (RUNTIME / 'snes/dsp.c').read_text(encoding='utf-8')
     for name in ('dsp_output_ring_save(', 'dsp_output_ring_restore('):
         parts.append(function(dsp, name))
+    ppu = (RUNTIME / 'snes/ppu.c').read_text(encoding='utf-8')
+    parts.append(ppu[ppu.index('#define PPU_PORT_FIELDS'):ppu.index('#undef PPU_PORT_FIELDS') + len('#undef PPU_PORT_FIELDS')])
     parts.append(snes[snes.index('static uint32_t s_saveload_version'):snes.index('void snes_reset(')])
+    parts.append(function(snes, 'snes_rebase_master_clock('))
     parts.append(rtl[rtl.index('#define RTL_SAV_MAGIC'):rtl.index('/* Host-side state that paces')])
-    parts.append(rtl[rtl.index('bool RtlSaveSnapshot('):rtl.rfind('/*', 0, rtl.index('See common_rtl.h for why the guest'))])
+    parts.append(rtl[rtl.index('#define RTL_MSU1_TRAILER_MAGIC'):rtl.rfind('/*', 0, rtl.index('See common_rtl.h for why the guest'))])
     parts.append(Path(__file__).with_name('transaction_test.c').read_text(encoding='utf-8'))
     source = tmp_path / 'transaction.c'
     source.write_text('\n'.join(parts), encoding='utf-8')

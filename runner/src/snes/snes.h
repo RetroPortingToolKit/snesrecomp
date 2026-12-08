@@ -58,8 +58,29 @@ struct Snes {
   // explicitly in RTLS v12, outside the frozen hPos..divideResult blob.
   bool fieldParity;
 
+  /* Multiply/divide in flight ($4203/$4206), outside the frozen
+   * hPos..divideResult blob; serialized explicitly in RTLS v13. aluKind: 0
+   * none, 1 multiply, 2 divide. aluCtr: steps left. aluShift: the addend or
+   * divisor register. aluEpoch: access clock the next step is counted from. */
+  uint8_t aluKind;
+  uint8_t aluCtr;
+  uint32_t aluShift;
+  uint64_t aluEpoch;
+
   // Host timing anchor; excluded from savestates and reconciled after load.
   uint64_t beamMasterLast;
+  /* Master clock of the H/V comparator match that set inIrq (0: unknown).
+   * Serialized with the CPU clock. The
+   * IRQ line rises SNES_IRQ_LINE_DELAY clocks after the match ($4211 reads it
+   * from then) and the CPU sees it SNES_IRQ_SEEN_DELAY clocks after it
+   * (bsnes CPU::irqPoll: counters compared 10 clocks late, polled every 4). */
+  uint64_t irqMatchMaster;
+
+  // Master clock of the $4200 write that last turned the automatic joypad
+  // read on (0: on since before any field). A field's read runs only if it
+  // was on at the read's decision point (snes.c). Serialized with the CPU clock.
+  uint64_t autoJoyEnableClock;
+  uint32_t hdmaSetupWork, hdmaSetupH;
 
   // --- saveload blob starts here (hPos .. divideResult) ---
   uint16_t hPos;
@@ -137,6 +158,10 @@ void snes_writeBBus(Snes* snes, uint8_t adr, uint8_t val);
 uint8_t snes_read(Snes* snes, uint32_t adr);
 void snes_write(Snes* snes, uint32_t adr, uint8_t val);
 uint8_t snes_readReg(Snes* snes, uint16_t adr);
+uint8_t snes_reg_driven_bits(uint16_t adr);
+uint8_t snes_readRegOpenBus(Snes* snes, uint16_t adr, uint8_t open_bus);
+/* Combine the driven register bits with the CPU's open bus. */
+uint8_t snes_regOpenBus(uint16_t adr, uint8_t driven, uint8_t open_bus);
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
 uint16_t SwapInputBits(uint16_t x);
 
@@ -149,6 +174,8 @@ void snes_saveload_set_version(uint32_t version);
 uint32_t snes_saveload_get_version(void);
 void snes_saveload(Snes *snes, SaveLoadInfo *sli);
 void snes_catchupApu(Snes *snes);
+/* Reconcile the host beam anchor while retaining restored device timestamps. */
+void snes_rebase_master_clock(Snes *snes, uint64_t master_clock);
 void snes_advance_master_cycles(Snes *snes, uint32_t clocks);
 /* CPU execution observer: live beam-owned HDMA charges the installed host
  * clock hook and walks its additional elapsed time. The raw advance above
@@ -178,6 +205,35 @@ static inline bool snes_set_cpu_read_clocked(Snes *snes, bool clocked) {
  * step that can jump over h=1024 and drop that line's HDMA transfer (SimCity
  * scenario view: every 4th scanline one line late, issue #63). */
 void snes_set_master_clock_charge_hook(SnesMasterClockChargeHook hook);
+
+/* Where a general DMA ($420B write) sits in the CPU's bus cycles. The DMA
+ * becomes pending at the end of the write's bus cycle, the CPU's next bus
+ * cycle still runs whole, and the DMA takes the bus before the one after it
+ * (the preempted cycle); it ends on a whole cycle of that cycle's speed. */
+typedef struct SnesDmaEdge {
+  uint32_t write_end;  /* master clocks from the instruction's start to the end of the write's bus cycle */
+  uint32_t next;       /* the bus cycle after it: master clocks */
+  uint32_t preempted;  /* the cycle the DMA takes the bus before: its speed (6, 8 or 12) */
+} SnesDmaEdge;
+/* Fills `edge` for the $420B write being made, or returns false when the
+ * caller does not know where in its instruction the write falls (then snes.c
+ * assumes a FastROM STA abs: 24, 6, 6). Installed by the interpreter bridge. */
+extern bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
+/* Master clocks a general DMA of `body` clocks (per enabled channel 8, plus 8
+ * per byte) halts the CPU for, counted from `start`, the end of the bus cycle
+ * after the $420B write: up to the next 8-clock boundary (1-8 clocks), 8 of
+ * set-up, the body, then up to the end of a whole `preempted`-speed cycle
+ * (1-`preempted` clocks, counted from the DMA's own start). `startup` and
+ * `tail` (optional) receive the parts before and after the body. */
+uint64_t snes_dma_halt_clocks(uint64_t start, uint64_t body, uint32_t preempted,
+                              uint64_t *startup, uint64_t *tail);
+/* The same placement for a line's HDMA: requested at the first CPU step
+ * boundary at or after `trigger` (H=1104), it takes the bus at `*start`, the
+ * end of the bus cycle after the one that saw the request, before a cycle of
+ * speed `*preempted`. False when the caller does not know its cycles there
+ * (then a fixed 18 clocks of synchronization are charged). Installed by the
+ * interpreter bridge; consulted only outside a general DMA. */
+extern bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
 /* Notified on every direct WRAM store that bypasses cpu_write8/16 (WMDATA
  * $2180, snes_write's WRAM and mirror stores, i.e. DMA A-bus writes). */
 void snes_set_wram_write_log_hook(SnesWramWriteLogHook hook);
@@ -197,6 +253,18 @@ void snes_set_raster_irq_beam_enabled(bool enabled);
  * hosts supplying inNmi pulses select false at setup to avoid a second beam
  * edge. Default true; host policy, outside serialized guest state. */
 void snes_set_rdnmi_beam_enabled(bool enabled);
+/* H/V IRQ timing (bsnes CPU::irqPoll): the comparator matches at H = (HTIME + 1) * 4
+ * (any H with V only: the line's start), compares counters 10 clocks behind the
+ * beam and is polled every 4 clocks (H = 2 mod 4): the line rises 10 clocks after
+ * the match and the CPU's interrupt logic sees it at the next poll, 14 after. The
+ * CPU takes it after an instruction whose last bus cycle starts at or after that
+ * point (CPU::lastCycle), the rule the NMI already follows. */
+#define SNES_IRQ_LINE_DELAY 10u
+#define SNES_IRQ_SEEN_DELAY 14u
+/* The comparator's H match point in master clocks: (HTIME + 1) * 4, 0 with V only. */
+#define SNES_IRQ_TARGET_H(s) ((s)->hIrqEnabled ? ((uint32_t)(s)->hTimer + 1u) * 4u : 0u)
+/* True when the H/V IRQ line (not a coprocessor's) is up at master clock `now`. */
+bool snes_irq_line_up(const Snes *snes, uint64_t now);
 bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out);
 
 /* Master clocks from the current beam position to the next programmed H/V IRQ
@@ -209,6 +277,9 @@ bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out);
  * than a late one — and a split scheduled two scanlines after the one that
  * scheduled it, as Gundam Wing does at $00:888E, is lost outright. */
 uint32_t snes_master_clocks_until_irq(const Snes *snes);
+/* True when the H/V comparator matches at the beam's own position, not yet
+ * latched: the walk latches it on its next clock. */
+bool snes_irq_match_at_beam(const Snes *snes);
 
 /* Clocks to the start of scanline `line`, for a host that needs to place its
  * frame boundary on the PPU's field boundary. See the implementation. */
@@ -219,11 +290,25 @@ uint32_t snes_master_clocks_until_line(const Snes *snes, uint32_t line);
  * is snes->fieldParity from its V=225 until the beam wraps to V=0. */
 uint32_t snes_line_clocks(const Snes *snes, uint32_t v, bool parity);
 
+/* The next point where the beam walk can run HDMA (a visible line's H=1104
+ * point, else the next line start), UINT64_MAX without beam HDMA. O(1) and
+ * never later than snes_next_beam_stall. */
+uint64_t snes_next_beam_point(const Snes *snes);
+/* The next master clock at which the beam walk charges the CPU (an HDMA
+ * transfer point of a visible line that transfers, or the field's HDMA set-up
+ * at the start of line 0), UINT64_MAX when none can (no HDMA channel enabled,
+ * or the beam runs no HDMA). A walk to an earlier clock charges nothing. */
+uint64_t snes_next_beam_stall(const Snes *snes);
+
 /* DRAM refresh at the beam (SNESRECOMP_REFRESH_AT_BEAM): 40 master clocks at
  * a fixed H of every line, charged per point the CPU crosses. */
 bool snes_refresh_at_beam(void);
 /* The first refresh point after master clock `after`. */
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after);
+/* 40 when a refresh point lies from `start` to `start + lead` (an access
+ * `lead` clocks into the instruction that began at `start` follows its stall,
+ * which the clock only pays at the instruction's end), else 0. */
+uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead);
 
 /* Freeze (1) / release (0) the beam across an IRQ handler dispatch — see the
  * comment on the implementation. The host's frame loop brackets

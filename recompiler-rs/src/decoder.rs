@@ -1075,6 +1075,9 @@ pub fn decode_function(
                 && sib.contains(&pc)
                 && !pred_in_territory
                 && key.p_stack.is_empty()
+                && !stack_delta_states(&graph, Some(addr24(bank, pred_pc as u32)))
+                    .get(&addr24(bank, pred_pc as u32))
+                    .is_some_and(|states| states.iter().any(|s| s.is_some_and(|n| n > 0)))
             {
                 let boundary = (addr24(bank, pred_pc as u32), key.clone());
                 if !graph.boundary_exits.contains(&boundary) {
@@ -1104,8 +1107,12 @@ pub fn decode_function(
             graph.data_region_exec_pcs.insert(addr24(bank, pc));
         }
 
-        let mut insn = decode_insn(rom, offset, pc, bank, key.m, key.x)
-            .unwrap_or_else(|| panic!("v2 decoder: unknown opcode at ${bank:02X}:{pc:04X}"));
+        // Every opcode is defined; decode_insn refuses only an instruction cut off by the end of the image or
+        // running past $FFFF. Like an address outside ROM, it is left to the interpreter.
+        let mut insn = match decode_insn(rom, offset, pc, bank, key.m, key.x) {
+            Some(insn) => insn,
+            None => continue,
+        };
         // A conditional branch arm that enters authority-declared data at a
         // BRK byte executes that byte as a software interrupt: the
         // assertion-trap idiom `BPL +; db $00; +:` (Super Metroid
@@ -2376,6 +2383,15 @@ fn entry_stack_restore_tcs_keys(graph: &FunctionDecodeGraph) -> HashSet<DecodeKe
 /// Local guest-stack deltas reaching each architectural return instruction.
 /// `None` is an indeterminate height after TCS/TXS.
 fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSet<Option<i32>>> {
+    stack_delta_states(graph, None)
+}
+
+// A sibling jump with outstanding local pushes still belongs to this frame.
+// Reuse the exit solver's stack model rather than treating only PHP specially.
+fn stack_delta_states(
+    graph: &FunctionDecodeGraph,
+    after_pc: Option<u32>,
+) -> HashMap<u32, HashSet<Option<i32>>> {
     fn local_delta(ins: &Insn) -> Option<i32> {
         if ins.dispatch_consumed_stack_bytes != 0 {
             return Some(-(ins.dispatch_consumed_stack_bytes as i32));
@@ -2420,7 +2436,7 @@ fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSe
             continue;
         }
         let ins = &di.insn;
-        if matches!(ins.mnem, "RTS" | "RTL" | "RTI") {
+        if after_pc.is_none() && matches!(ins.mnem, "RTS" | "RTL" | "RTI") {
             returns
                 .entry(ins.addr & 0xFFFFFF)
                 .or_default()
@@ -2438,6 +2454,12 @@ fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSe
                     _ => None,
                 });
             }
+        }
+        if after_pc == Some(ins.addr & 0xFFFFFF) {
+            returns
+                .entry(ins.addr & 0xFFFFFF)
+                .or_default()
+                .extend(next_states.iter().copied());
         }
         for successor in &di.successors {
             if !graph.contains(successor) {

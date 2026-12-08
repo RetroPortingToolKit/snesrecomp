@@ -23,6 +23,9 @@ def capture_smoke(tmp_path_factory):
 #include "host_args.h"
 #include "desktop/headless_capture.h"
 
+/* The script's "ports" line plugs pads through the runner; not linked here. */
+void RtlSetPadConnected(int slot, int connected) { (void)slot; (void)connected; }
+
 int main(int argc, char **argv) {
   assert(argc == 4);
   const struct SnesrecompHostArgs args = {

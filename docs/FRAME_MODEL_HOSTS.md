@@ -39,6 +39,19 @@ of NMITIMEN; that register controls interrupt delivery, not RDNMI visibility.
 
 This selects ownership rather than disabling beam progression. IRQ/HDMA,
 joypad timing and raster field observers retain their existing behavior.
+
+VRAM access restrictions use `snes_set_ppu_beam_enabled(true)` ownership,
+which the shared beam driver establishes. A projected CPU/APU clock alone
+does not establish a custom render-owned host's NMI/upload boundary. Such
+hosts retain their existing VRAM port access until they use a beam-owned
+PPU; no per-title environment setting is required.
+
+With the master-clock APU timeline, `RtlRunFrame()` completes the elapsed
+video period when a render-owned host yields early at its NMI wait. This
+advances elapsed master time without inventing CPU instructions or replaying
+the renderer's raster/HDMA work. Beam-owned hosts retain their existing field
+clock, and a loader that takes longer than one period retains its full time.
+
 Reading RDNMI still clears both pending fields; a stale serialized beam latch
 is ignored under manual ownership. The choice is host configuration outside
 guest save states: select it when setting up a host and restore the proper
@@ -92,9 +105,19 @@ register-access beam hook. `SNESRECOMP_PPU_RENDER_READS=0` retains the CPU-addre
 behavior throughout. This is a limited register-read model, not full PPU bus
 fetch emulation.
 
-With the master-clock APU timeline (`RtlApuUseMasterClock`) the beam and the
-driver follow MesenCE's timing; each rule has its own switch (`=0` turns it
-off, `=1` on without the timeline):
+The master-clock APU timeline is the runtime default. `SNESRECOMP_APU_MASTER_CLOCK=0`
+or `RtlApuUseMasterClock(false, lead)` selects the older frame-quantized model
+(frame-sized SPC steps, phase-accumulated refresh, no 60-clock interrupt entry,
+CPU addresses for PPU register reads); any other env value, or none, keeps the
+timeline. The call overrides the env var and `lead` (master clocks from an
+instruction's start to its port access) is 0 unless the call sets it. The
+choice is made on the first query, so a host that opts out calls the API (or
+sets the env var) before the first frame or state load. Save states do not
+record the mode: loading one made in the other mode re-anchors the SPC clock
+but is not otherwise reconciled, so keep one mode per session.
+
+With the timeline the beam and the driver follow MesenCE's timing; each rule
+has its own switch (`=0` turns it off, `=1` on regardless of the timeline):
 
 | Switch | Where | Rule |
 |---|---|---|

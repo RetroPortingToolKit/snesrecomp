@@ -5,12 +5,15 @@ Usage: python -B tools/review_selector.py /private/review/manifest.json
 Use --check to verify the manifest and its inputs without opening a window.
 
 The private manifest supplies format_version=1, title, workspace, source,
-executable={path,sha256}, input={path,sha256}, and cases. Each case supplies
+executable={path,sha256}, input={path,sha256}, and cases. A case may override
+source, executable and input to review several games in one panel. Optional
+workspaces adds explicit task-owned roots alongside the primary workspace.
+Each case supplies
 id, label, steps, expected, cwd, config={path,sha256}, optional files with
 {path,sha256,destination}, and an optional state with
 {path,sha256,slot,destination,build_sha256}. Optional read-only scene checks
 are {command,equals:{reply_field:value}}. Paths are manifest-relative or
-absolute. All write destinations and the executable stay in workspace.
+absolute. All write destinations and executables stay in the declared workspaces.
 
 Opening this tool does not launch a game. The owner launches each case and
 presses Play in its normal launcher. This tool then restores its prepared
@@ -59,7 +62,9 @@ class Manifest:
         if self.data.get("format_version") != 1:
             raise ValueError("Unsupported review manifest")
         self.workspace = self.path_of(self.data["workspace"])
-        if os.name == "nt" and self.workspace.drive.lower() == "c:":
+        self.workspaces = [self.workspace] + [self.path_of(path)
+            for path in self.data.get("workspaces", [])]
+        if os.name == "nt" and any(path.drive.lower() == "c:" for path in self.workspaces):
             raise ValueError("Review workspace must be outside C:")
         self.executable = self.inside(self.data["executable"]["path"])
         self.cases = self.data["cases"]
@@ -69,6 +74,7 @@ class Manifest:
                 for value in ids):
             raise ValueError("Cases need unique simple identifiers")
         for case in self.cases:
+            self.inside(self.record(case, "executable")["path"])
             self.inside(case["cwd"])
             for record in case.get("files", []):
                 self.inside(record["destination"])
@@ -77,7 +83,7 @@ class Manifest:
                 self.inside(state["destination"])
                 if not isinstance(state["slot"], int) or not 0 <= state["slot"] <= 11:
                     raise ValueError("Prepared state slot must be 0-11")
-                if state["build_sha256"].lower() != self.data["executable"]["sha256"].lower():
+                if state["build_sha256"].lower() != self.record(case, "executable")["sha256"].lower():
                     raise ValueError("Prepared state belongs to a different build")
             for check in case.get("checks", []):
                 if check["command"].split()[0] not in (
@@ -90,9 +96,12 @@ class Manifest:
 
     def inside(self, value):
         path = self.path_of(value)
-        if path == self.workspace or not path.is_relative_to(self.workspace):
+        if not any(path != root and path.is_relative_to(root) for root in self.workspaces):
             raise ValueError(f"Review write path leaves its private workspace: {path}")
         return path
+
+    def record(self, case, key):
+        return case[key] if key in case else self.data[key]
 
     def verify_record(self, record):
         path = self.path_of(record["path"])
@@ -101,8 +110,8 @@ class Manifest:
         return path
 
     def verify(self, case):
-        self.verify_record(self.data["executable"])
-        self.verify_record(self.data["input"])
+        self.verify_record(self.record(case, "executable"))
+        self.verify_record(self.record(case, "input"))
         config = self.verify_record(case["config"])
         settings = configparser.ConfigParser(strict=False, interpolation=None)
         settings.read(config, encoding="utf-8-sig")
@@ -118,8 +127,9 @@ class Manifest:
         return self.binding(case)
 
     def binding(self, case):
-        identity = {"source": self.data["source"], "executable": self.data["executable"],
-                    "input": self.data["input"], "case": case}
+        identity = {"source": self.record(case, "source"),
+                    "executable": self.record(case, "executable"),
+                    "input": self.record(case, "input"), "case": case}
         return identity, hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
     def copy_record(self, record, destination):
@@ -205,8 +215,9 @@ class ReviewSession:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
         env["SNESRECOMP_DEBUG_PORT"] = str(port)
-        args = [str(self.manifest.executable), "--launcher", "--rom",
-                str(self.manifest.path_of(self.manifest.data["input"]["path"])),
+        executable = self.manifest.inside(self.manifest.record(case, "executable")["path"])
+        args = [str(executable), "--launcher", "--rom",
+                str(self.manifest.path_of(self.manifest.record(case, "input")["path"])),
                 "--config", str(config)]
         logs = cwd / "logs"
         logs.mkdir(exist_ok=True)

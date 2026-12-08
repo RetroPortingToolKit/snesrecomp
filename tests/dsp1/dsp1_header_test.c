@@ -66,11 +66,25 @@ int main(void) {
 
   make_lorom_header(rom, 0x31, 0x05);
   fails += check(snes_loadRom(&snes, rom, sizeof rom),
-                 "title-gated SMK Fast HiROM conversion loads");
+                 "$31/$05 HiROM DSP-1 header loads");
   fails += check(loaded_type == CART_DSP1_HIROM,
                  "SMK $31/$05 header selects HiROM DSP-1 mapping");
   fails += check(loaded_ram_size == 0x800,
                  "converted SMK keeps 2 KiB SRAM");
+
+  /* The board comes from the header fields, not the title: a renamed image
+   * (a translation or a hack) with a HiROM DSP signature maps the same way. */
+  static const uint8_t hirom_dsp[][2] = {{0x31, 0x05}, {0x31, 0x03}, {0x21, 0x03}};
+  for (size_t i = 0; i < sizeof hirom_dsp / sizeof hirom_dsp[0]; i++) {
+    loaded_type = 0;
+    make_lorom_header(rom, hirom_dsp[i][0], hirom_dsp[i][1]);
+    memcpy(rom + 0x7fc0, "ANOTHER TITLE        ", 21);
+    char msg[96];
+    snprintf(msg, sizeof msg, "renamed $%02X/$%02X header loads as HiROM DSP-1",
+             hirom_dsp[i][0], hirom_dsp[i][1]);
+    fails += check(snes_loadRom(&snes, rom, sizeof rom) &&
+                   loaded_type == CART_DSP1_HIROM, msg);
+  }
 
   loaded_type = 0;
   loaded_ram_size = -1;
@@ -89,6 +103,18 @@ int main(void) {
   make_lorom_header(rom, 0x20, 0x05);
   fails += check(!snes_loadRom(&snes, rom, sizeof rom),
                  "other NEC DSP board signatures require explicit support");
+
+  /* $30/$05 is DSP-1 on a fast LoROM board unless the developer id ($FFDA)
+   * is $B2, which marks DSP-3. */
+  loaded_type = 0;
+  make_lorom_header(rom, 0x30, 0x05);
+  fails += check(snes_loadRom(&snes, rom, sizeof rom) &&
+                     loaded_type == CART_DSP1,
+                 "$30/$05 header loads as LoROM DSP-1");
+  make_lorom_header(rom, 0x30, 0x05);
+  rom[0x7fda] = 0xb2;
+  fails += check(!snes_loadRom(&snes, rom, sizeof rom),
+                 "$30/$05 with developer id $B2 (DSP-3) is rejected");
 
   if (fails) return 1;
   puts("dsp1_header_test: PASS");

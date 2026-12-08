@@ -218,6 +218,11 @@ struct Ppu {
   bool hCountSecond;
   bool vCountSecond;
   bool countersLatched;
+  /* The two PPU chips' open-bus latches (MDR): the last value each drove on the data bus. Reads of PPU1 ($2134-$213A,
+   * $213E) and PPU2 ($213B-$213D, $213F) registers set them; the bits a register does not drive (the high byte of
+   * $213C/$213D past bit 0, bit 7 of CGRAM's high byte, bit 4 of $213E, bit 5 of $213F) come from them, and reads of
+   * PPU1's write-only registers return PPU1's. Zero at power-on. As bsnes' accurate PPU (sfc/ppu/io.cpp). */
+  uint8_t ppu1Mdr, ppu2Mdr;
   // pixel buffer (xbgr)
   // times 2 for even and odd frame
 
@@ -629,13 +634,22 @@ void ppu_sec_reset(void);
 void ppu_sec_read(double *eval, double *line, double *bg, double *spr,
                   double *compose, double *hdma);
 uint8_t ppu_read(Ppu* ppu, uint8_t adr);
+/* Whether a read of $21xx (adr = xx, below $40) drives the data bus. Where it does not ($2137 SLHV and the registers
+   with no read path), the CPU sees open bus. */
+bool ppu_reg_drives_bus(uint8_t adr);
 void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val);
+/* The PPU is drawing a visible line with the display on, so VRAM port access
+ * (B-bus $16-$19, $39, $3A) now does nothing useful; see ppu.c. */
+bool ppu_vramBusy(const Ppu *ppu, uint8_t adr);
 /* Notified on every CPU write to VRAM through $2118/$2119, with the BYTE
  * address written and the value. Mirrors snes_set_wram_write_log_hook():
  * a host can name the instruction responsible, which the AOT-side
  * watchpoints cannot do on the interp816 path. Unset by default. */
 typedef void (*PpuVramWriteLogHook)(uint32_t byte_addr, uint8_t value);
 void ppu_set_vram_write_log_hook(PpuVramWriteLogHook hook);
+/* Whether a write to VRAM through `adr` ($2118/$2119) lands now: only in
+ * vblank and forced blank while the beam hook answers. */
+bool ppu_vramWritable(const Ppu *ppu, uint16_t adr);
 
 /* Raster journal — per-line replay of mid-field PPU register writes for
  * frame-model hosts. See the block comment in ppu.c. The beam cuts it into
@@ -747,6 +761,7 @@ typedef struct PpuRollbackResidue {
   uint8_t  oamInHigh;
   uint8_t  oamSecondWrite;
   uint8_t  oamBuffer;
+  uint8_t  ppu1Mdr, ppu2Mdr;
   /* Presentation-only, and deliberately NOT digested (a digest carries the
    * simulation; peers may render differently). Restored anyway so a rewind
    * reproduces the same picture, which is the whole point of run-ahead. */

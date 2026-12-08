@@ -33,8 +33,9 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
 /* MesenCE's interrupt and field rules (SNESRECOMP_BEAM_EXACT; default: on
  * with the master-clock APU timeline, RtlApuUseMasterClock). With them
  * snes_beam_frame_driver_run_frame
- *  - charges the interrupt sequence: 8 cycles, 60 master clocks, and a DRAM
- *    refresh point inside it stalls it;
+ *  - charges the interrupt sequence: 8 cycles (7 in emulation mode), each
+ *    priced by the region it accesses (cpu_interrupt_entry_clocks), and a
+ *    DRAM refresh point inside it stalls it;
  *  - takes the field's NMI after the first instruction that starts a cycle
  *    from V=225 H=6 on (snes/last_cycle.h), not after the first to end past
  *    V=225;
@@ -74,6 +75,12 @@ void snes_beam_frame_driver_reset(void);
 /* Execution position is host state, separate from the Snes device blob. */
 void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai);
 void snes_beam_frame_driver_set_position(uint32_t pc, bool wai);
+/* The clocks a halted WAI resumes from (beam_frame_driver.c, wai_wake): the
+ * master clock the WAI completed at and the clock the waking IRQ matched,
+ * both 0 when unknown or not halted. Part of the saved state: the resume clock
+ * is a function of them. set_position clears them; set after it. */
+void snes_beam_frame_driver_get_wai_clocks(uint64_t *done, uint64_t *rise);
+void snes_beam_frame_driver_set_wai_clocks(uint64_t done, uint64_t rise);
 struct SaveLoadInfo;
 /* Wire all of these hooks into a whole-program host's RtlGameInfo. The
  * guarded, build-specific chunk includes CPU registers/clocks and bridge

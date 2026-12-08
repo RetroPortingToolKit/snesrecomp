@@ -20,6 +20,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -1521,6 +1522,11 @@ bool unset_process_env(const char* name) {
 #endif
 }
 
+/* Restore the caller's explicit choice when the selected pack is removed. */
+bool g_msu1_env_from_pack = false;
+bool g_msu1_env_was_present = false;
+std::string g_msu1_env_before_pack;
+
 bool apply_committed_resource_environment(Runtime& runtime,
                                           std::string* error) {
     std::string msu1_path;
@@ -1547,16 +1553,28 @@ bool apply_committed_resource_environment(Runtime& runtime,
         }
     }
     if (msu1_path.empty()) {
-        if (!unset_process_env("SNESRECOMP_MSU1")) {
-            set_error(error, "cannot clear MSU-1 resource environment");
+        if (!g_msu1_env_from_pack) return true;
+        const bool restored = g_msu1_env_was_present
+            ? set_process_env("SNESRECOMP_MSU1", g_msu1_env_before_pack)
+            : unset_process_env("SNESRECOMP_MSU1");
+        if (!restored) {
+            set_error(error, "cannot restore MSU-1 resource environment");
             return false;
         }
+        g_msu1_env_from_pack = false;
+        g_msu1_env_before_pack.clear();
         return true;
+    }
+    if (!g_msu1_env_from_pack) {
+        const char* previous = std::getenv("SNESRECOMP_MSU1");
+        g_msu1_env_was_present = previous != nullptr;
+        g_msu1_env_before_pack = previous ? previous : "";
     }
     if (!set_process_env("SNESRECOMP_MSU1", msu1_path)) {
         set_error(error, "cannot set MSU-1 resource environment");
         return false;
     }
+    g_msu1_env_from_pack = true;
     return true;
 }
 
@@ -1892,7 +1910,15 @@ bool save_state(Runtime& runtime, std::string* error) {
     }
     std::error_code ec;
     ModPaths::create_directories(runtime.root, ec);
-    const fs::path temp = runtime.root / "state.toml.tmp";
+    /* A name of this process's own: instances sharing a config directory (parallel headless runs) must not
+     * rename each other's half-written file away. The rename below still publishes atomically. */
+    static const std::string temp_tag = [] {
+        std::random_device rd;
+        std::ostringstream tag;
+        tag << std::hex << rd() << '-' << std::chrono::steady_clock::now().time_since_epoch().count();
+        return tag.str();
+    }();
+    const fs::path temp = runtime.root / ("state.toml." + temp_tag + ".tmp");
     const fs::path output = runtime.root / "state.toml";
     std::ofstream file(ModPaths::for_io(temp), std::ios::trunc);
     if (!file) {
