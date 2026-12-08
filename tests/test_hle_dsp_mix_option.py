@@ -32,13 +32,13 @@ class HleDspMixOptionTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(selected, ['NATIVE', 'on', 'NATIVE'])
 
-    def test_native_build_can_take_the_per_clock_dsp(self):
+    def test_native_build_keeps_the_shared_native_dsp(self):
         for path in ('hle', 'qa-stop'):
             with self.subTest(path=path):
                 run, selected = self.configure(f'-DSNESRECOMP_ENGINE_PATH={path}',
                                                '-DSNESRECOMP_HLE_DSP_MIX=LLE')
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertEqual(selected, ['LLE', 'on', 'NATIVE'])
+                self.assertEqual(selected, ['NATIVE', 'on', 'NATIVE'])
 
     def test_reference_build_keeps_its_own_selection(self):
         run, selected = self.configure('-DSNESRECOMP_ENGINE_PATH=lle',
@@ -46,11 +46,10 @@ class HleDspMixOptionTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(selected, ['LLE', 'off', 'LLE'])
 
-    def test_invalid_choice_is_rejected(self):
+    def test_old_per_device_override_cannot_change_the_shared_path(self):
         run, selected = self.configure('-DSNESRECOMP_HLE_DSP_MIX=per-clock')
-        self.assertNotEqual(run.returncode, 0)
-        self.assertIn('SNESRECOMP_HLE_DSP_MIX must be NATIVE or LLE', run.stderr)
-        self.assertIsNone(selected)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(selected, ['NATIVE', 'on', 'NATIVE'])
 
 
 if __name__ == '__main__':

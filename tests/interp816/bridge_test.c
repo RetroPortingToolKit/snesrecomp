@@ -252,6 +252,10 @@ void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
 static uint64_t g_test_stall_at = UINT64_MAX;
 static uint32_t g_test_stall_clocks;
 uint64_t snes_next_beam_point(const Snes *snes) { (void)snes; return g_test_stall_at; }
+uint64_t snes_next_beam_stall(const Snes *snes) { return snes_next_beam_point(snes); }
+bool snes_next_irq_master(const Snes *snes, uint64_t after, uint64_t *at) {
+    (void)snes; (void)after; (void)at; return false;
+}
 /* DRAM refresh at the beam (snes.c): one refresh point, or none. */
 static uint64_t g_test_refresh_point = UINT64_MAX;
 bool snes_refresh_at_beam(void) { return g_test_refresh_point != UINT64_MAX; }

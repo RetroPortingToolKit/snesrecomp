@@ -19,6 +19,7 @@
 #include <stdbool.h>
 #include <assert.h>
 #include <signal.h>
+#include <sys/stat.h>
 
 #include "debug_server.h"
 #include "lua_bridge.h"
@@ -27,7 +28,6 @@
 #include <windows.h>
 #include <direct.h>
 #else
-#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -3732,6 +3732,11 @@ static void HostBuildRomCatalog(void) {
 }
 static char g_mod_state_path[1100];      /* <catalog>/state.toml; "" without mods */
 
+static const char *LauncherAssetsRoot(void) {
+  static char path[1024];
+  return snesrecomp_install_dir_path("assets", path, sizeof(path)) ? path : "assets";
+}
+
 /* A restart the in-game launcher asked for, carried out after shutdown. */
 static struct {
   bool pending;
@@ -4258,7 +4263,7 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
   LauncherSeed(&ls, &gi, g_active_config_file, 1);
   char rom[1024];
   rom[0] = '\0';
-  int act = recomp_launcher_run_window(g_launcher_title, &ls, &gi, "assets",
+  int act = recomp_launcher_run_window(g_launcher_title, &ls, &gi, LauncherAssetsRoot(),
                                        g_rom_path[0] ? g_rom_path : NULL,
                                        rom, sizeof(rom));
   if (g_game->launcher_closed) g_game->launcher_closed(&ls);
@@ -4624,8 +4629,14 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
    * an empty one is valid. */
   if (game->game_id && game->game_id[0]) {
     char mods_dir[1024];
-    if (config_file) snprintf(mods_dir, sizeof(mods_dir), SNES_MOD_CATALOG_ROOT);
-    if (config_file || snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir))) {
+    struct stat local_catalog;
+    /* An isolated profile may stage its own catalog and selections. Otherwise
+     * the bundled catalog remains beside the executable, even with --config. */
+    const bool profile_catalog = config_file &&
+        stat(SNES_MOD_CATALOG_ROOT, &local_catalog) == 0 &&
+        S_ISDIR(local_catalog.st_mode);
+    if (profile_catalog) snprintf(mods_dir, sizeof(mods_dir), SNES_MOD_CATALOG_ROOT);
+    if (profile_catalog || snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir))) {
       g_mods_ready = snes_mod_runtime_initialize_c(
           mods_dir, game->game_id,
           game->expected_sha256_hex ? game->expected_sha256_hex : "");
@@ -4720,11 +4731,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
         if (!init_rom[0] && !snesrecomp_rom_cache_read(init_rom, sizeof(init_rom)))
           init_rom[0] = '\0';
 
-        /* cwd is anchored to the exe dir and assets live under <exe>/assets. */
+        /* Installed assets are independent of the writable profile directory. */
         if (g_game && g_game->build_version)
           recomp_launcher_set_game_version(g_game->build_version);
         int act = recomp_launcher_run_window(
-            g_launcher_title, &ls, &gi, "assets", init_rom[0] ? init_rom : NULL,
+            g_launcher_title, &ls, &gi, LauncherAssetsRoot(), init_rom[0] ? init_rom : NULL,
             rom_path_buf, sizeof(rom_path_buf));
         if (game->launcher_closed) game->launcher_closed(&ls);
         host_report_breadcrumb("launcher: action=%d rom=%s", act,
