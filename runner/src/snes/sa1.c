@@ -1330,6 +1330,9 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       sa1_event(sa1, 1, false);
     }
     int cycles = interp816_runOpcode(sa1->cpu);
+    /* Timed fallback may replay a partially observed instruction. Count each
+     * actual interpreter invocation, including those rewound below. */
+    interp816_account(INTERP816_DOMAIN_SA1, (uint64_t)(cycles > 0 ? cycles : 1));
     if (sa1->ev_stopped) {
       /* Reached the S-CPU's clock: rewind to the instruction's start and
        * finish it at a later sync. */
