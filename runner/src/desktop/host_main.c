@@ -612,6 +612,11 @@ static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * kSnesDesktopMaxFrameH
 #endif
 
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
+
+bool snesrecomp_host_pad_trigger_held(int seat, int right) {
+  if (seat < 0 || seat >= kSnesHostPadSeats) return false;
+  return (g_gamepad[seat].modifiers >> (right ? kGamepadBtn_R2 : kGamepadBtn_L2)) & 1u;
+}
 /* Device the launcher picked for each gamepad seat (SDL joystick id + 1, 0 =
  * any). Identical controllers - two DualSense - share a GUID, so the launcher
  * names the physical device; seats then follow that choice instead of the
