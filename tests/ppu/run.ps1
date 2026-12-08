@@ -14,6 +14,7 @@ foreach ($test in $tests) {
         "$root\runner\src\snes\ppu.c",
         "$root\runner\src\snes\hd_jobs.c",
         "$root\runner\src\snes\ppu_legacy.c",
+        "$root\runner\src\execution_mode.c",
         "-o", $out
     )
     if ($test -eq "ppu_mode7_reconstruct_test") {

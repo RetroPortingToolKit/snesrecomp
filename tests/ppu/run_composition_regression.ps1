@@ -21,6 +21,7 @@ function Build-CompositionRegressionTest {
         "-I$root\runner\src", "-I$root\runner\src\snes",
         "$root\tests\ppu\ppu_composition_regression_test.c",
         "$root\runner\src\snes\ppu_legacy.c",
+        "$root\runner\src\execution_mode.c",
         "-o", $OutputPath
     )
     if ($PpuSourcePath) {
