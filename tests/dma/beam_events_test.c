@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
    * Off (and by default without the master-clock timeline): read as 0. */
   assert(snes_regOpenBus(0x4212, 0xc1, 0x42) == (open_bus ? 0xc3 : 0xc1));
   assert(snes_regOpenBus(0x4212, 0x00, 0xff) == (open_bus ? 0x3e : 0x00));
-  assert(snes_regOpenBus(0x4211, 0x00, 0xff) == 0x00);
+  assert(snes_regOpenBus(0x4211, 0x00, 0xff) == 0x7f);
   /* A native caller that charged a real read sees that clock, with no extra
    * 64 clocks. Nested scopes restore the prior caller's ownership. */
   bool previous = snes_set_cpu_read_clocked(&s, true);

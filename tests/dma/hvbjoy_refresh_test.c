@@ -67,6 +67,7 @@ int main(void) {
   assert((read_at(&s, 8000 + 1364 + 4 - 20) & 0x40) == 0);
   /* Turned on ($4200 bit 0) after the read's decision point, 128 clocks past
    * its start: no read in this field, the bit stays 0. Before it: the read. */
+  s.autoJoyRead = true;
   s.beamMasterLast = 256000;
   s.autoJoyEnableClock = 256128 + 128;
   assert((read_at(&s, 256128 + 1000) & 1) == 0);
