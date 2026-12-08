@@ -3239,8 +3239,8 @@ static void RegisterHostTailSettings(void) {
   it.help = "RESTARTS FROM POWER-ON. PROGRESS SINCE YOUR LAST SAVE IS LOST.";
   snes_settings_menu_add(&it);
   memset(&it, 0, sizeof(it));
-  it.kind = kSnesSetting_Action; it.label = "QUIT GAME"; it.action = SetActQuit; it.confirm = 1;
-  it.help = "CLOSES THE GAME. PROGRESS SINCE YOUR LAST SAVE IS LOST.";
+  it.kind = kSnesSetting_Action; it.label = "QUIT TO DESKTOP"; it.action = SetActQuit; it.confirm = 1;
+  it.help = "CLOSES THE GAME AND GOES BACK TO WINDOWS. PROGRESS SINCE YOUR LAST SAVE IS LOST.";
   snes_settings_menu_add(&it);
 }
 
