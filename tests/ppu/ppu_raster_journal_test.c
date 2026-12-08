@@ -67,6 +67,17 @@ int main(void) {
   CHECK(p.hCount==123 && p.vCount==234 && p.hCountSecond && p.countersLatched);
   ppu_reset(&p);
 
+  /* $2105 bits 4-7 are the per-background 16x16 tile-size bits: stored and
+   * readable through PPU_bigTiles, not treated as an invalid write. */
+  {
+    Ppu *ppu = &p;
+    ppu_write(ppu,0x05,0x11);
+    CHECK(ppu->bgmode==0x11 && PPU_bigTiles(ppu,0) && !PPU_bigTiles(ppu,1));
+    ppu_write(ppu,0x05,0x01);
+    CHECK(ppu->bgmode==0x01 && !PPU_bigTiles(ppu,0));
+  }
+  ppu_reset(&p);
+
   /* Unarmed: writes are not journaled and a render leaves state alone. */
   write_at(100, 0x26, 0x33);
   ppu_rasterRenderBegin(&p);
