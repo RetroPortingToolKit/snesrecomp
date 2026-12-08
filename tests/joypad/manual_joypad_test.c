@@ -39,6 +39,26 @@ int main(void) {
   fails += check(joypad_read_serial(&snes, 0) == 1,
                  "high strobe continuously relatches");
 
+  /* An empty port: nothing drives Data1, so every read is 0, the 1s a pad
+   * returns after its 16 buttons included. A reset unplugs and plugs nothing. */
+  joypad_write_strobe(&snes, 0);
+  joypad_set_connected(0, 0);
+  joypad_reset_state();
+  joypad_write_strobe(&snes, 1);
+  joypad_write_strobe(&snes, 0);
+  {
+    int any = 0;
+    for (unsigned bit = 0; bit < 17; bit++)
+      any |= joypad_read_serial(&snes, 0);
+    fails += check(any == 0, "an empty port reads 0, after a reset too");
+  }
+  fails += check(joypad_get_connected(0) == 0, "a reset keeps the port empty");
+  joypad_set_connected(0, 1);
+  joypad_write_strobe(&snes, 1);
+  joypad_write_strobe(&snes, 0);
+  fails += check(joypad_read_serial(&snes, 0) == 1,
+                 "a pad plugged back in reports its buttons");
+
   if (fails) return 1;
   puts("manual_joypad_test: PASS");
   return 0;
