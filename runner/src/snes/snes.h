@@ -146,6 +146,8 @@ void snes_writeBBus(Snes* snes, uint8_t adr, uint8_t val);
 uint8_t snes_read(Snes* snes, uint32_t adr);
 void snes_write(Snes* snes, uint32_t adr, uint8_t val);
 uint8_t snes_readReg(Snes* snes, uint16_t adr);
+uint8_t snes_reg_driven_bits(uint16_t adr);
+uint8_t snes_readRegOpenBus(Snes* snes, uint16_t adr, uint8_t open_bus);
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
 uint16_t SwapInputBits(uint16_t x);
 

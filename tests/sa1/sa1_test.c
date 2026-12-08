@@ -7,10 +7,7 @@
 #include "interp816.h"
 
 /* sa1.c reads the savestate version (snes.c); these tests save none. */
-uint32_t snes_saveload_get_version(void) { return 13; }
-
-/* sa1.c reads the savestate version (snes.c); these tests save none. */
-uint32_t snes_saveload_get_version(void) { return 13; }
+uint32_t snes_saveload_get_version(void) { return 16; }
 
 static int check(int condition, const char *message) {
   if (!condition) {

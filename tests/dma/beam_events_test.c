@@ -92,6 +92,23 @@ int main(void) {
   snes_writeReg(&s, 0x4203, 0x78);
   assert(snes_readReg(&s, 0x4214) == 0x78 && snes_readReg(&s, 0x4215) == 0x00);
   assert(snes_readReg(&s, 0x4216) == 0x50 && snes_readReg(&s, 0x4217) == 0x28);
+
+  /* CPU reads: bits a register does not drive are the data bus (open bus). */
+  s.inNmi = true;
+  assert(snes_readRegOpenBus(&s, 0x4210, 0xFF) == 0xF2 && !s.inNmi);  /* NMI, bus 4-6, version 2 */
+  assert(snes_readRegOpenBus(&s, 0x4210, 0x00) == 0x02);
+  s.inIrq = false;
+  assert(snes_readRegOpenBus(&s, 0x4211, 0x7F) == 0x7F);  /* IRQ flag clear, bus in bits 0-6 */
+  assert(snes_readRegOpenBus(&s, 0x4211, 0xFF) == 0x7F);
+  assert((snes_readRegOpenBus(&s, 0x4212, 0xFF) & 0x3e) == 0x3e);
+  assert((snes_readRegOpenBus(&s, 0x4212, 0x00) & 0x3e) == 0x00);
+  assert(snes_readRegOpenBus(&s, 0x4200, 0x5A) == 0x5A);  /* write-only */
+  assert(snes_readRegOpenBus(&s, 0x420F, 0xA5) == 0xA5);
+  assert(snes_readRegOpenBus(&s, 0x4016, 0xFF) == 0xFC);  /* no pad bits set in this harness */
+  assert(snes_readRegOpenBus(&s, 0x4017, 0x00) == 0x1C);  /* bits 2-4 tied high */
+  assert(snes_readRegOpenBus(&s, 0x4017, 0xFF) == 0xFC);
+  s.divideResult = 0x1234;
+  assert(snes_readRegOpenBus(&s, 0x4214, 0xFF) == 0x34);  /* fully driven */
   puts("beam events: mid-span clocks, HBlank-side IRQs/resume, joypad timer and field latches PASS");
   return 0;
 }

@@ -207,7 +207,7 @@ void PpuResetWidescreenOamHistory(Ppu *ppu) {
   F(scrollPrev) F(scrollPrev2) F(m7prev) F(mosaicStartLine) \
   F(m7startX) F(m7startY) F(hCount) F(vCount) F(hCountSecond) \
   F(vCountSecond) F(countersLatched) F(timeOver) F(rangeOver) F(evenFrame) \
-  F(frameOverscan) F(frameInterlace)
+  F(frameOverscan) F(frameInterlace) F(ppu1Mdr) F(ppu2Mdr)
 
 void ppu_rb_residue_get(const Ppu *ppu, PpuRollbackResidue *out) {
   if (!ppu || !out)
@@ -3657,7 +3657,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
   case 0x35:
   case 0x36: {
     int result = ppu->m7matrix[0] * (ppu->m7matrix[1] >> 8);
-    return (result >> (8 * (adr - 0x34))) & 0xff;
+    return ppu->ppu1Mdr = (result >> (8 * (adr - 0x34))) & 0xff;
   }
     case 0x37: {
       /* SLHV latches the live beam. LLE advances Snes::hPos/vPos from the
@@ -3698,7 +3698,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       if (render >= 0)
         ret = render < 0x200 ? (uint8_t)(ppu->oam[render >> 1] >> ((render & 1) << 3))
                              : ppu->highOam[render & 0x1f];
-      return ret;
+      return ppu->ppu1Mdr = ret;
     }
     case 0x39: {
       uint16_t val = ppu->vramReadBuffer;
@@ -3706,7 +3706,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
         ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
         ppu->vramPointer += ppu->vramIncrement;
       }
-      return val & 0xff;
+      return ppu->ppu1Mdr = val & 0xff;
     }
     case 0x3a: {
       uint16_t val = ppu->vramReadBuffer;
@@ -3714,7 +3714,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
         ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
         ppu->vramPointer += ppu->vramIncrement;
       }
-      return val >> 8;
+      return ppu->ppu1Mdr = val >> 8;
     }
     case 0x3b: {
       uint8_t ret = 0;
@@ -3723,37 +3723,37 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       if(!ppu->cgramSecondWrite) {
         ret = color & 0xff;
       } else {
-        ret = ((color >> 8) & 0x7f);
+        ret = ((color >> 8) & 0x7f) | (ppu->ppu2Mdr & 0x80);
         ppu->cgramPointer++;
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
-      return ret;
+      return ppu->ppu2Mdr = ret;
     }
     case 0x3c: {
       uint8_t val = 0;
       if(ppu->hCountSecond) {
-        val = ((ppu->hCount >> 8) & 1);
+        val = ((ppu->hCount >> 8) & 1) | (ppu->ppu2Mdr & 0xfe);
       } else {
         val = ppu->hCount & 0xff;
       }
       ppu->hCountSecond = !ppu->hCountSecond;
-      return val;
+      return ppu->ppu2Mdr = val;
     }
     case 0x3d: {
       uint8_t val = 0;
       if(ppu->vCountSecond) {
-        val = ((ppu->vCount >> 8) & 1);
+        val = ((ppu->vCount >> 8) & 1) | (ppu->ppu2Mdr & 0xfe);
       } else {
         val = ppu->vCount & 0xff;
       }
       ppu->vCountSecond = !ppu->vCountSecond;
-      return val;
+      return ppu->ppu2Mdr = val;
     }
     case 0x3e: {
       uint8_t val = 0x1; // ppu1 version (4 bit)
       val |= ppu->rangeOver << 6;
       val |= ppu->timeOver << 7;
-      return val;
+      return ppu->ppu1Mdr = val | (ppu->ppu1Mdr & 0x10);
     }
     case 0x3f: {
       uint8_t val = 0x3; // ppu2 version (4 bit), bit 4: ntsc/pal
@@ -3762,12 +3762,25 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
       ppu->countersLatched = false; // TODO: only when ppulatch is set
       ppu->hCountSecond = false;
       ppu->vCountSecond = false;
-      return val;
+      return ppu->ppu2Mdr = val | (ppu->ppu2Mdr & 0x20);
     }
-    default: {
-      assert(0);
-      return 0;
-    }
+    case 0x04: case 0x05: case 0x06: case 0x08: case 0x09: case 0x0a:
+    case 0x14: case 0x15: case 0x16: case 0x18: case 0x19: case 0x1a:
+    case 0x24: case 0x25: case 0x26: case 0x28: case 0x29: case 0x2a:
+      return ppu->ppu1Mdr;  /* write-only registers on PPU1's bus */
+    default:
+      return 0;  /* not driven: the bus side reads open bus (ppu_reg_drives_bus) */
+  }
+}
+
+bool ppu_reg_drives_bus(uint8_t adr) {
+  switch (adr) {
+    case 0x04: case 0x05: case 0x06: case 0x08: case 0x09: case 0x0a:
+    case 0x14: case 0x15: case 0x16: case 0x18: case 0x19: case 0x1a:
+    case 0x24: case 0x25: case 0x26: case 0x28: case 0x29: case 0x2a:
+      return true;
+    default:
+      return adr >= 0x34 && adr < 0x40 && adr != 0x37;
   }
 }
 
