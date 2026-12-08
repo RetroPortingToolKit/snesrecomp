@@ -352,7 +352,7 @@ static uint64_t rtl_apu_access_master(void) {
   uint64_t m = s_cpu_access_clock ? s_cpu_access_clock(start, lead) : start + lead;
   /* A refresh point from the instruction's start up to its access stalls
    * the access; the clock pays for it at the next charge. */
-  if (snes_refresh_at_beam() && snes_next_refresh(g_snes, start - 1u) <= start + lead) m += 40u;
+  m += snes_refresh_stall(g_snes, start, lead);
   return m;
 }
 static uint64_t rtl_apu_half_ticks(void) {
@@ -1903,8 +1903,36 @@ uint8 *RomPtr(uint32_t addr) {
 
 // Replay a DMA transfer into g_ppu after the emulator executed it into g_snes->ppu.
 
+/* Pay the DRAM refresh stalls the clock owes before a register access reads
+ * it. Compiled code charges its block's cycles ahead of the block's accesses
+ * and settles refresh only at the next block, so a refresh point inside the
+ * block would otherwise leave the access stamped up to 40 clocks early. The
+ * interpreter has settled by then and this adds nothing. Not inside a guest
+ * scope, whose clock the ordinary settlement leaves alone too. */
+static void rtl_settle_refresh_for_access(void) {
+  if (g_snes && !s_guest_scope_active) snes_refresh_charge();
+}
+
 static int _writereg_ppu_count = 0;
 static int _writereg_dma_count = 0;
+/* The S-CPU clock an SA-1 window access ($2200-$23FF, I-RAM $3000-$37FF:
+ * 6-clock bus cycles) meets the SA-1 at: a read 2 clocks into its bus cycle,
+ * a write at its end, as on hardware (bsnes syncs the coprocessors at those
+ * points). The interpreter knows where in the instruction the access falls;
+ * elsewhere, and in the hybrid SA-1 model, the CPU's clock as it stands.
+ * A DRAM refresh point from the instruction's start up to the access stalls
+ * the CPU before the access, so the SA-1 sees it 40 clocks later; the CPU's
+ * clock pays for that stall only when the instruction ends. */
+static uint64_t sa1_cpu_access_clock(uint16 reg, bool write) {
+  extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+  if (sa1_timing_is_hybrid()) return g_cpu.master_cycles;
+  uint32_t lead = interp_bridge_access_lead(reg, 0xffffffffu);
+  if (lead == 0xffffffffu) return g_cpu.master_cycles;
+  if (write) lead += 4u;
+  const uint64_t start = g_cpu.master_cycles;
+  return start + lead + snes_refresh_stall(g_snes, start, lead);
+}
+
 void WriteReg(uint16 reg, uint8 value) {
   /* Advance emulated beam time before the write lands.
    *
@@ -1926,6 +1954,7 @@ void WriteReg(uint16 reg, uint8 value) {
    * Syncing on every hardware touch keeps compiled and interpreted code on the
    * same clock. It is bounded work: register accesses are rare next to RAM, and
    * frequent syncing keeps each delta small. */
+  rtl_settle_refresh_for_access();
   if (g_snes)
     snes_sync_master_clock(g_snes, g_cpu.master_cycles);
   // Direct dispatch — bypass emulator bus
@@ -1934,7 +1963,7 @@ void WriteReg(uint16 reg, uint8 value) {
   if (g_snes && cart_has_sa1(g_snes->cart) &&
       ((reg >= 0x2200 && reg < 0x2400) ||
        (reg >= 0x3000 && reg < 0x3800))) {
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    cart_sync_coprocessors(g_snes->cart, sa1_cpu_access_clock(reg, true));
     cart_write(g_snes->cart, 0, reg, value);
     debug_server_on_reg_write(reg, value);
     return;
@@ -1990,12 +2019,13 @@ void WriteReg(uint16 reg, uint8 value) {
 
 
 uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
+  rtl_settle_refresh_for_access();
   // Direct dispatch — bypass emulator bus
   // MSU-1 ($2000-$2007). An absent device leaves the data bus undriven.
   if (g_snes && cart_has_sa1(g_snes->cart) &&
       ((reg >= 0x2200 && reg < 0x2400) ||
        (reg >= 0x3000 && reg < 0x3800))) {
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    cart_sync_coprocessors(g_snes->cart, sa1_cpu_access_clock(reg, false));
     return sa1_cpu_read(g_snes->cart->sa1, 0, reg, open_bus);
   }
   if (reg >= 0x2000 && reg < 0x2008) {

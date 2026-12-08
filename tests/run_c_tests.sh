@@ -401,6 +401,18 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
     -o "$OUT/sa1_timer_span_test"
 "$OUT/sa1_timer_span_test"
 
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_timing_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_timing_test"
+SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_timing_test"
+SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_timing_test"
+for mode in fast hybrid; do
+  SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_test"
+done
+
 echo "=== manual joypad serial protocol ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -935,6 +947,14 @@ echo "=== audio delivery + console reset ==="
     "$ROOT/runner/src/execution_mode.c" \
     -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
 "$OUT/audio_delivery_test"
+
+echo "=== SA-1 window access after a DRAM refresh stall ==="
+"$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
+    "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
+    "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+    -Wl,--gc-sections -lm -o "$OUT/sa1_access_refresh_test"
+"$OUT/sa1_access_refresh_test"
 
 echo "=== DMA snapshot layouts ==="
 "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
