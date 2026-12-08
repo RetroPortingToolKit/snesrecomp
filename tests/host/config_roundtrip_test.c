@@ -176,6 +176,18 @@ static void test_player_sources_roundtrip(void) {
   CHECK(g_config.player_src[0] == 0, "player 1 none: got %d", g_config.player_src[0]);
 }
 
+static void test_blur_borders(void) {
+  write_file(kBaseIni);
+  g_config.blur_borders = false;
+  ParseConfigFile(kPath);
+  CHECK(!g_config.blur_borders, "blurred borders on without the key");
+  g_config.blur_borders = true;
+  WriteConfigFile(kPath);
+  g_config.blur_borders = false;
+  ParseConfigFile(kPath);
+  CHECK(g_config.blur_borders, "BlurBorders did not survive the rewrite");
+}
+
 static void test_vsync_tristate(void) {
   write_file(kBaseIni);
   ParseConfigFile(kPath);
@@ -622,6 +634,7 @@ int main(void) {
   test_fullscreen_roundtrip();
   test_run_only_fullscreen();
   test_player_sources_roundtrip();
+  test_blur_borders();
   test_vsync_tristate();
   test_written_from_nothing();
   test_video_settings_roundtrip();

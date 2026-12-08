@@ -910,6 +910,11 @@ else
     echo "  (skipped: no SDL headers)"
 fi
 
+echo "=== blurred borders ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -I "$ROOT/runner/src" \
+    "$ROOT/tests/host/blur_borders_test.c" -lm -o "$OUT/blur_borders_test"
+"$OUT/blur_borders_test"
+
 echo "=== config.ini round trip (launcher-editable settings) ==="
 # Needs SDL headers for the keycode names config.c resolves [KeyMap] through
 # (no window, no device). Skipped rather than failed where they are absent.

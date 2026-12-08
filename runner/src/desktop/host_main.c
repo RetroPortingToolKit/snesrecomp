@@ -79,6 +79,7 @@
 #include "common_cpu_infra.h"
 #include "snes/tier2_capture.h"
 #include "framedump.h"
+#include "blur_borders.h"
 #include "state_dump.h"
 #include "config.h"
 #include "display_aspect.h"
@@ -750,6 +751,11 @@ static unsigned g_present_frame;
  * The frozen overlay snapshot and optional OSD/blend read this frame. */
 static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * 240];
 #endif
+
+/* Blurred borders on the SDL presenter: the picture its EndDraw blurs. The
+ * locked texture, or the staged copy of it where a frame is composed there. */
+static const uint8 *g_sdl_picture;
+static int g_sdl_picture_pitch;
 
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
 
@@ -2074,6 +2080,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
                         frame_bytes <= sizeof(g_frame_stage);
   staged |= blending;
 #endif
+  /* The borders read the picture back. */
+  staged |= g_config.blur_borders && frame_bytes <= sizeof(g_frame_stage);
   if (staged) {
     pixel_buffer = g_frame_stage;
     pitch = present_width * render_scale * 4;
@@ -2256,6 +2264,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
     for (int y = 0; y < rows; y++)
       memcpy(present_buffer + (size_t)y * (size_t)present_pitch,
              pixel_buffer + (size_t)y * (size_t)pitch, (size_t)row_bytes);
+    g_sdl_picture = pixel_buffer;
+    g_sdl_picture_pitch = pitch;
   }
 #endif
 
@@ -3435,7 +3445,15 @@ static bool SdlRenderer_Init(SDL_Window *window) {
   return true;
 }
 
+/* A small copy of the blur (blur_borders.h), stretched under the picture. */
+static SDL_Texture *g_blur_texture;
+static bool g_blur_shown;
+enum { kBlurSdlW = 128, kBlurSdlH = 96 };
+
 static void SdlRenderer_Destroy(void) {
+  if (g_blur_texture) SDL_DestroyTexture(g_blur_texture);
+  g_blur_texture = NULL;
+  g_blur_shown = false;
   SDL_DestroyTexture(g_texture);
   SDL_DestroyRenderer(g_renderer);
 }
@@ -3483,9 +3501,48 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
                                    (void **)pixels, pitch)) {
     printf("Failed to lock texture: %s\n", SDL_GetError());
     *pixels = NULL;
+    g_sdl_picture = NULL;
     return;
   }
+  g_sdl_picture = *pixels;
+  g_sdl_picture_pitch = *pitch;
   ProfileEnd(SNES_HOST_TEXTURE_LOCK,lock_start);
+}
+
+/* Blur the picture into g_blur_texture, before the frame's texture is
+ * unlocked. False: no bars to fill. */
+static bool SdlBlurPrepare(void) {
+  static uint32 pixels[kBlurSdlW * kBlurSdlH];
+  const int w = g_sdl_renderer_rect.w, h = g_sdl_renderer_rect.h;
+  int output_width = 0, output_height = 0;
+  if (!g_config.blur_borders || !g_sdl_picture || w <= 0 || h <= 0 || g_sdl_picture_pitch < w * 4)
+    return false;
+  SdlRenderer_GetOutputSize(&output_width, &output_height);
+  if (g_sdl_present_rect.w >= output_width && g_sdl_present_rect.h >= output_height) return false;
+  if (!g_blur_texture) {
+    /* SDL2 takes the filter from a hint read when a texture is made, SDL3
+     * per texture: set it before and after, then put the picture's back. */
+    snesrecomp_sdl_set_texture_linear(g_texture, true);
+    g_blur_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC,
+                                       kBlurSdlW, kBlurSdlH);
+    if (g_blur_texture) {
+      snesrecomp_sdl_set_texture_linear(g_blur_texture, true);
+      snesrecomp_sdl_set_texture_opaque(g_blur_texture);
+    }
+    snesrecomp_sdl_set_texture_linear(g_texture, g_config.linear_filtering);
+    if (!g_blur_texture) return false;
+  }
+  uint32_t blur[kBlurH][kBlurW];
+  SnesBlurBorders_Compute((const uint32_t *)g_sdl_picture, g_sdl_picture_pitch / 4, w, h, blur);
+  SnesBlurBorders_Upsample(blur, pixels, kBlurSdlW, kBlurSdlH);
+  SDL_UpdateTexture(g_blur_texture, NULL, pixels, kBlurSdlW * 4);
+  return true;
+}
+
+static void SdlDrawPicture(void) {
+  /* SDL3's SDL_RenderTexture takes SDL_FRect, not SDL_Rect. */
+  if (g_blur_shown) snesrecomp_sdl_render_texture(g_renderer, g_blur_texture, NULL, NULL);
+  snesrecomp_sdl_render_texture(g_renderer, g_texture, &g_sdl_renderer_rect, &g_sdl_present_rect);
 }
 
 static void CaptureSdlFrame(uint32 frame) {
@@ -3598,7 +3655,7 @@ static bool StandardReviewCapture(void *unused,const char *path,const char *view
     /* The retained texture and original rectangles re-present the same frame;
      * this never asks the game renderer or guest to execute. */
     SDL_RenderClear(g_renderer);
-    snesrecomp_sdl_render_texture(g_renderer,g_texture,&g_sdl_renderer_rect,&g_sdl_present_rect);
+    SdlDrawPicture();
 #if SNESRECOMP_SDL3
     SDL_Surface *native=SDL_RenderReadPixels(g_renderer,NULL);
     SDL_Surface *surface=native?SDL_ConvertSurface(native,SDL_PIXELFORMAT_RGBA32):NULL;
@@ -3641,6 +3698,8 @@ static bool StandardReviewBegin(unsigned *frame,bool *running) {
 }
 #endif
 static void SdlRenderer_EndDraw(void) {
+  g_blur_shown = SdlBlurPrepare();
+  g_sdl_picture = NULL;
   HostProfileToken phase=ProfileStart();
   SDL_UnlockTexture(g_texture);
   ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);
@@ -3652,9 +3711,7 @@ static void SdlRenderer_EndDraw(void) {
   phase=ProfileStart();
   SDL_RenderClear(g_renderer);
   ProfileEnd(SNES_HOST_CLEAR,phase);phase=ProfileStart();
-  /* SDL3's SDL_RenderTexture takes SDL_FRect, not SDL_Rect. */
-  snesrecomp_sdl_render_texture(g_renderer, g_texture, &g_sdl_renderer_rect,
-                                &g_sdl_present_rect);
+  SdlDrawPicture();
   ProfileEnd(SNES_HOST_BLIT,phase);
   if (HeadlessCapture_FrameWanted(g_present_frame))
     CaptureSdlFrame(g_present_frame);
@@ -7329,6 +7386,9 @@ static const char kDefaultConfigIniContent[] =
   "\n"
   "# Don't keep the aspect ratio\n"
   "IgnoreAspectRatio = 0\n"
+  "\n"
+  "# Fill the black bars around the picture with a soft blur of it\n"
+  "BlurBorders = 0\n"
   "\n"
   "# Remove the sprite limits per scan line\n"
   "NoSpriteLimits = 1\n"
