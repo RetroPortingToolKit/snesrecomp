@@ -194,8 +194,6 @@ struct Ppu {
   uint8_t cgramPointer;
   bool cgramSecondWrite;
   uint8_t cgramBuffer;
-  // the last value read from PPU2 ($213B-$213D, $213F): its undriven bits
-  uint8_t ppu2OpenBus;
   // oam access
   uint8_t oamAdr;
   bool oamInHigh;
@@ -750,7 +748,7 @@ typedef struct PpuRollbackResidue {
    * a write-twice/latch read. These ports lie outside the device blob. */
   uint16_t vramPointer, vramReadBuffer;
   uint8_t vramIncrementOnHigh, vramRemapMode, vramIncrement;
-  uint8_t cgramPointer, cgramSecondWrite, cgramBuffer, ppu2OpenBus;
+  uint8_t cgramPointer, cgramSecondWrite, cgramBuffer;
   uint8_t scrollPrev, scrollPrev2, m7prev, mosaicStartLine;
   int32_t m7startX, m7startY;
   uint16_t hCount, vCount;

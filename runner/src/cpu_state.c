@@ -283,9 +283,9 @@ static int is_hw_reg(uint8 bank, uint16 addr) {
 static int cpu_sram_offset(uint8 bank, uint16 addr) {
     if (g_sram_size == 0 || g_sram == NULL) return -1;
     int cart_type = g_snes && g_snes->cart ? g_snes->cart->type : 0;
-    /* LoROM SRAM (LoROM DSP boards too): banks $70-$7D + $F0-$FD, addr $0000-$7FFF. */
+    /* LoROM SRAM (LoROM DSP boards too): banks $70-$7D + $F0-$FF, addr $0000-$7FFF. */
     if ((cart_type == CART_LOROM || cart_type == CART_DSP1) &&
-        ((bank >= 0x70 && bank < 0x7E) || (bank >= 0xF0 && bank < 0xFE))
+        ((bank >= 0x70 && bank < 0x7E) || bank >= 0xF0)
         && addr < 0x8000) {
         return (int)((((bank & 0xF) << 15) | addr) & (g_sram_size - 1));
     }

@@ -155,11 +155,7 @@ void snes_write(Snes* snes, uint32_t adr, uint8_t val);
 uint8_t snes_readReg(Snes* snes, uint16_t adr);
 uint8_t snes_reg_driven_bits(uint16_t adr);
 uint8_t snes_readRegOpenBus(Snes* snes, uint16_t adr, uint8_t open_bus);
-/* A CPU read's value of internal register `adr`, given what snes_readReg
- * drives: the bits the register leaves undriven read `open_bus`, the CPU's
- * data bus. SNESRECOMP_HVBJOY_OPEN_BUS (default: on with the master-clock
- * APU timeline, whose ports keep the CPU's open bus per access; 1 opts a host
- * in): 0 reads them as 0. */
+/* Combine the driven register bits with the CPU's open bus. */
 uint8_t snes_regOpenBus(uint16_t adr, uint8_t driven, uint8_t open_bus);
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
 uint16_t SwapInputBits(uint16_t x);

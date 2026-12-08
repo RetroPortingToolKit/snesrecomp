@@ -223,9 +223,10 @@ static bool load_input(const char *path) {
       void RtlSetPadConnected(int slot, int connected);
       char a[16] = "", b[16] = "";
       if (sscanf(p + 5, "%15s %15s", a, b) != 2) return fclose(f), false;
+        if ((strcmp(a, "pad") != 0 && strcmp(a, "none") != 0) ||
+            (strcmp(b, "pad") != 0 && strcmp(b, "none") != 0)) return fclose(f), false;
       for (int port = 0; port < 2; port++) {
         const char *v = port ? b : a;
-        if (strcmp(v, "pad") != 0 && strcmp(v, "none") != 0) return fclose(f), false;
         RtlSetPadConnected(port, strcmp(v, "pad") == 0);
       }
       continue;
