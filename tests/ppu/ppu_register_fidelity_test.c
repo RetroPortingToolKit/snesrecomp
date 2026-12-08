@@ -25,6 +25,9 @@ static void cgram_write(Ppu *p, uint8_t index, uint8_t lo, uint8_t hi) {
 
 int main(int argc, char **argv) {
     Ppu *p = ppu_init(); assert(p); ppu_reset(p);
+    Snes snes = {0};
+    snes.ppu = p;
+    g_snes = &snes;
     ppu_write(p, 0, 0x8f); /* forced blank: every access lands */
 
     /* CGRAM words have 15 bits. */
@@ -33,7 +36,7 @@ int main(int argc, char **argv) {
 
     /* PPU2 open bus: the bits $213B-$213D and $213F do not drive read the last
      * value read from PPU2. */
-    const bool bus = rule_on(argc, argv, "ppu2bus");
+    const bool bus = true; /* both PPU buses are hardware state */
     p->cgram[4] = 0x0283;
     ppu_write(p, 0x21, 4);
     assert(ppu_read(p, 0x3b) == 0x83);

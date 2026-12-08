@@ -15,7 +15,7 @@ int main(int argc, char **argv) {
   const char *bus = argc > 1 ? argv[1] : "on";
   if (strcmp(bus, "default") == 0) unsetenv("SNESRECOMP_HVBJOY_OPEN_BUS");
   else setenv("SNESRECOMP_HVBJOY_OPEN_BUS", strcmp(bus, "off") == 0 ? "0" : "1", 1);
-  const bool open_bus = strcmp(bus, "on") == 0;
+  const bool open_bus = true; /* undriven CPU bits always retain the bus */
   Snes s = {0};
   Dma dma = {0};
   s.dma = &dma;

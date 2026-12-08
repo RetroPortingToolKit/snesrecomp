@@ -1312,8 +1312,7 @@ typedef struct {
     int      lle_wai_yield;
     uint64_t lle_master_deadline;
     BridgeDynamicValue dynamic_values[64];
-    /* The interrupt poll the last instruction made (irq_poll_i). Appended:
-     * the residue zero-fills the blob, so an older state loads as "none". */
+    /* The interrupt poll the last instruction made (irq_poll_i). */
     uint64_t irq_poll_cycles;
     uint32_t irq_poll_state;
 } InterpBridgeRbState;
@@ -2281,6 +2280,17 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
     return (bank << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
 }
 
+/* A declared wait must charge stalls at the same instruction boundaries as
+ * its ordinary execution, even while I masks delivery of a latched IRQ. */
+static uint64_t idle_beam_event(const Snes *snes) {
+    uint64_t bound = snes_next_beam_stall(snes);
+    uint64_t match;
+    if ((snes->hIrqEnabled || snes->vIrqEnabled) &&
+        snes_next_irq_master(snes, snes->beamMasterLast, &match) && match + 1u < bound)
+        bound = match + 1u;
+    return bound;
+}
+
 static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                  uint16_t s_exit, uint32_t *out_landing,
                                  uint32_t *out_return_pc,
@@ -2863,6 +2873,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                     cart_has_sa1(g_snes->cart), false);
                             const QuiescentState *at = &qring[first & 63];
                             int capped = 0;
+                            uint64_t beam_event = idle_beam_event(g_snes);
                             for (long j = 0;; j++) {
                                 const long e = (first + j % period) & 63;
                                 at = &qring[e];
@@ -2877,6 +2888,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                 cpu->master_cycles += idle_cost[e].master;
                                 snes_refresh_charge();
                                 cpu->open_bus = idle_cost[e].open_bus;
+                                if (cpu->master_cycles >= beam_event) {
+                                    cpu->coprocessor_master_cycles = cpu->master_cycles;
+                                    snes_sync_master_clock(g_snes, cpu->master_cycles);
+                                    beam_event = idle_beam_event(g_snes);
+                                }
                                 if (apu_pending) {
                                     s_apu_pending_master += idle_cost[e].master;
                                     if (s_apu_pending_master >= bridge_bounce_flush_thresh()) {

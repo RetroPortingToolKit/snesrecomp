@@ -202,6 +202,10 @@ static int sa1_event(Sa1 *sa1, uint32_t cycles, bool access) {
   if (sa1->ev_stopped) return 2;
   uint32_t i = sa1->ev_index++;
   sa1->ev_events++;
+  if (i >= SA1_EVENT_LOG) {
+    sa1->ev_stopped = true;
+    return 2;
+  }
   if (i < sa1->step.count) {
     sa1->ev_last_start = sa1->ev_clock;
     sa1->ev_clock = sa1->step.start + sa1->step.end[i];
@@ -1265,8 +1269,6 @@ static void check_cycles(const Sa1 *sa1, bool interrupt, int cycles) {
           (int)sa1->cpu->mf, (int)sa1->cpu->xf, (int)sa1->cpu->e);
 }
 
-uint32_t snes_saveload_get_version(void);
-
 /* The interrupt the SA-1 takes next, with I the interrupt-disable flag it
  * is polled with: 0 none, 1 NMI, 2 IRQ. */
 static uint8_t poll_interrupt(const Sa1 *sa1, bool i) {
@@ -1448,8 +1450,7 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
             sizeof(sa1->interrupt_vector_kind));
   sli->func(sli, &sa1->extra_cycles, sizeof(sa1->extra_cycles));
   sli->func(sli, &sa1->cpu_bus_address, sizeof(sa1->cpu_bus_address));
-  /* v13: an instruction a sync stopped part-way (timed SA-1 models). */
-  if (snes_saveload_get_version() >= 13) {
+  /* Current-build instruction state, including a partially completed sync. */
     sli->func(sli, &sa1->step.partial, sizeof(sa1->step.partial));
     sli->func(sli, &sa1->step.interrupt, sizeof(sa1->step.interrupt));
     sli->func(sli, &sa1->step.asleep, sizeof(sa1->step.asleep));
@@ -1465,8 +1466,4 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
            offsetof(Interp816, cyclesUsed) - offsetof(Interp816, a));
     sli->func(sli, &snapshot.a, offsetof(Interp816, cyclesUsed) - offsetof(Interp816, a));
     sa1->step.snapshot = snapshot;
-  } else {
-    sa1->step.partial = false;
-    sa1->step.count = 0;
-  }
 }

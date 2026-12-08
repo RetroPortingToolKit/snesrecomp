@@ -198,7 +198,7 @@ static uint64_t wai_resume_clock(uint64_t done, uint64_t rise) {
  * where hardware resumes; the beam and coprocessors run on with it. */
 static void wai_wake(uint64_t rise) {
   s_wai_halted = false;
-  if (!s_wai_done) return;
+  if (s_wai_done < BFD_WAI_TAIL_CLOCKS) return;
   const uint64_t at = wai_resume_clock(s_wai_done, rise);
   if (at > g_cpu.master_cycles) advance_parked(at);
 }

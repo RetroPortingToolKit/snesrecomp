@@ -68,9 +68,7 @@ void msu1_state_absent(void);
 
 /* Read the SNESRECOMP_MSU1 environment variable and arm the chip.
  *
- *   SNESRECOMP_MSU1 unset/empty  -> disabled, unless msu1_set_rom_path() finds
- *                               "<rom base name>.msu" beside the ROM, which
- *                               enables it with that base (auto-detect).
+ *   SNESRECOMP_MSU1 unset/empty  -> disabled unless a pack is selected.
  *   SNESRECOMP_MSU1=0|off|false|no|none -> disabled, no auto-detect.
  *   SNESRECOMP_MSU1=<file.msu> -> explicit pack file; tracks resolve beside it
  *                               as <file>-<N>.pcm. The data port reads that file.
@@ -88,8 +86,7 @@ void msu1_init(void);
 bool msu1_enabled(void);
 
 /* Supply the loaded ROM's path so an "auto" base can be derived (strips
- * the directory-preserving extension: foo/game.sfc -> foo/game). Also
- * auto-detects: with the env var unset, an existing foo/game.msu enables MSU-1.
+ * the directory-preserving extension: foo/game.sfc -> foo/game).
  * Ignored when an explicit base path was given to the env var, or on opt-out. Optional —
  * lets a game's main.c enable MSU with zero per-pack configuration. */
 void msu1_set_rom_path(const char *rom_path);

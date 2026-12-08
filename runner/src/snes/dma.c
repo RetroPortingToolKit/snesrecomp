@@ -421,6 +421,10 @@ static uint32_t dma_hdmaLoadDescriptor(Dma* dma, int index, bool setup) {
       ch->size |= snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8;
     } else {
       const uint32_t reads = dma_hdmaLaterChannelLive(dma, index, setup) ? 2u : 1u;
+      const uint8_t first = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
+      ch->size = (uint16_t)first << 8;
+      if (reads == 2u)
+        ch->size = (snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8) | first;
       clocks += 8 * reads;
     }
   }

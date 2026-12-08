@@ -108,14 +108,13 @@ int main(void) {
   assert(walk_vblank(&s, 256000, 4000) == 0);
   assert((read_at(&s, 256000 + 1000) & 1) == 0);
 
-  /* After a reset, load or rollback the clock may run behind the recorded
-   * enable: the rebase forgets it, and the read counts as on long since. */
+  /* Reconciliation preserves the restored enable timestamp. */
   s.autoJoyEnableClock = 999999999;
   snes_rebase_master_clock(&s, 256000);
-  assert(s.beamMasterLast == 256000 && s.autoJoyEnableClock == 0);
+  assert(s.beamMasterLast == 256000 && s.autoJoyEnableClock == 999999999);
   s.vPos = 225; s.hPos = 0;
-  assert((read_at(&s, 256128 + 1000) & 1) == 1);
-  assert(walk_vblank(&s, 256000, 4000) == 1);
+  assert((read_at(&s, 256128 + 1000) & 1) == 0);
+  assert(walk_vblank(&s, 256000, 4000) == 0);
   s.autoJoyEnableClock = 0;
 
   /* Refresh points: H = 538 - (the line's start & 7). */

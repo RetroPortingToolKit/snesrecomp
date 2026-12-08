@@ -2212,7 +2212,10 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                 and edge_kind == 'jump'
                 and not getattr(graph, 'has_internal_stack_dispatch', False)
                 and not key.p_stack
-                and pc in sibling_entry_pcs):
+                and pc in sibling_entry_pcs
+                and not any(delta is not None and delta > 0 for delta in
+                            _return_stack_delta_states(graph, addr24(bank, pred_pc))
+                            .get(addr24(bank, pred_pc), ()))):
             boundary = ((bank << 16) | (pred_pc & 0xFFFF), key)
             if boundary not in graph.boundary_exits:
                 graph.boundary_exits.append(boundary)
@@ -3206,6 +3209,7 @@ def _lookup_exit_mx_mode_set(callee_exit_mx: Optional[Dict],
 
 def _return_stack_delta_states(
     graph: 'FunctionDecodeGraph',
+    after_pc: Optional[int] = None,
 ) -> Dict[int, Set[Optional[int]]]:
     """Return local stack deltas reaching each RTS/RTL/RTI site.
 
@@ -3272,7 +3276,7 @@ def _return_stack_delta_states(
         if not states:
             continue
         ins = di.insn
-        if ins.mnem in ('RTS', 'RTL', 'RTI'):
+        if after_pc is None and ins.mnem in ('RTS', 'RTL', 'RTI'):
             returns[ins.addr & 0xFFFFFF].update(states)
             continue
         delta = local_delta(ins)
@@ -3288,6 +3292,8 @@ def _return_stack_delta_states(
                     next_states.add(None)
                 else:
                     next_states.add(clamp(state + delta))
+        if after_pc == (ins.addr & 0xFFFFFF):
+            returns[ins.addr & 0xFFFFFF].update(next_states)
         for succ in di.successors:
             if succ not in graph.insns:
                 continue

@@ -16,6 +16,7 @@ typedef struct {
 static bool beam_state_valid(const BeamFrameState *s) {
   return s->magic == BEAM_STATE_MAGIC && s->size == sizeof(*s) &&
       s->wai_halted <= 1 && s->resume_pc <= 0xffffffu &&
+      (!s->wai_done || s->wai_done >= 12u) &&
       (s->wai_halted || (!s->wai_done && !s->wai_rise)) &&
       (!s->resume_pc || cpu_pc24_resumable(s->resume_pc));
 }

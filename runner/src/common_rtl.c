@@ -393,15 +393,30 @@ static int64_t rtl_apu_spc_cycle(int64_t half) {
   return c;
 }
 /* A write at half-cycle h is seen by SPC accesses from half-cycle h + 2 on. */
+static int64_t rtl_apu_edge_cycle(uint64_t master, int64_t half_offset,
+                                  bool ceiling) {
+  /* Divide before multiplying the unbounded clock. The remainder product
+   * and signed experimental offset both fit int64_t on portable hosts. */
+  const uint64_t denominator = 2u * RTL_MASTER_PER_SEC;
+  const int64_t d = (int64_t)denominator;
+  const int64_t whole = (int64_t)((master / denominator) * RTL_SMP_HALF_PER_SEC);
+  int64_t remainder = (int64_t)((master % denominator) * RTL_SMP_HALF_PER_SEC)
+                    + half_offset * (int64_t)RTL_MASTER_PER_SEC;
+  if (ceiling)
+    remainder = remainder >= 0 ? (remainder + d - 1) / d : remainder / d;
+  else {
+    --remainder; /* the read edge is strictly earlier than the CPU sample */
+    remainder = remainder >= 0 ? remainder / d : (remainder - (d - 1)) / d;
+  }
+  return whole + remainder;
+}
+
 static uint64_t rtl_apu_write_target(void) {
   if (!rtl_apu_edges_mesen()) {
     /* First c with (2c+1) half-cycles >= the write's end, in master clocks:
      * c >= (m*H - M) / 2M, H/M the half-cycle/master ratio. */
-    const int64_t m = (int64_t)rtl_apu_access_master();
-    const int64_t M = (int64_t)RTL_MASTER_PER_SEC, H = (int64_t)RTL_SMP_HALF_PER_SEC;
-    const int64_t num = m * H - M + (int64_t)s_apu_kr * M;
-    const int64_t cyc = num <= 0 ? 0 : (num + 2 * M - 1) / (2 * M);
-    int64_t c = rtl_apu_spc_cycle(2 * cyc);
+    const int64_t cyc = rtl_apu_edge_cycle(rtl_apu_access_master(), (int64_t)s_apu_kr - 1, true);
+    int64_t c = rtl_apu_spc_cycle(2 * (cyc > 0 ? cyc : 0));
     return c < 0 ? 0 : (uint64_t)c;
   }
   int64_t c = rtl_apu_spc_cycle((int64_t)rtl_apu_half_ticks() + 3 + s_apu_kr);
@@ -412,11 +427,8 @@ static uint64_t rtl_apu_read_last(void) {
   if (!rtl_apu_edges_mesen()) {
     /* Last c with (2c+2) half-cycles < the read's sample point:
      * c < (m*H - 2M) / 2M. */
-    const int64_t m = (int64_t)rtl_apu_access_master();
-    const int64_t M = (int64_t)RTL_MASTER_PER_SEC, H = (int64_t)RTL_SMP_HALF_PER_SEC;
-    const int64_t num = m * H - 2 * M - (int64_t)s_apu_kw * M;
-    if (num <= 0) return 0;
-    const int64_t cyc = (num - 1) / (2 * M);
+    const int64_t cyc = rtl_apu_edge_cycle(rtl_apu_access_master(), -2 - (int64_t)s_apu_kw, false);
+    if (cyc < 0) return 0;
     int64_t c = rtl_apu_spc_cycle(2 * cyc);
     return c < 0 ? 0 : (uint64_t)c;
   }
@@ -1400,7 +1412,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 9u
+#define RTL_RB_RESIDUE_VERSION 10u
 
 typedef struct RtlRollbackResidue {
   uint32 magic;
@@ -1589,7 +1601,6 @@ static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
   g_cpu.ram = ram_ptr; /* host pointer, not simulation state */
   apu_port_sched_restore(g_snes->apu, &r->apu_port);
   g_snes->beamMasterLast = r->beam_master_last;
-  g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
   snes_frame_counter = r->frame_counter;
   rtl_apu_pace_resync_set(r->apu_pace_cycles_estimate, r->apu_last_sync_cycles,
                           r->apu_last_sync_master, r->apu_frame_start_master,
@@ -1666,9 +1677,6 @@ bool RtlGuestScopeRun(RtlGuestScopeCallback callback, void *context,
   return ok;
 }
 static bool s_loaded_execution_valid;
-/* A v6 savestate predates apu_frame_clock; it loads with the live clock, as
- * every savestate did before v7. */
-static bool s_loaded_execution_keeps_clock;
 
 size_t RtlExecutionStateSize(void) {
   return sizeof(uint32) + sizeof(RtlRollbackResidue) +
@@ -1720,21 +1728,17 @@ bool RtlLoadExecutionState(SaveLoadInfo *sli) {
   uint32 size = 0;
   s_loaded_execution_valid = false;
   sli->func(sli, &size, sizeof(size));
-  const uint32 v6_size = (uint32)offsetof(RtlRollbackResidue, apu_frame_clock);
-  if (size != sizeof(s_loaded_execution) && size != v6_size) return false;
+  if (size != sizeof(s_loaded_execution)) return false;
   memset(&s_loaded_execution, 0, sizeof(s_loaded_execution));
   sli->func(sli, &s_loaded_execution, size);
   cx4_saveload_clock(g_snes->cart->cx4, sli);
   dsp1_saveload_clock(g_snes->cart->dsp1, sli);
-  s_loaded_execution_keeps_clock = size == v6_size;
   return s_loaded_execution_valid =
       s_loaded_execution.magic == RTL_RB_RESIDUE_MAGIC &&
-      s_loaded_execution.version == (s_loaded_execution_keeps_clock ? 6u : RTL_RB_RESIDUE_VERSION);
+      s_loaded_execution.version == RTL_RB_RESIDUE_VERSION;
 }
 
 void RtlApplyExecutionState(void) {
-  if (s_loaded_execution_valid && s_loaded_execution_keeps_clock)
-    s_loaded_execution.apu_frame_clock = g_apu_frame_clock;
   if (s_loaded_execution_valid) rtl_rb_residue_apply(&s_loaded_execution);
   s_loaded_execution_valid = false;
 }
