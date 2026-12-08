@@ -252,6 +252,19 @@ def _block_speed(bank: int, pc: int):
     return runtime_code_speed(((bank & 0xFF) << 16) | (pc & 0xFFFF))
 
 
+def _irq_poll_sees_old_i(insn, operand_live: bool) -> bool:
+    """CLI, SEI, PLP, and REP/SEP touching I write I in their last cycle,
+    after the interrupt poll (bsnes WDC65816 instructionClearFlag/SetFlag,
+    ResetP/SetP, PullP: the `L` lastCycle() poll precedes the write), so the
+    poll at the boundary after them sees the I from before them. A live or
+    mod operand may set any bit."""
+    if insn.mnem in ('CLI', 'SEI', 'PLP'):
+        return True
+    if insn.mnem in ('REP', 'SEP'):
+        return operand_live or bool(insn.operand & 0x04)
+    return False
+
+
 def _dynamic_charge_lines(insn, speed_expr: str = "8",
                           region_paced: bool = False) -> List[str]:
     """Runtime-only per-instruction cycle charges (Axis-2 step C dynamics),
@@ -1749,6 +1762,14 @@ def emit_function(rom: bytes, bank: int, start: int,
             # its effect.
             for _ln in _dynamic_charge_lines(di_insn, _blk_spd_expr, region_paced):
                 lines.append(_ln)
+            # Interrupts reach compiled code only at block boundaries, where
+            # every instruction of the block has been charged. An instruction
+            # that polls before writing I records the I it saw when it ends
+            # the block; inside a block the next instruction runs first anyway.
+            if ii == len(pairs) - 1 and _irq_poll_sees_old_i(
+                    di_insn, (di_insn.addr & 0xFFFFFF) in
+                    (set(live_operand_sites or ()) | set(mod_operand_sites or ()))):
+                lines.append("interp_bridge_irq_poll_sampled(cpu, cpu->_flag_I);")
             for op in ir_ops:
                 if isinstance(op, CondBranch):
                     # Cond branch: block has TWO successors: fall-through (0)

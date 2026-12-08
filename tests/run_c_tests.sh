@@ -309,7 +309,7 @@ echo "=== \$4212 at the access, the automatic joypad read's decision, refresh po
 "$OUT/hvbjoy_refresh_test"
 
 echo "=== beam frame driver: IRQ approach and DMA subtraction ==="
-for t in irq_approach_test irq_halt_test; do
+for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test; do
 "$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

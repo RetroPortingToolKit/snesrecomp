@@ -33,8 +33,9 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
 /* MesenCE's interrupt and field rules (SNESRECOMP_BEAM_EXACT; default: on
  * with the master-clock APU timeline, RtlApuUseMasterClock). With them
  * snes_beam_frame_driver_run_frame
- *  - charges the interrupt sequence: 8 cycles, 60 master clocks, and a DRAM
- *    refresh point inside it stalls it;
+ *  - charges the interrupt sequence: 8 cycles (7 in emulation mode), each
+ *    priced by the region it accesses (cpu_interrupt_entry_clocks), and a
+ *    DRAM refresh point inside it stalls it;
  *  - takes the field's NMI after the first instruction that starts a cycle
  *    from V=225 H=6 on (snes/last_cycle.h), not after the first to end past
  *    V=225;
