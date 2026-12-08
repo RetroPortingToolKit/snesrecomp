@@ -27,6 +27,7 @@ int main(int argc, char **argv) {
     Ppu *p = ppu_init(); assert(p); ppu_reset(p);
     Snes snes = {0};
     snes.ppu = p;
+    snes.ppuBeamState = true;
     g_snes = &snes;
     ppu_write(p, 0, 0x8f); /* forced blank: every access lands */
 

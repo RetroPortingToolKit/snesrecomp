@@ -3695,8 +3695,10 @@ bool ppu_vramWritable(const Ppu *ppu, uint16_t adr) {
  * ports drop the data and still advance the address; the read prefetch loads
  * 0 (ares sfc/ppu/io.cpp readVRAM, writeVRAM; bsnes ppu/io.cpp the same).
  * The beam is the exact one at the access: it is asked from the host, which
- * answers only with the master-clock timeline, so frame-quantized hosts keep
- * ungated access. HDMA, scratch PPUs and isolated loaders are not gated, and
+ * answers with the master-clock timeline. Only a beam-owned PPU makes that
+ * position authoritative for VRAM: render-owned hosts can deliver NMI at
+ * their own frame boundary. They retain ungated access. HDMA, scratch PPUs
+ * and isolated loaders are not gated, and
  * a journal replay repeats what the live access found. */
 bool ppu_vramBusy(const Ppu *ppu, uint8_t adr) {
   static int writes_on = -1;
@@ -3705,7 +3707,8 @@ bool ppu_vramBusy(const Ppu *ppu, uint8_t adr) {
   if (g_ppu_wlog_src == kPpuWlogReplay) return s_replay_vram_busy;
   uint16_t hc, v;
   if (PPU_forcedBlank(ppu) || !g_ppu_beam_hook || s_guest_scope ||
-      g_ppu_wlog_src == kPpuWlogHdma || !g_snes || ppu != g_snes->ppu)
+      g_ppu_wlog_src == kPpuWlogHdma || !g_snes || !g_snes->ppuBeamState ||
+      ppu != g_snes->ppu)
     return false;
   if (!g_ppu_beam_hook((uint16_t)(0x2100u | adr), &hc, &v)) return false;
   return v < (PPU_overscan(ppu) ? 240 : 225);

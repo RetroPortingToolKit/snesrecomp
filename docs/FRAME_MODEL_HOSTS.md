@@ -39,6 +39,13 @@ of NMITIMEN; that register controls interrupt delivery, not RDNMI visibility.
 
 This selects ownership rather than disabling beam progression. IRQ/HDMA,
 joypad timing and raster field observers retain their existing behavior.
+
+VRAM access restrictions use `snes_set_ppu_beam_enabled(true)` ownership,
+which the shared beam driver establishes. A projected CPU/APU clock alone
+does not establish a custom render-owned host's NMI/upload boundary. Such
+hosts retain their existing VRAM port access until they use a beam-owned
+PPU; no per-title environment setting is required.
+
 Reading RDNMI still clears both pending fields; a stale serialized beam latch
 is ignored under manual ownership. The choice is host configuration outside
 guest save states: select it when setting up a host and restore the proper

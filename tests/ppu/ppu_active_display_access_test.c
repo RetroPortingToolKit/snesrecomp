@@ -43,7 +43,7 @@ static void write_lands(uint8_t reg, uint8_t vmain) {
 
 int main(void) {
   memset(&s_snes, 0, sizeof(s_snes)); memset(&p, 0, sizeof(p));
-  g_snes = &s_snes; s_snes.ppu = &p; ppu_reset(&p);
+  g_snes = &s_snes; s_snes.ppu = &p; s_snes.ppuBeamState = true; ppu_reset(&p);
   g_ppu_beam_hook = beam;
 
   /* Display on, visible lines (any H, line 0 through 224): dropped, address advances. */
@@ -108,6 +108,10 @@ int main(void) {
   line(100); beam_exact = false; write_lands(0x18, 0); write_lands(0x19, 0x80);
   beam_exact = true; g_ppu_beam_hook = NULL; write_lands(0x18, 0);
   g_ppu_beam_hook = beam;
+  /* A render-owned host's projected beam is not its NMI/upload boundary. */
+  s_snes.ppuBeamState = false;
+  write_lands(0x18, 0); write_lands(0x19, 0x80);
+  s_snes.ppuBeamState = true;
   /* A PPU that is not the machine's (scratch copy) is not gated. */
   { Ppu scratch; memset(&scratch, 0, sizeof scratch); ppu_reset(&scratch);
     ppu_write(&scratch, 0x00, 0x0f); ppu_write(&scratch, 0x16, 0); ppu_write(&scratch, 0x17, 0);
