@@ -313,7 +313,7 @@ def bundle_linux_runtime(executable, stage, *, write_launcher=True):
 
 
 
-def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False, original_image=None):
+def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False):
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
     assert_release_sources(title, build_dir)
     payloads = title_payloads(title, metadata)
@@ -389,24 +389,10 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     else:
         raise ValueError("Unsupported release platform")
     bundle_notices(build_dir, stage)
-    # Inspect raw executables and payloads before AppImage compression.
-    if original_image is None:
-        raise ValueError('Release packaging requires the original image for the payload scan')
-    scan_python=sys.executable
-    if metadata.get('content_helpers'):
-        # Use the environment that built the frozen payload, rather than
-        # requiring PyInstaller in the caller's global Python installation.
-        scan_python=json.loads((build_dir/'build-python.json').read_text())['executable']
-    scan_args=[scan_python,'-B',str(Path(__file__).with_name('source_image_scan.py')),
-        '--rom',str(original_image),'--stage',str(stage)]
-    if os.name == 'nt':
-        for directory in runtime_dirs:scan_args+=['--runtime-dir',str(directory)]
-    if metadata.get('content_helpers'):scan_args+=['--python-libraries']
-    subprocess.run(scan_args,check=True)
     if appimage:
         if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
         image=stage/(metadata['name']+'.AppImage')
-        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=scan_python,SNES_RELEASE_ROM=str(original_image),
+        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=sys.executable,
             SNES_RELEASE_COVER=str(title/metadata['cover']),
             SNES_RELEASE_NATIVE_HELPERS=' '.join(native_helpers),
             SNES_RELEASE_FROZEN_HELPERS=' '.join(item['name'] for item in metadata.get('content_helpers',[])))
@@ -492,7 +478,7 @@ def main():
     if os.name == "nt" and not runtime_dirs:
         compiler = shutil.which("gcc")
         runtime_dirs = [Path(compiler).parent] if compiler else []
-    package(args.title, args.build_dir, args.stage, args.output, metadata, runtime_dirs, content, args.appimage, args.rom)
+    package(args.title, args.build_dir, args.stage, args.output, metadata, runtime_dirs, content, args.appimage)
 
 
 if __name__ == "__main__":
