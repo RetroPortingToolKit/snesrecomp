@@ -406,6 +406,14 @@ echo "=== LoROM Game Pak RAM read/write symmetry ==="
     $GC_SECTIONS_LINKER -o "$OUT/cart_lorom_sram_test"
 "$OUT/cart_lorom_sram_test"
 
+echo "=== header SRAM size decoding ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/sram_size_header_test.c" \
+    "$ROOT/runner/src/snes/snes_other.c" \
+    -o "$OUT/sram_size_header_test"
+"$OUT/sram_size_header_test"
+
 echo "=== runtime dispatch ==="
 "$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
