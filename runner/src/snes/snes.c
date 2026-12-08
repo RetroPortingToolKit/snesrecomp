@@ -100,15 +100,6 @@ uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
 static int s_beam_hold;
 static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,
                                bool *short_out) {
-  /* Frame hosts deliberately hold the beam while servicing a boundary.
-   * Projecting the CPU's later clock here would bypass that hold for PPU
-   * access rules and incorrectly reject/remap the boundary's uploads. */
-  if (s_beam_hold) {
-    *h_out = snes->hPos;
-    *v_out = snes->vPos;
-    if (short_out) *short_out = snes_line_clocks(snes, snes->vPos, snes->fieldParity) == 1360u;
-    return;
-  }
   int64_t h = (int64_t)snes->hPos + (int64_t)(at - snes->beamMasterLast);
   int v = snes->vPos;
   bool parity = snes->fieldParity;
@@ -224,6 +215,13 @@ extern bool (*g_ppu_beam_hook)(uint16_t adr, uint16_t *h_clock, uint16_t *v);
 /* The beam at `lead` master clocks after the current instruction's start. */
 static void snes_beam_at(uint32_t lead, int64_t *h_out, int *v_out) {
   const Snes *snes = s_latch_snes;
+  /* A frame host's boundary uploads use its held display position. CPU
+   * status reads still project time so their wait loops can complete. */
+  if (s_beam_hold) {
+    *h_clock = snes->hPos;
+    *v_out = snes->vPos;
+    return true;
+  }
   extern uint64_t rtl_cpu_master_now(void);
   const uint64_t start = rtl_cpu_master_now();
   const uint64_t at = start + lead + snes_refresh_stall(snes, start, lead);
