@@ -19,6 +19,14 @@ void snes_sync_master_clock(Snes *snes, uint64_t master) { (void)snes; (void)mas
 int snes_runahead_active(void) { return 0; }
 void snes_catchupApu(Snes *snes) { (void)snes; }
 bool snes_refresh_at_beam(void) { return false; }
+uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
+  (void)snes; (void)start; (void)lead; return 0;
+}
+void snes_refresh_charge(void) {}
+void ppu_write(Ppu *ppu, uint8_t adr, uint8_t val) {
+  (void)ppu; (void)adr; (void)val;
+  assert(!"APU-only fixture reached a PPU write");
+}
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after) { (void)snes; return after; }
 /* Region speed of a bank-0 $2100-$3FFF access (cpu_state.c cpu_region_speed). */
 uint32_t cpu_region_speed(uint32_t adr) { (void)adr; return 6; }
