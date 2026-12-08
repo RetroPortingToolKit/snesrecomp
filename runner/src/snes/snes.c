@@ -215,13 +215,6 @@ extern bool (*g_ppu_beam_hook)(uint16_t adr, uint16_t *h_clock, uint16_t *v);
 /* The beam at `lead` master clocks after the current instruction's start. */
 static void snes_beam_at(uint32_t lead, int64_t *h_out, int *v_out) {
   const Snes *snes = s_latch_snes;
-  /* A frame host's boundary uploads use its held display position. CPU
-   * status reads still project time so their wait loops can complete. */
-  if (s_beam_hold) {
-    *h_clock = snes->hPos;
-    *v_out = snes->vPos;
-    return true;
-  }
   extern uint64_t rtl_cpu_master_now(void);
   const uint64_t start = rtl_cpu_master_now();
   const uint64_t at = start + lead + snes_refresh_stall(snes, start, lead);
@@ -261,6 +254,13 @@ static bool snes_ppu_beam(uint16_t adr, uint16_t *h_clock, uint16_t *v_out) {
   int64_t h;
   int v;
   const Snes *snes = s_latch_snes;
+  /* A frame host's boundary uploads use its held display position. CPU
+   * status reads still project time so their wait loops can complete. */
+  if (s_beam_hold) {
+    *h_clock = snes->hPos;
+    *v_out = snes->vPos;
+    return true;
+  }
   if (dma_beam && snes->cpuClockSyncing) {
     *h_clock = snes->hPos;
     *v_out = snes->vPos;
