@@ -196,6 +196,7 @@ set(SNESRECOMP_SDL3_FETCH_SHA256
     CACHE STRING "sha256 of the SDL3 release tarball")
 
 function(snesrecomp_target_sdl target)
+    set(_snesrecomp_sdl_runtime_target "")
     if(_SNESRECOMP_SDL_BACKEND STREQUAL "SDL3")
         find_package(SDL3 CONFIG QUIET)
         if(NOT TARGET SDL3::SDL3 AND SNESRECOMP_SDL3_FETCH)
@@ -241,6 +242,7 @@ function(snesrecomp_target_sdl target)
             LNG_SDL3=1
             SDL_MAIN_HANDLED)
         if(WIN32 AND TARGET SDL3::SDL3-shared)
+            set(_snesrecomp_sdl_runtime_target SDL3::SDL3-shared)
             add_custom_command(TARGET ${target} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     $<TARGET_FILE:SDL3::SDL3-shared>
@@ -260,6 +262,7 @@ function(snesrecomp_target_sdl target)
             if(WIN32)
                 get_target_property(_snesrecomp_sdl2_type SDL2::SDL2 TYPE)
                 if(_snesrecomp_sdl2_type STREQUAL "SHARED_LIBRARY")
+                    set(_snesrecomp_sdl_runtime_target SDL2::SDL2)
                     add_custom_command(TARGET ${target} POST_BUILD
                         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                             $<TARGET_FILE:SDL2::SDL2>
@@ -288,6 +291,22 @@ function(snesrecomp_target_sdl target)
     if(WIN32 AND MINGW AND SNESRECOMP_STATIC_RUNTIME)
         target_link_options(${target} PRIVATE -static)
         message(STATUS "${target}: static MinGW runtime (-static)")
+    endif()
+    if(WIN32 AND _snesrecomp_sdl_runtime_target)
+        # Shared SDL can import additional DLLs (for example MSYS2 libiconv).
+        # Use the release dependency reader for the local executable too;
+        # unrelated compiler probes and dependency trees are not runtime roots.
+        find_program(_SNESRECOMP_POWERSHELL NAMES pwsh powershell REQUIRED)
+        get_filename_component(_runtime_compiler_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+        file(TO_CMAKE_PATH "${_runtime_compiler_dir}" _runtime_compiler_dir)
+        set(_runtime_search_json "[\"$<TARGET_FILE_DIR:${target}>\",\"$<TARGET_FILE_DIR:${_snesrecomp_sdl_runtime_target}>\",\"${_runtime_compiler_dir}\"]")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${_SNESRECOMP_POWERSHELL}" -NoProfile -NonInteractive -File
+                "${SNESRECOMP_FRAMEWORK_ROOT}/tools/release/stage_runtime_dlls.ps1"
+                -StageDir "$<TARGET_FILE_DIR:${target}>"
+                -SearchDirsJson "${_runtime_search_json}"
+                -EntryPoint "$<TARGET_FILE:${target}>"
+            VERBATIM)
     endif()
 endfunction()
 
