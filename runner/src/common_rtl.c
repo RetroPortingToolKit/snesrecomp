@@ -689,7 +689,7 @@ void RtlReset(int mode) {
   ++s_state_generation;
   rtl_reset_host_pacing();
   snes_reset(g_snes, true);
-  g_snes->beamMasterLast = g_cpu.master_cycles;
+  snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   SnesEnterNativeMode();
   ppu_reset(g_ppu);
   if (!(mode & 1))
@@ -1312,7 +1312,7 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
     rtl_reset_audio_delivery();
   RtlApuUnlock();
   if (memory.error) return false;
-  g_snes->beamMasterLast = g_cpu.master_cycles;
+  snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   if(!s_rollback_load) snes_mod_audio_stop_all();
   PpuResetWidescreenOamHistory(g_snes->ppu);
   /* Every load, rollback corrections included (RtlStateGeneration ignores

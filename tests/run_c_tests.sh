@@ -197,6 +197,21 @@ echo "=== complete beam picture memory and port replay ==="
     "$ROOT/runner/src/snes/ppu_legacy.c" -lm -o "$OUT/ppu_picture_journal_test"
 "$OUT/ppu_picture_journal_test"
 
+echo "=== PPU register fidelity (CGRAM 15 bits, PPU2 open bus, render-time writes) ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ppu_register_fidelity_test.c" \
+    "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" \
+    "$ROOT/runner/src/snes/ppu_legacy.c" -lm -o "$OUT/ppu_register_fidelity_test"
+# Every switch on, then each one off by itself.
+for off in "" cgram15 ppu2bus cgramwrites vramwrites; do
+    env SNESRECOMP_CGRAM_15BIT=$([ "$off" = cgram15 ] && echo 0 || echo 1) \
+        SNESRECOMP_PPU2_OPEN_BUS=$([ "$off" = ppu2bus ] && echo 0 || echo 1) \
+        SNESRECOMP_PPU_RENDER_CGRAM_WRITES=$([ "$off" = cgramwrites ] && echo 0 || echo 1) \
+        SNESRECOMP_PPU_RENDER_VRAM_WRITES=$([ "$off" = vramwrites ] && echo 0 || echo 1) \
+        "$OUT/ppu_register_fidelity_test" ${off:+"$off"}
+done
+
 echo "=== DMA / HDMA ==="
 # sdd1.c is upstream's vendored S-DD1 decoder and is not -Werror clean here:
 # sdd1.c:773 reads `(a16 >= 0x00 && 0)`, an always-true comparison on a
@@ -255,6 +270,36 @@ echo "=== general DMA halt from the write's bus cycles (fast/slow ROM, one-byte 
     "$ROOT/runner/src/snes/sdd1.c" \
     $GC_SECTIONS_LINKER -o "$OUT/dma_edge_test"
 "$OUT/dma_edge_test"
+echo "=== \$4212 open bus and beam events ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dma/beam_events_test.c" \
+    "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/beam_events_test"
+for mode in on off default; do "$OUT/beam_events_test" "$mode"; done
+
+echo "=== timed DMA beam per byte across a refresh point ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dma/dma_beam_refresh_test.c" \
+    "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/dma_beam_refresh_test"
+SNESRECOMP_DMA_BEAM=1 "$OUT/dma_beam_refresh_test" on
+SNESRECOMP_DMA_BEAM=0 "$OUT/dma_beam_refresh_test" off
+
+echo "=== \$4212 at the access, the automatic joypad read's decision, refresh points ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dma/hvbjoy_refresh_test.c" \
+    "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/hvbjoy_refresh_test"
+"$OUT/hvbjoy_refresh_test"
 
 echo "=== fiber snapshot (rewindable execution position) ==="
 # Darwin exposes the POSIX context API but marks it deprecated.

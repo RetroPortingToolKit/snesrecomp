@@ -7,7 +7,13 @@
 #endif
 #include <assert.h>
 
-int main(void) {
+/* argv[1]: SNESRECOMP_HVBJOY_OPEN_BUS as "on", "off", or "default" (unset:
+ * this harness has no master-clock APU timeline, so off). */
+int main(int argc, char **argv) {
+  const char *bus = argc > 1 ? argv[1] : "on";
+  if (strcmp(bus, "default") == 0) unsetenv("SNESRECOMP_HVBJOY_OPEN_BUS");
+  else setenv("SNESRECOMP_HVBJOY_OPEN_BUS", strcmp(bus, "off") == 0 ? "0" : "1", 1);
+  const bool open_bus = strcmp(bus, "on") == 0;
   Snes s = {0};
   Dma dma = {0};
   s.dma = &dma;
@@ -16,6 +22,11 @@ int main(void) {
   g_interp_apu_driving = 0;
   s.hPos = 960; s.vPos = 12;
   assert(snes_readReg(&s, 0x4212) == 0x40 && s.hPos == 1024);
+  /* $4212 bits 1-5 read the CPU's open bus; other registers keep their value.
+   * Off (and by default without the master-clock timeline): read as 0. */
+  assert(snes_regOpenBus(0x4212, 0xc1, 0x42) == (open_bus ? 0xc3 : 0xc1));
+  assert(snes_regOpenBus(0x4212, 0x00, 0xff) == (open_bus ? 0x3e : 0x00));
+  assert(snes_regOpenBus(0x4211, 0x00, 0xff) == 0x00);
   /* A native caller that charged a real read sees that clock, with no extra
    * 64 clocks. Nested scopes restore the prior caller's ownership. */
   bool previous = snes_set_cpu_read_clocked(&s, true);
