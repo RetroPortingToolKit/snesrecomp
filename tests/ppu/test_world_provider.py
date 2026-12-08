@@ -8,7 +8,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
-@pytest.mark.parametrize('source', ['ws_world_provider_test.c', 'mmx23_stream_test.c'])
+@pytest.mark.parametrize('source', ['ws_world_provider_test.c', 'mmx23_stream_test.c',
+                                    'ws_margin_audit_test.c'])
 def test_world_provider(source):
     cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
     if not cc and os.name == 'nt':
@@ -26,5 +27,6 @@ def test_world_provider(source):
         subprocess.run([str(exe)], check=True)
 
 if __name__ == '__main__':
-    for source in ['ws_world_provider_test.c', 'mmx23_stream_test.c']:
+    for source in ['ws_world_provider_test.c', 'mmx23_stream_test.c',
+                   'ws_margin_audit_test.c']:
         test_world_provider(source)

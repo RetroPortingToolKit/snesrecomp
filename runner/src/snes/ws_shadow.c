@@ -90,6 +90,107 @@ static WsShadowMarginStat s_marginStats[kLayers];
 static bool GetEntry(const WsShadowLayer *layer, uint32_t tx, uint32_t ty,
                      uint16_t *entry);
 
+/* ---- Margin audit (ws_shadow.h, SNESRECOMP_WS_AUDIT) -------------------- */
+enum { kAuditSlots = 1 << 14, kAuditProbe = 16, kAuditNone = 0xff };
+typedef struct {
+  uint32_t key;     /* (tx << 16 | ty) + 1; 0 = empty */
+  uint32_t frame;   /* audit frame of the prediction */
+  uint16_t entry;
+  uint8_t source;
+  uint8_t judged;
+} AuditSlot;
+static struct {
+  bool init, on;
+  int window, logLeft;
+  uint32_t frame;          /* WsShadowFrame calls */
+  uint32_t resetsSinceFrame;
+  uint32_t runStart[kLayers]; /* 0 = no run */
+  AuditSlot *slots[kLayers];
+  WsShadowAuditStat stat[kLayers];
+} s_audit;
+/* Set by WsShadowTileImpl at each return: how the returned entry was
+ * resolved, or kAuditNone when it is native, an override or unjudgeable. */
+static uint8_t s_tileSource = kAuditNone;
+static const char *const kAuditSourceNames[kWsAuditSources] = {
+    "exact", "history", "fold", "blank", "raw"};
+
+static void AuditSummary(void) {
+  for (int i = 0; i < kLayers; i++) {
+    const WsShadowAuditStat *st = &s_audit.stat[i];
+    if (!st->predictions) continue;
+    fprintf(stderr,
+            "[ws_audit] layer %d: %llu margin tiles logged, %llu judged, "
+            "%llu mismatched",
+            i, (unsigned long long)st->predictions,
+            (unsigned long long)st->checks,
+            (unsigned long long)st->mismatches);
+    for (int s = 0; s < kWsAuditSources; s++)
+      if (st->checksBySource[s])
+        fprintf(stderr, "; %s %llu/%llu", kAuditSourceNames[s],
+                (unsigned long long)st->mismatchesBySource[s],
+                (unsigned long long)st->checksBySource[s]);
+    fputc('\n', stderr);
+  }
+}
+
+static void AuditClear(void) {
+  for (int i = 0; i < kLayers; i++) {
+    if (s_audit.slots[i])
+      memset(s_audit.slots[i], 0, sizeof(AuditSlot) * kAuditSlots);
+    memset(&s_audit.stat[i], 0, sizeof(s_audit.stat[i]));
+    s_audit.runStart[i] = 0;
+  }
+}
+
+void WsShadowAuditEnable(bool on, int window) {
+  s_audit.init = true;
+  if (window > 0) s_audit.window = window;
+  if (s_audit.window <= 0) s_audit.window = 120;
+  if (!s_audit.logLeft) s_audit.logLeft = 200;
+  for (int i = 0; on && i < kLayers; i++)
+    if (!s_audit.slots[i]) {
+      s_audit.slots[i] = calloc(kAuditSlots, sizeof(AuditSlot));
+      if (!s_audit.slots[i]) on = false;
+    }
+  s_audit.on = on;
+  AuditClear();
+}
+
+void WsShadowGetAuditStats(int layerIndex, WsShadowAuditStat *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  if (layerIndex >= 0 && layerIndex < kLayers) *out = s_audit.stat[layerIndex];
+}
+
+static void AuditInitFromEnv(void) {
+  if (s_audit.init) return;
+  s_audit.init = true;
+  const char *on = getenv("SNESRECOMP_WS_AUDIT");
+  if (!on || !*on || !strcmp(on, "0")) return;
+  const char *w = getenv("SNESRECOMP_WS_AUDIT_WINDOW");
+  const char *n = getenv("SNESRECOMP_WS_AUDIT_LOG");
+  s_audit.logLeft = n ? atoi(n) : 200;
+  if (s_audit.logLeft <= 0) s_audit.logLeft = -1; /* -1: no lines */
+  WsShadowAuditEnable(true, w ? atoi(w) : 120);
+  if (s_audit.on) {
+    atexit(AuditSummary);
+    fprintf(stderr, "[ws_audit] on: window %d frames\n", s_audit.window);
+  }
+}
+
+static AuditSlot *AuditFind(int layerIndex, uint32_t key, bool insert) {
+  AuditSlot *t = s_audit.slots[layerIndex];
+  uint32_t h = (key * 2654435761u) >> (32 - 14);
+  for (int p = 0; p < kAuditProbe; p++) {
+    AuditSlot *s = &t[(h + (uint32_t)p) & (kAuditSlots - 1)];
+    if (s->key == key) return s;
+    if (!s->key) return insert ? s : NULL;
+    /* Too old to judge anything: reusable. */
+    if (insert && s_audit.frame - s->frame > (uint32_t)s_audit.window) return s;
+  }
+  return insert ? &t[h] : NULL;
+}
+
 void WsShadowGetMarginStats(int layerIndex, WsShadowMarginStat *out) {
   if (!out)
     return;
@@ -167,6 +268,9 @@ static bool IsLiveOpaque(uint16_t tile) {
 }
 
 void WsShadowReset(void) {
+  /* Titles that reset every drawn frame (FFMQ) reset once between two
+   * WsShadowFrame calls; a second reset means a frame went by without one. */
+  s_audit.resetsSinceFrame++;
   for (int i = 0; i < kLayers; i++) {
     WsShadowLayer *layer = &s_layers[i];
     if (layer->valid)
@@ -1005,12 +1109,20 @@ static int EstimateOccMassDy(const uint8_t *prev_occ, int prev_cols,
 }
 
 void WsShadowFrame(const struct Ppu *ppu) {
+  AuditInitFromEnv();
+  const bool audit_break = s_audit.resetsSinceFrame >= 2;
+  s_audit.resetsSinceFrame = 0;
+  s_audit.frame++;
   for (int i = 0; i < kLayers; i++) {
     WsShadowLayer *layer = &s_layers[i];
     layer->vramMarginFilter = NULL;
     layer->vramMarginContext = NULL;
     layer->active = layer->registered;
     layer->registered = false;
+    if (!layer->active || layer->retainHistory)
+      s_audit.runStart[i] = 0;
+    else if (audit_break || !s_audit.runStart[i])
+      s_audit.runStart[i] = s_audit.frame;
     if (!layer->active)
       continue;
 
@@ -1319,9 +1431,9 @@ static uint8_t FoldRowPeriod(WsShadowLayer *layer, int row, int natCol) {
   return period;
 }
 
-uint16_t WsShadowTile(int layerIndex, int screenX, uint32_t wrappedY,
-                      uint16_t hScroll, uint16_t mapWordAdr,
-                      uint16_t realTile) {
+static uint16_t WsShadowTileImpl(int layerIndex, int screenX,
+                                 uint32_t wrappedY, uint16_t hScroll,
+                                 uint16_t mapWordAdr, uint16_t realTile) {
   if (layerIndex < 0 || layerIndex >= kLayers)
     return realTile;
   WsShadowLayer *layer = &s_layers[layerIndex];
@@ -1405,8 +1517,10 @@ uint16_t WsShadowTile(int layerIndex, int screenX, uint32_t wrappedY,
     } else {
       if (hit) st->eastHit++; else st->eastMiss++;
     }
-    if (hit)
+    if (hit) {
+      s_tileSource = exact ? kWsAuditExact : kWsAuditHistory;
       return entry;
+    }
   }
 
   if (layer->fold && layer->foldVram) {
@@ -1423,6 +1537,7 @@ uint16_t WsShadowTile(int layerIndex, int screenX, uint32_t wrappedY,
             s_marginStats[layerIndex].westFold++;
           else
             s_marginStats[layerIndex].eastFold++;
+          s_tileSource = kWsAuditFold;
           return FoldMapEntry(layer, row, (natCol + rel % period) & 63);
         }
         return realTile;  /* native column (or margin overlapping it) */
@@ -1435,13 +1550,102 @@ uint16_t WsShadowTile(int layerIndex, int screenX, uint32_t wrappedY,
       s_marginStats[layerIndex].westBlank++;
     else
       s_marginStats[layerIndex].eastBlank++;
+    s_tileSource = kWsAuditBlank;
     return (uint16_t)(layer->blankTilePlus1 - 1);
   }
   if (screenX < 0)
     s_marginStats[layerIndex].westRawFallback++;
   else
     s_marginStats[layerIndex].eastRawFallback++;
+  s_tileSource = kWsAuditRaw;
   return realTile;
+}
+
+/* The world tile a call addresses, by the same rules WsShadowTileImpl uses
+ * for its margin lookups, so a margin prediction and a later native
+ * observation of the same place share a key. */
+static bool AuditWorldTile(const WsShadowLayer *layer, int screenX,
+                           uint32_t wrappedY, uint16_t hScroll,
+                           uint32_t *tx, uint32_t *ty) {
+  const uint32_t shift = layer->tileShift ? layer->tileShift : 3;
+  int32_t worldX = (int32_t)layer->worldX + screenX;
+  int32_t worldY =
+      (int32_t)(layer->worldY + ((wrappedY - layer->scrollY) & 0x3ff));
+  if (layer->provider) {
+    const int32_t map_width = (layer->wide ? 64 : 32) << shift;
+    int32_t dx = (hScroll - layer->scrollX) & (map_width - 1);
+    int32_t dy = (wrappedY - layer->scrollY) & 0x3ff;
+    if (dx >= map_width / 2) dx -= map_width;
+    if (dy >= 512) dy -= 1024;
+    worldX += dx;
+    worldY = (int32_t)layer->worldY + dy;
+  }
+  if (worldX < 0 || worldY < 0) return false;
+  *tx = (uint32_t)worldX >> shift;
+  *ty = (uint32_t)worldY >> shift;
+  return *tx < 0xffff && *ty < 0xffff;
+}
+
+static void AuditTile(int layerIndex, int screenX, uint32_t wrappedY,
+                      uint16_t hScroll, uint16_t realTile, uint16_t out) {
+  if (layerIndex < 0 || layerIndex >= kLayers || !s_audit.runStart[layerIndex])
+    return;
+  const WsShadowLayer *layer = &s_layers[layerIndex];
+  if (!layer->active || layer->retainHistory || layer->vramMarginFilter)
+    return;
+  const int tile_pixels = 1 << (layer->tileShift ? layer->tileShift : 3);
+  const bool native = screenX < 256 && screenX + tile_pixels > 0;
+  const bool deep_native = screenX >= 8 && screenX + tile_pixels <= 248;
+  if (native ? !deep_native : s_tileSource == kAuditNone) return;
+  uint32_t tx, ty;
+  if (!AuditWorldTile(layer, screenX, wrappedY, hScroll, &tx, &ty)) return;
+  const uint32_t key = ((tx << 16) | ty) + 1u;
+  WsShadowAuditStat *st = &s_audit.stat[layerIndex];
+  if (!native) {
+    AuditSlot *s = AuditFind(layerIndex, key, true);
+    /* Many lines draw one tile: log it once per frame. */
+    if (s->key == key && s->frame == s_audit.frame) return;
+    s->key = key;
+    s->frame = s_audit.frame;
+    s->entry = out;
+    s->source = s_tileSource;
+    s->judged = 0;
+    st->predictions++;
+    return;
+  }
+  AuditSlot *s = AuditFind(layerIndex, key, false);
+  if (!s || s->judged || s->frame >= s_audit.frame ||
+      s->frame < s_audit.runStart[layerIndex] ||
+      s_audit.frame - s->frame > (uint32_t)s_audit.window)
+    return;
+  s->judged = 1;
+  st->checks++;
+  st->checksBySource[s->source]++;
+  if (s->entry == realTile) return;
+  st->mismatches++;
+  st->mismatchesBySource[s->source]++;
+  if (s_audit.logLeft > 0) {
+    s_audit.logLeft--;
+    fprintf(stderr,
+            "[ws_audit] mismatch frame %u layer %d world tile (%u,%u): "
+            "margin %04x (%s, %u frames earlier), game %04x at screen x %d\n",
+            (unsigned)s_audit.frame, layerIndex, (unsigned)tx, (unsigned)ty,
+            (unsigned)s->entry, kAuditSourceNames[s->source],
+            (unsigned)(s_audit.frame - s->frame), (unsigned)realTile, screenX);
+  }
+}
+
+uint16_t WsShadowTile(int layerIndex, int screenX, uint32_t wrappedY,
+                      uint16_t hScroll, uint16_t mapWordAdr,
+                      uint16_t realTile) {
+  if (!s_audit.on)
+    return WsShadowTileImpl(layerIndex, screenX, wrappedY, hScroll,
+                            mapWordAdr, realTile);
+  s_tileSource = kAuditNone;
+  const uint16_t out = WsShadowTileImpl(layerIndex, screenX, wrappedY,
+                                        hScroll, mapWordAdr, realTile);
+  AuditTile(layerIndex, screenX, wrappedY, hScroll, realTile, out);
+  return out;
 }
 
 bool WsShadowLayerActive(int layerIndex) {
