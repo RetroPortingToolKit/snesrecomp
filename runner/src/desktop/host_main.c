@@ -3214,6 +3214,9 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
   if (g_game->compute_viewport)
     g_game->compute_viewport(width / g_present_horizontal_scale, height,
                               output_width, output_height, &viewport);
+  if (g_config.integer_scaling)
+    SnesDisplayAspect_ApplyIntegerScaling(width / g_present_horizontal_scale,
+        height, SnesDisplayAspect_Clamp(g_config.display_aspect), &viewport);
   g_sdl_present_rect.x = viewport.x;
   g_sdl_present_rect.y = viewport.y;
   g_sdl_present_rect.w = viewport.width;
@@ -3835,6 +3838,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   ls->fullscreen    = g_config.fullscreen;
   ls->ignore_aspect = g_config.ignore_aspect_ratio;
   ls->linear_filter = g_config.linear_filtering;
+  ls->integer_scale = g_config.integer_scaling;
   ls->aspect_index = SnesDisplayAspect_Clamp(g_config.display_aspect);
   if (g_config.shader)
     snprintf(ls->shader_path, sizeof(ls->shader_path), "%s", g_config.shader);
@@ -3889,6 +3893,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   /* SNES system identity (theme, platform label, ROM noun). One profile
    * call keeps the identity from drifting across SNES titles. */
   launcher_profile_apply("snes", gi);
+  gi->has_integer_scale = 1;
 #if defined(RECOMP_LAUNCHER_HAS_MOUSE_BUTTON_BINDS)
   gi->has_mouse_button_binds = 1;
 #endif
@@ -4040,6 +4045,7 @@ static void LauncherCommit(const RecompLauncherCSettings *ls, const char *config
   g_config.fullscreen          = (uint8)ls->fullscreen;
   g_config.ignore_aspect_ratio = ls->ignore_aspect != 0;
   g_config.linear_filtering    = ls->linear_filter != 0;
+  g_config.integer_scaling     = ls->integer_scale != 0;
   if (game->display_aspect_supported)
     g_config.display_aspect = (uint8)SnesDisplayAspect_Clamp(ls->aspect_index);
   if (game->shader_supported) {

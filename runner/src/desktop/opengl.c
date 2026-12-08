@@ -516,6 +516,9 @@ static void OpenGLRenderer_EndDraw(void) {
   if (g_compute_viewport)
     g_compute_viewport(g_draw_width / g_horizontal_scale, g_draw_height,
                        drawable_width, drawable_height, &viewport);
+  if (g_config.integer_scaling)
+    SnesDisplayAspect_ApplyIntegerScaling(g_draw_width / g_horizontal_scale,
+        g_draw_height, SnesDisplayAspect_Clamp(g_config.display_aspect), &viewport);
 
   GlTextureWithSize image = g_texture;
   SnesHdGpuImage hd_image;
