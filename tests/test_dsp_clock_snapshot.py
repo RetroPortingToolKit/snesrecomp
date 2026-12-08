@@ -17,7 +17,6 @@ def test_dsp_clock_snapshot(tmp_path, native):
         compiler = "C:/msys64/mingw64/bin/gcc.exe"
     if not compiler:
         pytest.skip("C compiler required")
-    exe = tmp_path / ("snapshot.exe" if os.name == "nt" else "snapshot")
     sources = ["tests/audio/dsp_clock_snapshot_test.c", "runner/src/snes/dsp.c",
         "runner/src/snes/dsp_clock.c", "runner/src/snes/dsp_shadow.c",
         "runner/src/snes/audio_shadow.c", "runner/src/audio_trace.c", "runner/src/execution_mode.c"]
