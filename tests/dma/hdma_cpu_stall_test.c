@@ -93,7 +93,9 @@ int main(void) {
   ram[0x205] = 6;
   CHECK(edge(&s) == 50 && ppu_regs[0x2a] == 0xa1 && d.channel[1].size == 0x600,
         "indirect reload prices and reads the changed live pointer");
-  CHECK(edge(&s) == 34 && ppu_regs[0x2a] == 0xb2 && d.channel[1].terminated,
+  /* The line also reloads a terminating counter: an indirect channel still reads the first address byte
+   * (8) when it is the last live channel (bsnes hdmaReload, MiSTer HDS_INIT_IND). */
+  CHECK(edge(&s) == 34 + 8 && ppu_regs[0x2a] == 0xb2 && d.channel[1].terminated,
         "next line transfers from the changed indirect source");
 
   setup(&s, &d);
