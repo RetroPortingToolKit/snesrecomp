@@ -61,6 +61,7 @@ extern int snes_frame_counter;
 #include "snes/apu.h"
 #include "snes/spc.h"
 #include "snes/snes.h"
+#include "snes/joypad.h"
 #include "snes/saveload.h"
 #include "snes/cart.h"
 #include "snes/superfx.h"
@@ -2672,10 +2673,15 @@ static void emit_controller_state(void) {
     uint32_t p2 = (s_controller_inputs >> 12) & 0x0FFFu;
     uint32_t active = s_controller_active & 0x3u;
     send_fmt("{\"ok\":true,\"p1\":\"0x%03x\",\"p2\":\"0x%03x\","
-             "\"p1_active\":%s,\"p2_active\":%s}",
+             "\"p1_active\":%s,\"p2_active\":%s,"
+             "\"guest_p1\":%u,\"auto_read_enabled\":%s,\"auto_p1\":%u}",
              p1, p2,
              (active & 1u) ? "true" : "false",
-             (active & 2u) ? "true" : "false");
+             (active & 2u) ? "true" : "false",
+             g_snes ? g_snes->input1_currentState : 0,
+             g_snes && g_snes->autoJoyRead ? "true" : "false",
+             g_snes ? joypad_auto_read_reg_addr(g_snes, 0x4218) |
+                 (unsigned)joypad_auto_read_reg_addr(g_snes, 0x4219) << 8 : 0);
 }
 
 static void cmd_set_controller(const char *args) {

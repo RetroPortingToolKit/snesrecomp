@@ -69,6 +69,7 @@ int main(void) {
    * its start: no read in this field, the bit stays 0. Before it: the read. */
   s.autoJoyRead = true;
   s.beamMasterLast = 256000;
+  s.vPos = 225; s.hPos = 0;
   s.autoJoyEnableClock = 256128 + 128;
   assert((read_at(&s, 256128 + 1000) & 1) == 0);
   s.autoJoyEnableClock = 256128 + 127;

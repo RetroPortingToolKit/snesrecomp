@@ -72,8 +72,7 @@ int main(int argc, char **argv) {
     const unsigned n = i + 1;
     unsigned want;
     if (beam) want = 448 + 8 * n + (n >= 11 ? 40 : 0);
-    else want = WRITE_H + (432 - 430) + 8 + 8 + 8 * n + (n >= 15 ? 40 : 0);
-    /* Even the CPU-clock view settles refresh when its access crosses H 538. */
+    else want = WRITE_H + (432 - 430) + 8 + 8 + 8 * n; /* CPU clock: no wait */
     if (s_h[i] != want || s_v[i] != LINE) {
       fprintf(stderr, "byte %u: H %u line %u, want H %u line %u\n",
               n, s_h[i], s_v[i], want, LINE);

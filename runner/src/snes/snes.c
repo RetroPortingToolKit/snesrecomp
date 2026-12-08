@@ -272,6 +272,14 @@ static bool snes_ppu_beam(uint16_t adr, uint16_t *h_clock, uint16_t *v_out) {
     *v_out = (uint16_t)v;
     return true;
   }
+  if (!dma_beam && (snes->cpuClockSyncing || s_dma_beam.active)) {
+    /* The legacy DMA view is the CPU's already charged byte clock. An
+     * instruction access lead/refresh prediction would count it again. */
+    snes_beam_at_clock(snes, rtl_cpu_master_now(), &h, &v, NULL);
+    *h_clock = (uint16_t)h;
+    *v_out = (uint16_t)v;
+    return true;
+  }
   snes_beam_at(interp_bridge_access_lead(adr, 0), &h, &v);
   *h_clock = (uint16_t)h;
   *v_out = (uint16_t)v;
