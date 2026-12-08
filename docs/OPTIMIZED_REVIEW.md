@@ -1,0 +1,11 @@
+# Optimized native review candidates
+
+Build through tools/build_game.py with --profile release --engine-path hle and --define=-DSNESRECOMP_PRIVATE_REVIEW=ON. This enables only the native selector controls; diagnostic rings and the debug server stay off. Player releases reject this flag. Package using tools/package_game.py --package-only --purpose review and a .review.zip output. The notice and SOURCE.json mark the archive nonpublishable.
+
+The normal launcher and its Play button still start the game. Review controls do not imply --headless, --script, --start-paused or a launcher bypass. Set SNESRECOMP_REVIEW_START_PAUSED=1 to pause only after normal launch.
+
+Set SNESRECOMP_REVIEW_CONTROL, SNESRECOMP_REVIEW_STATUS and optionally SNESRECOMP_REVIEW_PICTURE to task-owned paths outside player data. Atomically replace the control file with one line: an increasing nonzero nonce, a command and its optional integer argument. Existing commands: status, pause, run, step, run-until FRAME, quit, buttons 0xMASK, input-live, shot, save SLOT and load SLOT. Slots0-9 invoke existing machine-state operations; an acknowledgement of queued work does not claim a successful state operation. A shot writes the next presented picture as PPM. Status reports the exact process, acknowledged nonce, current frame and actual pause state. No command performs arbitrary evaluation or memory access. Local controls are refused during netplay.
+
+The native panel keeps the owner's first Play under their control, uses normal window/audio settings and retains each Pass, Bug found or Deferred result. Automated candidate checks use isolated paths, hidden windows and muted output. Controls poll at most ten times per second; status writes happen only for a command or its finite frame target, with no frame-by-frame log.
+
+Compiled-source receipts bind the executable, configuration and source trees. An identical tree after a merge reuses its binary; only the engine's four explicitly named packaging files may differ without changing compiled inputs. The recorded digest is checked against its recorded commit. Title and UI changes still require matching complete trees. Original-byte/window scans are removed; package declarations, forbidden members, dependency closure, notices and archive hashes remain.

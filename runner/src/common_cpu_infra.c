@@ -1,3 +1,7 @@
+#include "snes/cx4.h"
+#include "snes/superfx.h"
+#include "snes/spc.h"
+#include "snes/dsp1.h"
 #include "common_cpu_infra.h"
 #include "diagnostics/replay_session.h"
 #include "audio_trace.h"
@@ -87,26 +91,79 @@ static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
 
 /* Every host registers its game here, including custom presentation loops.
  * Use the existing functional counters; no trace history or listener is needed. */
+static void rtl_report_interpreted_processor(FILE *stream, const char *processor,
+                                              const char *unit, uint64_t work) {
+  fprintf(stream, "{\"snesrecomp_processor\":{\"processor\":\"%s\","
+      "\"unit\":\"%s\",\"native\":0,\"interpreted\":%llu,"
+      "\"native_percent\":0,\"interpreted_percent\":%.4f,"
+      "\"observed\":%s,\"scope\":\"physical work including speculation/replays; native hook jobs are separate\"}}\n",
+      processor, unit, (unsigned long long)work, work ? 100.0 : 0.0, work ? "true" : "false");
+}
+
+static void rtl_report_processors(FILE *stream, const InterpExecutionShare *s) {
+  fprintf(stream, "{\"snesrecomp_processor\":{\"processor\":\"S-CPU\","
+      "\"unit\":\"modeled S-CPU bus cycles\",\"native\":%llu,"
+      "\"interpreted\":%llu,\"idle_replayed\":%llu,"
+      "\"native_percent\":%.4f,\"interpreted_percent\":%.4f,\"idle_percent\":%.4f,"
+      "\"physical_clock_cycles\":%llu,\"accounted_cycles\":%llu,\"guest_position_cycles\":%llu,"
+      "\"rounding_excess\":%llu,\"clock_rebases\":%llu,\"untracked_clock_rebases\":%llu,"
+      "\"observed\":%s,\"native_basis\":\"physical S-CPU cycles minus S-CPU interpreted and idle-replayed cycles; not host time\"}}\n",
+      (unsigned long long)s->native_cycles, (unsigned long long)s->interp_cycles,
+      (unsigned long long)s->scpu_replayed_cycles, s->aot_cycle_pct, s->interp_cycle_pct, s->idle_cycle_pct,
+      (unsigned long long)s->physical_cpu_cycles, (unsigned long long)s->accounted_cpu_cycles,
+      (unsigned long long)s->cpu_cycles, (unsigned long long)s->cycle_rounding_excess,
+      (unsigned long long)s->clock_rebases, (unsigned long long)s->untracked_clock_rebases,
+      s->accounted_cpu_cycles ? "true" : "false");
+  rtl_report_interpreted_processor(stream, "SA-1", "modeled SA-1 cycles", s->sa1_interp_cycles);
+  rtl_report_interpreted_processor(stream, "SPC700", "instructions",
+      spc_interpreted_instructions() + spc_interpreted_probe_instructions());
+  rtl_report_interpreted_processor(stream, "Super FX", "instructions", superfx_interpreted_instructions());
+  rtl_report_interpreted_processor(stream, "Cx4", "instructions", cx4_interpreted_instructions());
+  fprintf(stream, "{\"snesrecomp_processor_work_detail\":{\"spc700_primary_instructions\":%llu,"
+      "\"spc700_port_probe_instructions\":%llu,\"superfx_native_hook_handled_entries\":%llu,"
+      "\"scope\":\"hook entries are not guest instructions or a time share\"}}\n",
+      (unsigned long long)spc_interpreted_instructions(),
+      (unsigned long long)spc_interpreted_probe_instructions(),
+      (unsigned long long)superfx_native_hook_entries());
+}
+
 static void rtl_report_execution_at_exit(void) {
   snes_program_sources_report(stderr);
   PpuReportFrameServices(stderr);
   dsp_reportServices(stderr, dsp_referenceClocks());
+  dsp1_report_unsupported(stderr);
   InterpExecutionShare share;
   uint64_t native_dispatches, misses;
   InterpExecutionShareGet(&share);
   cpu_dispatch_found_totals(&native_dispatches, &misses);
-  uint64_t native_cycles = share.cpu_cycles > share.interp_cycles
-      ? share.cpu_cycles - share.interp_cycles : 0;
+  /* interpreted_*, native_bus_cycles: S-CPU only (g_cpu.cycles units). The
+   * SA-1 core's interpreter work is reported under sa1_*; it used to be summed
+   * into interpreted_* and clamp native_bus_cycles to 0 on SA-1 titles. */
   fprintf(stderr, "{\"snesrecomp_execution\":{\"event\":\"exit\","
       "\"frame\":%d,\"native_dispatches\":%llu,\"dispatch_misses\":%llu,"
       "\"native_bus_cycles\":%llu,\"interpreted_bus_cycles\":%llu,"
       "\"interpreted_instructions\":%llu,\"tier_downs\":%ld,"
-      "\"native_service_fallbacks\":%u}}\n",
+      "\"native_service_fallbacks\":%u,"
+      "\"scpu_interpreted_cycles\":%llu,"
+      "\"scpu_interpreted_instructions\":%llu,"
+      "\"scpu_native_cycles\":%llu,"
+      "\"scpu_idle_replayed_cycles\":%llu,"
+      "\"sa1_interpreted_cycles\":%llu,"
+      "\"sa1_interpreted_instructions\":%llu,"
+      "\"native_resumes\":%llu}}\n",
       share.frame, (unsigned long long)native_dispatches,
-      (unsigned long long)misses, (unsigned long long)native_cycles,
+      (unsigned long long)misses, (unsigned long long)share.native_cycles,
       (unsigned long long)share.interp_cycles,
       (unsigned long long)share.interp_insns, interp_tier_hit_count(),
-      snesrecomp_execution_fallback_count());
+      snesrecomp_execution_fallback_count(),
+      (unsigned long long)share.interp_cycles,
+      (unsigned long long)share.interp_insns,
+      (unsigned long long)share.native_cycles,
+      (unsigned long long)share.scpu_replayed_cycles,
+      (unsigned long long)share.sa1_interp_cycles,
+      (unsigned long long)share.sa1_interp_insns,
+      (unsigned long long)share.native_resumes);
+  rtl_report_processors(stderr, &share);
 }
 
 void RtlRegisterGame(const RtlGameInfo *info) {
@@ -178,6 +235,8 @@ int g_recomp_stack_top = 0;
  * decrement contract. See the historical issue notes "shared-tail multi-level non-local
  * return" (the fish-explosion OAM wipe). */
 uint16_t g_cpu_entry_s[RECOMP_STACK_DEPTH];
+/* The variant whose code runs in the slot (compiled resume, cpu_state.h). */
+RecompReturn (*g_cpu_entry_fn[RECOMP_STACK_DEPTH])(CpuState *);
 /* HLE forwarding and interpreter attribution scopes are not generated guest
  * callers, so their entry-S must not take part in return-to-ancestor lookup. */
 static uint8_t g_cpu_entry_s_valid[RECOMP_STACK_DEPTH];
@@ -255,6 +314,12 @@ int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail) {
   *hrv = g_cpu_entry_hrv[slot];
   *tail = g_cpu_entry_tailcall[slot];
   return 1;
+}
+
+RecompReturn (*cpu_entry_frame_fn(int slot))(CpuState *) {
+  if (slot < 0 || slot >= RECOMP_STACK_DEPTH || !g_cpu_entry_s_valid[slot])
+    return NULL;
+  return g_cpu_entry_fn[slot];
 }
 
 /* Compiled resume (generate --aot-resume): the next generated
@@ -737,6 +802,7 @@ void RecompStackPush(const char *name) {
     g_cpu_entry_s[slot] = g_cpu.S;
     g_cpu_entry_hrv[slot] = g_cpu.host_return_valid;
     g_cpu_entry_s_valid[slot] = 1;
+    g_cpu_entry_fn[slot] = NULL;     /* set by a resume-capable prologue */
     g_cpu_entry_tailcall[slot] = 0;  /* set only if this prologue adopts a
                                       * tailcall return context (below) */
   } else if (getenv("SNESRECOMP_STACK_CAP_ABORT")) {
@@ -970,6 +1036,7 @@ void cpu_with_host_context(CpuState *cpu, void (*host)(void *), void *argument) 
     uint16_t entry_s[RECOMP_STACK_DEPTH];
     uint8_t valid[RECOMP_STACK_DEPTH], frames[RECOMP_STACK_DEPTH];
     uint8_t tail[RECOMP_STACK_DEPTH], hrv[RECOMP_STACK_DEPTH];
+    RecompReturn (*fn[RECOMP_STACK_DEPTH])(CpuState *);
     int top, yield_top, wlog_slot;
     uint8_t tail_valid, tail_hrv, resume_hrv, host_return;
     uint16_t tail_s, resume_s;
@@ -984,6 +1051,7 @@ void cpu_with_host_context(CpuState *cpu, void (*host)(void *), void *argument) 
   memcpy(saved.frames,g_cpu_entry_return_frame,sizeof saved.frames);
   memcpy(saved.tail,g_cpu_entry_tailcall,sizeof saved.tail);
   memcpy(saved.hrv,g_cpu_entry_hrv,sizeof saved.hrv);
+  memcpy(saved.fn,g_cpu_entry_fn,sizeof saved.fn);
   saved.tail_valid=g_tailcall_context_valid; saved.tail_s=g_tailcall_entry_s;
   saved.tail_hrv=g_tailcall_hrv; saved.interrupt_depth=g_interrupt_context_depth;
   saved.resume_pc=g_aot_resume_pc; saved.resume_s=g_aot_resume_entry_s;
@@ -1004,6 +1072,7 @@ void cpu_with_host_context(CpuState *cpu, void (*host)(void *), void *argument) 
   memcpy(g_cpu_entry_return_frame,saved.frames,sizeof saved.frames);
   memcpy(g_cpu_entry_tailcall,saved.tail,sizeof saved.tail);
   memcpy(g_cpu_entry_hrv,saved.hrv,sizeof saved.hrv);
+  memcpy(g_cpu_entry_fn,saved.fn,sizeof saved.fn);
   g_recomp_stack_top=saved.top; g_last_recomp_func=saved.last;
   g_recomp_yield_popped_top=saved.yield_top; g_wlog_aot_slot=saved.wlog_slot;
   g_tailcall_context_valid=saved.tail_valid; g_tailcall_entry_s=saved.tail_s;
@@ -1266,7 +1335,9 @@ Snes *SnesInit(const uint8 *data, int data_size) {
    * with rax = 0). The machine is being built here; the pointer belongs here.
    * A port's own cpu_state_init() in its initialize hook, below, is harmless
    * -- same call, same moment, before snes_reset(). */
+  InterpExecutionObserveCpu();
   cpu_state_init(&g_cpu, g_ram);
+  InterpExecutionRebaseCpu();
   cart_set_master_clock_source(g_snes->cart,
                                &g_cpu.coprocessor_master_cycles);
   g_snes_cpu = g_snes->cpu;

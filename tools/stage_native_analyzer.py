@@ -16,7 +16,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from native_analyzer_identity import stamp_path  # noqa: E402
+from native_analyzer_identity import stamp_path, target_dir  # noqa: E402
 
 
 def main() -> int:
@@ -48,7 +48,7 @@ def main() -> int:
         parser.error(f"cannot package a {host} analyzer for {args.artifact!r}")
     subprocess.run([sys.executable, str(ROOT / "tools/build_native_analyzer.py")],
                    cwd=ROOT, env=env, check=True)
-    source = ROOT / "recompiler-rs/target/release" / binary_name
+    source = target_dir(ROOT / "recompiler-rs") / "release" / binary_name
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
     # The source stamp travels with the binary: the staged SDK has no Cargo,

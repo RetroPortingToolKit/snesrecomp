@@ -5955,7 +5955,9 @@ static void cmd_get_superfx_state(const char *args) {
         pos += snprintf(buf + pos, sizeof(buf) - pos, "%s\"0x%04x\"",
                         i ? "," : "", f->r[i].data);
     if (pos > 0 && pos < (int)sizeof(buf))
-        pos += snprintf(buf + pos, sizeof(buf) - pos, "],\"trace\":[");
+        pos += snprintf(buf + pos, sizeof(buf) - pos, "],\"trace_enabled\":%s,\"trace\":[",
+                        SNESRECOMP_DEBUG_RINGS ? "true" : "false");
+#if SNESRECOMP_DEBUG_RINGS
     uint64_t first = instruction_count > 16 ? instruction_count - 15 : 1;
     for (uint64_t sequence = first;
          sequence <= instruction_count && pos > 0 && pos < (int)sizeof(buf);
@@ -5969,6 +5971,7 @@ static void cmd_get_superfx_state(const char *args) {
                         (unsigned long long)t->sequence, t->pbr, t->r15,
                         t->opcode, t->sfr);
     }
+#endif
     if (pos > 0 && pos < (int)sizeof(buf) - 2) {
         buf[pos++] = ']';
         buf[pos++] = '}';
@@ -6670,12 +6673,20 @@ static void cmd_interp_stats(const char *args) {
              "\"tier2_clean\":%llu,\"tier2_bail\":%llu,"
              "\"interp_insns\":%llu,\"interp_cycles\":%llu,"
              "\"cpu_cycles\":%llu,\"master_cycles\":%llu,"
-             "\"interp_cycle_pct\":%.4f,\"aot_cycle_pct\":%.4f}",
+             "\"interp_cycle_pct\":%.4f,\"aot_cycle_pct\":%.4f,"
+             "\"native_cycles\":%llu,\"scpu_idle_replayed_cycles\":%llu,"
+             "\"sa1_interp_insns\":%llu,\"sa1_interp_cycles\":%llu,"
+             "\"native_resumes\":%llu}",
              total, (unsigned long long)f1, (unsigned long long)f0, pct,
              interp_tier_hit_count(), sites, clean, bail,
              (unsigned long long)iins, (unsigned long long)icyc,
              (unsigned long long)ccyc, (unsigned long long)mcyc,
-             icyc_pct, share.aot_cycle_pct);
+             icyc_pct, share.aot_cycle_pct,
+             (unsigned long long)share.native_cycles,
+             (unsigned long long)share.scpu_replayed_cycles,
+             (unsigned long long)share.sa1_interp_insns,
+             (unsigned long long)share.sa1_interp_cycles,
+             (unsigned long long)share.native_resumes);
 }
 
 /* interp_profile [top=N] [min_cycles=N]

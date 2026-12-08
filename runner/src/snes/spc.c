@@ -9,6 +9,11 @@
 #include "spc.h"
 #include "apu.h"
 
+/* Physical execution totals, excluded from guest snapshots. */
+static uint64_t s_spc_instructions, s_spc_probe_instructions;
+uint64_t spc_interpreted_instructions(void) { return s_spc_instructions; }
+uint64_t spc_interpreted_probe_instructions(void) { return s_spc_probe_instructions; }
+
 static const int cyclesPerOpcode[256] = {
   2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 5, 4, 5, 4, 6, 8,
   2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 6, 5, 2, 2, 4, 6,
@@ -155,6 +160,7 @@ int spc_probePortCycle(Spc* spc) {
   spc->busIdx = 0;
   uint8_t opcode = spc_readOpcode(spc);
   spc->cyclesUsed = cyclesPerOpcode[opcode];
+  s_spc_probe_instructions++;
   spc_doOpcode(spc, opcode);
   int last = spc->dryLastPort;
   int cycles = spc->cyclesUsed;
@@ -184,6 +190,7 @@ int spc_runOpcode(Spc* spc) {
     if (s_spc_trace_count < SPC_TRACE_RING) s_spc_trace_count++;
   }
   spc->cyclesUsed = cyclesPerOpcode[opcode];
+  s_spc_instructions++;
   spc_doOpcode(spc, opcode);
   if (spc->stopped && s_spc_trace_on) {
     fprintf(stderr, "[spc] HALT at pc=%04x opcode=%02x (%s) after %u traced insns\n",

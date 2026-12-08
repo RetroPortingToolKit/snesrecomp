@@ -1467,8 +1467,10 @@ static void rtl_rb_residue_capture(RtlRollbackResidue *r) {
 }
 
 static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
+  InterpExecutionObserveCpu();
   uint8 *ram_ptr = g_cpu.ram;
   g_cpu = r->cpu;
+  InterpExecutionRebaseCpu();
   g_cpu.ram = ram_ptr; /* host pointer, not simulation state */
   apu_port_sched_restore(g_snes->apu, &r->apu_port);
   g_snes->beamMasterLast = r->beam_master_last;

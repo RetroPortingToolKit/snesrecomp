@@ -350,17 +350,35 @@ void Tier2CoverageDumpJson(FILE *f);
 
 /* ── Interpreted vs AOT share of guest CPU execution (always-on) ───────────
  * Both tiers charge the same bus-cycle unit to g_cpu.cycles: generated C per
- * block, the interpreter per opcode (interp816_cycles_total()). Their ratio is
+ * block, the interpreter per opcode (the S-CPU bridge's interp816_domain_cycles()). Their ratio is
  * the share of guest execution the interpreter carried since boot. The master
  * clock is a different unit (DMA/HDMA/idle time advance it too) and is
  * reported only for context. One computation serves the debug server's
  * interp_stats and the post-mortem report, so a release run's exit report and
  * a live query cannot disagree about what was measured. */
 typedef struct {
+    /* S-CPU terms (the SA-1 is separate; all in g_cpu.cycles units unless
+     * noted):
+     *   interp_insns/interp_cycles  opcodes the bridge interpreted and the
+     *                               cycles charged for them;
+     *   scpu_replayed_cycles        charged without running an opcode: declared
+     *                               idle polls replayed to the deadline
+     *                               (docs/IDLE_POLL.md) and a synthesized
+     *                               wait loop;
+     *   native_cycles               physical_cpu_cycles - interp - replayed (compiled remainder);
+     *   native_resumes              compiled resumes taken from a record. */
     uint64_t interp_insns, interp_cycles, cpu_cycles, master_cycles;
+    uint64_t scpu_replayed_cycles, native_cycles, native_resumes;
+    uint64_t physical_cpu_cycles, accounted_cpu_cycles, cycle_rounding_excess;
+    uint64_t clock_rebases, untracked_clock_rebases;
+    /* SA-1 core's interpreted opcodes/cycles, on the SA-1 clock. */
+    uint64_t sa1_interp_insns, sa1_interp_cycles;
     int frame;
-    double interp_cycle_pct, aot_cycle_pct;
+    double interp_cycle_pct, aot_cycle_pct, idle_cycle_pct;
 } InterpExecutionShare;
+/* Call before replacing a guest clock, then rebase immediately after. */
+void InterpExecutionObserveCpu(void);
+void InterpExecutionRebaseCpu(void);
 void InterpExecutionShareGet(InterpExecutionShare *out);
 /* Post-mortem section "execution_share", with the trailing comma the other
  * dump_*_json sections use. */

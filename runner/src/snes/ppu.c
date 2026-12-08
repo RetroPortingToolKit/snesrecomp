@@ -16,6 +16,7 @@ void ppu_setGuestScope(bool active) {s_guest_scope=active;}
 
 #include "snes.h"
 #include "../debug_server.h"
+#include "../execution_mode.h"
 #if SNESRECOMP_ENABLE_MODS
 #include "../snes_text_xlate.h"
 #endif
@@ -31,7 +32,7 @@ static __declspec(thread) bool s_pixels_requested = true;
 static _Thread_local bool s_pixels_requested = true;
 #endif
 static uint64_t s_span_lines, s_reference_lines, s_state_lines;
-static uint32_t s_reported_reference_modes;
+static uint32_t s_reported_reference_modes, s_reported_service_modes;
 bool PpuSetPixelsRequested(bool requested) {
   bool previous = s_pixels_requested;
   s_pixels_requested = requested;
@@ -1025,6 +1026,11 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
           (PPU_mode(ppu) == 7 && (PPU_m7extBg(ppu) || PPU_directColor(ppu)) ? 8 : 0) +
           (ppu->hiresBuffer && PPU_pseudoHires(ppu) ? 16 : 0);
       uint32_t mask = UINT32_C(1) << reason;
+      if (SNESRECOMP_PPU_SPAN_RENDERER && live && !s_guest_scope &&
+          !(s_reported_service_modes & mask)) {
+        s_reported_service_modes |= mask;
+        snesrecomp_execution_note_fallback("ppu.span-unsupported");
+      }
       if (SNESRECOMP_PPU_SPAN_RENDERER && !(s_reported_reference_modes & mask)) {
         s_reported_reference_modes |= mask;
         fprintf(stderr, "[frame] counted reference fallback: mode=%u extbg=%u pseudo_hires=%u\n",

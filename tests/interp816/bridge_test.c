@@ -39,6 +39,7 @@
 #include "snes.h"            /* Snes storage for the bridge's APU clock hook */
 #include "apu.h"
 #include "sa1.h"
+#include "interp816.h"
 #include "snes_cycles.h"
 
 CpuState g_cpu;
@@ -131,30 +132,50 @@ void ppudma_note_interrupt(int is_nmi) { (void)is_nmi; }
 uint32_t cpu_region_speed(uint32_t addr24) {
     return (uint32_t)snes_region_speed(addr24, g_memsel);
 }
-/* Compiled resume (cpu_state.c, common_cpu_infra.c): no compiled code here, so nothing resumes and no frame is live. */
+/* Compiled resume (cpu_state.c, common_cpu_infra.c): off (no entries, no
+ * live frame) except in S8r, which models one resumable compiled frame. */
 const unsigned g_aot_resume_count = 0;
-/* The fixture has no selected program: expose its actual resume registry. */
-unsigned cpu_aot_resume_count(void) { return g_aot_resume_count; }
+static unsigned g_test_resume_count;
+unsigned cpu_aot_resume_count(void) { return g_aot_resume_count + g_test_resume_count; }
 int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
     a &= 0xFFFFFFu; b &= 0xFFFFFFu;
     return a == b || ((a ^ b) == 0x800000u &&
                      (a & 0x7F0000u) < 0x400000u && (a & 0xFFFFu) >= 0x8000u);
 }
 int g_recomp_yield_popped_top;
+/* S8r's frame: suspended at S8R_PC in the variant s8r_variant, one recomp
+ * slot above the bounce, entered by the JSL at $8000 (S8R_ENTRY_S). */
+#define S8R_PC 0x008103u
+#define S8R_ENTRY_S 0x01FCu
+static int g_s8r_frame, g_s8r_first_poll_fired;
+static RecompReturn s8r_variant(CpuState *cpu);
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) { (void)cpu; (void)pc24; return NULL; }
+RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
+                                      RecompReturn (*fn)(CpuState *)))(CpuState *) {
+    (void)cpu;
+    return g_test_resume_count && fn == s8r_variant && (pc24 & 0xFFFFFFu) == S8R_PC ? fn : NULL;
+}
 RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24, uint16 entry_s, uint8 hrv,
                                         RecompReturn (*fn)(CpuState *)) {
-    (void)cpu; (void)pc24; (void)entry_s; (void)hrv; (void)fn;
-    abort();   /* cpu_aot_resume_fn never offers a resume */
+    if (fn != s8r_variant || (pc24 & 0xFFFFFFu) != S8R_PC || entry_s != S8R_ENTRY_S || hrv != 3)
+        abort();   /* only S8r's frame resumes */
+    cpu->host_return_valid = hrv;
+    return fn(cpu);
 }
 /* Frame records as common_cpu_infra.c keeps them: seeded at push, kept intact
  * by a pop, so the frame that just left is still readable at
  * g_recomp_yield_popped_top until the next push. */
 static uint8_t g_entry_frame_valid[64], g_entry_frame_hrv[64];
 int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail) {
+    if (g_s8r_frame && slot == g_recomp_stack_top) {
+        *entry_s = S8R_ENTRY_S; *hrv = 3; *tail = 0; return 1;
+    }
     if (slot < 0 || slot >= 64 || !g_entry_frame_valid[slot]) return 0;
     *entry_s = g_cpu_entry_s[slot]; *hrv = g_entry_frame_hrv[slot]; *tail = 0;
     return 1;
+}
+RecompReturn (*cpu_entry_frame_fn(int slot))(CpuState *) {
+    return g_s8r_frame && slot == g_recomp_stack_top ? s8r_variant : NULL;
 }
 /* As common_cpu_infra.h declares it; that header cannot be included here (its g_fail is this file's). */
 typedef struct CpuTailcallContextSave { uint8_t valid; uint16_t entry_s; uint8_t hrv; } CpuTailcallContextSave;
@@ -324,6 +345,21 @@ RecompReturn cpu_dispatch_pc(CpuState *cpu, uint32 pc24, uint16 miss_restore) {
     cpu->S = miss_restore;
     return RECOMP_RETURN_NORMAL;
 }
+/* S8r's frame resumed at S8R_PC: region-paced code reports the boundary and
+ * polls before each instruction. */
+static RecompReturn s8r_variant(CpuState *cpu) {
+    cpu_aot_instruction_boundary(cpu);
+    if (interp_bridge_lle_master_deadline_reached(cpu)) {
+        g_s8r_first_poll_fired = 1;
+        return interp_bridge_lle_yield_unwind(cpu, S8R_PC);
+    }
+    cpu->master_cycles += 12;   /* the instruction at S8R_PC */
+    cpu->A = 0x0103;
+    cpu_aot_instruction_boundary(cpu);
+    if (interp_bridge_lle_master_deadline_reached(cpu))
+        return interp_bridge_lle_yield_unwind(cpu, S8R_PC + 1);
+    abort();   /* the IRQ is due: the poll after the instruction takes it */
+}
 RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
                                     uint8 frame_size) {
     cpu->host_return_valid = frame_size;
@@ -405,6 +441,17 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
         cpu->A = 0x0100;
         cpu->S = (uint16)(cpu->S + frame_size);
         return RECOMP_RETURN_NORMAL;
+    }
+    if (g_s8r_frame && (pc24 & 0xFFFFFF) == FAKE_AOT) {
+        /* S8r: the compiled root's first instruction, then an IRQ deadline at
+         * the boundary before S8R_PC suspends it (its slot just popped). */
+        g_aot_called++;
+        cpu->master_cycles = 200;
+        cpu_aot_instruction_boundary(cpu);
+        g_recomp_yield_popped_top = g_recomp_stack_top;
+        if (interp_bridge_lle_master_deadline_reached(cpu))
+            return interp_bridge_lle_yield_unwind(cpu, S8R_PC);
+        abort();
     }
     if (g_aot_skips_root && (pc24 & 0xFFFFFF) == FAKE_AOT) {
         /* Model a compiled root whose nested helper consumes the root's guest
@@ -600,7 +647,21 @@ typedef struct {
     int rc, site; uint64_t master, cycles; uint32_t resume;
     uint16_t a, x, y, s; uint8_t p, open_bus;
     unsigned syncs, interpreted; uint32_t ram_sum;
+    uint64_t scpu_interp, scpu_replayed;   /* counter deltas */
 } S18Run;
+/* A second interpreter core, as a coprocessor owns one: NOPs from flat memory.
+ * Like sa1.c it reports each opcode's cycles under its own domain. */
+static uint8_t g_cop_mem[0x10000];
+static uint8_t cop_read(void *m, uint32_t a) { (void)m; return g_cop_mem[a & 0xFFFF]; }
+static void cop_write(void *m, uint32_t a, uint8_t v) { (void)m; g_cop_mem[a & 0xFFFF] = v; }
+static void cop_run(unsigned n) {
+    Interp816 *c = interp816_init(NULL, cop_read, cop_write);
+    memset(g_cop_mem, 0xEA, sizeof g_cop_mem);
+    c->pc = 0x1000; c->k = 0;
+    for (unsigned i = 0; i < n; i++)
+        interp816_account(INTERP816_DOMAIN_SA1, (uint64_t)interp816_runOpcode(c));
+    interp816_free(c);
+}
 static S18Run s18_run(const uint8_t *code, int len, uint32_t declare, int i_flag) {
     S18Run r; memset(&r, 0, sizeof r);
     memset(RAM, 0, MEMSZ); init_cpu();
@@ -617,6 +678,8 @@ static S18Run s18_run(const uint8_t *code, int len, uint32_t declare, int i_flag
     interp_bridge_set_master_deadline(1000 + g_s18_span);
     const unsigned syncs0 = g_relative_syncs;
     const uint64_t ev0 = interp_bridge_resume_total();
+    InterpExecutionShare sh0, sh1;
+    InterpExecutionShareGet(&sh0);
     g_s18_steps = 0;
     g_interp_bridge_pc_hook = s18_count;
     r.rc = interp_bridge_run_until_quiescent(&g_c, 0x008900);
@@ -624,6 +687,9 @@ static S18Run s18_run(const uint8_t *code, int len, uint32_t declare, int i_flag
     interp_bridge_set_master_deadline(0);
     cpu_mirrors_to_p(&g_c);
     r.master = g_c.master_cycles; r.cycles = g_c.cycles;
+    InterpExecutionShareGet(&sh1);
+    r.scpu_interp = sh1.interp_cycles - sh0.interp_cycles;
+    r.scpu_replayed = sh1.scpu_replayed_cycles - sh0.scpu_replayed_cycles;
     r.resume = interp_bridge_lle_resume_pc();
     r.site = -1;
     { InterpResumeEvent e;
@@ -635,6 +701,11 @@ static S18Run s18_run(const uint8_t *code, int len, uint32_t declare, int i_flag
     for (uint32_t i = 0; i < 0x2000; i++) r.ram_sum = r.ram_sum * 31u + RAM[i];
     for (uint32_t i = 0; i < 0x20000; i++) r.ram_sum = r.ram_sum * 31u + RAM[0x7E0000 + i];
     return r;
+}
+/* S18: a hook that replaces the NOP at $00:8906 (redirects past it). */
+static void s18_redirect_past_nop(CpuState *cpu, uint32_t pc) {
+    (void)cpu; (void)pc;
+    interp_bridge_pre_opcode_redirect(0x008907);
 }
 static int s18_same(const S18Run *a, const S18Run *b) {
     return a->rc == b->rc && a->site == b->site && a->master == b->master &&
@@ -1411,6 +1482,37 @@ int main(int argc, char **argv) {
       }
     }
 
+    /* S8r: an IRQ deadline suspends a compiled frame; the next slice resumes
+     * it at its first instruction, with the IRQ still due. The interpreter
+     * takes no IRQ before a run's first instruction (it polls from its second
+     * step), so the resumed frame's boundary poll before that instruction
+     * must not either: the IRQ is taken after it, as when it is interpreted.
+     * The frame resumes in the variant it was suspended in. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);   /* resume is native-only */
+      g_test_resume_count = 1; g_s8r_frame = 1; g_s8r_first_poll_fired = 0;
+      g_test_irq_latch = 151;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00};   /* JSL the compiled root */
+      load(0x8000, scheduler, sizeof scheduler);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      printf("S8r resumed first instruction runs before the IRQ\n");
+      CHECK(rc == 1 && g_aot_called == 1 && interp_bridge_lle_resume_pc() == S8R_PC &&
+            g_c.S == S8R_ENTRY_S,
+            "suspend: rc=%d called=%d resume=$%06X S=%04X exp 1/1/$%06X/%04X", rc,
+            g_aot_called, (unsigned)interp_bridge_lle_resume_pc(), g_c.S,
+            (unsigned)S8R_PC, S8R_ENTRY_S);
+      rc = interp_bridge_run_until_quiescent(&g_c, S8R_PC);
+      CHECK(rc == 1 && !g_s8r_first_poll_fired && g_c.A == 0x0103 &&
+            interp_bridge_lle_resume_pc() == S8R_PC + 1,
+            "resume: rc=%d first poll fired=%d A=%04X resume=$%06X exp 1/0/0103/$%06X",
+            rc, g_s8r_first_poll_fired, g_c.A, (unsigned)interp_bridge_lle_resume_pc(),
+            (unsigned)(S8R_PC + 1));
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
+
     /* A deadline inside scheduler -> AOT -> gap -> AOT belongs to the host,
      * not the nested gap's immediate bounce owner. Retain PHP/JSL and resume
      * the exact inner PC before any outer compiled continuation executes. */
@@ -1897,6 +1999,48 @@ int main(int argc, char **argv) {
             "interpreted=%u/%u exp >1000 spinning, a tenth of that declared",
             spin.interpreted, replay.interpreted);
 
+      /* Execution accounting. Every cycle of this run is either interpreted
+       * or replayed, and a replayed cycle is not interpreted.
+       * The replayed run charges the same total as spinning. */
+      CHECK(spin.scpu_replayed == 0 && spin.scpu_interp == spin.cycles,
+            "spin: interp=%llu replayed=%llu cycles=%llu",
+            (unsigned long long)spin.scpu_interp,
+            (unsigned long long)spin.scpu_replayed, (unsigned long long)spin.cycles);
+      CHECK(replay.scpu_replayed > 0 &&
+            replay.scpu_interp + replay.scpu_replayed == replay.cycles &&
+            replay.scpu_interp < spin.scpu_interp,
+            "replay: interp=%llu replayed=%llu cycles=%llu",
+            (unsigned long long)replay.scpu_interp,
+            (unsigned long long)replay.scpu_replayed,
+            (unsigned long long)replay.cycles);
+
+      /* Coprocessor interpreter work is its own counter: it neither raises
+       * the S-CPU interpreted count nor eats the S-CPU's native cycles, even
+       * when it exceeds every S-CPU cycle (the SA-1 runs faster and rarely
+       * idles). The compiled share is whatever g_cpu.cycles charged beyond
+       * the interpreted and replayed terms. */
+      { InterpExecutionShare a, b;
+        InterpExecutionShareGet(&a);
+        /* 1000 cycles beyond the interpreted and replayed ones: compiled. */
+        g_cpu.cycles = a.interp_cycles + a.scpu_replayed_cycles + 1000u;
+        InterpExecutionShareGet(&a);
+        const uint64_t all0 = interp816_cycles_total();
+        cop_run(200000);                  /* far more cycles than the S-CPU ran */
+        CHECK(interp816_cycles_total() - all0 >= 400000u,
+              "coprocessor core did not run through the shared interpreter");
+        InterpExecutionShareGet(&b);
+        CHECK(b.interp_cycles == a.interp_cycles &&
+              b.interp_insns == a.interp_insns,
+              "SA-1 work leaked into the S-CPU interpreted counters");
+        CHECK(b.sa1_interp_cycles - a.sa1_interp_cycles >= 400000u &&
+              b.sa1_interp_insns - a.sa1_interp_insns == 200000u,
+              "SA-1 interpreted work not counted under its own name");
+        CHECK(a.native_cycles == 1000u && b.native_cycles == 1000u,
+              "native cycles clamped or skewed by coprocessor work "
+              "(native=%llu, exp 1000)", (unsigned long long)b.native_cycles);
+        g_cpu.cycles = 0;
+      }
+
       /* The FastROM mirror of the same PC is the same declaration. */
       const S18Run mirror = s18_run(wait, sizeof wait, 0x808904, 1);
       CHECK(s18_same(&spin, &mirror) && mirror.interpreted == replay.interpreted,
@@ -1977,6 +2121,23 @@ int main(int argc, char **argv) {
         g_test_irq_master = 0;
         g_test_snes.inIrq = false;
         g_test_snes.hIrqEnabled = false; }
+
+      /* A pre-opcode hook that redirects runs no opcode at its PC: inside a
+       * declared poll's cycle, that step costs nothing interpreted, and the
+       * replay must not charge it a cost some other step left in its slot. */
+      printf("[S18] a hook redirect inside the idle cycle\n");
+      { static const uint8_t redirect_cycle[] = {
+            0xA9,0xFF, 0x85,0x01,          /* LDA #$FF / STA $01 */
+            0xA5,0x01, 0xEA, 0xD0,0xFB};   /* LDA $01 / NOP (hooked) / BNE $8904 */
+        interp_bridge_set_pre_opcode_hook(0x008906, s18_redirect_past_nop);
+        const S18Run s = s18_run(redirect_cycle, sizeof redirect_cycle, 0, 1);
+        const S18Run d = s18_run(redirect_cycle, sizeof redirect_cycle, 0x008904, 1);
+        interp_bridge_set_pre_opcode_hook(0, NULL);
+        if (!s18_same(&s, &d)) { s18_print("spin", &s); s18_print("declared", &d); }
+        CHECK(s18_same(&s, &d) && s.site == INTERP_RESUME_SITE_DEADLINE,
+              "redirect in the cycle: master=%llu/%llu cycles=%llu/%llu",
+              (unsigned long long)s.master, (unsigned long long)d.master,
+              (unsigned long long)s.cycles, (unsigned long long)d.cycles); }
 
       printf("[S18] negative: a pending IRQ ends the run before any replay\n");
       g_test_snes.inIrq = true;
@@ -2171,6 +2332,35 @@ int main(int argc, char **argv) {
               cases[k].what, g_c.PB, cases[k].exp_pb);
       }
     }
+
+    /* S21: an RTL trampoline in a compiled routine entered by JSR: PHK;
+     * PEA cont-1; PEA rtl-1; JML callee. The callee's RTS pops the inner
+     * frame, which is deeper than the routine's entry S, and lands on an RTL
+     * that pops the outer frame back into the routine. The generated RTS
+     * hands that continuation to interp_tier_dispatch_tail with the routine's
+     * entry S: the routine's rest must run up to its own RTS, not stop at the
+     * RTL and leave the hand-pushed bytes' place in the caller's frame. */
+    { memset(RAM, 0, MEMSZ); init_cpu();
+      g_c.emulation = 0; cpu_mirrors_to_p(&g_c);
+      uint8_t cont[] = {0xA9,0x5A, 0x60};    /* LDA #$5A ; RTS */
+      uint8_t rtl[]  = {0x6B};               /* RTL */
+      load(0x8505, cont, sizeof cont);
+      load(0x8601, rtl, sizeof rtl);
+      cpu_push_jsr_return_frame(&g_c);       /* routine's own frame */
+      const uint16 entry_s = g_c.S;          /* $01FD */
+      cpu_write8(&g_c, 0, g_c.S--, 0x00);    /* PHK */
+      cpu_write8(&g_c, 0, g_c.S--, 0x85);    /* PEA $8504 */
+      cpu_write8(&g_c, 0, g_c.S--, 0x04);
+      cpu_write8(&g_c, 0, g_c.S--, 0x86);    /* PEA $8600 */
+      cpu_write8(&g_c, 0, g_c.S--, 0x00);
+      g_c.S = (uint16)(g_c.S + 2);           /* callee's RTS pops $8600 */
+      RecompReturn r = interp_tier_dispatch_tail(
+          &g_c, 0x008601, 0x0084FF, entry_s, 2);
+      printf("S21 RTL trampoline continuation runs to the routine's RTS\n");
+      CHECK(r == RECOMP_RETURN_NORMAL, "r=%d exp NORMAL", (int)r);
+      CHECK((g_c.A & 0xFF) == 0x5A, "A.lo=%02X exp 5A (continuation skipped)",
+            g_c.A & 0xFF);
+      CHECK(g_c.S == 0x01FF, "S=%04X exp 01FF (routine's frame popped)", g_c.S); }
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }

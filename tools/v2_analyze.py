@@ -30,7 +30,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from snes65816 import vector_table_offset  # noqa: E402
 from v2.cfg_loader import load_bank_cfg  # noqa: E402
 from v2.program_analysis import NodeDisposition, ProgramManifest  # noqa: E402
-from native_analyzer_identity import read_stamp, source_digest  # noqa: E402
+from native_analyzer_identity import read_stamp, source_digest, target_dir  # noqa: E402
 
 
 _BANK_CFG_RE = re.compile(r"bank([0-9a-fA-F]+)\.cfg$")
@@ -43,11 +43,7 @@ def native_analyzer_path() -> pathlib.Path:
         return pathlib.Path(configured).expanduser().resolve()
     executable = ("snesrecomp-analyze.exe" if os.name == "nt"
                   else "snesrecomp-analyze")
-    crate = REPO / "recompiler-rs"
-    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", crate / "target"))
-    if not target.is_absolute():
-        target = crate / target
-    return target / "release" / executable
+    return target_dir(REPO / "recompiler-rs") / "release" / executable
 
 
 def ensure_native_analyzer(executable=None) -> pathlib.Path:

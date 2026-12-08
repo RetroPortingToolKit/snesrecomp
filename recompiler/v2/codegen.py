@@ -2551,10 +2551,10 @@ def _emit_return(op: Return) -> List[str]:
         f"  dbg_rts_trace(cpu, 0x{src24:06x}u, _entry_s, _ret_s, _rpc24, (uint8)_hrv);",
         "#endif",
         f"  if (_hrv == {frame_sz} && _ret_s == _entry_s &&",
-        "      _rpc24 != _host_return_pc24 && !cpu_dispatch_has_entry(cpu, _rpc24)) {",
+        "      !cpu_dispatch_pc_matches(_rpc24, _host_return_pc24) && !cpu_dispatch_has_entry(cpu, _rpc24)) {",
         f"    return interp_tier_dispatch_rewritten_return(cpu, _rpc24, 0x{src24:06x}u);",
         "  }",
-        f"  if (_hrv == {frame_sz} && _ret_s == _entry_s && _rpc24 == _host_return_pc24) {{",
+        f"  if (_hrv == {frame_sz} && _ret_s == _entry_s && cpu_dispatch_pc_matches(_rpc24, _host_return_pc24)) {{",
         f"    return RECOMP_RETURN_NORMAL;  /* {label_inner} host return */ }}",
         # Return-to-ancestor (multi-level non-local return). When the stack
         # was manually rebalanced shallower than this frame's entry
@@ -2579,7 +2579,7 @@ def _emit_return(op: Return) -> List[str]:
         # continuation through dispatch-miss's entry_s + frame_size restore.
         # Ancestor resolution keeps priority; deeper synthetic frames and
         # rewritten PCs must still follow the computed/non-local paths.
-        f"    if (_hrv == {frame_sz} && _rpc24 == _host_return_pc24 &&",
+        f"    if (_hrv == {frame_sz} && cpu_dispatch_pc_matches(_rpc24, _host_return_pc24) &&",
         "        (uint16)(_ret_s - _entry_s) < 0x8000u) {",
         f"      return RECOMP_RETURN_NORMAL;  /* {label_inner} callee-cleaned host return */ }}",
         # The nearest skipped ancestor can be a caller still running inside
@@ -2639,11 +2639,19 @@ def _emit_return(op: Return) -> List[str]:
         # usual mid-caller dispatch miss prematurely returns with locals (and
         # saved DB/P/Y state) still on the stack. The unsigned delta makes the
         # comparison safe across 16-bit S wrap for realistic (<32 KiB) frames.
+        #
+        # The continuation still belongs to this routine: its own return frame
+        # is above entry S, untouched. Run it until it returns past entry S,
+        # not past the post-pop S. A routine that hand-pushes its own
+        # fall-through under a second frame (PHK; PEA next-1; PEA rtl-1; JML,
+        # the RTL trampoline) is reached here when the callee's RTS pops the
+        # inner frame; the RTL there pops the outer one and lands back in this
+        # routine. Stopping at that RTL would return to the host caller and
+        # skip the rest of the routine, its RTS included.
         "  if (_ret_s != _entry_s &&",
         "      (uint16)(_entry_s - _ret_s) < 0x8000u &&",
         "      !cpu_dispatch_has_entry(cpu, _rpc24)) {",
-        f"    return interp_tier_dispatch_popped_return(cpu, _rpc24, 0x{src24:06x}u,",
-        f"        (uint16)(_entry_s + {frame_sz}u));",
+        f"    return interp_tier_dispatch_tail(cpu, _rpc24, 0x{src24:06x}u, _entry_s, _hrv);",
         "  }",
         "  cpu_trace_mark_nlr_exit(BD_EXIT_KIND_TRAMPOLINE);",
         # Miss-restore = post-return-pop S (entry_s + frame_size). On a dispatch

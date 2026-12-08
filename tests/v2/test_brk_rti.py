@@ -59,8 +59,11 @@ def test_round_trip_is_compiled_and_falls_through():
     # The only exit to the interpreter is emulation mode, whose BRK goes
     # through $FFFE, a vector the directive did not validate.
     guard = src.index('if (cpu->emulation) {', src.index('BRK to a bare RTI'))
-    assert src.count('interp_tier_dispatch_tail') == 1
-    assert guard < src.index('interp_tier_dispatch_tail') < src.index('uint16 _s = cpu->S;')
+    brk_exit = 'interp_tier_dispatch_tail(cpu, (((uint32)cpu->PB << 16) | 0x8002u)'
+    assert src.count(brk_exit) == 1
+    assert guard < src.index(brk_exit) < src.index('uint16 _s = cpu->S;')
+    # The RTS's exit, for a frame pushed in the function, is the other one.
+    assert src.count('interp_tier_dispatch_tail') == 2
 
 
 def test_without_the_directive_brk_still_ends_the_function():

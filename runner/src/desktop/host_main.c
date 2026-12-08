@@ -1921,6 +1921,10 @@ static void DrawPpuFrameWithPerf(void) {
                     present_width * render_scale, g_snes_height * render_scale);
   FrameDump_Ppu(dump_frame, g_ppu);
   debug_server_publish_raster_frame(dump_frame);
+  const char *review_picture = SnesReviewTakePicture();
+  if (review_picture)
+    WritePpm(review_picture, pixel_buffer, pitch, present_width * render_scale,
+             g_snes_height * render_scale, g_present_frame, true);
   /* SNESRECOMP_SCREENSHOT=<path.ppm> [SNESRECOMP_SCREENSHOT_FRAME=<n>]: write
    * the frame presented at simulated frame n (default: the first) as a PPM,
    * OSD included: it is what the player sees, not the bare field.
@@ -5314,6 +5318,8 @@ error_reading:;
   host_report_breadcrumb("entering main loop");
   RefreshGameCursor(true);
 
+  SnesReviewBegin();
+  if (SnesReviewStartPaused()) g_paused = true;
   int review_refresh = 0;
   HostObserve(SNES_HOST_SESSION,0,MonotonicSeconds(),0,-1,-1,NULL);
   double observation_iteration=0, observation_cpu=-1;
@@ -5324,9 +5330,10 @@ error_reading:;
           now-observation_iteration,cpu>=0 && observation_cpu>=0?cpu-observation_cpu:-1,-1,NULL);
       observation_iteration=now;observation_cpu=cpu;
     }
+    SnesReviewPoll(MonotonicSeconds(), frameCtr, g_netplay_session != NULL);
     if (!g_netplay_session) {
       int control = debug_server_consume_runtime_control();
-      if (control == 3) { exit_reason = "runtime quit request"; break; }
+      if (control == 3) { SnesReviewPublish(frameCtr, g_paused); exit_reason = "runtime quit request"; break; }
       if (control == 1 || control == 2) { g_paused = control == 1; review_refresh = 0; }
       if (control == 4) { g_paused = false; review_refresh = 1; }
       debug_server_publish_runtime_paused(g_paused);
@@ -5455,6 +5462,7 @@ error_reading:;
       if (ss >= 0 && !g_netplay_session)
         snes_savestate_menu_write_slot(ss);
     }
+    SnesReviewPublish(frameCtr, g_paused);
     const bool pause_audio = g_paused || lua_bridge_paused();
     if (pause_audio != audiopaused) {
       audiopaused = pause_audio;

@@ -707,7 +707,7 @@ def emit_function(rom: bytes, bank: int, start: int,
             "#if SNESRECOMP_TRACE",
             f"    dbg_rts_trace(cpu, 0x{pc24:06x}u, _entry_s, _ret_s, _rpc24, (uint8)_hrv);",
             "#endif",
-            "    if (_hrv == 2 && _ret_s == _entry_s && _rpc24 == _host_return_pc24) {",
+            "    if (_hrv == 2 && _ret_s == _entry_s && cpu_dispatch_pc_matches(_rpc24, _host_return_pc24)) {",
             "      RecompStackPop();",
             "      return RECOMP_RETURN_NORMAL;  /* HLE RTS host return */ }",
             "    if (_ret_s != _entry_s && !cpu_dispatch_has_entry(cpu, _rpc24)) {",
@@ -2381,6 +2381,11 @@ def emit_function(rom: bytes, bank: int, start: int,
     # resolved to a SKIP_N non-local return (cpu_resolve_ancestor_skip).
     # Index by the just-pushed g_recomp_stack_top; pop is implicit (top--).
     src.append(f'  if (g_recomp_stack_top >= 1) g_cpu_entry_s[g_recomp_stack_top - 1] = _entry_s;')
+    if resume:
+        # The frame's variant: a deadline unwind records it, and the frame
+        # resumes only in it (another variant holding the same instruction can
+        # continue differently, e.g. after a PLP of the flags its entry pushed).
+        src.append(f'  if (g_recomp_stack_top >= 1) g_cpu_entry_fn[g_recomp_stack_top - 1] = {func_name};')
     if resume:
         # One case per instruction, keyed by (pc16, m, x) as the label is; the
         # trailing comment is what program_emit collects into g_aot_resume_table.

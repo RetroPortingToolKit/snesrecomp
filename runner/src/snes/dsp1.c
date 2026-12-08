@@ -15,6 +15,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Physical unsupported-command events survive guest reset/rewind. */
+static uint64_t s_dsp1_unsupported[256];
+
+void dsp1_report_unsupported(FILE *stream) {
+  uint64_t total = 0;
+  for (unsigned op = 0; op < 256; ++op) total += s_dsp1_unsupported[op];
+  fprintf(stream, "{\"snesrecomp_dsp1\":{\"compiled_backend\":\"%s\","
+      "\"unsupported_commands\":%llu,\"by_opcode\":{",
+      dsp1_build_implementation(), (unsigned long long)total);
+  int comma = 0;
+  for (unsigned op = 0; op < 256; ++op) if (s_dsp1_unsupported[op]) {
+    fprintf(stream, "%s\"%02x\":%llu", comma ? "," : "", op,
+        (unsigned long long)s_dsp1_unsupported[op]);
+    comma = 1;
+  }
+  fputs("},\"scope\":\"physical command refusals; all instances and speculative work\"}}\n", stream);
+}
+
 enum {
   kSnesMasterHz = 21477272,
   kDsp1Hz = 7600000,
@@ -533,11 +551,13 @@ static void dsp1_hle_fail(Dsp1 *d, uint8_t command) {
   d->r.sr.drc = 1;
   d->r.sr.drs = 0;
   d->r.sr.rqm = 0;
-  dsp1_hle_dump_host_trace(d);
-  fprintf(stderr,
-          "[dsp1] HLE stopped on unsupported or invalid command %02x; "
-          "rebuild with SNESRECOMP_DSP1_IMPL=LLE and provide firmware\n",
-          command);
+  if (++s_dsp1_unsupported[command] == 1) {
+    dsp1_hle_dump_host_trace(d);
+    fprintf(stderr,
+            "[dsp1] unsupported or invalid command %02x; counted, "
+            "protocol stopped (no original firmware fallback in this HLE build)\n",
+            command);
+  }
 }
 
 static int dsp1_hle_run_command(Dsp1 *d) {
