@@ -97,8 +97,18 @@ uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
 
 /* The beam (H in master clocks, V, whether its line is the short one) at
  * master clock `at`, either side of its last sync. */
+static int s_beam_hold;
 static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,
                                bool *short_out) {
+  /* Frame hosts deliberately hold the beam while servicing a boundary.
+   * Projecting the CPU's later clock here would bypass that hold for PPU
+   * access rules and incorrectly reject/remap the boundary's uploads. */
+  if (s_beam_hold) {
+    *h_out = snes->hPos;
+    *v_out = snes->vPos;
+    if (short_out) *short_out = snes_line_clocks(snes, snes->vPos, snes->fieldParity) == 1360u;
+    return;
+  }
   int64_t h = (int64_t)snes->hPos + (int64_t)(at - snes->beamMasterLast);
   int v = snes->vPos;
   bool parity = snes->fieldParity;
@@ -980,7 +990,6 @@ bool snes_irq_match_at_beam(const Snes *snes) {
  *
  * While held, beam-position reads ($2137/$4212) return the latch-point line;
  * that is exactly what a real handler racing its own splits would observe. */
-static int s_beam_hold;
 
 void snes_beam_hold(int hold) { s_beam_hold = hold; }
 
