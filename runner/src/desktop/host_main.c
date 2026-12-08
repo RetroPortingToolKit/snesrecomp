@@ -4838,9 +4838,63 @@ static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktop
 }
 /* A requested --replay-diagnostic exits 2 unless every recorded execution
  * matched, whichever path ended the host. */
+#if defined(SNESRECOMP_SETUP_HOST) && defined(_WIN32)
+/* A release whose front door is a companion launcher (any *.Companion.exe at
+ * the top of the pack): a setup build that was double-clicked opens that
+ * instead of showing recomp-ui, so a player only ever meets one launcher.
+ * Looks beside this exe and one folder up (packs keep the setup build in a
+ * subfolder). SNESRECOMP_NO_HANDOFF=1 keeps the setup host itself. */
+static int SetupHostOpenCompanion(void) {
+  const char *off = getenv("SNESRECOMP_NO_HANDOFF");
+  if (off && off[0] && off[0] != '0') return 0;
+  char dir[1100];
+  if (!snesrecomp_exe_dir_path(".", dir, sizeof(dir))) return 0;
+  for (int up = 0; up < 2; ++up) {
+    char pattern[1200];
+    snprintf(pattern, sizeof(pattern), "%s\\*.Companion.exe", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      FindClose(h);
+      char exe[1400], cmd[1500];
+      snprintf(exe, sizeof(exe), "%s\\%s", dir, fd.cFileName);
+      snprintf(cmd, sizeof(cmd), "\"%s\"", exe);
+      STARTUPINFOA si;
+      PROCESS_INFORMATION pi;
+      memset(&si, 0, sizeof(si));
+      memset(&pi, 0, sizeof(pi));
+      si.cb = sizeof(si);
+      if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) return 0;
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      return 1;
+    }
+    char *slash = strrchr(dir, '\\');
+    char *fslash = strrchr(dir, '/');
+    if (fslash && (!slash || fslash > slash)) slash = fslash;
+    if (!slash) break;
+    *slash = '\0';
+  }
+  return 0;
+}
+#endif
+
 int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) {
 #ifndef SNESRECOMP_APPLICATION_ID
 #define SNESRECOMP_APPLICATION_ID "snesrecomp"
+#endif
+#if defined(SNESRECOMP_SETUP_HOST) && defined(SNESRECOMP_HOST_HAS_CODEGEN)
+  /* The companion launcher builds the game through this, with no window:
+   * see snesrecomp_codegen_host_companion_build. */
+  if (argc >= 2 && strcmp(argv[1], "--companion-build") == 0) {
+    const char *rom = NULL;
+    for (int i = 2; i + 1 < argc; ++i)
+      if (strcmp(argv[i], "--rom") == 0) rom = argv[i + 1];
+    return snesrecomp_codegen_host_companion_build(game ? game->display_name : NULL, rom);
+  }
+#if defined(_WIN32)
+  if (argc <= 1 && SetupHostOpenCompanion()) return 0;
+#endif
 #endif
   /* --data-dir before the session log opens, so the log lands there too. */
   if (!snesrecomp_host_args_apply_data_dir(argc, argv)) return 2;

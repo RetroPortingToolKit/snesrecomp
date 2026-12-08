@@ -15,6 +15,12 @@
 #                      so nothing is downloaded on first run
 #   README.txt, VERSION  (--readme-extra FILE appends the game's own notes)
 #
+# --exe-subdir DIR puts the setup host, its assets/ and its shared libraries in
+# DIR/ instead of the top of the pack (runtime dirs/files stay at the top). A
+# release whose front door is a companion launcher uses it so the player sees
+# one program to start, not two. The setup host finds the source tree by
+# walking up from its own folder, so it builds the same from there.
+#
 # What never goes in: the ROM, src/gen/*.c, recomp/funcs.h, or anything else
 # derived from ROM bytes. That is enforced below, not assumed.
 #
@@ -25,7 +31,7 @@
 #       [--runtime-dir NAME]... [--runtime-file PATH]... \
 #       [--readme-extra FILE] [--rom-hint "My Game (USA).sfc"] \
 #       [--rom-sha256 HEX] [--rom-crc32 HEX] \
-#       [--embed-toolchain] [--toolchain-dir DIR] [--root DIR]
+#       [--embed-toolchain] [--toolchain-dir DIR] [--root DIR] [--exe-subdir DIR]
 #
 # Env: RELEASE_VERSION overrides the VERSION file. RETCOMM_TOOLCHAIN_DIR /
 # TOOLCHAIN_DIR name the pack for --embed-toolchain when --toolchain-dir is
@@ -53,6 +59,7 @@ TOOLCHAIN_DIR_ARG=""
 RUNTIME_DIRS=()
 RUNTIME_FILES=()
 README_EXTRA=""
+EXE_SUBDIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -72,6 +79,7 @@ while [[ $# -gt 0 ]]; do
     --no-embed-toolchain) EMBED_TOOLCHAIN=0; shift ;;
     --toolchain-dir) TOOLCHAIN_DIR_ARG="${2:?}"; shift 2 ;;
     --root) ROOT="${2:?}"; shift 2 ;;
+    --exe-subdir) EXE_SUBDIR="${2:?}"; shift 2 ;;
     *) echo "error: unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -129,13 +137,18 @@ fi
 
 rm -rf "${STAGE}"
 mkdir -p "${STAGE}"
-cp -a "${EXE}" "${STAGE}/"
-STAGE_EXE="${STAGE}/$(basename "${EXE}")"
+case "${EXE_SUBDIR}" in
+  /*|*..*) echo "error: --exe-subdir ${EXE_SUBDIR}: give a plain relative folder name" >&2; exit 2 ;;
+esac
+EXE_STAGE="${STAGE}${EXE_SUBDIR:+/${EXE_SUBDIR}}"
+mkdir -p "${EXE_STAGE}"
+cp -a "${EXE}" "${EXE_STAGE}/"
+STAGE_EXE="${EXE_STAGE}/$(basename "${EXE}")"
 
 # ── launcher assets + exe-relative runtime dirs ─────────────────────────────
 if [[ -d "${EXE_DIR}/assets/fonts" ]]; then
-  mkdir -p "${STAGE}/assets"
-  cp -a "${EXE_DIR}/assets/." "${STAGE}/assets/"
+  mkdir -p "${EXE_STAGE}/assets"
+  cp -a "${EXE_DIR}/assets/." "${EXE_STAGE}/assets/"
 else
   echo "error: ${EXE_DIR}/assets/fonts missing — the launcher would open with no text." >&2
   echo "  recomp_ui.cmake stages it POST_BUILD; rebuild ${EXE_NAME}." >&2
@@ -240,22 +253,26 @@ printf '%s\n' "${VERSION}" > "${STAGE}/VERSION"
   echo "recompiler, and the source code, and it builds the game on your machine"
   echo "from your own copy of the ROM. No ROM data is included or downloaded."
   echo
-  echo "First run:"
-  echo "  1. Start $(basename "${EXE}")."
-  if [[ "${EMBED_TOOLCHAIN}" -eq 1 ]]; then
-    echo "  2. The build tools are included (toolchain/); nothing to download."
-  else
-    echo "  2. Let it download the portable build tools (cmake-clang-v1, one time"
-    echo "     per machine, shared with other recompiled games), or point it at a"
-    echo "     cmake-clang-v1 zip you downloaded yourself."
+  # With --exe-subdir the setup host is not what the player starts (the
+  # companion launcher is), so the game's own notes carry the instructions.
+  if [[ -z "${EXE_SUBDIR}" ]]; then
+    echo "First run:"
+    echo "  1. Start $(basename "${EXE}")."
+    if [[ "${EMBED_TOOLCHAIN}" -eq 1 ]]; then
+      echo "  2. The build tools are included (toolchain/); nothing to download."
+    else
+      echo "  2. Let it download the portable build tools (cmake-clang-v1, one time"
+      echo "     per machine, shared with other recompiled games), or point it at a"
+      echo "     cmake-clang-v1 zip you downloaded yourself."
+    fi
+    echo "  3. Pick your ROM: ${ROM_HINT}"
+    if [[ -n "${ROM_CRC32}${ROM_SHA256}" ]]; then
+      [[ -n "${ROM_CRC32}"  ]] && echo "       CRC32   ${ROM_CRC32}"
+      [[ -n "${ROM_SHA256}" ]] && echo "       SHA-256 ${ROM_SHA256}"
+    fi
+    echo "  4. Generate & rebuild. The playable game is written to build/ and"
+    echo "     started for you; run it from there afterwards."
   fi
-  echo "  3. Pick your ROM: ${ROM_HINT}"
-  if [[ -n "${ROM_CRC32}${ROM_SHA256}" ]]; then
-    [[ -n "${ROM_CRC32}"  ]] && echo "       CRC32   ${ROM_CRC32}"
-    [[ -n "${ROM_SHA256}" ]] && echo "       SHA-256 ${ROM_SHA256}"
-  fi
-  echo "  4. Generate & rebuild. The playable game is written to build/ and"
-  echo "     started for you; run it from there afterwards."
   if [[ -n "${README_EXTRA}" ]]; then
     echo
     cat "${ROOT}/${README_EXTRA}"
