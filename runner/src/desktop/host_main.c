@@ -235,8 +235,8 @@ struct SpcPlayer *g_spc_player;
  * renderer needs a stable target for the whole field (and the raster IRQ
  * runs guest code in the middle of it). Sized for the runner's maximum
  * side-space budget. */
-static uint8_t g_my_pixels[kPpuMaxFrameWidth * 4 * 240];
-static uint8_t g_hires_pixels[kPpuMaxFrameWidth * 4 * 240];
+static uint8_t g_my_pixels[kPpuMaxFrameWidth * 4 * kSnesDesktopMaxFrameHeight];
+static uint8_t g_hires_pixels[kPpuMaxFrameWidth * 4 * kSnesDesktopMaxFrameHeight];
 static int g_present_horizontal_scale = 1;
 static uint8_t *g_hires_preview;
 static size_t g_hires_preview_capacity;
@@ -560,7 +560,7 @@ static int WindowBaseHeight(void) {
 
 static int g_last_drawable_width, g_last_drawable_height;
 static const char *g_active_config_file;
-static uint32_t g_enhanced_field[kSnesDesktopMaxFrameWidth * 240];
+static uint32_t g_enhanced_field[kSnesDesktopMaxFrameWidth * kSnesDesktopMaxFrameHeight];
 static bool g_enhanced_field_valid;
 static uint64_t s_enhanced_fields_produced;
 static uint64_t s_enhanced_compositions, s_game_compositions, s_ppu_compositions;
@@ -595,7 +595,7 @@ void snesrecomp_request_exit(void) {
 
 /* The last field actually presented, kept so an overlay can freeze the guest
  * and still have something to draw behind itself. Sized like g_my_pixels. */
-static uint8_t g_frozen_frame[kSnesDesktopMaxFrameWidth * 8 * 240];
+static uint8_t g_frozen_frame[kSnesDesktopMaxFrameWidth * 8 * kSnesDesktopMaxFrameHeight];
 static int g_frozen_w, g_frozen_h;
 /* The simulated frame the next present shows. Read by SNESRECOMP_SCREENSHOT
  * and by frame blending, which advances its kept frame once per simulated
@@ -608,7 +608,7 @@ static unsigned g_present_frame;
 #if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
 /* Compose where reads are cheap, then upload with a write-only row copy.
  * The frozen overlay snapshot and optional OSD/blend read this frame. */
-static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * 240];
+static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * kSnesDesktopMaxFrameHeight];
 #endif
 
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
@@ -887,7 +887,7 @@ static void PreparePpuFrame(void) {
     g_game->prepare_frame(drawable_width, drawable_height, &fw, &fh);
   int max_width = g_game->native_widescreen ? kPpuMaxFrameWidth : kSnesDesktopMaxFrameWidth;
   if (fw <= 0 || fw > max_width) fw = 256;
-  if (fh <= 0 || fh > 240) fh = 224;
+  if (fh <= 0 || fh > kSnesDesktopMaxFrameHeight) fh = 224;
   g_snes_width = fw;
   g_snes_height = fh;
   /* Native widescreen ports rasterize directly into the widened field. */
@@ -3052,6 +3052,9 @@ static void SetPixelShapeSet(void *ud, int v) {
   g_config.display_aspect = (uint8)SnesDisplayAspect_Clamp(v);
   g_config_dirty = true;
 }
+static int SetBlurBordersGet(void *ud) { (void)ud; return g_config.blur_borders; }
+static void SetBlurBordersSet(void *ud, int v) { (void)ud; g_config.blur_borders = v != 0; g_config_dirty = true; }
+static int SetBlurBordersDimmed(void *ud) { (void)ud; return g_config.output_method != kOutputMethod_OpenGL; }
 
 /* "NONE" then every assets/shaders/<name>.glslp beside the exe (the host runs
  * from the exe's folder), sorted by name; paths stay relative so the game
@@ -3196,6 +3199,13 @@ static void RegisterHostSettings(void) {
     it.kind = kSnesSetting_Choice; it.label = "PIXEL SHAPE";
     it.get = SetPixelShapeGet; it.set = SetPixelShapeSet; it.choices = kShapes; it.count = 3;
     it.help = "TV STRETCHES PIXELS LIKE A CRT DID. SQUARE KEEPS EVERY PIXEL SQUARE.";
+    snes_settings_menu_add(&it);
+  }
+  if (g_game->blur_borders_supported) {
+    memset(&it, 0, sizeof(it));
+    it.kind = kSnesSetting_Toggle; it.label = "BLURRED BORDERS";
+    it.get = SetBlurBordersGet; it.set = SetBlurBordersSet; it.dimmed = SetBlurBordersDimmed;
+    it.help = "FILLS THE BLACK BARS BESIDE THE PICTURE WITH A SOFT BLUR OF THE GAME. NEEDS OPENGL OUTPUT.";
     snes_settings_menu_add(&it);
   }
   if (g_game->shader_supported) {

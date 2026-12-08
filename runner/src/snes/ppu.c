@@ -73,6 +73,10 @@ static __declspec(thread) unsigned s_detached_line_depth;
 #else
 static _Thread_local unsigned s_detached_line_depth;
 #endif
+/* Detached lines normally skip the global WS shadow; a title that draws extra
+ * rows of its own field from a detached copy (FFMQ's zoomed-out view) turns
+ * it on around those lines (PpuSetDetachedWsShadow). Host thread only. */
+static bool s_detached_ws_shadow;
 
 #ifdef SNESRECOMP_INTERP_PROFILE
 static double g_ppu_sec_eval_ms = 0;
@@ -1050,6 +1054,8 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
     SnesHdCaptureLine(ppu->hdCapture, ppu, (unsigned)line);
 }
 
+void PpuSetDetachedWsShadow(bool on) { s_detached_ws_shadow = on; }
+
 void PpuDrawDetachedLine(Ppu *ppu, int line) {
   if (!s_pixels_requested) return;
   if (!ppu || (g_snes && ppu == g_snes->ppu) || line < 0 || line > 240)
@@ -1504,7 +1510,7 @@ static void PpuDrawBackground_4bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf,
   int tileadr = PPU_bgTileAdr(ppu, layer), pixel;
   int tileadr1 = tileadr + 7 - (y & 0x7), tileadr0 = tileadr + (y & 0x7);
   const uint16 *addr;
-  bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive(layer);
+  bool ws_shadow = (!s_detached_line_depth || s_detached_ws_shadow) && WsShadowLayerActive(layer);
 #define WS_TILE(t, sx) (ws_shadow ? WsShadowTile(layer, (sx), y, (uint16_t)ppu->hScroll[layer], (uint16_t)(tp - PpuRenderVram(ppu)), (uint16_t)(t)) : (uint32)(t))
   for (size_t windex = 0; windex < win.nr; windex++) {
     if (win.bits & (1 << windex))
@@ -1704,7 +1710,7 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
     const int left = win.edges[windex];
     const int right = win.edges[windex + 1];
     PpuZbufType *dstz = dstbuf->data + left + kPpuLineBorder;
-    const bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive((int)layer);
+    const bool ws_shadow = (!s_detached_line_depth || s_detached_ws_shadow) && WsShadowLayerActive((int)layer);
     for (int screen_x = left; screen_x < right; screen_x++, dstz++) {
       const int mx = mosaic ? PpuMosaicAt(ppu, screen_x) : screen_x;
       const int sx = mx + ppu->hScroll[layer];
@@ -1873,7 +1879,7 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
   const int opt_hrow = (opt_vscroll & opt_coord_mask) >> opt_shift;
   const int opt_vrow = ((opt_vscroll + 8) & opt_coord_mask) >> opt_shift;
   const uint16 enable = (uint16)(0x2000u << layer);
-  const bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive((int)layer);
+  const bool ws_shadow = (!s_detached_line_depth || s_detached_ws_shadow) && WsShadowLayerActive((int)layer);
 
   for (size_t windex = 0; windex < win.nr; windex++) {
     if (win.bits & (1 << windex))
@@ -2142,7 +2148,7 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu,
   int tileadr = PPU_bgTileAdr(ppu, layer), pixel;
   int tileadr1 = tileadr + 7 - (y & 0x7), tileadr0 = tileadr + (y & 0x7);
   const uint16 *addr;
-  bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive(layer);
+  bool ws_shadow = (!s_detached_line_depth || s_detached_ws_shadow) && WsShadowLayerActive(layer);
 #define WS_TILE(t, sx) (ws_shadow ? WsShadowTile(layer, (sx), y, (uint16_t)ppu->hScroll[layer], (uint16_t)(tp - PpuRenderVram(ppu)), (uint16_t)(t)) : (uint32)(t))
   for (size_t windex = 0; windex < win.nr; windex++) {
     if (win.bits & (1 << windex))

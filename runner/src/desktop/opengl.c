@@ -64,6 +64,58 @@ void snesrecomp_opengl_set_horizontal_scale(int scale) {
 }
 static unsigned int g_program, g_flash_program, g_VAO;
 static GlTextureWithSize g_texture;
+static GLuint g_blur_texture;
+
+/* Blurred borders: the bars beside (or above) the picture show the frame
+ * itself, shrunk to a few pixels, softened and darkened, then stretched over
+ * the whole window with linear filtering, so they take the scene's colours
+ * the way some console re-releases do. Drawn first; the picture goes on top. */
+enum { kBlurW = 16, kBlurH = 12 };
+static void DrawBlurredBorders(const uint32_t *src, int w, int h, int dw, int dh) {
+  if (!src || w <= 0 || h <= 0) return;
+  float acc[kBlurH][kBlurW][3];
+  for (int by = 0; by < kBlurH; by++)
+    for (int bx = 0; bx < kBlurW; bx++) {
+      const int x0 = bx * w / kBlurW, x1 = (bx + 1) * w / kBlurW;
+      const int y0 = by * h / kBlurH, y1 = (by + 1) * h / kBlurH;
+      unsigned r = 0, g = 0, b = 0, n = 0;
+      for (int y = y0; y < y1; y += 2)
+        for (int x = x0; x < x1; x += 2) {
+          const uint32_t p = src[(size_t)y * (size_t)w + (size_t)x];
+          r += (p >> 16) & 255; g += (p >> 8) & 255; b += p & 255; n++;
+        }
+      if (!n) n = 1;
+      acc[by][bx][0] = (float)r / n; acc[by][bx][1] = (float)g / n; acc[by][bx][2] = (float)b / n;
+    }
+  uint32_t out[kBlurH][kBlurW];
+  for (int by = 0; by < kBlurH; by++)
+    for (int bx = 0; bx < kBlurW; bx++) {
+      float s[3] = {0, 0, 0}, wsum = 0;
+      for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) {
+          const int yy = by + dy < 0 ? 0 : by + dy >= kBlurH ? kBlurH - 1 : by + dy;
+          const int xx = bx + dx < 0 ? 0 : bx + dx >= kBlurW ? kBlurW - 1 : bx + dx;
+          const float k = (dx ? 1.0f : 2.0f) * (dy ? 1.0f : 2.0f);
+          for (int c = 0; c < 3; c++) s[c] += acc[yy][xx][c] * k;
+          wsum += k;
+        }
+      const float dim = 0.55f / wsum;
+      out[by][bx] = 0xFF000000u | (uint32_t)(s[0] * dim) << 16 | (uint32_t)(s[1] * dim) << 8 | (uint32_t)(s[2] * dim);
+    }
+  if (!g_blur_texture) glGenTextures(1, &g_blur_texture);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, g_blur_texture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kBlurW, kBlurH, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, out);
+  glViewport(0, 0, dw, dh);
+  glUseProgram(g_program);
+  glUniform1i(glGetUniformLocation(g_program, "exactNearest"), 0);
+  glBindVertexArray(g_VAO);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
 static GlslShader *g_glsl_shader;
 int snesrecomp_opengl_shader_loaded(void) {return g_glsl_shader!=NULL;}
 static SnesHdGpu *g_hd_gpu;
@@ -553,6 +605,14 @@ static void OpenGLRenderer_EndDraw(void) {
 
   glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT);
+
+  if (g_config.blur_borders &&
+      (viewport.width < drawable_width || viewport.height < drawable_height)) {
+    DrawBlurredBorders((const uint32_t *)g_screen_buffer, g_draw_width, g_draw_height,
+                       drawable_width, drawable_height);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, image.gl_texture);
+  }
 
   if (g_glsl_shader == NULL) {
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
