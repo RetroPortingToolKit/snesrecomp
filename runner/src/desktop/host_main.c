@@ -3884,8 +3884,6 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   for (int seat = 0; seat < RECOMP_LAUNCHER_MAX_PLAYERS; ++seat)
     ls->deadzone[seat] = (ConfigPlayerDeadzone(seat) * 100 + 32767 / 2) / 32767;
   ls->skip_launcher = g_config.skip_launcher;
-  ls->show_fps      = (in_session ? snes_osd_fps_visible()
-                                  : g_config.display_perf_title) ? 1 : 0;
   ls->msu1_enabled  = 0;
   /* Display rows the framework host wires (see FrameBlendConfigure,
    * RendererApply, the vsync flags at presenter creation, and
@@ -3964,7 +3962,6 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
   gi->has_rewind_depth = game->rewind_settings ? 1 : 0;
   gi->has_run_ahead    = !g_game->run_ahead_unsupported;   /* the runtime snapshots a machine in a frame */
   gi->has_vsync        = 1;
-  gi->has_show_fps     = 1;
   gi->has_renderer     = 1;
   RendererEnumerate();
   gi->renderer_labels  = g_renderer_label_ptr;
@@ -4089,7 +4086,6 @@ static void LauncherCommit(const RecompLauncherCSettings *ls, const char *config
   for (int seat = 0; seat < kSnesHostPadSeats && seat < RECOMP_LAUNCHER_MAX_PLAYERS; ++seat)
     g_config.gamepad_deadzone_player[seat] = (ls->deadzone[seat] * 32767 + 50) / 100;
   g_config.skip_launcher       = ls->skip_launcher != 0;
-  g_config.display_perf_title  = ls->show_fps != 0;
   g_config.frame_blend         = ls->frame_blend != 0;
   g_config.run_ahead           = ls->run_ahead;
   if (game->rewind_settings) {
@@ -5362,7 +5358,7 @@ error_reading:;
           now-observation_iteration,cpu>=0 && observation_cpu>=0?cpu-observation_cpu:-1,-1,NULL);
       observation_iteration=now;observation_cpu=cpu;
     }
-    SnesReviewPoll(MonotonicSeconds(), frameCtr, g_netplay_session != NULL);
+    SnesReviewPoll(MonotonicSeconds(), frameCtr, g_netplay_session != 0);
     if (!g_netplay_session) {
       int control = debug_server_consume_runtime_control();
       if (control == 3) { SnesReviewPublish(frameCtr, g_paused); exit_reason = "runtime quit request"; break; }
