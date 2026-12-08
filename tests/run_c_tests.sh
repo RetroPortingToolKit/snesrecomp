@@ -630,6 +630,7 @@ echo "=== Per-clock S-DSP voice state before key-on ==="
     -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/audio/dsp_clock_voice_test.c" \
+    "$ROOT/runner/src/execution_mode.c" \
     "$ROOT/runner/src/snes/dsp.c" \
     "$ROOT/runner/src/snes/dsp_clock.c" \
     "$ROOT/runner/src/snes/dsp_shadow.c" \
@@ -657,6 +658,7 @@ echo "=== SPC700 / S-DSP shared RAM at the access cycle ==="
     -Wno-error=unknown-pragmas -Wno-error=comment \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/audio/apu_ram_dsp_timing_test.c" \
+    "$ROOT/runner/src/execution_mode.c" \
     "$ROOT/runner/src/snes/apu.c" \
     "$ROOT/runner/src/snes/spc.c" \
     "$ROOT/runner/src/snes/dsp.c" \
