@@ -239,46 +239,75 @@ int main(void) {
     fails += check(cart_getRomPtr(&cart, 0x00, 0x8000) == g_test_rom,
                    "LoROM pointer preserves historical half-bank mapping");
 
+    /* LoROM DSP board: battery RAM in the usual $70-$7D window; the DSP port
+     * is $20-$3F/$A0-$BF:$8000-$FFFF up to 1 MB of ROM and
+     * $60-$6F/$E0-$EF:$0000-$7FFF above it, with A14 selecting DR/SR. */
     cart.type = CART_DSP1;
     cart.ramSize = 0x800;
     g_sram_size = 0x800;
     sram[0x0123] = 0x78;
     sram[0x0124] = 0x56;
-    fails += check(cpu_read16(&cpu, 0x20, 0x6123) == 0x5678,
-                   "SHVC-1K1X SRAM uses the $20-$3F:$6000 window");
-    fails += check(cpu_read16(&cpu, 0xa0, 0x6923) == 0x5678,
-                   "SHVC-1K1X SRAM mirrors by address and bank");
-    cart_write(&cart, 0x3f, 0x67ff, 0xa5);
-    fails += check(cart_read(&cart, 0xbf, 0x6fff) == 0xa5,
-                   "cart bus mirrors SHVC-1K1X SRAM");
-    fails += check(cart_getRomPtr(&cart, 0x00, 0x6000) == NULL,
-                   "DSP-1 host-port window is not a ROM pointer");
-    fails += check(cart_getRomPtr(&cart, 0x20, 0x6000) == NULL,
-                   "SHVC-1K1X SRAM window is not a ROM pointer");
-    fails += check(cart_getRomPtr(&cart, 0x20, 0x8000) ==
-                       g_test_rom + 0x100000,
-                   "SHVC-1K1X upper half-bank remains ROM");
-    fails += check(cart_is_dsp1_window(&cart, 0x00, 0x6000),
-                   "DSP-1 host-port decode");
-    fails += check(cart_dsp1_register(0x6000) == 0 &&
-                       cart_dsp1_register(0x6fff) == 0,
-                   "DSP-1 $6000-$6fff selects the data register");
-    fails += check(cart_dsp1_register(0x7000) == 1 &&
-                       cart_dsp1_register(0x7fff) == 1,
-                   "DSP-1 $7000-$7fff selects the status register");
-    fails += check(cart_is_dsp1_sram_window(&cart, 0x20, 0x6000),
-                   "SHVC-1K1X SRAM decode");
-    fails += check(!cart_is_dsp1_window(&cart, 0x20, 0x8000),
-                   "SHVC-1K1X ROM is not mistaken for a DSP port");
+    fails += check(cpu_read16(&cpu, 0x70, 0x0123) == 0x5678,
+                   "LoROM DSP SRAM uses the $70-$7D window");
+    fails += check(cpu_read16(&cpu, 0xf0, 0x0923) == 0x5678,
+                   "LoROM DSP SRAM mirrors by address and bank");
+    cart_write(&cart, 0x7d, 0x07ff, 0xa5);
+    fails += check(cart_read(&cart, 0xf0, 0x7fff) == 0xa5,
+                   "cart bus mirrors LoROM DSP SRAM");
+    fails += check(!cart_is_dsp1_sram_window(&cart, 0x20, 0x6000),
+                   "LoROM DSP has no $20-$3F:$6000 SRAM window");
+    fails += check(cart_getRomPtr(&cart, 0x70, 0x0000) == NULL,
+                   "LoROM DSP SRAM window is not a ROM pointer");
+
+    cart.romSize = 0x100000;
+    fails += check(cart_is_dsp1_window(&cart, 0x20, 0x8000) &&
+                       cart_is_dsp1_window(&cart, 0xbf, 0xffff),
+                   "1 MB LoROM DSP port at $20-$3F/$A0-$BF:$8000-$FFFF");
+    fails += check(!cart_is_dsp1_window(&cart, 0x00, 0x6000) &&
+                       !cart_is_dsp1_window(&cart, 0x1f, 0x8000) &&
+                       !cart_is_dsp1_window(&cart, 0x60, 0x0000),
+                   "1 MB LoROM DSP port is nowhere else");
+    fails += check(cart_getRomPtr(&cart, 0x20, 0x8000) == NULL,
+                   "1 MB LoROM DSP port is not a ROM pointer");
+    fails += check(cart_getRomPtr(&cart, 0x1f, 0x8000) ==
+                       g_test_rom + 0xf8000,
+                   "1 MB LoROM DSP keeps ROM below the port");
+    fails += check(cart_dsp1_register(&cart, 0x8000) == 0 &&
+                       cart_dsp1_register(&cart, 0xbfff) == 0,
+                   "LoROM DSP $8000-$BFFF selects the data register");
+    fails += check(cart_dsp1_register(&cart, 0xc000) == 1 &&
+                       cart_dsp1_register(&cart, 0xffff) == 1,
+                   "LoROM DSP $C000-$FFFF selects the status register");
+
+    cart.romSize = 0x200000;
+    fails += check(cart_is_dsp1_window(&cart, 0x60, 0x0000) &&
+                       cart_is_dsp1_window(&cart, 0xef, 0x7fff),
+                   "2 MB LoROM DSP port at $60-$6F/$E0-$EF:$0000-$7FFF");
+    fails += check(!cart_is_dsp1_window(&cart, 0x20, 0x8000) &&
+                       !cart_is_dsp1_window(&cart, 0x60, 0x8000),
+                   "2 MB LoROM DSP keeps ROM at $20-$3F and $60:$8000");
+    fails += check(cart_dsp1_register(&cart, 0x0000) == 0 &&
+                       cart_dsp1_register(&cart, 0x4000) == 1,
+                   "2 MB LoROM DSP selects registers by A14");
+    cart.romSize = (int)sizeof g_test_rom;
 
     cart.type = CART_DSP1_HIROM;
     fails += check(cart_getRomPtr(&cart, 0xc0, 0x1234) ==
                        g_test_rom + 0x1234,
-                   "converted SMK DSP-1 cart uses HiROM ROM translation");
+                   "HiROM DSP cart uses HiROM ROM translation");
     fails += check(cart_getRomPtr(&cart, 0x00, 0x6000) == NULL,
-                   "converted SMK keeps the DSP-1 host port");
+                   "HiROM DSP port is not a ROM pointer");
     fails += check(cart_getRomPtr(&cart, 0x20, 0x6000) == NULL,
-                   "converted SMK keeps the DSP-1 SRAM window");
+                   "HiROM DSP SRAM window is not a ROM pointer");
+    fails += check(cart_is_dsp1_window(&cart, 0x00, 0x6000) &&
+                       cart_is_dsp1_window(&cart, 0x9f, 0x7fff) &&
+                       !cart_is_dsp1_window(&cart, 0x20, 0x6000),
+                   "HiROM DSP port at $00-$1F/$80-$9F:$6000-$7FFF");
+    fails += check(cart_dsp1_register(&cart, 0x6fff) == 0 &&
+                       cart_dsp1_register(&cart, 0x7000) == 1,
+                   "HiROM DSP selects registers by A12");
+    fails += check(cart_is_dsp1_sram_window(&cart, 0xa0, 0x6000),
+                   "HiROM DSP SRAM at $20-$3F/$A0-$BF:$6000-$7FFF");
 
     /* ROM mirroring wraps by the image size: power-of-two images by mask,
      * others (3 MiB, 1.5 MiB) by the remainder, as before. */

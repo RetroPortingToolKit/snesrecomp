@@ -162,9 +162,9 @@ uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
       break;
     }
     case CART_DSP1: {
-      if (cart_is_dsp1_window(cart, bank, adr) ||
-          (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr)))
-        return NULL;
+      if (cart_is_dsp1_window(cart, bank, adr)) return NULL;
+      if ((((bank >= 0x70 && bank < 0x7e) || bank >= 0xf0)) &&
+          adr < 0x8000 && cart->ramSize > 0) return NULL;
       uint8_t canonical = bank & 0x7f;
       if (adr < 0x8000 && canonical < 0x40) return NULL;
       off = ((uint32_t)canonical << 15) | (adr & 0x7fff);
@@ -258,7 +258,7 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
     case CART_DSP1_HIROM:
       cart_sync_coprocessors(cart, cart_master_clock(cart));
       if (cart_is_dsp1_window(cart, bank, adr))
-        return dsp1_read(cart->dsp1, cart_dsp1_register(adr));
+        return dsp1_read(cart->dsp1, cart_dsp1_register(cart, adr));
       if (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr))
         return cart->ram[(adr & 0x1fff) & (cart->ramSize - 1)];
       return cart->type == CART_DSP1_HIROM
@@ -342,7 +342,7 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
     case CART_DSP1_HIROM:
       cart_sync_coprocessors(cart, cart_master_clock(cart));
       if (cart_is_dsp1_window(cart, bank, adr))
-        dsp1_write(cart->dsp1, cart_dsp1_register(adr), val);
+        dsp1_write(cart->dsp1, cart_dsp1_register(cart, adr), val);
       else if (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr))
         cart->ram[(adr & 0x1fff) & (cart->ramSize - 1)] = val;
       else if (cart->type == CART_DSP1_HIROM)

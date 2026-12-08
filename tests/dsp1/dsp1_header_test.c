@@ -104,6 +104,18 @@ int main(void) {
   fails += check(!snes_loadRom(&snes, rom, sizeof rom),
                  "other NEC DSP board signatures require explicit support");
 
+  /* $30/$05 is DSP-1 on a fast LoROM board unless the developer id ($FFDA)
+   * is $B2, which marks DSP-3. */
+  loaded_type = 0;
+  make_lorom_header(rom, 0x30, 0x05);
+  fails += check(snes_loadRom(&snes, rom, sizeof rom) &&
+                     loaded_type == CART_DSP1,
+                 "$30/$05 header loads as LoROM DSP-1");
+  make_lorom_header(rom, 0x30, 0x05);
+  rom[0x7fda] = 0xb2;
+  fails += check(!snes_loadRom(&snes, rom, sizeof rom),
+                 "$30/$05 with developer id $B2 (DSP-3) is rejected");
+
   if (fails) return 1;
   puts("dsp1_header_test: PASS");
   return 0;

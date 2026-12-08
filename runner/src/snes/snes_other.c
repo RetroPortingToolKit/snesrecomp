@@ -100,16 +100,18 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
   if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor == 0x10)
     headers[used].cartType = CART_CX4;
   /* The high cartridge-type nibble identifies the NEC DSP family, not the
-   * firmware. The board comes from the header alone: map mode $20 with type
-   * $03 is the LoROM DSP-1 board below; HiROM map modes ($21, $31) with type
-   * $03 or $05 are the HiROM DSP-1 board (DSP at $00-1F/$80-9F:$6000-7FFF,
-   * battery RAM at $20-3F/$A0-BF:$6000-7FFF). DSP-2/3/4 use LoROM encodings
-   * with different firmware and/or maps and are still refused. */
+   * firmware. The board comes from the header alone (cart.h has the maps):
+   * LoROM map mode $20 with type $03, or $30 with type $05 (developer id other
+   * than $B2), is the LoROM DSP-1 board; HiROM map modes ($21, $31) with type
+   * $03 or $05 are the HiROM DSP-1 board. The other LoROM signatures ($20/$05,
+   * $30/$03, $30/$05 with developer id $B2) are DSP-2/3/4, which run other
+   * firmware, and are still refused. */
   bool has_nec_dsp = headers[used].coprocessor == 0 &&
                      (headers[used].chips == 3 || headers[used].chips == 5);
-  bool has_dsp1_lorom = has_nec_dsp && headers[used].speed == 2 &&
-                          headers[used].type == 0 &&
-                          headers[used].chips == 3;
+  bool has_dsp1_lorom = has_nec_dsp && headers[used].type == 0 &&
+                        ((headers[used].speed == 2 && headers[used].chips == 3) ||
+                         (headers[used].speed == 3 && headers[used].chips == 5 &&
+                          headers[used].maker != 0xb2));
   bool has_dsp1_hirom = has_nec_dsp && headers[used].type == 1 &&
                             (headers[used].speed == 2 ||
                              headers[used].speed == 3);
