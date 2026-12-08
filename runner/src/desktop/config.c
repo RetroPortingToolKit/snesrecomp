@@ -34,6 +34,8 @@ static bool s_state_menu_defaults;
  * binding. See ParseKeyArray. */
 static bool s_keymap_migrated;
 bool ConfigKeyMapMigrated(void) { return s_keymap_migrated; }
+static bool s_rewind_key_migrated;
+bool ConfigRewindKeyMigrated(void) { return s_rewind_key_migrated; }
 static bool s_deadzone_migrated;
 bool ConfigDeadzoneMigrated(void) { return s_deadzone_migrated; }
 /* Set per player when [Controller] SourceP1/SourceP2 was actually present. */
@@ -84,9 +86,13 @@ static uint16 kDefaultKbdControls[kKeys_Total] = {
    * into either overlay unless the port's config.ini said otherwise -- and
    * Super Metroid's did not, so its rewind could not be opened at all. F11
    * and F12 collide with nothing in this table. A port's [KeyMap] can still
-   * move them. */
+   * move them. Rewind was F12 until 2026-12-08, but F12 is Steam's
+   * screenshot key: a player taking a screenshot in a game launched from
+   * Steam opened the rewind strip instead. Backspace (bsnes' and Mesen's
+   * rewind key) collides with nothing here either; a config.ini still
+   * saying the old generated "Rewind = F12" is moved over once. */
   _(SDLK_F11),
-  _(SDLK_F12),
+  _(SDLK_BACKSPACE),
   /* Desktop capture has its own key, without taking a state/rewind F-key. */
 #if defined(__ANDROID__) || SNESRECOMP_SDL_GLES2_ONLY
   N,
@@ -246,6 +252,12 @@ static void ParseKeyArray(char *value, int cmd, int size) {
      * Migrate those two defaults without rewriting the user's config. */
     if (s_state_menu_defaults && !key_with_mod && cmd == kKeys_Load + 6 && key == SDLK_F7) key = SDLK_F11;
     if (s_state_menu_defaults && !key_with_mod && cmd == kKeys_Load + 7 && key == SDLK_F8) key = SDLK_F12;
+    /* Rewind's former default F12 is Steam's screenshot key (see the
+     * defaults table): the generated line moves to Backspace, rewritten
+     * once. Any other binding, F12 with a modifier included, is kept. */
+    if (!s_state_menu_defaults && !key_with_mod && cmd == kKeys_Rewind && key == SDLK_F12) {
+      key = SDLK_BACKSPACE; s_rewind_key_migrated = true;
+    }
     /* Volume keys. The config.ini this host wrote on a first launch said
      * "VolumeUp = Shift+=" / "VolumeDown = Shift+-" for years; the defaults
      * are Keypad + / Keypad - now (they collide with nothing, and Shift+=
@@ -1092,6 +1104,7 @@ void WriteConfigFile(const char *filename) {
     { "Rewind",     "Interval" },
     /* Only after a migration (see ParseKeyArray): [KeyMap] is otherwise the
      * player's, and left exactly as written. */
+    { "KeyMap",     "Rewind" },
     { "KeyMap",     "VolumeUp" },
     { "KeyMap",     "VolumeDown" },
   };
@@ -1191,6 +1204,8 @@ void WriteConfigFile(const char *filename) {
     CfgSkip(kvs, N, "Rewind", "Depth");
     CfgSkip(kvs, N, "Rewind", "Interval");
   }
+  if (s_rewind_key_migrated) CfgSet(kvs, N, "KeyMap", "Rewind", "%s", "Backspace");
+  else CfgSkip(kvs, N, "KeyMap", "Rewind");
   if (s_keymap_migrated) {
     CfgSet(kvs, N, "KeyMap", "VolumeUp", "%s", "Keypad +");
     CfgSet(kvs, N, "KeyMap", "VolumeDown", "%s", "Keypad -");

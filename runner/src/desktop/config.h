@@ -274,6 +274,7 @@ bool ConfigKeyMapMigrated(void);
 /* True when the file carried the former generated GamepadDeadzone (10000 raw
  * units, 30%) and it was read as the current default instead. The caller
  * rewrites config.ini once so the file says what the game is using. */
+bool ConfigRewindKeyMigrated(void);
 bool ConfigDeadzoneMigrated(void);
 
 /* True when config.ini actually named [Controller] SourceP<player+1>. A file

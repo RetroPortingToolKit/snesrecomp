@@ -73,6 +73,7 @@
 #include "snes/tier2_capture.h"
 #include "framedump.h"
 #include "state_dump.h"
+#include "blur_borders.h"
 #include "config.h"
 #include "display_aspect.h"
 #include "crc32.h"
@@ -3059,7 +3060,7 @@ static void SetPixelShapeSet(void *ud, int v) {
 }
 static int SetBlurBordersGet(void *ud) { (void)ud; return g_config.blur_borders; }
 static void SetBlurBordersSet(void *ud, int v) { (void)ud; g_config.blur_borders = v != 0; g_config_dirty = true; }
-static int SetBlurBordersDimmed(void *ud) { (void)ud; return g_config.output_method != kOutputMethod_OpenGL; }
+static int SetBlurBordersDimmed(void *ud) { (void)ud; return 0; }   /* every presenter draws it */
 
 /* "NONE" then every assets/shaders/<name>.glslp beside the exe (the host runs
  * from the exe's folder), sorted by name; paths stay relative so the game
@@ -3210,7 +3211,7 @@ static void RegisterHostSettings(void) {
     memset(&it, 0, sizeof(it));
     it.kind = kSnesSetting_Toggle; it.label = "BLURRED BORDERS";
     it.get = SetBlurBordersGet; it.set = SetBlurBordersSet; it.dimmed = SetBlurBordersDimmed;
-    it.help = "FILLS THE BLACK BARS BESIDE THE PICTURE WITH A SOFT BLUR OF THE GAME. NEEDS OPENGL OUTPUT.";
+    it.help = "FILLS THE BLACK BARS BESIDE THE PICTURE WITH A SOFT BLUR OF THE GAME.";
     snes_settings_menu_add(&it);
   }
   if (g_game->shader_supported) {
@@ -3517,6 +3518,13 @@ static SDL_Renderer *g_renderer;
 static SDL_Texture *g_texture;
 static SDL_Rect g_sdl_renderer_rect;
 static SDL_Rect g_sdl_present_rect;
+/* Blurred borders on the SDL renderer (Direct3D, Metal, software): the
+ * frame's locked pixels, read at EndDraw before the unlock, and a small
+ * texture stretched under the picture (blur_borders.h). */
+static uint8 *g_sdl_locked_pixels;
+static int g_sdl_locked_pitch;
+static SDL_Texture *g_blur_sdl_texture;
+enum { kBlurSdlW = 128, kBlurSdlH = 96 };
 
 void snesrecomp_desktop_audio_diagnostics(int enabled,
     const SnesDesktopHostFrameStats *frame, int final_snapshot) {
@@ -3599,6 +3607,8 @@ static bool SdlRenderer_Init(SDL_Window *window) {
 }
 
 static void SdlRenderer_Destroy(void) {
+  if (g_blur_sdl_texture) SDL_DestroyTexture(g_blur_sdl_texture);
+  g_blur_sdl_texture = NULL;
   SDL_DestroyTexture(g_texture);
   SDL_DestroyRenderer(g_renderer);
 }
@@ -3645,7 +3655,47 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
     *pixels = NULL;
     return;
   }
+  g_sdl_locked_pixels = *pixels;
+  g_sdl_locked_pitch = *pitch;
   ProfileEnd(SNES_HOST_TEXTURE_LOCK,lock_start);
+}
+
+/* Bars around the picture: the whole output is not covered by it. */
+static bool SdlBlurWanted(void) {
+  if (!g_config.blur_borders || !g_sdl_locked_pixels) return false;
+  int ow = 0, oh = 0;
+  SdlRenderer_GetOutputSize(&ow, &oh);
+  return g_sdl_present_rect.w < ow || g_sdl_present_rect.h < oh;
+}
+
+/* Reads the locked frame (call before SDL_UnlockTexture). */
+static bool SdlBlurPrepare(uint32 *pixels) {
+  const int w = g_sdl_renderer_rect.w, h = g_sdl_renderer_rect.h;
+  if (w <= 0 || h <= 0 || g_sdl_locked_pitch < w * 4) return false;
+  uint32_t small[kBlurH][kBlurW];
+  SnesBlurBorders_Compute((const uint32_t *)g_sdl_locked_pixels, g_sdl_locked_pitch / 4, w, h, small);
+  SnesBlurBorders_Upsample(small, pixels, kBlurSdlW, kBlurSdlH);
+  return true;
+}
+
+static void SdlBlurDraw(const uint32 *pixels) {
+  if (!g_blur_sdl_texture) {
+    /* SDL2 takes linear filtering from a hint read when a texture is made;
+     * SDL3 per texture. Either way the blur is always smooth. */
+#if !SNESRECOMP_SDL3
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+#endif
+    g_blur_sdl_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_STATIC, kBlurSdlW, kBlurSdlH);
+#if !SNESRECOMP_SDL3
+    snesrecomp_sdl_set_texture_linear(g_texture, g_config.linear_filtering);
+#endif
+    if (!g_blur_sdl_texture) return;
+    snesrecomp_sdl_set_texture_linear(g_blur_sdl_texture, true);
+    snesrecomp_sdl_set_texture_opaque(g_blur_sdl_texture);
+  }
+  SDL_UpdateTexture(g_blur_sdl_texture, NULL, pixels, kBlurSdlW * 4);
+  snesrecomp_sdl_render_texture(g_renderer, g_blur_sdl_texture, NULL, NULL);
 }
 
 static void CaptureSdlFrame(uint32 frame) {
@@ -3681,6 +3731,9 @@ static void CaptureSdlFrame(uint32 frame) {
 }
 
 static void SdlRenderer_EndDraw(void) {
+  static uint32 blur[kBlurSdlW * kBlurSdlH];
+  const bool blurred = !g_present_unseen && SdlBlurWanted() && SdlBlurPrepare(blur);
+  g_sdl_locked_pixels = NULL;
   HostProfileToken phase=ProfileStart();
   SDL_UnlockTexture(g_texture);
   ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);
@@ -3692,6 +3745,7 @@ static void SdlRenderer_EndDraw(void) {
   if (g_present_unseen) return;
   phase=ProfileStart();
   SDL_RenderClear(g_renderer);
+  if (blurred) SdlBlurDraw(blur);
   ProfileEnd(SNES_HOST_CLEAR,phase);phase=ProfileStart();
   /* SDL3's SDL_RenderTexture takes SDL_FRect, not SDL_Rect. */
   snesrecomp_sdl_render_texture(g_renderer, g_texture, &g_sdl_renderer_rect,
@@ -5000,7 +5054,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       { "OpenLauncher", kKeys_OpenLauncher }, { "SettingsMenu", kKeys_SettingsMenu },
     };
     static const SDL_Keycode kKeys[] = {
-      SDLK_KP_PLUS, SDLK_KP_MINUS, SDLK_F11, SDLK_F12, SDLK_f, SDLK_p, SDLK_EQUALS, SDLK_MINUS,
+      SDLK_KP_PLUS, SDLK_KP_MINUS, SDLK_F11, SDLK_F12, SDLK_BACKSPACE, SDLK_f, SDLK_p, SDLK_EQUALS, SDLK_MINUS,
       SDLK_F7, SDLK_F8, SDLK_r, SDLK_l, SDLK_ESCAPE,
     };
     for (size_t i = 0; i < sizeof(kProbe) / sizeof(kProbe[0]); i++) {
@@ -5025,6 +5079,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
      * is the current one and the file is made to agree, once. */
     host_report_breadcrumb("config: VolumeUp/VolumeDown moved from Shift+= / Shift+- "
                            "to Keypad + / Keypad - (rewriting config.ini)");
+    WriteConfigFile(config_file);
+  }
+  if (ConfigRewindKeyMigrated()) {
+    host_report_breadcrumb("config: Rewind moved from F12 (Steam's screenshot key) to Backspace "
+                           "(rewriting config.ini)");
     WriteConfigFile(config_file);
   }
   if (ConfigDeadzoneMigrated()) {
@@ -7109,7 +7168,7 @@ static const char kDefaultConfigIniContent[] =
   "DisplayPerf = f\n"
   "ToggleRenderer = r\n"
   "SaveStateMenu = F11\n"
-  "Rewind = F12\n"
+  "Rewind = Backspace\n"
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   "Screenshot = PrintScreen\n"
 #endif
