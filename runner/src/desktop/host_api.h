@@ -36,6 +36,13 @@ bool snesrecomp_host_frame_is_live(void);
 /* The shared presentation clock's interpolation fraction, for custom surfaces. */
 double snesrecomp_host_present_alpha(void);
 
+/* Whether a local gamepad seat (0 or 1) holds its L2 (right == 0) or R2
+ * (right != 0) trigger past the digital threshold. The SNES pad has no such
+ * buttons, so a game can use them for its own host-side features (e.g. a
+ * hold-to-run) without stealing a button the game reads. Live host state:
+ * not part of the latched input, replays or netplay. */
+bool snesrecomp_host_pad_trigger_held(int seat, int right);
+
 /* Request a normal application shutdown at the host's next event poll.
  * Returns to the caller; configuration, SRAM and host resources follow the
  * same shutdown path as closing the window. Call after SDL initialization.
