@@ -1438,7 +1438,10 @@ static void aot_resume_note_return(uint32_t pc24, uint16_t sp) {
 
 /* Where a resumed frame's return went: its return frame, still in memory at
  * entry_s + 1 after the RTS/RTL popped it (rewritten by an inline-argument
- * callee, as the RTS saw it). A JSR frame returns to the bank it ran in. */
+ * callee, as the RTS saw it). An RTL takes its bank from that frame; an RTS
+ * keeps the program bank in effect when it ran, which is not the caller's when
+ * the callee left it by JML (a hook that JMLs back into the other half of a
+ * LoROM mirror, $01 <-> $81, and returns there: SlowROM vs FastROM). */
 static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hrv,
                                      uint32_t pc24);
 
@@ -3680,8 +3683,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         return 1;
                     }
                 }
-                in.k  = (uint8)((ret >> 16) & 0xFF);
+                /* An RTS returns in the program bank in effect when it ran,
+                 * which the callee may have changed by JML (in.k holds it
+                 * from the sync above); an RTL's comes from its frame. */
+                if (_fs == 3) in.k = (uint8)((ret >> 16) & 0xFF);
                 in.pc = (uint16)(ret & 0xFFFF);
+                edge_expect = ((uint32_t)in.k << 16) | in.pc;
                 /* Resume-task mode: a successful bounce is forward progress
                  * (incl. a bounced yield that just slept a frame on its fiber);
                  * the cap should only catch interp-side wedges, not bound the
