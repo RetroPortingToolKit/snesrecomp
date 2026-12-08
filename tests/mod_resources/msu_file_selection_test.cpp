@@ -82,5 +82,11 @@ int main(int argc, char **argv) {
     assert(SNESRecomp::mod_runtime_commit());
     const char *value = getenv("SNESRECOMP_MSU1"); assert(!value || !*value);
     initialize(); assert(std::string(get("test.msu").path) == r.path);
+    // With no pack selected, a value the user exported is left alone (the
+    // runner then enables MSU-1 beside the ROM); a pack's own value is not.
+    setenv("SNESRECOMP_MSU1", "1", 1);
+    assert(SNESRecomp::mod_runtime_commit());
+    assert(getenv("SNESRECOMP_MSU1") && std::string(getenv("SNESRECOMP_MSU1")) == "1");
+    unsetenv("SNESRECOMP_MSU1");
     puts("MSU resource file picker metadata, saved folder/file choices, validation, commit and disabled controls passed");
 }
