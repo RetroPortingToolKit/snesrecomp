@@ -113,7 +113,7 @@ void debug_server_set_game_command_handler(DebugServerGameCommandHandler handler
 void debug_server_on_reg_write(uint16_t adr, uint8_t val);
 
 // VRAM byte-write trace. Call from every path that mutates ppu->vram —
-// ppu_write $2118/$2119 cases, WriteVramWord, and any hand-written code
+// ppu_write $2118/$2119 cases and any hand-written code
 // that writes g_ppu->vram directly (e.g. LoadStripeImage_UploadToVRAM).
 // byte_addr is the byte address into the 64KB VRAM (0..$FFFF); $2118
 // targets even bytes, $2119 odd. Default-armed for the full byte range

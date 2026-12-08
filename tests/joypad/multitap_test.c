@@ -66,6 +66,10 @@ static void reset_all(Snes *s, int tap0, int tap1)
   joypad_set_multitap(0, tap0);
   joypad_set_multitap(1, tap1);
   joypad_reset_state();
+  /* Plug state is host setup and survives a reset: start each test with
+   * every seat plugged. */
+  for (int i = 0; i < SNES_MAX_PLAYERS; i++)
+    joypad_set_connected(i, 1);
   /* IOBit high on both ports = first pad pair, the normal resting state. */
   joypad_write_iobit(s, 0xc0);
 }

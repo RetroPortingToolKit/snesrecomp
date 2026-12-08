@@ -38,9 +38,36 @@ The runner renders one 60 Hz audio block at a time. MSU-1 therefore consumes
 the host block size. This keeps PCM playback on the same block clock as the
 S-DSP while allowing different host output rates.
 
+## Enable selection
+
+Select an MSU pack through the Mods catalog. A file beside the ROM does not
+override a saved Off choice. Developer environment selections remain supported:
+
+1. `SNESRECOMP_MSU1=0|off|false|no|none`: disabled.
+2. A selected pack (the catalog resource `snes.msu1.pack`) or an explicit
+   `SNESRECOMP_MSU1=<path>`: that base, never the ROM's.
+3. `SNESRECOMP_MSU1=1|on|auto`: enabled, base from the ROM name, no `.msu`
+   needed (PCM-only packs).
+4. Unset with no selected pack: disabled.
+
+The mod runtime clears `SNESRECOMP_MSU1` at commit only when it set it itself
+for a pack that has since been deselected; a value the user exported survives.
+
+## Save states
+
+A user save state (not rewind, rollback, netplay or replay blobs) carries an
+optional trailer when MSU-1 is on: the 64-byte image described in `msu1.h`
+(status busy bits, data seek latch and read position, track, volume,
+play/repeat flags, error flag and the playback sample position), then its
+length and the tag `MSUT`. It sits after the game's own chunk, so the RTLS
+version follows the current build. Loading reopens the data
+file and track and seeks to the saved position; a missing track shows the
+hardware's audio-error status with playback stopped. A state without the
+trailer stops MSU-1 playback.
+
 ## Default-off behavior
 
-With `SNESRECOMP_MSU1` unset and no game-side launcher selection:
+With `SNESRECOMP_MSU1` unset and no selected pack:
 
 - `msu1_enabled()` is false;
 - reads from the MSU-1 range retain the runner's previous open-bus value of

@@ -22,7 +22,7 @@ typedef struct CartHeader {
   uint8_t coprocessor; // $ffd6.7-4
   uint8_t chips; // $ffd6.3-0
   uint32_t romSize; // $ffd7 (0x400 << x)
-  uint32_t ramSize; // $ffd8 (0x400 << x)
+  uint32_t ramSize; // $ffd8 (0x400 << x, 0 = none, clamped to 256 KiB)
   uint8_t region; // $ffd9 (also NTSC/PAL)
   uint8_t maker; // $ffda ($33: header V3)
   uint8_t version; // $ffdb
@@ -40,6 +40,20 @@ typedef struct CartHeader {
   bool pal; // if this is a rom for PAL regions instead of NTSC
   uint8_t cartType; // calculated type
 } CartHeader;
+
+/* Decode a header RAM size byte ($FFD8, and $FFBD on extended headers).
+ * The byte is the log2 of the size in KiB, so 1 KiB << n. Zero means the
+ * board has no RAM; a 1 KiB part does not exist. Real boards stop at
+ * 256 KiB (n = 8): that is the largest value the reference decoders accept
+ * without wrapping, and the header-validity heuristic of the FPGA core
+ * already treats anything at or above 8 as suspect. Larger values clamp to
+ * that size instead of overflowing the shift. */
+#define HEADER_RAM_MAX_SHIFT 8
+static uint32_t headerRamBytes(uint8_t n) {
+  if(n == 0) return 0;
+  if(n > HEADER_RAM_MAX_SHIFT) n = HEADER_RAM_MAX_SHIFT;
+  return 0x400u << n;
+}
 
 static void readHeader(const uint8_t* data, int length, int location, CartHeader* header);
 
@@ -80,29 +94,37 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
    * $2x LoROM family (Super Mario RPG is $23/$35). */
   if (headers[used].coprocessor == 3)
     headers[used].cartType = CART_SA1;
-  /* Coprocessor id $F means "see the $FFBF sub-type byte"; $10 there is
-   * Capcom's Cx4 (Mega Man X2 / X3 — the only two Cx4 titles). The other $F
-   * sub-types (SPC7110, ST010/011/018) are still unsupported. */
-  if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor == 0x10)
+  /* Coprocessor id $F means "see the $FFBF sub-type byte"; $10 there is the
+   * Cx4. $FFBF is only present in extended headers; without one, map mode $20
+   * with cartridge type $F3 is the Cx4 board (no other $F board uses that
+   * pair). The other $F sub-types (SPC7110, ST010/011/018) are still
+   * unsupported. */
+  const bool has_cx4 =
+      headers[used].coprocessor == 0xf &&
+      (headers[used].exCoprocessor == 0x10 ||
+       (headers[used].headerVersion == 1 && headers[used].speed == 2 &&
+        headers[used].type == 0 && headers[used].chips == 3));
+  if (has_cx4)
     headers[used].cartType = CART_CX4;
   /* The high cartridge-type nibble identifies the NEC DSP family, not the
-   * firmware. Keep this mapper deliberately scoped to the $20/$03 signature
-   * used by Super Mario Kart's SHVC-1K1X board; DSP-2/3/4 use related header
-   * encodings but different firmware and/or maps. */
+   * firmware. The board comes from the header alone (cart.h has the maps):
+   * LoROM map mode $20 with type $03, or $30 with type $05 (developer id other
+   * than $B2), is the LoROM DSP-1 board; HiROM map modes ($21, $31) with type
+   * $03 or $05 are the HiROM DSP-1 board. The other LoROM signatures ($20/$05,
+   * $30/$03, $30/$05 with developer id $B2) are DSP-2/3/4, which run other
+   * firmware, and are still refused. */
   bool has_nec_dsp = headers[used].coprocessor == 0 &&
                      (headers[used].chips == 3 || headers[used].chips == 5);
-  bool has_smk_dsp1_map = has_nec_dsp && headers[used].speed == 2 &&
-                          headers[used].type == 0 &&
-                          headers[used].chips == 3;
-  bool has_smk_title =
-      strcmp(headers[used].name, "SUPER MARIO KART     ") == 0;
-  bool has_smk_dsp1_hirom = has_nec_dsp && has_smk_title &&
-                            headers[used].speed == 3 &&
-                            headers[used].type == 1 &&
-                            headers[used].chips == 5;
-  if (has_smk_dsp1_map)
+  bool has_dsp1_lorom = has_nec_dsp && headers[used].type == 0 &&
+                        ((headers[used].speed == 2 && headers[used].chips == 3) ||
+                         (headers[used].speed == 3 && headers[used].chips == 5 &&
+                          headers[used].maker != 0xb2));
+  bool has_dsp1_hirom = has_nec_dsp && headers[used].type == 1 &&
+                            (headers[used].speed == 2 ||
+                             headers[used].speed == 3);
+  if (has_dsp1_lorom)
     headers[used].cartType = CART_DSP1;
-  else if (has_smk_dsp1_hirom)
+  else if (has_dsp1_hirom)
     headers[used].cartType = CART_DSP1_HIROM;
   else if (has_nec_dsp) {
     printf("Failed to load rom: unsupported NEC DSP board "
@@ -115,7 +137,7 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
     printf("Failed to load rom: unsupported type (%d)\n", headers[used].cartType);
     return false;
   }
-if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor != 0x10) {
+if (headers[used].coprocessor == 0xf && !has_cx4) {
      /* SPC7110 / ST010 / ST011 / ST018 are not modelled. Load as plain LoROM
       * so the failure surfaces through the off-rails ring (which names the
       * unbacked window) rather than as a bare refusal — but say so plainly, a
@@ -125,20 +147,14 @@ if (headers[used].coprocessor == 0xf && headers[used].exCoprocessor != 0x10) {
             headers[used].exCoprocessor);
    }
 
-   /* S-DD1 detection:
-    * - Star Ocean: coprocessor=4, chips=5, V3 header (maker=0x33)
-    * - Street Fighter Alpha 2 / Zero 2: coprocessor=4, chips=3, V3 header
-    * Fallback: ROM name check (snes9x approach)
-    */
+   /* S-DD1 boards: coprocessor id 4 (cartridge type $43 or $45) with the
+    * S-DD1 map mode ($22, or $32 for fast ROM). The header decides; the
+    * title and the developer id play no part. */
    bool has_sdd1 = headers[used].coprocessor == 4 &&
                    (headers[used].chips == 5 || headers[used].chips == 3) &&
-                   headers[used].maker == 0x33;
+                   headers[used].type == 2;
 
-   bool has_sdd1_name = strncmp(headers[used].name, "STAR OCEAN", 10) == 0 ||
-                        strncmp(headers[used].name, "STREET FIGHTER ALPHA2", 21) == 0 ||
-                        strncmp(headers[used].name, "STREET FIGHTER ZERO2", 20) == 0;
-
-   if (has_sdd1 || has_sdd1_name)
+   if (has_sdd1)
        headers[used].cartType = CART_SDD1;
 
    printf("[snes_load] name=%s coproc=%d chips=%d maker=%02x -> cartType=%d\n",
@@ -235,7 +251,7 @@ static void readHeader(const uint8_t* data, int length, int location, CartHeader
   header->coprocessor = data[location + 0x16] >> 4;
   header->chips = data[location + 0x16] & 0xf;
   header->romSize = 0x400 << data[location + 0x17];
-  header->ramSize = 0x400 << data[location + 0x18];
+  header->ramSize = headerRamBytes(data[location + 0x18]);
   header->region = data[location + 0x19];
   header->maker = data[location + 0x1a];
   header->version = data[location + 0x1b];
@@ -266,7 +282,10 @@ static void readHeader(const uint8_t* data, int length, int location, CartHeader
     }
     header->gameCode[4] = 0;
     header->flashSize = 0x400 << data[location - 4];
-    header->exRamSize = 0x400 << data[location - 3];
+    /* Out-of-range extended sizes mean "not declared", so the caller's own
+     * fallback applies instead of a clamped guess. */
+    header->exRamSize = data[location - 3] <= HEADER_RAM_MAX_SHIFT
+        ? headerRamBytes(data[location - 3]) : 0;
     header->specialVersion = data[location - 2];
     header->exCoprocessor = data[location - 1];
   } else if(data[location + 0x14] == 0) {

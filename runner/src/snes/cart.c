@@ -162,9 +162,9 @@ uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
       break;
     }
     case CART_DSP1: {
-      if (cart_is_dsp1_window(cart, bank, adr) ||
-          (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr)))
-        return NULL;
+      if (cart_is_dsp1_window(cart, bank, adr)) return NULL;
+      if ((((bank >= 0x70 && bank < 0x7e) || bank >= 0xf0)) &&
+          adr < 0x8000 && cart->ramSize > 0) return NULL;
       uint8_t canonical = bank & 0x7f;
       if (adr < 0x8000 && canonical < 0x40) return NULL;
       off = ((uint32_t)canonical << 15) | (adr & 0x7fff);
@@ -258,7 +258,7 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
     case CART_DSP1_HIROM:
       cart_sync_coprocessors(cart, cart_master_clock(cart));
       if (cart_is_dsp1_window(cart, bank, adr))
-        return dsp1_read(cart->dsp1, cart_dsp1_register(adr));
+        return dsp1_read(cart->dsp1, cart_dsp1_register(cart, adr));
       if (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr))
         return cart->ram[(adr & 0x1fff) & (cart->ramSize - 1)];
       return cart->type == CART_DSP1_HIROM
@@ -342,7 +342,7 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
     case CART_DSP1_HIROM:
       cart_sync_coprocessors(cart, cart_master_clock(cart));
       if (cart_is_dsp1_window(cart, bank, adr))
-        dsp1_write(cart->dsp1, cart_dsp1_register(adr), val);
+        dsp1_write(cart->dsp1, cart_dsp1_register(cart, adr), val);
       else if (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr))
         cart->ram[(adr & 0x1fff) & (cart->ramSize - 1)] = val;
       else if (cart->type == CART_DSP1_HIROM)
@@ -400,7 +400,7 @@ static uint8_t cart_readLorom(Cart* cart, uint8_t bank, uint16_t adr) {
 }
 
 static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
-  if(((bank >= 0x70 && bank < 0x7e) || bank > 0xf0) && adr < 0x8000 && cart->ramSize > 0) {
+  if(((bank >= 0x70 && bank < 0x7e) || bank >= 0xf0) && adr < 0x8000 && cart->ramSize > 0) {
     // banks 70-7e and f0-ff, adr 0000-7fff
     cart->ram[(((bank & 0xf) << 15) | adr) & (cart->ramSize - 1)] = val;
   }
@@ -414,7 +414,11 @@ static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr) {
   }
   uint8_t *rom = cart_getRomPtr(cart, bank, adr);
   if (rom) return *rom;
-  assert(0);
+  /* Unmapped cartridge address ($6000-$7FFF without RAM, WRAM banks, empty
+   * image). A guest can read these, so never assert. The CPU bus substitutes
+   * its open-bus latch for the unmapped window before reaching this point;
+   * other callers get 0, as in cart_readLorom. */
+  cpu_trace_offrails("cart_readHirom", (uint32_t)bank << 16 | adr);
   return 0;
 }
 

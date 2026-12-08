@@ -8,6 +8,7 @@
 #include "snes/dsp.h"
 #include "snes/spc.h"
 #include "snes/joypad.h"
+#include "snes/msu1.h"
 #include "snapshot_identity.h"
 
 static Snes machine;
@@ -35,6 +36,12 @@ static DspOutputRing expected_audio;
 static unsigned audio_observations;
 static void rtl_reset_audio_delivery(void) { ++audio_resets; }
 void snes_mod_audio_stop_all(void) {}
+/* This transaction fixture runs with no optional MSU-1 pack. */
+bool msu1_enabled(void) { return false; }
+void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) { memset(out, 0, MSU1_STATE_SIZE); }
+bool msu1_state_valid(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
+bool msu1_load_state(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
+void msu1_state_absent(void) {}
 const RtlGameInfo *g_rtl_game_info;
 
 void RtlApuLock(void) { ++locks; }

@@ -51,6 +51,19 @@ static uint64_t edge(Snes *s) {
   return execute(s, distance);
 }
 
+/* Clocks from the beam to the start of line 0 (no short line here). */
+static uint64_t field_start(const Snes *s) {
+  return (uint64_t)(262u - s->vPos) * 1364u - s->hPos;
+}
+
+/* Walk to one clock short of snes_next_beam_stall, then one more: the CPU
+ * clocks charged by the second step, or 0 if the first charged anything. */
+static uint64_t stall_walk(Snes *s) {
+  const uint64_t n = snes_next_beam_stall(s) - s->beamMasterLast;
+  if (execute(s, (uint32_t)(n - 1)) != 0) return 0;
+  return execute(s, 1);
+}
+
 int main(void) {
   Snes s; Dma d;
   setup(&s, &d);
@@ -93,7 +106,9 @@ int main(void) {
   ram[0x205] = 6;
   CHECK(edge(&s) == 50 && ppu_regs[0x2a] == 0xa1 && d.channel[1].size == 0x600,
         "indirect reload prices and reads the changed live pointer");
-  CHECK(edge(&s) == 34 && ppu_regs[0x2a] == 0xb2 && d.channel[1].terminated,
+  /* The line also reloads a terminating counter: an indirect channel still reads the first address byte
+   * (8) when it is the last live channel (bsnes hdmaReload, MiSTer HDS_INIT_IND). */
+  CHECK(edge(&s) == 34 + 8 && ppu_regs[0x2a] == 0xb2 && d.channel[1].terminated,
         "next line transfers from the changed indirect source");
 
   setup(&s, &d);
@@ -120,7 +135,7 @@ int main(void) {
   ram[0x100] = 0x81; ram[0x101] = 0x44; ram[0x102] = 0;
   channel(&d, 0, 0, 0x100, 0x26);
   dma_startDma(&d, 1, true); dma_initHdma(&d);
-  s.hPos = 1090; s.hIrqEnabled = true; s.hTimer = 278; /* H=1112 */
+  s.hPos = 1090; s.hIrqEnabled = true; s.hTimer = 277; /* H=(277+1)*4=1112 */
   CHECK(execute(&s, 14) == 34 && s.inIrq && s.hPos == 1113,
         "IRQ during HDMA stall latches without dropping CPU clocks or debt");
   CHECK(g_cpu.master_cycles - s.beamMasterLast == 25 && charged == 34,
@@ -149,6 +164,43 @@ int main(void) {
   channel(&d, 0, 0, 0x100, 0x26); dma_startDma(&d, 1, true);
   CHECK(execute(&s, 4) == 26 && s.vPos == 0 && s.hPos == 26 && d.channel[0].tableAdr == 0x101,
         "field initialization charges the actual descriptor read");
+  /* snes_next_beam_stall against the real walk: a walk to one clock short of
+   * it charges nothing, the clock after it charges the CPU. Compiled code
+   * walks the beam at a boundary only once its clock reaches that point, and
+   * idle fast-forward skips up to it. */
+  setup(&s, &d);
+  ram[0x100] = 0x82; ram[0x101] = 0x11; ram[0x102] = 0x22; ram[0x103] = 0;
+  channel(&d, 0, 0, 0x100, 0x26);
+  dma_startDma(&d, 1, true); dma_initHdma(&d);
+  s.hPos = 1000;
+  CHECK(snes_next_beam_stall(&s) == s.beamMasterLast + 104, "next stall: this line's HDMA point");
+  CHECK(snes_next_beam_point(&s) == snes_next_beam_stall(&s), "the bound is the point itself");
+  CHECK(stall_walk(&s) == 34, "nothing before it, the transfer at it");
+  CHECK(snes_next_beam_stall(&s) == s.beamMasterLast + 1364 - 1138 + 1104,
+        "a channel still transferring: the next line's HDMA point");
+  CHECK(stall_walk(&s) > 0, "the walk charges it there");
+  CHECK(d.channel[0].terminated, "the table has ended");
+  CHECK(snes_next_beam_stall(&s) == s.beamMasterLast + field_start(&s),
+        "terminated channel: nothing until the field's set-up");
+  CHECK(stall_walk(&s) > 0 && s.vPos == 0, "the set-up at the start of line 0 charges it");
+  s.vPos = 230; s.hPos = 500;
+  CHECK(snes_next_beam_stall(&s) == s.beamMasterLast + field_start(&s),
+        "vblank: the field's set-up, not the next line");
+  CHECK(snes_next_beam_point(&s) == s.beamMasterLast + 1364 - 500,
+        "the per-instruction bound stops at the next line, before it");
+  CHECK(stall_walk(&s) > 0 && s.vPos == 0, "vblank walk charges only at the field start");
+  s.vPos = 224; s.hPos = 1200;
+  CHECK(snes_next_beam_stall(&s) == s.beamMasterLast + field_start(&s),
+        "after the last visible line's point: the field's set-up");
+  d.channel[0].hdmaActive = false;
+  CHECK(snes_next_beam_stall(&s) == UINT64_MAX, "no channel enabled: no stall ahead");
+  CHECK(execute(&s, 2 * 357368) == 0, "and a field-long walk charges nothing");
+  d.channel[0].hdmaActive = true;
+  s.vPos = 261; s.hPos = 1360;
+  CHECK(snes_next_beam_stall(&s) == s.beamMasterLast + 4, "the field's HDMA set-up at its start");
+  s.hdmaBeamOff = true;
+  CHECK(snes_next_beam_stall(&s) == UINT64_MAX && snes_next_beam_point(&s) == UINT64_MAX,
+        "no beam-owned HDMA: no stall ahead");
   snes_set_master_clock_charge_hook(NULL);
   if (failures) return 1;
   puts("HDMA CPU observer: PASS live modes/tables/indirect reload, termination, WAI, IRQ debt and init");

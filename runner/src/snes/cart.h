@@ -78,24 +78,34 @@ static inline bool cart_is_superfx_ram_window(const Cart* cart, uint8_t bank,
          (bank < 0x40 || (bank >= 0x80 && bank < 0xc0));
 }
 
-/* Super Mario Kart's SHVC-1K1X DSP-1 host port:
- * banks $00-$1F / $80-$9F, addresses $6000-$7FFF, mirrored by mask $0FFF.
- * The mapper removes the low 12 address bits: $6000-$6FFF selects DR and
- * $7000-$7FFF selects SR. */
+/* NEC DSP host port. Two board layouts:
+ * - HiROM: banks $00-$1F / $80-$9F, $6000-$7FFF. A12 selects the register:
+ *   $6000-$6FFF is DR and $7000-$7FFF is SR. Battery RAM is at
+ *   $20-$3F / $A0-$BF:$6000-$7FFF.
+ * - LoROM: with up to 1 MB of ROM, banks $20-$3F / $A0-$BF, $8000-$FFFF;
+ *   with more ROM, banks $60-$6F / $E0-$EF, $0000-$7FFF. A14 selects the
+ *   register (DR in the lower 16 KB, SR in the upper). Battery RAM is in the
+ *   usual LoROM $70-$7D window. */
 static inline bool cart_is_dsp1_window(const Cart* cart, uint8_t bank,
                                        uint16_t adr) {
-  return cart_has_dsp1(cart) && adr >= 0x6000 && adr < 0x8000 &&
-         (bank < 0x20 || (bank >= 0x80 && bank < 0xa0));
+  if (!cart_has_dsp1(cart)) return false;
+  const uint8_t b = bank & 0x7f;
+  if (cart->type == CART_DSP1_HIROM)
+    return adr >= 0x6000 && adr < 0x8000 && b < 0x20;
+  if (cart->romSize > 0x100000)
+    return adr < 0x8000 && b >= 0x60 && b < 0x70;
+  return adr >= 0x8000 && b >= 0x20 && b < 0x40;
 }
 
-static inline uint16_t cart_dsp1_register(uint16_t adr) {
-  return (uint16_t)((adr >> 12) & 1u);
+static inline uint16_t cart_dsp1_register(const Cart* cart, uint16_t adr) {
+  return (uint16_t)((adr >> (cart->type == CART_DSP1_HIROM ? 12 : 14)) & 1u);
 }
 
-/* SHVC-1K1X battery SRAM is separate from the usual LoROM $70-$7D window. */
+/* HiROM DSP boards keep battery RAM apart from the DSP port, at
+ * $20-$3F / $A0-$BF:$6000-$7FFF. LoROM DSP boards use the usual $70-$7D window. */
 static inline bool cart_is_dsp1_sram_window(const Cart* cart, uint8_t bank,
                                             uint16_t adr) {
-  return cart_has_dsp1(cart) && adr >= 0x6000 && adr < 0x8000 &&
+  return cart && cart->type == CART_DSP1_HIROM && adr >= 0x6000 && adr < 0x8000 &&
          ((bank >= 0x20 && bank < 0x40) ||
           (bank >= 0xa0 && bank < 0xc0));
 }

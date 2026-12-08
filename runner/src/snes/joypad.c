@@ -26,6 +26,23 @@ typedef struct SnesJoypads {
 
 static SnesJoypads g_jp;
 
+/* Which seats the host left unplugged: the one source of plug state. Host
+ * setup, not guest state, like a pad in a port: kept outside g_jp so a reset
+ * (which rebuilds g_jp) unplugs nothing and the zero default is every seat
+ * plugged, before any reset too. g_jp.connected mirrors it for savestates. */
+static uint8_t s_unplugged[SNES_MAX_PLAYERS];
+
+static int seat_plugged(int seat)
+{
+    return !s_unplugged[seat];
+}
+
+static void set_plugged(int seat, int plugged)
+{
+    s_unplugged[seat] = plugged ? 0u : 1u;
+    g_jp.connected[seat] = plugged ? 1u : 0u;
+}
+
 void joypad_reset_state(void)
 {
     uint8_t tap0 = g_jp.tap[0];
@@ -38,7 +55,7 @@ void joypad_reset_state(void)
     g_jp.tap[0] = tap0;
     g_jp.tap[1] = tap1;
     for (i = 0; i < joypad_player_count(); i++)
-        g_jp.connected[i] = 1;
+        g_jp.connected[i] = (uint8_t)seat_plugged(i);
 }
 
 /* ── seat mapping ────────────────────────────────────────────────────── */
@@ -64,14 +81,20 @@ static int seat_for(unsigned port, int line)
         return -1;
 
     if (!g_jp.tap[port]) {
+        int seat;
         /* A standard controller drives Data1 only. */
         if (line != 0)
             return -1;
         if (g_jp.tap[0] && port == 1)
-            return 4;          /* tap on port 1 -> lone pad on port 2 is seat 4 */
-        if (g_jp.tap[1] && port == 0)
-            return 0;          /* tap on port 2 -> lone pad on port 1 is seat 0 */
-        return (int)port;      /* no taps at all */
+            seat = 4;          /* tap on port 1 -> lone pad on port 2 is seat 4 */
+        else if (g_jp.tap[1] && port == 0)
+            seat = 0;          /* tap on port 2 -> lone pad on port 1 is seat 0 */
+        else
+            seat = (int)port;  /* no taps at all */
+        /* An empty port: nothing drives the line, every read (manual or
+         * automatic) sees 0. Games tell a plugged pad from an empty port by
+         * the 1s a pad returns after its 16 buttons. */
+        return seat_plugged(seat) ? seat : -1;
     }
 
     /* IOBit 1 selects the tap's first pad pair, IOBit 0 the second. */
@@ -115,14 +138,14 @@ void joypad_set_connected(int slot, int connected)
 {
     if (slot < 0 || slot >= SNES_MAX_PLAYERS)
         return;
-    g_jp.connected[slot] = connected ? 1u : 0u;
+    set_plugged(slot, connected);
 }
 
 int joypad_get_connected(int slot)
 {
     if (slot < 0 || slot >= SNES_MAX_PLAYERS)
         return 0;
-    return g_jp.connected[slot] ? 1 : 0;
+    return seat_plugged(slot);
 }
 
 void joypad_set_multitap(int port, int enabled)
@@ -142,7 +165,7 @@ void joypad_set_multitap(int port, int enabled)
      * empty slot says so with joypad_set_connected AFTER configuring ports,
      * which is the order docs/MULTITAP.md documents. */
     for (i = 0; i < joypad_player_count(); i++)
-        g_jp.connected[i] = 1;
+        set_plugged(i, 1);
 }
 
 int joypad_get_multitap(int port)
@@ -255,7 +278,7 @@ static uint8_t read_line(Snes *snes, unsigned port, int line, uint8_t idx)
     if (idx < 16)
         return (uint8_t)((g_jp.latched[seat] >> idx) & 1u);
     if (idx == 16 && g_jp.tap[port])
-        return g_jp.connected[seat] ? 1u : 0u; /* 17th bit: seat occupied */
+        return seat_plugged(seat) ? 1u : 0u; /* 17th bit: seat occupied */
     return 1u;
 }
 
@@ -341,6 +364,12 @@ void joypad_auto_read(Snes *snes)
     g_jp.auto_valid = 1;
 }
 
+void joypad_input_updated(Snes *snes)
+{
+    if (snes && snes->autoJoyRead && g_jp.auto_valid)
+        joypad_auto_read(snes);
+}
+
 uint8_t joypad_auto_read_reg_addr(Snes *snes, uint16_t reg)
 {
     int slot;
@@ -358,6 +387,13 @@ uint8_t joypad_auto_read_reg_addr(Snes *snes, uint16_t reg)
      * live data and would otherwise start getting zeroes).
      */
     if (!g_jp.tap[0] && !g_jp.tap[1]) {
+        /* Hardware: $4218-$421B hold what the last automatic read latched, not the live pad. Before any
+         * automatic read has happened (a game that only polls $4016/7, or has not enabled it yet) keep the
+         * live-pad answer. */
+        if (g_jp.auto_valid) {
+            if (slot > 1) return 0;
+            return (uint8_t)((reg & 1u) ? (g_jp.auto_word[slot] >> 8) : (g_jp.auto_word[slot] & 0xffu));
+        }
         switch (slot) {
         case 0:
             return joypad_auto_read_reg(

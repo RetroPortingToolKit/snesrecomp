@@ -65,6 +65,7 @@ static int      g_aot_crosses_interp_owner;
 static int      g_aot_skips_interp_owner;
 static int      g_aot_deadline_unwind;
 static int      g_aot_paced_boundary;
+static int      g_aot_poll_i;
 static int      g_aot_nested_deadline;
 static int      g_after_nested_deadline;
 static int      g_aot_gap_walks_into_wait;
@@ -248,7 +249,38 @@ static void model_popped_routine_frame(uint16_t entry_s, uint8_t hrv) {
     g_recomp_yield_popped_top = slot;
 }
 void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
+static uint64_t g_test_stall_at = UINT64_MAX;
+static uint32_t g_test_stall_clocks;
+uint64_t snes_next_beam_point(const Snes *snes) { (void)snes; return g_test_stall_at; }
+uint64_t snes_next_beam_stall(const Snes *snes) { return snes_next_beam_point(snes); }
+bool snes_next_irq_master(const Snes *snes, uint64_t after, uint64_t *at) {
+    (void)snes; (void)after; (void)at; return false;
+}
+/* DRAM refresh at the beam (snes.c): one refresh point, or none. */
+static uint64_t g_test_refresh_point = UINT64_MAX;
+bool snes_refresh_at_beam(void) { return g_test_refresh_point != UINT64_MAX; }
+uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
+    (void)snes; return g_test_refresh_point > after ? g_test_refresh_point : UINT64_MAX;
+}
+/* S32: on the first sync after an instruction, ask the bridge where a line's
+ * HDMA requested at each of these clocks would take the bus. */
+bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
+static int g_hdma_probe_n = -1;
+static uint64_t g_hdma_probe_at[8], g_hdma_probe_start[8];
+static uint32_t g_hdma_probe_cc[8];
+static bool g_hdma_probe_ok[8];
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+    if (g_hdma_probe_n > 0 && g_snes_hdma_edge_hook) {
+        for (int k = 0; k < g_hdma_probe_n; k++)
+            g_hdma_probe_ok[k] = g_snes_hdma_edge_hook(g_hdma_probe_at[k], &g_hdma_probe_start[k],
+                                                       &g_hdma_probe_cc[k]);
+        g_hdma_probe_n = 0;
+    }
+    if (master_clock >= g_test_stall_at) {
+        g_c.master_cycles += g_test_stall_clocks;
+        master_clock = g_c.master_cycles;
+        g_test_stall_at = UINT64_MAX;
+    }
     if (g_test_irq_master && master_clock >= g_test_irq_master)
         snes->inIrq = true;
 }
@@ -291,9 +323,16 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
 extern uint32_t g_interp_wlog_pc24;
 static uint32_t g_write_site_pc24 = 0xFFFFFFFFu;
 static uint32_t g_aot_saw_site_pc24 = 0xFFFFFFFFu;
+/* snes.c's slot for the bridge's DMA edge (not linked here), and what the
+ * bridge reported for the last $420B write (S31). */
+bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
+static SnesDmaEdge g_dma_edge;
+static int g_dma_edge_ok = -1;
 void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
     (void)cpu; RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF] = v;
     if (bank == 0 && addr == 0x0420) g_write_site_pc24 = g_interp_wlog_pc24;
+    if ((bank & 0x7F) < 0x40 && addr == 0x420B && g_snes_dma_edge_hook)
+        g_dma_edge_ok = g_snes_dma_edge_hook(0x420B, &g_dma_edge);
 }
 uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
     uint8 lo = cpu_read8(cpu, bank, addr);
@@ -433,6 +472,9 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
          * acknowledged ($4211), before its next instruction boundary. */
         if (g_test_irq_relatch) g_test_irq_latch = g_test_irq_relatch;
         if (g_test_irq_raise) g_test_snes.inIrq = g_test_irq_raise == 1;
+        /* Generated code records the I its block's last instruction polled
+         * with (emit_function: CLI/SEI/REP/SEP/PLP ending a block). */
+        if (g_aot_poll_i) interp_bridge_irq_poll_sampled(cpu, (uint8)(g_aot_poll_i - 1));
         /* Region-paced emission reports the boundary right before its
          * deadline poll; aggregate emission polls without one. */
         if (g_aot_paced_boundary == 1) cpu_aot_instruction_boundary(cpu);
@@ -752,6 +794,117 @@ static S19Run s19_run(const uint8_t *code, int len, int x16) {
     return r;
 }
 
+/* Interrupt poll timing: the 65816 polls at the start of each instruction's
+ * last cycle, and CLI, SEI, REP, SEP and PLP write I after that poll (bsnes
+ * wdc65816/instructions-other.cpp:94-118,214-220). RTI pulls P before its
+ * last cycle (instructions-pc.cpp:105-119). One whole-program run of `code`
+ * at $00:8900, native mode; `raise_at` raises the IRQ line as the
+ * instruction there starts (so the poll after it sees the line), 0 = the
+ * line is up from the start. Returns the resume PC and the exit site. */
+static uint32_t g_irq_raise_at;
+static void irq_raise_hook(uint32_t pc24, int m, int x) {
+    (void)m; (void)x;
+    if (g_irq_raise_at && (pc24 & 0xFFFFFFu) == g_irq_raise_at) g_test_snes.inIrq = true;
+}
+static uint32_t irq_poll_run(const uint8_t *code, int len, int i_flag,
+                             uint32_t raise_at, uint8_t pulled_p, int *site) {
+    memset(RAM, 0, MEMSZ); init_cpu();
+    g_c.emulation = 0; g_c._flag_I = (uint8)(i_flag ? 1 : 0);
+    cpu_mirrors_to_p(&g_c);
+    load(0x8900, code, len);
+    /* PLP/RTI pull P from $0200; RTI then returns to $00:8A00 (NOPs). */
+    RAM[0x0200] = pulled_p; RAM[0x0201] = 0x00; RAM[0x0202] = 0x8A; RAM[0x0203] = 0x00;
+    memset(&RAM[0x8A00], 0xEA, 16);
+    interp_bridge_reset_dynamic_cache();
+    interp_bridge_clear_idle_polls();
+    interp_bridge_irq_poll_reset();
+    g_test_snes.inIrq = raise_at == 0;
+    g_irq_raise_at = raise_at;
+    g_c.master_cycles = 1000;
+    interp_bridge_set_master_deadline(1000 + 50000);
+    const uint64_t ev0 = interp_bridge_resume_total();
+    g_interp_bridge_pc_hook = irq_raise_hook;
+    (void)interp_bridge_run_until_quiescent(&g_c, 0x008900);
+    g_interp_bridge_pc_hook = NULL;
+    interp_bridge_set_master_deadline(0);
+    g_irq_raise_at = 0;
+    g_test_snes.inIrq = false;
+    *site = -1;
+    { InterpResumeEvent e;
+      const uint64_t n = interp_bridge_resume_total();
+      if (n > ev0 && interp_bridge_resume_get(n - 1, &e)) *site = e.site; }
+    return interp_bridge_lle_resume_pc();
+}
+static void irq_poll_timing_cases(void) {
+    static const struct {
+        const char *what;
+        uint8_t code[8]; int len, i_flag; uint32_t raise_at; uint8_t pulled_p;
+        uint32_t resume;   /* the IRQ is taken here (site irq_pending) */
+    } cases[] = {
+        /* NOP / x / NOP / NOP / BRA -2 */
+        {"I clear: taken after the next instruction",
+         {0xEA,0xEA,0xEA,0x80,0xFE}, 5, 0, 0, 0, 0x008901},
+        {"CLI: taken one instruction later",
+         {0xEA,0x58,0xEA,0xEA,0x80,0xFE}, 6, 1, 0, 0, 0x008903},
+        {"REP #$04: taken one instruction later",
+         {0xEA,0xC2,0x04,0xEA,0xEA,0x80,0xFE}, 7, 1, 0, 0, 0x008904},
+        {"PLP clearing I: taken one instruction later",
+         {0xEA,0x28,0xEA,0xEA,0x80,0xFE}, 6, 1, 0, 0x30, 0x008903},
+        {"SEI: an IRQ raised during it is still taken after it",
+         {0xEA,0x78,0xEA,0xEA,0x80,0xFE}, 6, 0, 0x008901, 0, 0x008902},
+        {"SEP #$04: an IRQ raised during it is still taken after it",
+         {0xEA,0xE2,0x04,0xEA,0xEA,0x80,0xFE}, 7, 0, 0x008901, 0, 0x008903},
+        {"PLP setting I: an IRQ raised during it is still taken after it",
+         {0xEA,0x28,0xEA,0xEA,0x80,0xFE}, 6, 0, 0x008901, 0x34, 0x008902},
+        {"RTI restoring I clear: taken right after it",
+         {0xEA,0x40}, 2, 1, 0, 0x30, 0x008A00},
+    };
+    printf("IRQ poll timing (CLI/SEI/REP/SEP/PLP poll before writing I)\n");
+    for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        int site;
+        const uint32_t resume = irq_poll_run(cases[k].code, cases[k].len, cases[k].i_flag,
+                                             cases[k].raise_at, cases[k].pulled_p, &site);
+        CHECK(resume == cases[k].resume && site == INTERP_RESUME_SITE_IRQ_PENDING,
+              "%s: resume=$%06X site=%d exp $%06X site=%d", cases[k].what,
+              (unsigned)resume, site, (unsigned)cases[k].resume,
+              (int)INTERP_RESUME_SITE_IRQ_PENDING);
+    }
+    /* SEI with the line still low at its poll: masked, no IRQ. */
+    { static const uint8_t code[] = {0xEA,0x78,0xEA,0xEA,0x80,0xFE};
+      int site;
+      (void)irq_poll_run(code, sizeof code, 0, 0x008902, 0, &site);
+      CHECK(site != INTERP_RESUME_SITE_IRQ_PENDING,
+            "SEI, line raised after it: site=%d exp not irq_pending", site); }
+    /* A frame driver reads the same poll after the run: after CLI, I set. */
+    { static const uint8_t code[] = {0x58,0xEA};
+      memset(RAM, 0, MEMSZ); init_cpu();
+      g_c.emulation = 0; g_c._flag_I = 1; cpu_mirrors_to_p(&g_c);
+      load(0x8900, code, sizeof code);
+      interp_bridge_reset_dynamic_cache();
+      interp_bridge_irq_poll_reset();
+      g_c.master_cycles = 1000;
+      /* The deadline stops the run at the boundary right after CLI. */
+      interp_bridge_set_master_deadline(1001);
+      g_interp_bridge_pc_hook = NULL;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008900);
+      interp_bridge_set_master_deadline(0);
+      CHECK(interp_bridge_lle_resume_pc() == 0x008901 && !g_c._flag_I &&
+            interp_bridge_irq_poll_i(&g_c) == 1,
+            "after CLI: resume=$%06X I=%d poll I=%d exp $008901 0 1",
+            (unsigned)interp_bridge_lle_resume_pc(), g_c._flag_I,
+            interp_bridge_irq_poll_i(&g_c));
+      /* An interrupt entry polls with I set itself and drops the record. */
+      interp_bridge_irq_poll_reset();
+      CHECK(interp_bridge_irq_poll_i(&g_c) == 0, "after reset: poll I=%d exp live 0",
+            interp_bridge_irq_poll_i(&g_c));
+      /* Any later instruction moves the cycle count on: the record is stale. */
+      interp_bridge_irq_poll_sampled(&g_c, 1);
+      g_c.cycles += 2;
+      CHECK(interp_bridge_irq_poll_i(&g_c) == 0, "stale record: poll I=%d exp live 0",
+            interp_bridge_irq_poll_i(&g_c));
+      interp_bridge_irq_poll_reset(); }
+}
+
 /* The paired caller resumes within PB even when the sequential PC or
  * a callee's inline argument bytes cross $FFFF. Exercise real interpreted
  * JSR, JSL and JSR (abs,X) calls against a frame-consuming paired body. */
@@ -901,6 +1054,7 @@ int main(int argc, char **argv) {
     }
 
     paired_continuation_bank_cases();
+    irq_poll_timing_cases();
 
     printf("S0 APU timeline policy remains cartridge-scoped\n");
     CHECK(!interp_bridge_use_absolute_apu_timeline(false, false, false),
@@ -1429,16 +1583,21 @@ int main(int argc, char **argv) {
          * in the body. latch/relatch: next_latch() on entry/in the body. */
         int armed, boundary, flag_i, raise, yield;
         uint64_t latch, relatch;
+        /* The body's last instruction polled with I: 0 not recorded (no
+         * CLI/SEI/REP/SEP/PLP), 1 clear (SEI), 2 set (CLI). */
+        int poll_i;
       } cases[] = {
-        {"latch reached",                 1, 1, 0, 0, 1, 151,   0},
-        {"I set",                         1, 1, 1, 0, 0, 151,   0},
-        {"comparator moved past it",      1, 1, 0, 0, 0, 151, 501},
-        {"comparator moved before it",    1, 1, 0, 0, 1, 501, 151},
-        {"IRQ already pending",           1, 1, 0, 1, 1,   0,   0},
-        {"acknowledged, next match ahead",1, 1, 0, 2, 0, 501,   0},
-        {"aggregate block",               1, 0, 0, 0, 0, 151,   0},
-        {"stale boundary",                1, 2, 0, 0, 0, 151,   0},
-        {"not armed",                     0, 1, 0, 0, 0, 151,   0},
+        {"latch reached",                 1, 1, 0, 0, 1, 151,   0, 0},
+        {"I set",                         1, 1, 1, 0, 0, 151,   0, 0},
+        {"comparator moved past it",      1, 1, 0, 0, 0, 151, 501, 0},
+        {"comparator moved before it",    1, 1, 0, 0, 1, 501, 151, 0},
+        {"IRQ already pending",           1, 1, 0, 1, 1,   0,   0, 0},
+        {"acknowledged, next match ahead",1, 1, 0, 2, 0, 501,   0, 0},
+        {"aggregate block",               1, 0, 0, 0, 0, 151,   0, 0},
+        {"stale boundary",                1, 2, 0, 0, 0, 151,   0, 0},
+        {"not armed",                     0, 1, 0, 0, 0, 151,   0, 0},
+        {"CLI ended the block",           1, 1, 0, 0, 0, 151,   0, 2},
+        {"SEI ended the block",           1, 1, 1, 0, 1, 151,   0, 1},
       };
       for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
         memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
@@ -1448,6 +1607,7 @@ int main(int argc, char **argv) {
         g_test_irq_latch = cases[k].latch;
         g_test_irq_relatch = cases[k].relatch;
         g_test_irq_raise = cases[k].raise;
+        g_aot_poll_i = cases[k].poll_i;
         interp_bridge_set_master_deadline(1000000);
         interp_bridge_set_irq_deadline(cases[k].armed ? test_next_irq_latch : NULL);
         g_c._flag_I = (uint8)cases[k].flag_i;
@@ -1476,7 +1636,7 @@ int main(int argc, char **argv) {
         }
         interp_bridge_set_irq_deadline(NULL);
         interp_bridge_set_master_deadline(0);
-        g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0;
+        g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0; g_aot_poll_i = 0;
         g_test_irq_latch = g_test_irq_relatch = 0; g_test_irq_raise = 0;
         g_test_snes.inIrq = false;
       }
@@ -1512,6 +1672,58 @@ int main(int argc, char **argv) {
       interp_bridge_set_irq_deadline(NULL);
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
+
+    /* S8s: a beam stall (HDMA) inside region-paced compiled code. The
+     * interpreter walks the beam after every opcode, so a stall point crossed
+     * by an instruction is charged before the next boundary's IRQ poll. Paced
+     * code must charge it at that same boundary: the body runs to master 200
+     * past a stall point at 180 that costs 42, and the IRQ latches at 230, so
+     * the poll at 242 takes it. A stall point not yet reached charges nothing
+     * and the IRQ stays ahead. */
+    {
+      static const struct { const char *what; uint64_t stall_at; int yield; uint64_t master; } cases[] = {
+        {"stall point crossed", 180, 1, 242},
+        {"stall point ahead",   210, 0, 200},
+      };
+      for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        g_aot_deadline_unwind = 1; g_aot_paced_boundary = 1;
+        g_test_irq_latch = 230;
+        g_test_stall_at = cases[k].stall_at; g_test_stall_clocks = 42;
+        interp_bridge_set_master_deadline(1000000);
+        interp_bridge_set_irq_deadline(test_next_irq_latch);
+        g_c._flag_I = 0;
+        cpu_mirrors_to_p(&g_c);
+        uint8_t scheduler[] = {
+            0x22,0x00,0x81,0x00,               /* JSL fake compiled root */
+            0xA9,0x5A,                         /* runs only without a yield */
+            0xAD,0x20,0x00, 0xD0,0xFB          /* cooperative wait loop */
+        };
+        load(0x8000, scheduler, sizeof scheduler);
+        RAM[0x20] = 0;
+        int rc = interp_bridge_run_loop(&g_c, 0x008000, 0x008006, 0x0020, 0);
+        printf("S8s paced boundary charges a beam stall: %s\n", cases[k].what);
+        CHECK(g_aot_called == 1, "%s: aot_called=%d exp 1", cases[k].what, g_aot_called);
+        if (cases[k].yield) {
+          CHECK(rc == 1 && interp_bridge_lle_resume_pc() == 0x008100 &&
+                g_c.master_cycles == cases[k].master,
+                "%s: rc=%d resume=$%06X master=%llu exp 1/$008100/%llu (IRQ taken "
+                "at the boundary after the stall)", cases[k].what, rc,
+                (unsigned)interp_bridge_lle_resume_pc(),
+                (unsigned long long)g_c.master_cycles,
+                (unsigned long long)cases[k].master);
+        } else {
+          CHECK((g_c.A & 0xFFFF) == 0x015A,
+                "%s: A=%04X exp 015A (no stall at the boundary, no IRQ)",
+                cases[k].what, g_c.A & 0xFFFF);
+        }
+        interp_bridge_set_irq_deadline(NULL);
+        interp_bridge_set_master_deadline(0);
+        g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0;
+        g_test_irq_latch = 0; g_test_stall_at = UINT64_MAX;
+        g_test_snes.inIrq = false;
+      }
+    }
 
     /* A deadline inside scheduler -> AOT -> gap -> AOT belongs to the host,
      * not the nested gap's immediate bounce owner. Retain PHP/JSL and resume
@@ -2361,6 +2573,78 @@ int main(int argc, char **argv) {
       CHECK((g_c.A & 0xFF) == 0x5A, "A.lo=%02X exp 5A (continuation skipped)",
             g_c.A & 0xFF);
       CHECK(g_c.S == 0x01FF, "S=%04X exp 01FF (routine's frame popped)", g_c.S); }
+    /* S31: where an interpreted $420B write sits in the bus cycles: the end
+     * of its write cycle from the instruction's start, the cycle after it and
+     * the cycle the DMA preempts (the next instruction's operand fetch, or an
+     * internal cycle after a one-byte opcode). */
+    { static const struct { const char *what; uint32_t pc; uint8_t memsel, m; uint8_t code[8]; int len;
+                            uint32_t write_end, next, preempted; } cases[] = {
+        /* STY $420B ; SEP #$20 ; RTS -- slow ROM: 8+8+8 then the 6-clock write */
+        { "slow ROM, operand next", 0x008000, 0, 1, {0x8C,0x0B,0x42, 0xE2,0x20, 0x60}, 6, 30, 8, 8 },
+        /* STA $420B ; RTS -- RTS's second cycle is internal */
+        { "slow ROM, one-byte next", 0x008000, 0, 1, {0x8D,0x0B,0x42, 0x60}, 4, 30, 8, 6 },
+        /* STA $420B ; LDA #$01 ; RTS -- fast ROM ($80:8000, MEMSEL set) */
+        { "fast ROM, operand next", 0x808000, 1, 1, {0x8D,0x0B,0x42, 0xA9,0x01, 0x60}, 6, 24, 6, 6 },
+        /* STA $420B,X ; NOP ; RTS -- the index cycle comes before the write */
+        { "slow ROM, indexed store", 0x008000, 0, 1, {0x9D,0x0B,0x42, 0xEA, 0x60}, 5, 36, 8, 6 },
+        /* STA $420B (16-bit) ; LDA #$0001 ; RTS -- the $420C byte follows */
+        { "slow ROM, word store", 0x008000, 0, 0, {0x8D,0x0B,0x42, 0xA9,0x01,0x00, 0x60}, 7, 30, 6, 8 },
+      };
+      printf("S31 DMA edge of an interpreted $420B write\n");
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = cases[k].m; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c);
+          g_memsel = cases[k].memsel;
+          load(cases[k].pc, cases[k].code, cases[k].len);
+          cpu_push_jsr_return_frame(&g_c);
+          g_dma_edge_ok = -1; memset(&g_dma_edge, 0, sizeof g_dma_edge);
+          (void)interp_bridge_run(&g_c, cases[k].pc);
+          CHECK(g_dma_edge_ok == 1 && g_dma_edge.write_end == cases[k].write_end &&
+                g_dma_edge.next == cases[k].next && g_dma_edge.preempted == cases[k].preempted,
+                "%s: ok=%d edge=%u/%u/%u exp %u/%u/%u", cases[k].what, g_dma_edge_ok,
+                g_dma_edge.write_end, g_dma_edge.next, g_dma_edge.preempted,
+                cases[k].write_end, cases[k].next, cases[k].preempted);
+      }
+      g_memsel = 0; }
+
+    /* S32: where a line's HDMA request inside an interpreted instruction
+     * takes the bus. STZ $7F48,X from slow ROM is fetch, two operand fetches,
+     * an index cycle and the write (8 8 8 6 8): requests are seen at the
+     * checks 4 clocks before and at a read's end and at the end of other
+     * cycles; the next cycle runs whole and the HDMA starts at its end, before
+     * the cycle after it (DEX, a one-byte opcode: its second cycle is
+     * internal). A refresh point stalls 40 clocks at the check that reaches it. */
+    { static const struct { uint64_t refresh; uint64_t at; bool ok; uint64_t start; uint32_t cc; } cases[] = {
+        { UINT64_MAX,  5, true, 16, 8 },   /* seen at the fetch's end: the lo fetch runs */
+        { UINT64_MAX, 26, true, 38, 8 },   /* seen at the index cycle's end: the write runs */
+        { UINT64_MAX, 33, true, 46, 6 },   /* seen at the write's end: DEX's fetch runs */
+        { UINT64_MAX, 39, false, 0, 0 },   /* after the instruction */
+        { 10,         26, true, 64, 6 },   /* refresh at the lo fetch's check: all later +40 */
+      };
+      printf("S32 HDMA edge inside an interpreted instruction\n");
+      g_snes_hdma_edge_hook = NULL;
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 1; cpu_mirrors_to_p(&g_c);
+          static const uint8_t code[] = {0x9E,0x48,0x7F, 0xCA, 0x60};
+          load(0x8000, code, sizeof code);
+          cpu_push_jsr_return_frame(&g_c);
+          const uint64_t base = 1000;
+          g_c.master_cycles = base;
+          g_test_refresh_point = cases[k].refresh == UINT64_MAX ? UINT64_MAX : base + cases[k].refresh;
+          g_hdma_probe_n = 1; g_hdma_probe_at[0] = base + cases[k].at;
+          g_hdma_probe_ok[0] = !cases[k].ok;
+          (void)interp_bridge_run(&g_c, 0x008000);
+          g_test_refresh_point = UINT64_MAX;
+          CHECK(g_hdma_probe_n == 0 && g_hdma_probe_ok[0] == cases[k].ok &&
+                (!cases[k].ok || (g_hdma_probe_start[0] == base + cases[k].start &&
+                                  g_hdma_probe_cc[0] == cases[k].cc)),
+                "request +%llu (refresh %s): ok=%d start=+%llu cc=%u exp %d +%llu %u",
+                (unsigned long long)cases[k].at, cases[k].refresh == UINT64_MAX ? "none" : "+10",
+                g_hdma_probe_ok[0], (unsigned long long)(g_hdma_probe_start[0] - base),
+                g_hdma_probe_cc[0], cases[k].ok, (unsigned long long)cases[k].start, cases[k].cc);
+      }
+      g_hdma_probe_n = -1; }
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }

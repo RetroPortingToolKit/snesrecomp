@@ -217,6 +217,20 @@ static bool load_input(const char *path) {
     char *p = line;
     while (*p == ' ' || *p == '\t') p++;
     if (!*p || *p == '\n' || *p == '\r') continue;
+    if (strncmp(p, "ports", 5) == 0 && (p[5] == ' ' || p[5] == '\t')) {
+      /* "ports <port 1> <port 2>", each "pad" or "none": what the recording had plugged in (a TAS movie's
+       * controller setup). A game can tell an empty port from a pad, so a replay must match it. */
+      void RtlSetPadConnected(int slot, int connected);
+      char a[16] = "", b[16] = "";
+      if (sscanf(p + 5, "%15s %15s", a, b) != 2) return fclose(f), false;
+        if ((strcmp(a, "pad") != 0 && strcmp(a, "none") != 0) ||
+            (strcmp(b, "pad") != 0 && strcmp(b, "none") != 0)) return fclose(f), false;
+      for (int port = 0; port < 2; port++) {
+        const char *v = port ? b : a;
+        RtlSetPadConnected(port, strcmp(v, "pad") == 0);
+      }
+      continue;
+    }
     char *end;
     long frame = strtol(p, &end, 10);
     if (end == p) continue;
