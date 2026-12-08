@@ -179,7 +179,38 @@ function Get-StagedPeFile {
     closure walk and the verification pass sweep non-PE payload (assets, .lua,
     .toml) and report it as corrupt.
   #>
-  param([Parameter(Mandatory = $true)][string]$StageDir)
+  param(
+    [Parameter(Mandatory = $true)][string]$StageDir,
+    [string]$EntryPoint
+  )
+
+  if ($EntryPoint) {
+    # A local build directory also contains compiler probes and dependency
+    # build trees. Only follow the requested executable's flat runtime set.
+    $stage = [IO.Path]::GetFullPath($StageDir).TrimEnd('\', '/')
+    $entry = [IO.Path]::GetFullPath($EntryPoint)
+    if (-not [string]::Equals([IO.Path]::GetDirectoryName($entry), $stage,
+        [StringComparison]::OrdinalIgnoreCase)) {
+      throw "Runtime entry point must be directly inside StageDir: $EntryPoint"
+    }
+    $seen = New-Object Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
+    $queue = New-Object Collections.Generic.Queue[string]
+    $queue.Enqueue($entry)
+    while ($queue.Count -gt 0) {
+      $path = $queue.Dequeue()
+      if (-not $seen.Add($path)) { continue }
+      Get-Item -LiteralPath $path -ErrorAction Stop
+      $pe = Get-PeInfo -Path $path
+      if (-not $pe) { continue }
+      foreach ($dep in $pe.Imports) {
+        $candidate = Join-Path $stage $dep
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+          $queue.Enqueue($candidate)
+        }
+      }
+    }
+    return
+  }
 
   Get-ChildItem -LiteralPath $StageDir -File -Recurse |
     Where-Object { $_.Extension -eq '.exe' -or $_.Extension -eq '.dll' }
@@ -202,7 +233,8 @@ function Copy-RuntimeDllClosure {
   #>
   param(
     [Parameter(Mandatory = $true)][string]$StageDir,
-    [Parameter(Mandatory = $true)][string[]]$SearchDirs
+    [Parameter(Mandatory = $true)][string[]]$SearchDirs,
+    [string]$EntryPoint
   )
 
   $dirs = @($SearchDirs | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
@@ -216,7 +248,7 @@ function Copy-RuntimeDllClosure {
 
   # NB: Get-ChildItem -Include is silently ignored when the path is passed via
   # -LiteralPath (PowerShell 5.1), so filter on the extension explicitly.
-  foreach ($f in Get-StagedPeFile -StageDir $StageDir) {
+  foreach ($f in Get-StagedPeFile -StageDir $StageDir -EntryPoint $EntryPoint) {
     [void]$seen.Add($f.Name)
     $queue.Enqueue($f.FullName)
   }
@@ -245,10 +277,14 @@ function Copy-RuntimeDllClosure {
           '0xC000007B if the player has a 32-bit copy on PATH.')
       }
 
-      Copy-Item -LiteralPath $source -Destination $StageDir -Force
+      $destination = Join-Path $StageDir $dep
+      if (-not [string]::Equals([IO.Path]::GetFullPath($source),
+          [IO.Path]::GetFullPath($destination), [StringComparison]::OrdinalIgnoreCase)) {
+        Copy-Item -LiteralPath $source -Destination $StageDir -Force
+        $added.Add($dep)
+      }
       [void]$seen.Add($dep)
-      $added.Add($dep)
-      $queue.Enqueue((Join-Path $StageDir $dep))
+      $queue.Enqueue($destination)
     }
   }
 
@@ -272,10 +308,11 @@ function Assert-RuntimeDllClosure {
   #>
   param(
     [Parameter(Mandatory = $true)][string]$StageDir,
-    [string]$ExpectedMachine = 'x64'
+    [string]$ExpectedMachine = 'x64',
+    [string]$EntryPoint
   )
 
-  $staged = @(Get-StagedPeFile -StageDir $StageDir)
+  $staged = @(Get-StagedPeFile -StageDir $StageDir -EntryPoint $EntryPoint)
   if ($staged.Count -eq 0) {
     throw "Assert-RuntimeDllClosure: no .exe/.dll staged under $StageDir"
   }
