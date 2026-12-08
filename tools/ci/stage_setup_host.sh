@@ -14,6 +14,8 @@
 #   toolchain/         optional (--embed-toolchain): the cmake-clang-v1 pack,
 #                      so nothing is downloaded on first run
 #   README.txt, VERSION  (--readme-extra FILE appends the game's own notes)
+#   <extra files>      --extra-file SRC=REL copies any file to REL in the pack
+#                      (e.g. a forwarder exe at the top for older updaters)
 #
 # --exe-subdir DIR puts the setup host, its assets/ and its shared libraries in
 # DIR/ instead of the top of the pack (runtime dirs/files stay at the top). A
@@ -60,6 +62,7 @@ RUNTIME_DIRS=()
 RUNTIME_FILES=()
 README_EXTRA=""
 EXE_SUBDIR=""
+EXTRA_FILES=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -80,6 +83,7 @@ while [[ $# -gt 0 ]]; do
     --toolchain-dir) TOOLCHAIN_DIR_ARG="${2:?}"; shift 2 ;;
     --root) ROOT="${2:?}"; shift 2 ;;
     --exe-subdir) EXE_SUBDIR="${2:?}"; shift 2 ;;
+    --extra-file) EXTRA_FILES+=("${2:?}"); shift 2 ;;
     *) echo "error: unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -179,6 +183,19 @@ for f in "${RUNTIME_FILES[@]+"${RUNTIME_FILES[@]}"}"; do
   fi
   mkdir -p "$(dirname "${STAGE}/${f}")"
   cp -a "${EXE_DIR}/${f}" "${STAGE}/${f}"
+done
+
+for x in "${EXTRA_FILES[@]+"${EXTRA_FILES[@]}"}"; do
+  src="${x%%=*}"; rel="${x#*=}"
+  case "${rel}" in
+    ""|/*|*..*) echo "error: --extra-file ${x}: give SRC=REL with REL relative, without .." >&2; exit 1 ;;
+  esac
+  if [[ "${src}" == "${x}" || ! -f "${src}" ]]; then
+    echo "error: --extra-file ${x}: ${src} missing" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "${STAGE}/${rel}")"
+  cp "${src}" "${STAGE}/${rel}"
 done
 
 # ── the source tree the player's rebuild compiles ───────────────────────────
