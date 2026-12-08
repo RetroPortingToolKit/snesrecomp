@@ -20,7 +20,7 @@ def test_ppu_render_reads(tmp_path, mode):
     exe = tmp_path / 'render-reads.exe'
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-Irunner/src', '-Irunner/src/snes', 'tests/ppu/ppu_render_reads_test.c',
-        'runner/src/snes/ppu.c', 'runner/src/snes/hd_jobs.c',
+        'runner/src/snes/ppu.c', 'runner/src/snes/hd_jobs.c', 'runner/src/execution_mode.c',
         'runner/src/snes/ppu_legacy.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     env = dict(os.environ, SNESRECOMP_PPU_RENDER_READS='1' if mode == 'on' else '0')
     subprocess.run([str(exe), mode], env=env, check=True)
@@ -70,7 +70,7 @@ def test_render_hdma_picture_ownership(tmp_path):
             '-Irunner/src','-Irunner/src/snes','-Itests/dma',
             'tests/dma/'+name+'.c',str(driver),'runner/src/snes/snes.c',
             'runner/src/snes/dma.c','runner/src/snes/sdd1.c',
-            'runner/src/snes/ppu.c','runner/src/snes/hd_jobs.c','runner/src/snes/ppu_legacy.c','-lm','-o',str(exe)],cwd=ROOT,check=True)
+            'runner/src/snes/ppu.c','runner/src/snes/hd_jobs.c','runner/src/execution_mode.c','runner/src/snes/ppu_legacy.c','-lm','-o',str(exe)],cwd=ROOT,check=True)
         subprocess.run([str(exe)],check=True)
 
 
