@@ -296,8 +296,11 @@ static int16 g_audio_last_output_l;
 static int16 g_audio_last_output_r;
 static void rtl_sync_apu_frame_boundary(void);
 
-/* Master-clock APU timeline. Off by default; SNESRECOMP_APU_MASTER_CLOCK=1 or
- * RtlApuUseMasterClock turns it on. The SPC's time is the CPU's master clock
+/* Master-clock APU timeline. On by default. SNESRECOMP_APU_MASTER_CLOCK=0 or
+ * RtlApuUseMasterClock(false, ...) selects the frame-quantized model; any other
+ * env value (including empty) keeps the default. The call overrides the env
+ * var and may come at any time; the default is decided on the first query, so
+ * it is in effect before the first APU, beam or save-state use. The SPC's time is the CPU's master clock
  * since power-on scaled to the SMP's 2 x 1,025,280 half-cycles per
  * 21,477,272 master clocks, with no per-frame rebasing,
  * relative catch-up or boot path: a CPU write is queued at the SPC cycle that
@@ -322,7 +325,7 @@ static int64_t s_apu_spc_offset;
 bool rtl_apu_master_clock(void) {
   if (s_apu_master < 0) {
     const char *e = getenv("SNESRECOMP_APU_MASTER_CLOCK");
-    s_apu_master = e && e[0] == '1';
+    s_apu_master = !(e && e[0] == '0');
     if ((e = getenv("SNESRECOMP_APU_LEAD"))) s_apu_lead = (uint32_t)atoi(e);
     s_apu_kr = (e = getenv("SNESRECOMP_APU_KR")) ? atoi(e) : 0;
     s_apu_kw = (e = getenv("SNESRECOMP_APU_KW")) ? atoi(e) : 0;
