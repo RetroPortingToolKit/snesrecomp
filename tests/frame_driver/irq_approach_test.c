@@ -1,0 +1,114 @@
+/* The driver's approach to an H/V IRQ (beam_frame_driver.c, finish_irq_approach) against the real beam
+ * (snes.c), with a scripted CPU in place of the bridge: every instruction lasts 8 master clocks, its last
+ * cycle 8, and the beam is walked after each one, so the comparator latches inside the instruction that
+ * crosses the match and the run yields once the IRQ is pending, as the bridge does.
+ *
+ * The CPU takes the IRQ after the first instruction whose last cycle starts at or after the match plus
+ * SNES_IRQ_SEEN_DELAY. A V-only IRQ matches at H=0 of its line; the instruction that crosses it ends at
+ * H=2 and its last cycle started at H=-6, so two or three more run first. A slice can also end with no
+ * instruction run (the bridge stopped at the pending IRQ with the instruction still to execute): that
+ * slice must not make the instruction before it count as "no instruction ran" and take the IRQ at once. */
+#define main hdma_harness_main
+#include "../dma/hdma_timing_test.c"
+#undef main
+#include "../../runner/src/beam_frame_driver.c"
+#include <assert.h>
+#include <stdlib.h>
+#include "snes_cycles.h"
+
+Snes *g_snes;
+void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
+
+void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) { (void)cart; (void)master_clock; }
+int cx4_irq_pending(const Cx4 *cx4) { (void)cx4; return 0; }
+bool sa1_cpu_irq_pending(const Sa1 *sa1) { (void)sa1; return false; }
+void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) { (void)cpu; (void)bank; (void)addr; (void)v; }
+void ppu_runLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
+void ppu_rasterBegin(Ppu *ppu) { (void)ppu; }
+void ppu_rasterBeginPicture(Ppu *ppu) { (void)ppu; }
+bool ppu_rasterReplayReady(void) { return true; }
+void ppu_renderRasterLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
+void ppu_rasterRenderBegin(Ppu *ppu) { (void)ppu; }
+void ppu_rasterRenderEnd(Ppu *ppu) { (void)ppu; }
+int ppu_rasterTakeHdmaen(uint8_t *out) { (void)out; return 0; }
+void ppu_rasterApplyLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
+void snes_refresh_charge(void) {}
+void snes_refresh_exempt(void) {}
+unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
+bool snes_idle_cycle_reads_for_interrupt(uint32_t pc24) { (void)pc24; return false; }
+uint32_t cpu_region_speed(uint32_t adr) { return (uint32_t)snes_region_speed(adr, 0); }
+uint8 interp_bridge_irq_poll_i(const CpuState *cpu) { return cpu->_flag_I; }
+void interp_bridge_irq_poll_reset(void) {}
+
+static uint64_t s_bridge_deadline;
+static uint32_t s_pc = 0x808000;
+static int s_empty_slices;   /* the next slices that run no instruction */
+static uint64_t s_irq_at;    /* the clock the IRQ was taken at (0: not yet) */
+void interp_bridge_set_master_deadline(uint64_t master_clock) { s_bridge_deadline = master_clock; }
+void interp_bridge_set_irq_deadline(uint64_t (*hook)(void)) { (void)hook; }
+int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
+  if (entry_pc24 == 0) return 0;
+  s_pc = entry_pc24;
+  if (s_empty_slices > 0 && g_snes->inIrq) { s_empty_slices--; return 1; }   /* the approach slices */
+  while (!s_bridge_deadline || cpu->master_cycles < s_bridge_deadline) {
+    if (g_interp_bridge_pc_hook) g_interp_bridge_pc_hook(s_pc, 1, 1);
+    cpu->master_cycles += 8;
+    s_pc = 0x808000u | ((s_pc + 1u) & 0x7FFFu);
+    snes_sync_master_clock(g_snes, cpu->master_cycles);
+    if (g_snes->inIrq) break;   /* an IRQ pending after at least one instruction yields */
+    if (!s_bridge_deadline) break;
+  }
+  return 0;
+}
+int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
+  (void)cpu; (void)entry_pc24;
+  g_snes->inIrq = false;   /* the handler's $4211 read */
+  return 0;
+}
+uint32_t interp_bridge_lle_resume_pc(void) { return s_pc; }
+int interp_bridge_lle_took_wai(void) { return 0; }
+
+static void on_interrupt(bool nmi) { if (!nmi && !s_irq_at) s_irq_at = g_cpu.master_cycles; }
+static const SnesBeamFrameHooks s_test_hooks = { .interrupt_entry = on_interrupt };
+
+/* V-only IRQ at line 38 from a CPU whose instructions start on the 8-clock grid F + 8k, F on line 37 at H=6:
+ * line 38 starts at L = F + 1358 and an instruction starts at L + 2 (the one before it crosses the match). */
+static uint64_t irq_clock(int empty_slices) {
+  static Snes snes;
+  static Dma dma;
+  static Ppu ppu;
+  memset(&snes, 0, sizeof snes);
+  snes.dma = &dma;
+  snes.ppu = &ppu;
+  g_snes = &snes;
+  g_ppu = &ppu;
+  snes.vIrqEnabled = true; snes.vTimer = 38;
+  snes.vPos = 37; snes.hPos = 6;
+  const uint64_t F = 5000000;
+  snes.beamMasterLast = F; g_cpu.master_cycles = F;
+  g_cpu._flag_I = 0;   /* the previous IRQ set it */
+  snes_beam_frame_driver_reset();
+  snes_beam_frame_driver_set_position(0x808000, false);
+  s_irq_at = 0; s_empty_slices = empty_slices;
+  snes_beam_frame_driver_run_frame();
+  assert(s_irq_at && snes.irqMatchMaster == F + 1358);
+  return s_irq_at - snes.irqMatchMaster;
+}
+
+int main(void) {
+  setenv("SNESRECOMP_BEAM_EXACT", "1", 1);
+  setenv("SNESRECOMP_REFRESH_AT_BEAM", "0", 1);
+  setenv("SNESRECOMP_SHORT_LINE", "0", 1);
+  g_interp_apu_driving = 1;
+  snes_beam_frame_driver_set_hooks(&s_test_hooks);
+
+  /* Boundaries at L+2, +10, +18, +26: the instruction ending at L+26 is the first whose last cycle
+   * (starting L+18) is at or past L+14. */
+  assert(irq_clock(0) == 26);
+  /* The first approach slice runs nothing: the IRQ still waits for the same instruction. */
+  assert(irq_clock(1) == 26);
+  assert(irq_clock(2) == 26);
+
+  puts("irq approach: taken after the instruction whose last cycle starts at the seen clock, also across empty slices PASS");
+  return 0;
+}

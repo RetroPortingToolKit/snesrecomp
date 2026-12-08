@@ -289,8 +289,23 @@ static bool irq_seen_by_last_instruction(void) {
 }
 
 static void finish_irq_approach(void) {
-  for (int i = 0; i < 4 && irq_wanted() && !irq_seen_by_last_instruction(); i++)
-    (void)run_slice(g_cpu.master_cycles + 1u, g_cpu.master_cycles + 1u);
+  for (int ran = 0, tries = 0; ran < 4 && tries < 8 && irq_wanted() && !irq_seen_by_last_instruction(); tries++) {
+    /* A slice can end with no instruction run: the bridge stopped at the
+     * pending IRQ with the instruction still to execute (a compiled routine
+     * that handed its first instruction back to the interpreter). The
+     * instruction that ran before it is still the last one, and the next slice
+     * runs it. Without this, no last instruction reads as "parked" and the IRQ
+     * is taken one instruction early. */
+    const uint64_t before = g_cpu.master_cycles, dma = s_last_dma;
+    const uint32_t last_pc = s_last_pc;
+    (void)run_slice(before + 1u, before + 1u);
+    if (g_cpu.master_cycles == before && !s_last_pc) {
+      s_last_pc = last_pc;
+      s_last_dma = dma;
+    } else {
+      ran++;
+    }
+  }
 }
 
 /* NMI can still fire late in this field: it is off and RDNMI is still set. */
