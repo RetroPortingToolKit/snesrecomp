@@ -1052,6 +1052,7 @@ void WriteConfigFile(const char *filename) {
     { "Graphics", "DisplayAspect" },
     { "Graphics", "OutputMethod" },
     { "Graphics", "LinearFiltering" },
+    { "Graphics", "BlurBorders" },
     { "Graphics", "Shader" },
     { "Graphics", "Widescreen" },
     { "Sound",    "EnableAudio" },
