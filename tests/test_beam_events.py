@@ -34,6 +34,7 @@ def test_ppu_register_fidelity(tmp_path, off):
     exe = tmp_path / 'register-fidelity.exe'
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-Irunner/src', '-Irunner/src/snes', 'tests/ppu/ppu_register_fidelity_test.c',
+        'runner/src/execution_mode.c',
         'runner/src/snes/ppu.c', 'runner/src/snes/hd_jobs.c',
         'runner/src/snes/ppu_legacy.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     switches = {'cgram15': 'SNESRECOMP_CGRAM_15BIT', 'ppu2bus': 'SNESRECOMP_PPU2_OPEN_BUS',

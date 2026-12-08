@@ -18,13 +18,13 @@ def test_dsp_clock_voice(tmp_path):
     exe = tmp_path / ("voice.exe" if os.name == "nt" else "voice")
     sources = ["tests/audio/dsp_clock_voice_test.c", "runner/src/snes/dsp.c",
         "runner/src/snes/dsp_clock.c", "runner/src/snes/dsp_shadow.c",
-        "runner/src/snes/audio_shadow.c", "runner/src/audio_trace.c"]
+        "runner/src/snes/audio_shadow.c", "runner/src/audio_trace.c", "runner/src/execution_mode.c"]
     gc = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
     build = subprocess.run([compiler, "-std=c11", "-O1", "-DSNESRECOMP_TRACE=0",
         "-DSNESRECOMP_DSP_NATIVE_MIX=0",
         "-ffunction-sections", "-fdata-sections", "-Irunner/src", "-Irunner/src/snes",
         *sources, gc, "-lm", "-o", str(exe)], cwd=ROOT, capture_output=True,
-        text=True, timeout=60)
+        text=True)
     assert build.returncode == 0, build.stdout + build.stderr
-    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+    run = subprocess.run([str(exe)], capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr

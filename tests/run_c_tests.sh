@@ -119,6 +119,7 @@ echo "=== PPU sprite geometry (rectangular sizes, X=-256) ==="
     -DSNESRECOMP_REVERSE_DEBUG=0 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/ppu/ppu_sprite_geometry_test.c" \
+    "$ROOT/runner/src/execution_mode.c" \
     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" \
     "$ROOT/runner/src/snes/ppu_legacy.c" \
     -lm -o "$OUT/ppu_sprite_geometry_test"
@@ -208,6 +209,7 @@ echo "=== PPU register fidelity (CGRAM 15 bits, PPU2 open bus, render-time write
 "$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/ppu/ppu_register_fidelity_test.c" \
+    "$ROOT/runner/src/execution_mode.c" \
     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" \
     "$ROOT/runner/src/snes/ppu_legacy.c" -lm -o "$OUT/ppu_register_fidelity_test"
 # Every switch on, then each one off by itself.
@@ -222,6 +224,7 @@ echo "=== PPU VRAM access while drawing ==="
 "$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/ppu/ppu_active_display_access_test.c" \
+    "$ROOT/runner/src/execution_mode.c" \
     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" \
     "$ROOT/runner/src/snes/ppu_legacy.c" -lm -o "$OUT/ppu_active_display_access_test"
 "$OUT/ppu_active_display_access_test"
