@@ -638,6 +638,9 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr);
    with no read path), the CPU sees open bus. */
 bool ppu_reg_drives_bus(uint8_t adr);
 void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val);
+/* The PPU is drawing a visible line with the display on, so VRAM port access
+ * (B-bus $16-$19, $39, $3A) now does nothing useful; see ppu.c. */
+bool ppu_vramBusy(const Ppu *ppu, uint8_t adr);
 /* Notified on every CPU write to VRAM through $2118/$2119, with the BYTE
  * address written and the value. Mirrors snes_set_wram_write_log_hook():
  * a host can name the instruction responsible, which the AOT-side

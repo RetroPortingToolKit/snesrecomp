@@ -122,7 +122,10 @@ static void SnesHdCaptureLine(SnesHdCapture *capture, Ppu *ppu, unsigned line);
 static void SnesHdCaptureDetach(SnesHdCapture *capture, Ppu *ppu);
 static uint16_t ppu_getVramRemap(Ppu* ppu);
 static void PpuUpdateWidescreenOamHistory(Ppu *ppu, int line);
-static void raster_note_read(Ppu *ppu, uint8_t adr);
+static void raster_note_read(Ppu *ppu, uint8_t adr, bool vram_busy);
+/* Set while the raster journal replays an access the PPU was drawing during
+ * when it was made: the beam is not there to ask any more. */
+static bool s_replay_vram_busy;
 static void raster_note_line0(Ppu *ppu);
 
 
@@ -3680,13 +3683,7 @@ static int ppu_renderCgramAddress(const Ppu *ppu) {
  * SNESRECOMP_PPU_RENDER_VRAM_WRITES=0 stores it. Replayed raster writes and
  * hosts without the beam hook store it as before. */
 bool ppu_vramWritable(const Ppu *ppu, uint16_t adr) {
-  static int on = -1;
-  uint16_t hc, v;
-  if (!ppu_switchOn("SNESRECOMP_PPU_RENDER_VRAM_WRITES", &on) || g_ppu_wlog_src == kPpuWlogReplay ||
-      !g_ppu_beam_hook || PPU_forcedBlank(ppu))
-    return true;
-  if (!g_ppu_beam_hook(adr, &hc, &v)) return true;
-  return v >= (PPU_overscan(ppu) ? 240 : 225);
+  return !ppu_vramBusy(ppu, (uint8_t)adr);
 }
 
 /* ---- What a write to CGRAM does while the PPU renders ----
@@ -3703,8 +3700,32 @@ static int ppu_renderCgramWriteIndex(const Ppu *ppu) {
   return ppu_renderCgramIndex(ppu, 0x2122);
 }
 
+/* Whether VRAM is out of the CPU's reach for the access to B-bus register
+ * `adr` ($16-$19, $39, $3A) being made now: the display is on and the beam is
+ * on a visible line (V < 225, or < 240 with overscan; every H clock of it,
+ * and line 0 which draws nothing). The PPU owns the VRAM bus then. Write
+ * ports drop the data and still advance the address; the read prefetch loads
+ * 0 (ares sfc/ppu/io.cpp readVRAM, writeVRAM; bsnes ppu/io.cpp the same).
+ * The beam is the exact one at the access: it is asked from the host, which
+ * answers only with the master-clock timeline, so frame-quantized hosts keep
+ * ungated access. HDMA, scratch PPUs and isolated loaders are not gated, and
+ * a journal replay repeats what the live access found. */
+bool ppu_vramBusy(const Ppu *ppu, uint8_t adr) {
+  static int writes_on = -1;
+  if ((adr == 0x18 || adr == 0x19) &&
+      !ppu_switchOn("SNESRECOMP_PPU_RENDER_VRAM_WRITES", &writes_on)) return false;
+  if (g_ppu_wlog_src == kPpuWlogReplay) return s_replay_vram_busy;
+  uint16_t hc, v;
+  if (PPU_forcedBlank(ppu) || !g_ppu_beam_hook || s_guest_scope ||
+      g_ppu_wlog_src == kPpuWlogHdma || !g_snes || ppu != g_snes->ppu)
+    return false;
+  if (!g_ppu_beam_hook((uint16_t)(0x2100u | adr), &hc, &v)) return false;
+  return v < (PPU_overscan(ppu) ? 240 : 225);
+}
+
 uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
-  raster_note_read(ppu, adr);
+  const bool vram_busy = (adr == 0x39 || adr == 0x3a) && ppu_vramBusy(ppu, adr);
+  raster_note_read(ppu, adr, vram_busy);
   switch(adr) {
   case 0x34:
   case 0x35:
@@ -3756,7 +3777,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
     case 0x39: {
       uint16_t val = ppu->vramReadBuffer;
       if(!ppu->vramIncrementOnHigh) {
-        ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
+        ppu->vramReadBuffer = vram_busy ? 0 : ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
         ppu->vramPointer += ppu->vramIncrement;
       }
       return ppu->ppu1Mdr = val & 0xff;
@@ -3764,7 +3785,7 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
     case 0x3a: {
       uint16_t val = ppu->vramReadBuffer;
       if(ppu->vramIncrementOnHigh) {
-        ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
+        ppu->vramReadBuffer = vram_busy ? 0 : ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
         ppu->vramPointer += ppu->vramIncrement;
       }
       return ppu->ppu1Mdr = val >> 8;
@@ -3925,7 +3946,12 @@ static uint16_t raster_key(uint16_t line) {
   return (uint16_t)(line >= 225 ? line - 225 : line + (262 - 225));
 }
 
+/* Set in the journaled register of a VRAM port access the PPU was drawing
+ * during (ppu_vramBusy). No journaled register has bit 12 set. */
+#define RASTER_VRAM_BUSY 0x1000u
+
 static int raster_reg_journaled(uint16_t reg, bool memory) {
+  reg &= (uint16_t)~RASTER_VRAM_BUSY;
   if (reg == 0x2000u) return memory; /* physical pre-render field event */
   if (reg & 0x8000u)
     return memory && reg >= 0xa138u && reg <= 0xa13bu;
@@ -4039,9 +4065,10 @@ void ppu_rasterRecord(uint16_t reg, uint16_t line, uint8_t val) {
   f->count++;
 }
 
-static void raster_note_read(Ppu *ppu, uint8_t adr) {
+static void raster_note_read(Ppu *ppu, uint8_t adr, bool vram_busy) {
   if (s_raster_memory && ppu == raster_machine_ppu() && adr >= 0x38 && adr <= 0x3b)
-    ppu_rasterRecord((uint16_t)(0xa100u | adr), g_snes->vPos, 0);
+    ppu_rasterRecord((uint16_t)(0xa100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)),
+                     g_snes->vPos, 0);
 }
 
 static void raster_note_line0(Ppu *ppu) {
@@ -4086,12 +4113,15 @@ void ppu_rasterRenderBegin(Ppu *ppu) {
 static void raster_replay(Ppu *ppu, uint16_t reg, uint8_t val) {
   const uint8_t saved_src = g_ppu_wlog_src;
   g_ppu_wlog_src = kPpuWlogReplay;
+  s_replay_vram_busy = (reg & RASTER_VRAM_BUSY) != 0;
+  reg &= (uint16_t)~RASTER_VRAM_BUSY;
   if (reg == 0x2000u) {
     PpuPrepareMosaic(ppu);
     ppu->rangeOver = ppu->timeOver = false;
     ppu->evenFrame = !ppu->evenFrame;
   } else if (reg & 0x8000u) (void)ppu_read(ppu, (uint8_t)reg);
   else ppu_write(ppu, (uint8_t)(reg & 0xFF), val);
+  s_replay_vram_busy = false;
   g_ppu_wlog_src = saved_src;
 }
 
@@ -4272,8 +4302,10 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
   /* Every path into the PPU -- CPU stores, DMA, beam HDMA -- is history the
    * raster journal must see; recording here rather than in one caller is
    * what makes that true. */
+  const bool vram_busy = adr >= 0x16 && adr <= 0x19 && ppu_vramBusy(ppu, adr);
   if (ppu == raster_machine_ppu())
-    ppu_rasterRecord((uint16_t)(0x2100u | adr), g_snes->vPos, val);
+    ppu_rasterRecord((uint16_t)(0x2100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)),
+                     g_snes->vPos, val);
 //  if (adr != 24 && adr != 25)
 //    printf("ppu_write(%d, %d)\n", adr, val);
   switch(adr) {
@@ -4384,21 +4416,21 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
     }
     case 0x16: {
       ppu->vramPointer = (ppu->vramPointer & 0xff00) | val;
-      ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
+      ppu->vramReadBuffer = vram_busy ? 0 : ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
       break;
     }
     case 0x17: {
       ppu->vramPointer = (ppu->vramPointer & 0x00ff) | (val << 8);
-      ppu->vramReadBuffer = ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
+      ppu->vramReadBuffer = vram_busy ? 0 : ppu->vram[ppu_getVramRemap(ppu) & 0x7fff];
       break;
     }
     case 0x18: {
       // TODO: oam access during rendering
-      uint16_t vramAdr = ppu_getVramRemap(ppu);
-      if (!ppu_vramWritable(ppu, 0x2118)) {
+      if (vram_busy) {  /* the data is lost, the address still advances */
         if(!ppu->vramIncrementOnHigh) ppu->vramPointer += ppu->vramIncrement;
         break;
       }
+      uint16_t vramAdr = ppu_getVramRemap(ppu);
       ppu->vram[vramAdr & 0x7fff] = (ppu->vram[vramAdr & 0x7fff] & 0xff00) | val;
       ppu->vramWriteCount++;
       // $2118 == low byte of word; byte_addr = word << 1.
@@ -4416,11 +4448,11 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     }
     case 0x19: {
-      uint16_t vramAdr = ppu_getVramRemap(ppu);
-      if (!ppu_vramWritable(ppu, 0x2119)) {
+      if (vram_busy) {
         if(ppu->vramIncrementOnHigh) ppu->vramPointer += ppu->vramIncrement;
         break;
       }
+      uint16_t vramAdr = ppu_getVramRemap(ppu);
       ppu->vram[vramAdr & 0x7fff] = (ppu->vram[vramAdr & 0x7fff] & 0x00ff) | (val << 8);
       ppu->vramWriteCount++;
       // $2119 == high byte of word; byte_addr = (word << 1) + 1.
