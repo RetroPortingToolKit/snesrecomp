@@ -139,6 +139,10 @@ endfunction()
 
 # Link recomp-net into a game executable (and ensure it is built).
 function(snesrecomp_enable_recomp_net target)
+    cmake_parse_arguments(NET "NO_LAUNCHER" "" "" ${ARGN})
+    if(NET_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "snesrecomp_enable_recomp_net: unknown arguments: ${NET_UNPARSED_ARGUMENTS}")
+    endif()
     if(NOT TARGET ${target})
         message(FATAL_ERROR
             "snesrecomp_enable_recomp_net: '${target}' is not a CMake target. "
@@ -162,13 +166,16 @@ function(snesrecomp_enable_recomp_net target)
     # backend recomp-ui's (recomp_netplay_host.h); what is compiled here is the
     # SNES adapter over each.
     if(NOT SNESRECOMP_ENABLE_NET)
-        target_sources(${target} PRIVATE
+        set(_snes_net_adapter_sources
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_netplay.c"
-            "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_session.c"
-            "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_lobby.c"
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_netplay_identity.c"
-            "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_app.c"
             "${SNESRECOMP_RUNNER_ROOT}/src/lobby/snes_lobby_client.c")
+        if(NOT NET_NO_LAUNCHER)
+            list(APPEND _snes_net_adapter_sources
+                "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_lobby.c"
+                "${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_host_app.c")
+        endif()
+        target_sources(${target} PRIVATE ${_snes_net_adapter_sources})
         target_include_directories(${target} PRIVATE
             "${SNESRECOMP_RUNNER_ROOT}/src/netplay"
             "${SNESRECOMP_RUNNER_ROOT}/src/lobby")
@@ -184,7 +191,7 @@ function(snesrecomp_enable_recomp_net target)
     # snes_host_lobby.c is a thin adapter over. There is no SNES copy to fall
     # back to: a recomp-ui that predates the backend is a configure error
     # naming what to bump, not a build that silently loses its lobby.
-    if(DEFINED RECOMP_UI_ROOT AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
+    if(NOT NET_NO_LAUNCHER AND DEFINED RECOMP_UI_ROOT AND EXISTS "${RECOMP_UI_ROOT}/src/recomp_launcher.h")
         target_include_directories(${target} PRIVATE "${RECOMP_UI_ROOT}/src")
         target_compile_definitions(${target} PRIVATE SNES_HOST_HAS_RECOMP_UI=1)
         if(NOT COMMAND recomp_target_launcher_netplay)

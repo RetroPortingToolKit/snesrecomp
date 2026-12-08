@@ -7,6 +7,46 @@ OUT="${OUT:-$ROOT/build/c-tests}"
 CC="${CC:-gcc}"
 mkdir -p "$OUT"
 
+echo "=== shared host startup descriptor ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/host_startup_test.c" \
+    "$ROOT/runner/src/desktop/host_startup.c" \
+    -o "$OUT/host_startup_test"
+"$OUT/host_startup_test"
+
+echo "=== shared machine boot transaction ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/host_machine_test.c" \
+    "$ROOT/runner/src/desktop/host_machine.c" \
+    -o "$OUT/host_machine_test"
+"$OUT/host_machine_test"
+
+echo "=== shared engine boot and guest-frame entry points ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/host_engine_test.c" \
+    "$ROOT/runner/src/desktop/host_engine.c" \
+    -o "$OUT/host_engine_test"
+"$OUT/host_engine_test"
+
+echo "=== shared deterministic frame transaction ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/host_frame_test.c" \
+    "$ROOT/runner/src/desktop/host_frame.c" \
+    -o "$OUT/host_frame_test"
+"$OUT/host_frame_test"
+
+echo "=== native iOS host lifecycle and frame admission ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/host/ios_host_test.c" \
+    "$ROOT/runner/src/ios/ios_host.c" \
+    -o "$OUT/ios_host_test"
+"$OUT/ios_host_test"
+
 LAUNCHER_LIBS=""
 NET_LIBS=""
 GC_SECTIONS_LINKER="-Wl,--gc-sections"

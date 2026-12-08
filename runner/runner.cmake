@@ -1136,6 +1136,10 @@ function(snesrecomp_target_desktop_host target)
     cmake_parse_arguments(DH "${options}" "" "" ${ARGN})
     target_sources(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_frame.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_machine.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_engine.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_startup.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/content_prepare.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_clock.c
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/startup.c
@@ -1178,6 +1182,33 @@ endfunction()
 # snesrecomp_enable_recomp_net(<target>).
 include(${SNESRECOMP_RUNNER_ROOT}/recomp_net.cmake)
 
+
+# Native SDL3 iOS/iPadOS app entry. This helper is additive: it does not call
+# or alter snesrecomp_target_desktop_host(), whose desktop loop remains intact.
+# The title must provide snesrecomp_ios_game() and its deterministic frame
+# adapter. SDL3's callback main owns UIApplication lifecycle on Apple targets.
+function(snesrecomp_target_ios_host target)
+    if(NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        message(FATAL_ERROR "snesrecomp_target_ios_host(${target}) requires an iOS toolchain")
+    endif()
+    if(NOT TARGET SDL3::SDL3)
+        find_package(SDL3 CONFIG REQUIRED)
+    endif()
+    target_sources(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_frame.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_machine.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_engine.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_host.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_sdl_app.c)
+    target_include_directories(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop)
+    target_link_libraries(${target} PRIVATE SDL3::SDL3)
+    target_compile_definitions(${target} PRIVATE
+        SNESRECOMP_SDL3=1
+        SDL_MAIN_USE_CALLBACKS)
+endfunction()
+
 # Dear ImGui pre-boot launcher is NOT vendored here. Games that need it add
 # RetroPortingToolKit/recomp-ui as a repo-root submodule and call recomp_target_launcher_ui()
 # themselves (see docs/LAUNCHER_DESIGN.md).
@@ -1186,4 +1217,39 @@ function(snesrecomp_target_content_packs target)
     target_sources(${target} PRIVATE
         "${SNESRECOMP_RUNNER_ROOT}/src/content_pack.c"
         "${SNESRECOMP_RUNNER_ROOT}/src/content_patch.c")
+endfunction()
+
+# Native iOS host support. This is deliberately separate from the legacy SDL
+# callback helper above: no SDL, desktop host loop, or launcher is added here.
+function(snesrecomp_target_ios_native_host target)
+    if(NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        message(FATAL_ERROR
+            "snesrecomp_target_ios_native_host(${target}) requires an iOS toolchain")
+    endif()
+    if(NOT TARGET ${target})
+        message(FATAL_ERROR
+            "snesrecomp_target_ios_native_host: '${target}' is not a target")
+    endif()
+
+    # runner.cmake's canonical list intentionally serves desktop executables
+    # too. Derive a clean native subset rather than mutating that shared list.
+    set(_ios_runner_sources ${SNESRECOMP_RUNNER_SOURCES})
+    list(FILTER _ios_runner_sources EXCLUDE REGEX
+        "/src/desktop/|/src/launcher\\.c$|/src/launcher_cache\\.c$|/src/launcher_picker\\.c$|/src/host_args\\.c$|/src/keybinds\\.c$|/src/netplay/snes_host_lobby\\.c$|/src/netplay/snes_host_app\\.c$|/src/netplay/snes_host_session\\.c$")
+    target_sources(${target} PRIVATE
+        ${_ios_runner_sources}
+        ${SNESRECOMP_RUNNER_ROOT}/src/host_engine.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_host.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios/ios_post_mortem.c)
+    target_include_directories(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src
+        ${SNESRECOMP_RUNNER_ROOT}/src/ios
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop
+        ${SNESRECOMP_RUNNER_INCLUDE_DIRS})
+    target_link_libraries(${target} PRIVATE ${SNESRECOMP_RUNNER_LIBRARIES})
+    target_compile_features(${target} PRIVATE c_std_11 cxx_std_17)
+    target_compile_definitions(${target} PRIVATE SNESRECOMP_IOS_NATIVE_HOST=1)
+    if(NOT MSVC)
+        target_link_libraries(${target} PRIVATE m)
+    endif()
 endfunction()
