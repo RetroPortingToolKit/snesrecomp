@@ -209,6 +209,13 @@ extern bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
  * `tail` (optional) receive the parts before and after the body. */
 uint64_t snes_dma_halt_clocks(uint64_t start, uint64_t body, uint32_t preempted,
                               uint64_t *startup, uint64_t *tail);
+/* The same placement for a line's HDMA: requested at the first CPU step
+ * boundary at or after `trigger` (H=1104), it takes the bus at `*start`, the
+ * end of the bus cycle after the one that saw the request, before a cycle of
+ * speed `*preempted`. False when the caller does not know its cycles there
+ * (then a fixed 18 clocks of synchronization are charged). Installed by the
+ * interpreter bridge; consulted only outside a general DMA. */
+extern bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
 /* Notified on every direct WRAM store that bypasses cpu_write8/16 (WMDATA
  * $2180, snes_write's WRAM and mirror stores, i.e. DMA A-bus writes). */
 void snes_set_wram_write_log_hook(SnesWramWriteLogHook hook);

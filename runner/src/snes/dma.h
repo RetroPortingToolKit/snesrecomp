@@ -90,7 +90,13 @@ void dma_doHdma(Dma* dma);
 /* Execute the same live unit and return the work clocks for this event.
  * Legacy render-owned callers above intentionally discard these clocks. */
 uint32_t dma_initHdmaWithClocks(Dma* dma);
+/* The same, returning only the channels' table loads (8 each, 24 indirect). */
+uint32_t dma_initHdmaWork(Dma* dma);
 uint32_t dma_doHdmaWithClocks(Dma* dma);
+/* The same, returning only the channels' own bus clocks (8 per live channel's
+ * line-counter slot, 8 per byte, the indirect address on a reload): the
+ * caller adds the CPU's synchronization around them. 0 when nothing ran. */
+uint32_t dma_doHdmaWork(Dma* dma);
 void dma_primeHdmaFirstLine(Dma* dma);
 uint64_t dma_hdmaMasterEstimate(Dma* dma);
 /* Per-scanline HDMA. A frame-model host owns these edges: call dma_initHdma()
