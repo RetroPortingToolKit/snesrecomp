@@ -14,6 +14,8 @@
 #   toolchain/         optional (--embed-toolchain): the cmake-clang-v1 pack,
 #                      so nothing is downloaded on first run
 #   README.txt, VERSION  (--readme-extra FILE appends the game's own notes)
+#   <extra files>      --extra-file SRC=REL copies any file to REL in the pack
+#                      (e.g. a forwarder exe at the top for older updaters)
 #
 # What never goes in: the ROM, src/gen/*.c, recomp/funcs.h, or anything else
 # derived from ROM bytes. That is enforced below, not assumed.
@@ -25,6 +27,7 @@
 #       [--runtime-dir NAME]... [--runtime-file PATH]... \
 #       [--readme-extra FILE] [--rom-hint "My Game (USA).sfc"] \
 #       [--rom-sha256 HEX] [--rom-crc32 HEX] \
+#       [--extra-file SRC=REL]... \
 #       [--embed-toolchain] [--toolchain-dir DIR] [--root DIR]
 #
 # Env: RELEASE_VERSION overrides the VERSION file. RETCOMM_TOOLCHAIN_DIR /
@@ -53,10 +56,11 @@ TOOLCHAIN_DIR_ARG=""
 RUNTIME_DIRS=()
 RUNTIME_FILES=()
 README_EXTRA=""
+EXTRA_FILES=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --build-dir) BUILD_DIR="${2:?}"; shift 2 ;;
     --artifact) ARTIFACT="${2:?}"; shift 2 ;;
     --exe-name) EXE_NAME="${2:?}"; shift 2 ;;
@@ -72,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     --no-embed-toolchain) EMBED_TOOLCHAIN=0; shift ;;
     --toolchain-dir) TOOLCHAIN_DIR_ARG="${2:?}"; shift 2 ;;
     --root) ROOT="${2:?}"; shift 2 ;;
+    --extra-file) EXTRA_FILES+=("${2:?}"); shift 2 ;;
     *) echo "error: unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -166,6 +171,19 @@ for f in "${RUNTIME_FILES[@]+"${RUNTIME_FILES[@]}"}"; do
   fi
   mkdir -p "$(dirname "${STAGE}/${f}")"
   cp -a "${EXE_DIR}/${f}" "${STAGE}/${f}"
+done
+
+for x in "${EXTRA_FILES[@]+"${EXTRA_FILES[@]}"}"; do
+  src="${x%%=*}"; rel="${x#*=}"
+  case "${rel}" in
+    ""|/*|*..*) echo "error: --extra-file ${x}: give SRC=REL with REL relative, without .." >&2; exit 1 ;;
+  esac
+  if [[ "${src}" == "${x}" || ! -f "${src}" ]]; then
+    echo "error: --extra-file ${x}: ${src} missing" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "${STAGE}/${rel}")"
+  cp "${src}" "${STAGE}/${rel}"
 done
 
 # ── the source tree the player's rebuild compiles ───────────────────────────
