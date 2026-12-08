@@ -46,6 +46,12 @@ does not establish a custom render-owned host's NMI/upload boundary. Such
 hosts retain their existing VRAM port access until they use a beam-owned
 PPU; no per-title environment setting is required.
 
+With the master-clock APU timeline, `RtlRunFrame()` completes the elapsed
+video period when a render-owned host yields early at its NMI wait. This
+advances elapsed master time without inventing CPU instructions or replaying
+the renderer's raster/HDMA work. Beam-owned hosts retain their existing field
+clock, and a loader that takes longer than one period retains its full time.
+
 Reading RDNMI still clears both pending fields; a stale serialized beam latch
 is ignored under manual ownership. The choice is host configuration outside
 guest save states: select it when setting up a host and restore the proper

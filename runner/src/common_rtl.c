@@ -1110,6 +1110,22 @@ bool RtlRunFrame(uint32 inputs) {
   g_fp_max_frame = (uint64_t)snes_frame_counter;
 #endif
 
+  /* A render-owned host can yield at WaitForNMI without executing the idle
+   * tail of the video period. That is elapsed hardware time even though it
+   * contains no CPU instructions. Keep the master-clock APU supplied for the
+   * whole frame; otherwise light frames produce only a fraction of their PCM.
+   * Beam-owned drivers already account for this time, and long loaders retain
+   * their actual duration. The renderer owns raster/HDMA work, so rebase its
+   * anchor instead of running that work a second time during the idle tail. */
+  if (rtl_apu_master_clock() && !g_snes->ppuBeamState &&
+      g_apu_frame_time_valid && g_cpu.master_cycles >= g_apu_frame_start_master &&
+      g_cpu.master_cycles - g_apu_frame_start_master < RTL_MASTER_CYCLES_PER_FRAME) {
+    g_cpu.master_cycles = g_apu_frame_start_master + RTL_MASTER_CYCLES_PER_FRAME;
+    g_cpu.coprocessor_master_cycles = g_cpu.master_cycles;
+    snes_refresh_exempt();
+    snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
+  }
+
   snes_frame_counter++;
   Tier2CoverageTick(snes_frame_counter);
   /* Every runner client gets the same guest-frame/APU coupling. Presentation
@@ -2487,8 +2503,8 @@ static void rtl_apu_master_sync_locked(void) {
   g_snes->apu->holdTarget = rtl_apu_read_last();
 }
 
-/* The same at a frame end: guest time is the master clock, so there is no
- * minimum frame of SPC time. */
+/* The same at a frame end. RtlRunFrame has already included any render-owned
+ * idle tail in master time; do not add another frame budget here. */
 static void rtl_apu_master_frame_end_locked(void) {
   if (g_extended_frame_timing)
     (void)rtl_apu_clock_finish(&g_apu_frame_clock, g_cpu.master_cycles);
