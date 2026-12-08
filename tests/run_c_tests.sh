@@ -1057,6 +1057,13 @@ echo "=== SA-1 window access after a DRAM refresh stall ==="
     -Wl,--gc-sections -lm -o "$OUT/sa1_access_refresh_test"
 "$OUT/sa1_access_refresh_test"
 
+echo "=== APU port word writes on the master-clock timeline ==="
+"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_apu_word_write_test.c" \
+    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+    "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
+    -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
+"$OUT/audio_apu_word_write_test"
+
 echo "=== DMA snapshot layouts ==="
 "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
     "$ROOT/runner/src/snes/dma.c" \
