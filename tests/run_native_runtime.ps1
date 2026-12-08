@@ -26,7 +26,8 @@ foreach ($native in @(0, 1)) {
 }
 $out = Join-Path $OutputDirectory 'ppu-native-raster.exe'
 & $Compiler @common '-DSNESRECOMP_REVERSE_DEBUG=0' "-I$root\runner\src\snes" `
-    "$root\tests\ppu\ppu_native_raster_test.c" "$root\runner\src\snes\ppu_legacy.c" '-o' $out
+    "$root\tests\ppu\ppu_native_raster_test.c" "$root\runner\src\snes\ppu_legacy.c" `
+    "$root\runner\src\execution_mode.c" '-o' $out
 if ($LASTEXITCODE -ne 0) { throw 'PPU build failed' }
 & $out
 if ($LASTEXITCODE -ne 0) { throw 'PPU execution failed' }
