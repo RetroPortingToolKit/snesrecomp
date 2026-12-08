@@ -941,3 +941,10 @@ echo "=== DMA snapshot layouts ==="
     "$ROOT/runner/src/snes/dma.c" \
     -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
 "$OUT/dma_snapshot_test"
+
+echo "=== 16-bit VRAM stores reach the raster journal ==="
+"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/ppu/vram_word_store_test.c" \
+    "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
+    "$ROOT/runner/src/snes/hd_jobs.c" \
+    -Wl,--gc-sections -lm -o "$OUT/vram_word_store_test"
+"$OUT/vram_word_store_test"
