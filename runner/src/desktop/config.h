@@ -100,6 +100,7 @@ typedef struct Config {
   uint8 window_scale;
   bool enable_audio;
   bool linear_filtering;
+  bool integer_scaling; /* Keep source rows equally tall, including custom views. */
   SnesHdSettings mode7; /* Local presentation; defaults to GPU 8x. */
   uint8 output_method;
   uint16 audio_freq;
