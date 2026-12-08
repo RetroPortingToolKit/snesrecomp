@@ -187,6 +187,28 @@ static inline bool snes_set_cpu_read_clocked(Snes *snes, bool clocked) {
  * step that can jump over h=1024 and drop that line's HDMA transfer (SimCity
  * scenario view: every 4th scanline one line late, issue #63). */
 void snes_set_master_clock_charge_hook(SnesMasterClockChargeHook hook);
+
+/* Where a general DMA ($420B write) sits in the CPU's bus cycles. The DMA
+ * becomes pending at the end of the write's bus cycle, the CPU's next bus
+ * cycle still runs whole, and the DMA takes the bus before the one after it
+ * (the preempted cycle); it ends on a whole cycle of that cycle's speed. */
+typedef struct SnesDmaEdge {
+  uint32_t write_end;  /* master clocks from the instruction's start to the end of the write's bus cycle */
+  uint32_t next;       /* the bus cycle after it: master clocks */
+  uint32_t preempted;  /* the cycle the DMA takes the bus before: its speed (6, 8 or 12) */
+} SnesDmaEdge;
+/* Fills `edge` for the $420B write being made, or returns false when the
+ * caller does not know where in its instruction the write falls (then snes.c
+ * assumes a FastROM STA abs: 24, 6, 6). Installed by the interpreter bridge. */
+extern bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
+/* Master clocks a general DMA of `body` clocks (per enabled channel 8, plus 8
+ * per byte) halts the CPU for, counted from `start`, the end of the bus cycle
+ * after the $420B write: up to the next 8-clock boundary (1-8 clocks), 8 of
+ * set-up, the body, then up to the end of a whole `preempted`-speed cycle
+ * (1-`preempted` clocks, counted from the DMA's own start). `startup` and
+ * `tail` (optional) receive the parts before and after the body. */
+uint64_t snes_dma_halt_clocks(uint64_t start, uint64_t body, uint32_t preempted,
+                              uint64_t *startup, uint64_t *tail);
 /* Notified on every direct WRAM store that bypasses cpu_write8/16 (WMDATA
  * $2180, snes_write's WRAM and mirror stores, i.e. DMA A-bus writes). */
 void snes_set_wram_write_log_hook(SnesWramWriteLogHook hook);

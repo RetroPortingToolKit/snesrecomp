@@ -9,6 +9,9 @@
 /* sa1.c reads the savestate version (snes.c); these tests save none. */
 uint32_t snes_saveload_get_version(void) { return 13; }
 
+/* sa1.c reads the savestate version (snes.c); these tests save none. */
+uint32_t snes_saveload_get_version(void) { return 13; }
+
 static int check(int condition, const char *message) {
   if (!condition) {
     fprintf(stderr, "FAIL: %s\n", message);
