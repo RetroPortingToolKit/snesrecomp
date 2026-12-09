@@ -1,0 +1,282 @@
+#ifndef SNESRECOMP_SUPERFX_SEMANTIC_TIMING_H
+#define SNESRECOMP_SUPERFX_SEMANTIC_TIMING_H
+
+#include "superfx.h"
+
+/* Logical device time for source-proven semantic RenderObjects operations.
+ * This is not an instruction executor: no opcode, PC, registers or guest data
+ * are executed here. Each operation has a closed-form work summary derived
+ * from the bounded retail routine. Unproved operations have no estimate.
+ *
+ * Initialize at the actual 01:AC1D hook, whose entry opcode is already in the
+ * pipeline and whose initial fetch has already been charged by the core.
+ * clocks is REMAINING logical work from that boundary. The caller owns the
+ * origin, pending completion and the core's >=6-credit/atomic-operation
+ * observation rules; adding clocks to a host timer or a previous job is wrong.
+ *
+ * These operation summaries do not yet constitute a whole-job deadline.
+ * A provider must prove and compose every intervening semantic operation before
+ * it may use their sum to replace a RenderObjects job. */
+typedef struct SuperFxSemanticTiming {
+  uint64_t clocks;
+  uint32_t rom_wait, ram_wait;
+  uint32_t cache_valid;
+  uint16_t cbr;
+  uint8_t pbr, rombr, rambr, clsr, cfgr, scmr, colr, por;
+  struct {
+    uint16_t offset;
+    uint8_t mask;
+  } pixel[2];
+  bool valid;
+} SuperFxSemanticTiming;
+
+bool superfx_semantic_timing_init(SuperFxSemanticTiming *out,
+                                 const SuperFx *latched);
+
+/* Counts come from the ORIGINAL 300 records before the semantic updater
+ * changes them. live_alive is life!=0 && (flags&1). Fade counts require life!=0
+ * and (flags&16), classified using the decremented life byte. Alive and fade
+ * categories may overlap. The caller owns the pool's guest-visible mutation. */
+typedef struct SuperFxParticleTimingCounts {
+  uint16_t dead, live, live_alive;
+  uint16_t fade_below_32, fade_at_least_32;
+} SuperFxParticleTimingCounts;
+
+/* Whole retail 01:D624 updater, through its return to 01:AC93 with that
+ * return opcode prefetched. Entry opcode D624 must already be prefetched.
+ * The retail cache window is D630; each loop category has one closed form,
+ * with first-touch line costs composed from the latched cache state. */
+bool superfx_semantic_timing_particles(
+    SuperFxSemanticTiming *timing, const SuperFxParticleTimingCounts *counts);
+
+/* Whole original RenderObjects tail-bitmap clearB0BB..B0CA, entryprefetched
+ * through callerAC2Cprefetch. The caller owns zeroing5376words5600..7FFF in
+ * the actual RAMBR; pixel caches are deliberately unchanged. */
+bool superfx_semantic_timing_clear_bitmap_tail(SuperFxSemanticTiming *timing);
+
+typedef enum SuperFxGridPointKind {
+  kSuperFxGridBehind = 0,
+  kSuperFxGridNear,
+  kSuperFxGridClipX,
+  kSuperFxGridClipY,
+  kSuperFxGridDraw,
+} SuperFxGridPointKind;
+
+typedef struct SuperFxGridPointTiming {
+  SuperFxGridPointKind kind;
+  bool far_clamped; /* original nonnegative Z >0x3000 */
+  bool second_plot; /* draw && original Z <0x200 */
+  uint8_t x, y;     /* actual first GSU PLOT position */
+} SuperFxGridPointTiming;
+
+/* Whole original15x15 ground gridA789..A860, through callerAC3Cprefetch.
+ * Decisions include every original point in row-major source order, before
+ * presentation edits. Even invisible grids retain their actual origin and
+ * counter writes, buffer/format changes and finalRPIX operation. */
+bool superfx_semantic_timing_grid(
+    SuperFxSemanticTiming *timing, const SuperFxGridPointTiming points[225]);
+
+typedef enum SuperFxDustTrialKind {
+  kSuperFxDustRejectX, kSuperFxDustRejectY, kSuperFxDustRejectZ,
+  kSuperFxDustRejectViewZ, kSuperFxDustAccepted
+} SuperFxDustTrialKind;
+
+typedef struct SuperFxDustTrialTiming {
+  SuperFxDustTrialKind kind;
+  bool x_first, y_first, z_first; /* actual unsigned first range BCC taken */
+} SuperFxDustTrialTiming;
+
+typedef enum SuperFxDustPointKind {
+  kSuperFxDustClipX, kSuperFxDustClipY, kSuperFxDustDraw
+} SuperFxDustPointKind;
+
+typedef enum SuperFxDustColourKind {
+  kSuperFxDustStars, kSuperFxDustSnow, kSuperFxDustPollen
+} SuperFxDustColourKind;
+
+typedef struct SuperFxDustPointTiming {
+  bool behind, far_clamped;
+  uint8_t depth_relation; /* normalized Z vs256:0less,1equal,2greater */
+  SuperFxDustPointKind kind;
+  bool depth_colour_reset; /* original Z highbyte >=16 */
+  SuperFxDustColourKind colour_kind;
+  uint8_t colour, x, y;
+  bool second_plot; /* actualdraw && original Z<1024 */
+} SuperFxDustPointTiming;
+
+/* Whole original dustA8A6..AAD2, callerAC44prefetched. Trials include all
+ * original range/view-Z failures and their PRNG respawns, ending with the
+ * 120thaccepted original point. Projection records cover those120points.
+ * Z==256 projects here; Z<256 doubles then skips. These are semantic source
+ * events, never visible-pixel counts or presentation particle substitutes. */
+bool superfx_semantic_timing_dust(
+    SuperFxSemanticTiming *timing, const SuperFxDustTrialTiming *trials,
+    uint32_t trial_count, const SuperFxDustPointTiming points[120]);
+
+/* Whole signed-eight-bit point block on the retail small-shift path
+ * 01:8938..89AB. original_shift is the actual source shift word, 0..2 for
+ * this path. vertices is the original effective LOOP count (a zero count
+ * byte means 65536 iterations), not the final number of visible vertices.
+ * Entry 8938 is prefetched; returns after publishing the vertex pointer with
+ * the following shape-command-consumption phase prefetched at89AC.
+ * Other point encodings/shift paths require their own proved summaries. */
+bool superfx_semantic_timing_vertices8_small_shift(
+    SuperFxSemanticTiming *timing, uint16_t original_shift, uint32_t vertices);
+
+/* Whole signed-sixteen-bit point block8709..878C, entered8709 prefetched,
+ * ending with following command-consumption phase878D prefetched. */
+bool superfx_semantic_timing_vertices16(
+    SuperFxSemanticTiming *timing, uint32_t vertices);
+
+/* Whole mirrored-sixteen-bit point block8790..881B. source_vertices counts
+ * source records; each produces a mirrored output pair. Ends881C prefetched. */
+bool superfx_semantic_timing_vertices16_mirrored(
+    SuperFxSemanticTiming *timing, uint32_t source_vertices);
+
+/* Whole expanded-matrix signed-eight-bit block881F..88AB, entered881F
+ * prefetched, ending with command-consumption phase88AC prefetched. The
+ * caller owns the original shift selection that reaches this operation. */
+bool superfx_semantic_timing_vertices8_large_shift(
+    SuperFxSemanticTiming *timing, uint32_t vertices);
+
+/* Mirrored eight-bit point blocks. Small path89AF..8A47 ends8A48 prefetched;
+ * expanded-matrix path88AF..8934 ends8935 prefetched. Counts source records,
+ * each producing two output vertices. */
+bool superfx_semantic_timing_vertices8_mirrored_small_shift(
+    SuperFxSemanticTiming *timing, uint16_t original_shift,
+    uint32_t source_vertices);
+bool superfx_semantic_timing_vertices8_mirrored_large_shift(
+    SuperFxSemanticTiming *timing, uint32_t source_vertices);
+
+/* One ORIGINAL solid trapezoid row, including rows with no ink. The two edge
+ * flags describe signed 16-bit edge advancement after this row, before the
+ * source's narrow [-2048,0) clamp. They are not inferred from final pixels.
+ * x/y are the original GSU PLOT coordinates, before presentation insets. */
+typedef struct SuperFxSolidRowTiming {
+  uint16_t pixels;
+  uint8_t x, y;
+  bool left_negative, left_clamped, right_negative, right_clamped;
+} SuperFxSolidRowTiming;
+
+/* Whole solid trapezoid row producer A752..A77E, entered with A752 already
+ * prefetched and ending with its edge-transition phase A77F prefetched.
+ * The caller supplies every source row and the actual COLR/POR in timing.
+ * Texture, line, sprite and modified wireframe/wave kernels are distinct. */
+bool superfx_semantic_timing_solid_rows(
+    SuperFxSemanticTiming *timing, const SuperFxSolidRowTiming *rows,
+    uint32_t row_count);
+
+/* Whole retail approximate unsigned projection/clip division 9493..94B9.
+ * Uses the semantic numerator/divisor, not a replay of its16 subtract steps.
+ * The source halves both operands when either has its top bit set. For a
+ * nonzero normalized divisor, its caller must establish a16-bit quotient
+ * (normalized numerator high word < divisor), as the projection caller does.
+ * return_address is the proved semantic caller's return-opcode prefetch.
+ * Entry9493 must already be prefetched; no data buffer is issued here. */
+bool superfx_semantic_timing_divide_unsigned(
+    SuperFxSemanticTiming *timing, uint32_t numerator, uint16_t divisor,
+    uint16_t return_address);
+
+/* Whole unsigned dominant/minor projection and saturation operation
+ * 942F..9492, entered942Fprefetched. Coordinates have already had original
+ * sign/dominance selection applied; depth is the original nonzero magnitude.
+ * Returns with the proved outer caller opcode prefetched. */
+bool superfx_semantic_timing_project_ratio(
+    SuperFxSemanticTiming *timing, uint16_t dominant, uint16_t minor,
+    uint16_t depth, uint16_t return_address);
+
+typedef struct SuperFxProjectionOutcodeInput {
+  int16_t projected_x, projected_y;
+  int16_t vanish_x, vanish_y;
+  int16_t left, right, top, bottom;
+  uint16_t return_address;
+} SuperFxProjectionOutcodeInput;
+
+/* Whole source view-origin/outcode/return phase93F0..9428, entered93F0
+ * prefetched. Inputs are original signed words before adding vanishing
+ * point, not interpolated host screen coordinates or final visibility. */
+bool superfx_semantic_timing_projection_outcodes(
+    SuperFxSemanticTiming *timing, const SuperFxProjectionOutcodeInput *input);
+
+typedef struct SuperFxProjectPointTimingInput {
+  int16_t x, y, z; /* original transformed/translated camera-space words */
+  int16_t vanish_x, vanish_y;
+  int16_t left, right, top, bottom;
+  uint16_t return_address;
+} SuperFxProjectPointTimingInput;
+
+/* Whole original signed3D-to2D point service9263..9428, including source
+ * depth normalization, quadrant/dominance choice, bounded projection ratio,
+ * source saturation and outcodes. Entry9263 is prefetched. */
+bool superfx_semantic_timing_project_point(
+    SuperFxSemanticTiming *timing, const SuperFxProjectPointTimingInput *input);
+
+typedef struct SuperFxCameraWordPoint {
+  int16_t x, y, z;
+} SuperFxCameraWordPoint;
+
+/* Whole original near-plane line clipping966B..9727. Entry966Bprefetched;
+ * returns originalcalleropcodeprefetched. Mutates only caller-owned semantic
+ * working endpoints, never guestRAM. status is0unchanged,-1bothbehind,1clip.
+ * Crossing endpoints use source signed-word bisection and DIV2's -1=>0 rule,
+ * yielding the original operands needed by subsequent point projection. */
+bool superfx_semantic_timing_clip_line3d(
+    SuperFxSemanticTiming *timing, SuperFxCameraWordPoint endpoints[2],
+    uint16_t return_address, int *status);
+
+/* Whole final framebuffer-flush/completion phase at retail 01:AC93. Entry
+ * opcode AC93 must already be prefetched. Consumes both pixel caches and the
+ * RPIX planar read, leaving the logical clock at STOP's completion boundary.
+ * before_stop_clocks is the cumulative cost before issuing STOP, from the
+ * init boundary. The core must have >=6 credit after that cost before it can
+ * issue STOP, then charge stop_fetch_clocks atomically even when it overshoots
+ * credit. This function neither clears the real GO bit nor delivers its IRQ. */
+typedef struct SuperFxSemanticStopTiming {
+  uint64_t before_stop_clocks;
+  uint64_t stop_fetch_clocks;
+} SuperFxSemanticStopTiming;
+
+bool superfx_semantic_timing_finish_renderobjects(
+    SuperFxSemanticTiming *timing, SuperFxSemanticStopTiming *stop);
+
+typedef enum SuperFxRenderSemanticOperation {
+  kSuperFxRenderClearTail,     /* B0BB -> AC2C */
+  kSuperFxRenderGroundGrid,    /* A789 -> AC3C */
+  kSuperFxRenderSpaceDust,     /* A8A6 -> AC44 */
+  kSuperFxRenderShadowView,    /* AC97 -> AC5A */
+  kSuperFxRenderNormalView,    /* AC97 -> AC63 */
+  kSuperFxRenderBoostMeter,    /* AF81 -> AC76 */
+  kSuperFxRenderDamageMeter,   /* AFB8 -> AC7B */
+  kSuperFxRenderBossMeter,     /* AFED -> AC80 */
+  kSuperFxRenderHud,           /* D76B -> AC85 */
+  kSuperFxRenderParticleUpdate,/* D624 -> AC93 */
+} SuperFxRenderSemanticOperation;
+
+typedef struct SuperFxRenderTimingInputs {
+  bool clear_tail;       /* low byte of actual RAMword01B2 */
+  int16_t ground_or_dust;/* full signed RAMword019E */
+  bool shadows;          /* actual RAMword01A0 bit3 */
+  bool meters;           /* low byte of actual RAMword021C */
+  bool particles;        /* full RAMword1A28 nonzero */
+} SuperFxRenderTimingInputs;
+
+/* Every called operation MUST provide its entire source-proven cost and
+ * post-device state, through the caller-opcode prefetch. Returning false
+ * invalidates the whole provider preparation; no zero-cost substitute or
+ * partial native publication is allowed. The model never executes guest ISA.
+ * Input fields represent the original values at their actual read phases;
+ * an operation that changes one must update the caller's working input view.
+ * Guest-visible output writes remain the output provider's responsibility. */
+typedef bool SuperFxRenderSemanticCallee(
+    void *context, SuperFxSemanticTiming *timing,
+    SuperFxRenderSemanticOperation operation);
+
+/* Whole real01AC1D wrapper and finalcompletion, chronologically composing
+ * every actually selected whole callee. This is usable as a deadline only
+ * when ALL invoked callbacks are proved and implemented for the actual job. */
+bool superfx_semantic_timing_renderobjects(
+    SuperFxSemanticTiming *timing, SuperFxRenderTimingInputs *inputs,
+    SuperFxRenderSemanticCallee *callee, void *context,
+    SuperFxSemanticStopTiming *stop);
+
+#endif
