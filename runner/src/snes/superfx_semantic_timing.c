@@ -43,7 +43,7 @@ bool superfx_semantic_timing_create_object_matrix(SuperFxSemanticTiming *t) {
    * object setup made their input fraction0; the host semantic output need
    * not calculate those zero products to preserve this logical cost.
    *
-   * 28real R14 requests:18DECrements,3IWT R14 #4000,6lookup-address ADDs,
+   * 28real R14 requests:18INCrements,3IWT R14 #4000,6lookup-address ADDs,
    * 1temporary T4 write. Every next UNCACHED code fetch synchronizes that
    * request BEFORE charging d, so each contributes one whole d with no
    * hidden overlap. The last request occurs long before return.
@@ -2142,7 +2142,7 @@ static bool object_material_init(SuperFxSemanticTiming *t,
   for (unsigned threshold = 0; threshold < 3; ++threshold) {
     const uint16_t p = (uint16_t)(0x84abu + threshold * 0x12u);
     if (!fetch_span(t, (uint16_t)(p + 1u), 1)) return false;
-    t->rom_wait = d; /* DEC R14 after reading this threshold */
+    t->rom_wait = d; /* INC R14 after reading this threshold */
     if (!fetch_span(t, (uint16_t)(p + 2u), 3)) return false;
     const bool selected = threshold == in->depth_group;
     if (!fetch_span(t, selected ? (uint16_t)(p + 5u)
