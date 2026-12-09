@@ -7,6 +7,19 @@ typedef struct SuperFxStarFoxPoint {
   int16_t x, y, z;
 } SuperFxStarFoxPoint;
 
+typedef struct SuperFxStarFoxLineClip3d {
+  SuperFxStarFoxPoint before[2], after[2];
+  uint32_t positive_midpoints, negative_midpoints;
+  int8_t status; /*0unchanged,-1bothbehind,1crossing*/
+  bool first_behind, second_behind;
+} SuperFxStarFoxLineClip3d;
+
+/* Whole near-plane line geometry966B. Wrapped16-bit coordinate sums and
+ * source DIV2(-1)=0 are shared by output and logical timing. No RAM effects;
+ * the caller owns original saved-front scratch0088/008A/008C publications. */
+bool superfx_starfox_clip_line3d(SuperFxStarFoxPoint endpoints[2],
+                                SuperFxStarFoxLineClip3d *trace);
+
 typedef enum SuperFxStarFoxPointEncoding {
   kSuperFxStarFoxPoints8,
   kSuperFxStarFoxPoints8Mirrored,

@@ -10,6 +10,44 @@ static int32_t geometry_byte(uint8_t value) {
   return value < 128u ? value : (int32_t)value - 256;
 }
 
+static int16_t geometry_midpoint(int16_t a, int16_t b) {
+  const int32_t sum = geometry_signed((uint16_t)((uint16_t)a + (uint16_t)b));
+  if (sum == -1) return 0;
+  return (int16_t)(sum >= 0 ? sum / 2 : -((-sum + 1) / 2));
+}
+
+bool superfx_starfox_clip_line3d(SuperFxStarFoxPoint endpoints[2],
+                                SuperFxStarFoxLineClip3d *trace) {
+  if (!endpoints || !trace) return false;
+  memset(trace, 0, sizeof(*trace));
+  trace->before[0] = trace->after[0] = endpoints[0];
+  trace->before[1] = trace->after[1] = endpoints[1];
+  trace->first_behind = endpoints[0].z < 0;
+  trace->second_behind = endpoints[1].z < 0;
+  if (trace->first_behind == trace->second_behind) {
+    trace->status = trace->first_behind ? -1 : 0;
+    return true;
+  }
+  SuperFxStarFoxPoint low = endpoints[trace->first_behind ? 0 : 1];
+  SuperFxStarFoxPoint high = endpoints[trace->first_behind ? 1 : 0];
+  SuperFxStarFoxPoint middle;
+  /* Opposite-sign Z sums are representable. Each nonzero midpoint strictly
+   * shrinks that signed16 interval; no wall-clock or artificial loop cutoff. */
+  for (;;) {
+    middle.x = geometry_midpoint(low.x, high.x);
+    middle.y = geometry_midpoint(low.y, high.y);
+    middle.z = geometry_midpoint(low.z, high.z);
+    if (!middle.z) break;
+    if (middle.z > 0) { high = middle; ++trace->positive_midpoints; }
+    else { low = middle; ++trace->negative_midpoints; }
+  }
+  endpoints[trace->first_behind ? 0 : 1] = middle;
+  trace->after[0] = endpoints[0];
+  trace->after[1] = endpoints[1];
+  trace->status = 1;
+  return true;
+}
+
 static uint16_t geometry_word(const SuperFx *f, uint16_t address) {
   const uint32_t bank = (uint32_t)f->rambr << 16;
   return (uint16_t)(f->ram[(bank | address) & f->ram_mask] |
