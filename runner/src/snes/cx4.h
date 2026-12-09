@@ -40,6 +40,31 @@
 typedef struct Cx4 Cx4;
 struct SaveLoadInfo;
 
+#ifndef SNESRECOMP_PRIVATE_REVIEW
+#define SNESRECOMP_PRIVATE_REVIEW 0
+#endif
+#if SNESRECOMP_PRIVATE_REVIEW
+/* Host observations only: never serialized or included in guest identity. */
+enum { kCx4HostCostEntries = 32 };
+typedef struct Cx4HostEntryCost {
+  uint32_t base;
+  uint16_t pb;
+  uint8_t pc;
+  uint64_t raw_ns, ns, batches;
+} Cx4HostEntryCost;
+typedef struct Cx4HostFrameCosts {
+  Cx4HostEntryCost entries[kCx4HostCostEntries];
+  uint32_t entry_count;
+  uint64_t raw_ns, ns, timed_batches, timed_spans, clock_reads, clock_pair_ns;
+  uint64_t unmatched_raw_ns, unmatched_ns, unmatched_batches;
+  uint64_t overflow_raw_ns, overflow_ns, overflow_batches;
+} Cx4HostFrameCosts;
+void cx4_set_host_cost_clock(Cx4 *cx4, uint64_t (*clock_ns)(void),
+                             uint64_t minimum_clock_pair_ns);
+/* Drains counters, not the latched in-flight program identity. */
+void cx4_take_host_frame_costs(Cx4 *cx4, Cx4HostFrameCosts *out);
+#endif
+
 /* Presentation observers see the original DSP's untruncated RAM register.
  * instruction is its cartridge byte address, or UINT32_MAX for bus writes.
  * Callbacks must not modify the device or guest memory. Host wiring is not

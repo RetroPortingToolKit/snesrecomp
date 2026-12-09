@@ -132,7 +132,90 @@ struct Cx4 {
   uint32_t rdrom_block_hits[4];
   uint32_t rdrom_lo, rdrom_hi;
   uint32_t rdrom_any;
+#if SNESRECOMP_PRIVATE_REVIEW
+  uint64_t (*host_clock_ns)(void);
+  uint64_t host_clock_pair_ns;
+  Cx4HostFrameCosts host_costs;
+  uint32_t host_job_base;
+  uint16_t host_job_pb;
+  uint8_t host_job_pc, host_job_valid;
+  int host_cost_entry; /* -2: look up this frame; -1: unmatched; -3: overflow */
+  uint64_t host_span_start;
+  int host_span_entry, host_span_active;
+#endif
 };
+
+#if SNESRECOMP_PRIVATE_REVIEW
+void cx4_set_host_cost_clock(Cx4 *c, uint64_t (*clock_ns)(void),
+                             uint64_t minimum_clock_pair_ns) {
+  if (!c) return;
+  c->host_clock_ns = clock_ns;
+  c->host_clock_pair_ns = minimum_clock_pair_ns;
+  memset(&c->host_costs, 0, sizeof(c->host_costs));
+  c->host_cost_entry = -2;
+}
+
+void cx4_take_host_frame_costs(Cx4 *c, Cx4HostFrameCosts *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  if (!c) return;
+  *out = c->host_costs;
+  out->clock_pair_ns = c->host_clock_pair_ns;
+  memset(&c->host_costs, 0, sizeof(c->host_costs));
+  c->host_cost_entry = -2;
+}
+
+static int cx4_host_cost_entry(Cx4 *c) {
+  if (!c->host_job_valid || c->io.halt || c->io.lock || c->io.suspend.enable) return -1;
+  if (c->host_cost_entry != -2) return c->host_cost_entry;
+  for (uint32_t i = 0; i < c->host_costs.entry_count; ++i) {
+    Cx4HostEntryCost *e = &c->host_costs.entries[i];
+    if (e->base == c->host_job_base && e->pb == c->host_job_pb && e->pc == c->host_job_pc)
+      return c->host_cost_entry = (int)i;
+  }
+  if (c->host_costs.entry_count == kCx4HostCostEntries)
+    return c->host_cost_entry = -3;
+  const uint32_t i = c->host_costs.entry_count++;
+  Cx4HostEntryCost *e = &c->host_costs.entries[i];
+  e->base = c->host_job_base;
+  e->pb = c->host_job_pb;
+  e->pc = c->host_job_pc;
+  return c->host_cost_entry = (int)i;
+}
+
+static void cx4_host_cost_record(Cx4 *c, int index, uint64_t raw_ns) {
+  Cx4HostFrameCosts *f = &c->host_costs;
+  const uint64_t ns = raw_ns > c->host_clock_pair_ns ? raw_ns - c->host_clock_pair_ns : 0;
+  f->raw_ns += raw_ns;
+  f->ns += ns;
+  ++f->timed_spans;
+  if (index >= 0) {
+    Cx4HostEntryCost *e = &f->entries[index];
+    e->raw_ns += raw_ns; e->ns += ns; ++e->batches;
+  } else if (index == -3) {
+    f->overflow_raw_ns += raw_ns; f->overflow_ns += ns; ++f->overflow_batches;
+  } else {
+    f->unmatched_raw_ns += raw_ns; f->unmatched_ns += ns; ++f->unmatched_batches;
+  }
+}
+
+static uint64_t cx4_host_clock(Cx4 *c) {
+  const uint64_t now = c->host_clock_ns();
+  ++c->host_costs.clock_reads;
+  return now;
+}
+
+static void cx4_host_end_job_span(Cx4 *c) {
+  if (c->host_span_active && c->host_span_entry != -1) {
+    const uint64_t now = cx4_host_clock(c);
+    cx4_host_cost_record(c, c->host_span_entry, now - c->host_span_start);
+    c->host_span_start = now;
+    c->host_span_entry = -1; /* terminal idle/lock tail is not program work */
+  }
+  c->host_job_valid = 0;
+  c->host_cost_entry = -2;
+}
+#endif
 
 /* Forward declarations for the SNES-side bus the core reads/writes through. */
 static uint8_t cx4_bus_read(Cx4 *c, uint32_t addr24);
@@ -348,7 +431,12 @@ static uint32_t cx4_wait(const Cx4 *c, uint32_t addr24) {
   return 1;
 }
 
-static void cx4_lock(Cx4 *c) { c->io.lock = 1; }
+static void cx4_lock(Cx4 *c) {
+  c->io.lock = 1;
+#if SNESRECOMP_PRIVATE_REVIEW
+  cx4_host_end_job_span(c);
+#endif
+}
 
 static void cx4_halt(Cx4 *c) {
   c->io.halt = 1;
@@ -357,6 +445,9 @@ static void cx4_halt(Cx4 *c) {
     c->r.i = 1;
     c->irq_line = 1;
   }
+#if SNESRECOMP_PRIVATE_REVIEW
+  cx4_host_end_job_span(c);
+#endif
 }
 
 static void cx4_step(Cx4 *c, uint32_t clocks) {
@@ -910,6 +1001,13 @@ static void cx4_io_write(Cx4 *c, uint32_t address, uint8_t data) {
         c->io.halt = 0;
         c->r.pb = c->io.cache.pb;
         c->r.pc = c->io.cache.pc;
+#if SNESRECOMP_PRIVATE_REVIEW
+        c->host_job_base = c->io.cache.base;
+        c->host_job_pb = c->r.pb;
+        c->host_job_pc = c->r.pc;
+        c->host_job_valid = 1;
+        c->host_cost_entry = -2;
+#endif
         Cx4RunEvent *e = &c->run_ring[c->run_seq % kCx4RunRingEntries];
         e->seq = c->run_seq;
         e->pb = c->r.pb;
@@ -986,6 +1084,10 @@ void cx4_set_ram_write_observer(Cx4 *c, Cx4RamWriteObserver observer,
 
 void cx4_reset(Cx4 *c) {
   if (!c) return;
+#if SNESRECOMP_PRIVATE_REVIEW
+  c->host_job_valid = 0;
+  c->host_cost_entry = -2;
+#endif
   memset(&c->r, 0, sizeof(c->r));
   memset(&c->io, 0, sizeof(c->io));
   memset(c->stack, 0, sizeof(c->stack));
@@ -1026,6 +1128,16 @@ void cx4_sync(Cx4 *c, uint64_t master_clock) {
     return;
   }
 
+#if SNESRECOMP_PRIVATE_REVIEW
+  uint64_t (*host_clock)(void) = c->host_clock_ns;
+  const int host_entry = host_clock ? cx4_host_cost_entry(c) : -1;
+  if (host_clock) {
+    ++c->host_costs.timed_batches;
+    c->host_span_entry = host_entry;
+    c->host_span_start = cx4_host_clock(c);
+    c->host_span_active = 1;
+  }
+#endif
   c->in_dsp = 1;
   /* Every cx4_main() path either consumes at least one cycle or clears the
    * flag that selected it, so the budget loop terminates on its own. The guard
@@ -1041,6 +1153,17 @@ void cx4_sync(Cx4 *c, uint64_t master_clock) {
     c->budget = 0;
   }
   c->in_dsp = 0;
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (host_clock) {
+    const uint64_t now = cx4_host_clock(c);
+    cx4_host_cost_record(c, c->host_span_entry, now - c->host_span_start);
+    c->host_span_active = 0;
+  }
+  if (!cx4_running(c)) {
+    c->host_job_valid = 0;
+    c->host_cost_entry = -2;
+  }
+#endif
 }
 
 uint8_t cx4_read(Cx4 *c, uint16_t addr) {
@@ -1229,6 +1352,13 @@ void cx4_saveload_clock(Cx4 *c, struct SaveLoadInfo *sli) {
 
 void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) {
   if (!c || !sli) return;
+#if SNESRECOMP_PRIVATE_REVIEW
+  /* This stream API does not distinguish saving from loading. Invalidate
+   * conservatively on either: a restored running job is unmatched until the
+   * next observed start, never attributed to a pre-restore entry. */
+  c->host_job_valid = 0;
+  c->host_cost_entry = -2;
+#endif
   /* Guest-visible device state only. The data ROM is static; the rings are host
    * observability and are deliberately not snapshotted. */
   sli->func(sli, c->programRAM, sizeof(c->programRAM));
