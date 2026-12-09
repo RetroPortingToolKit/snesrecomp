@@ -405,6 +405,8 @@ typedef struct FrameTiming {
   unsigned presentations;
 #if SNESRECOMP_PRIVATE_REVIEW
   double present_cpu;
+  double audio_producer_wait;
+  uint64_t audio_producer_delay_calls;
   int picture_changed;
   Cx4HostFrameCosts cx4;
 #endif
@@ -422,12 +424,18 @@ static uint32_t *g_frame_timing_previous_picture;
 static size_t g_frame_timing_picture_size;
 static int g_frame_timing_picture_width, g_frame_timing_picture_height;
 static uint64_t g_service_clock_pair_ns;
+/* Set and cleared on the simulation thread. An audio callback thread never
+ * owns a field, even when it runs concurrently with guest work. */
+static _Thread_local FrameTiming *g_frame_timing_thread_owner;
 static uint64_t HostCostClockNs(void) {
   return (uint64_t)(MonotonicSeconds() * 1e9);
 }
 #endif
 
 static void BeginFrameTiming(unsigned frame, bool replay) {
+#if SNESRECOMP_PRIVATE_REVIEW
+  g_frame_timing_thread_owner = NULL;
+#endif
   if (!g_profile || !g_frame_timings) return;
   ++g_frame_timing_fields;
   if (g_frame_timing_count == kFrameTimingCapacity) {
@@ -439,6 +447,7 @@ static void BeginFrameTiming(unsigned frame, bool replay) {
   t->field = g_frame_timing_fields;
   t->replay = replay;
 #if SNESRECOMP_PRIVATE_REVIEW
+  g_frame_timing_thread_owner = t;
   t->present_cpu = 0;
 #endif
   for (unsigned i = 0; i < kProfileCount; ++i) {
@@ -457,6 +466,9 @@ static void BeginFrameTiming(unsigned frame, bool replay) {
  * into invented physical fields. */
 static void RecordFrameTiming(bool aggregate) {
   FrameTiming *t = g_frame_timing_active;
+#if SNESRECOMP_PRIVATE_REVIEW
+  g_frame_timing_thread_owner = NULL;
+#endif
   if (!t) return;
   t->at = MonotonicSeconds();
   t->periods = RtlLastFramePeriods();
@@ -3132,7 +3144,17 @@ static void HostWaitForAudioProducer(void) {
       g_audio_stalled_read = read;
       return;
     }
+#if SNESRECOMP_PRIVATE_REVIEW
+    FrameTiming *timing = g_frame_timing_thread_owner;
+    const double wait_start = timing ? MonotonicSeconds() : 0;
+#endif
     SDL_Delay(1);
+#if SNESRECOMP_PRIVATE_REVIEW
+    if (timing) {
+      timing->audio_producer_wait += MonotonicSeconds() - wait_start;
+      ++timing->audio_producer_delay_calls;
+    }
+#endif
   }
 }
 
@@ -6099,7 +6121,7 @@ error_reading:;
     if (f) {
       fprintf(f, "frame,present_seconds,guest_periods,guest_ms,raster_ms,acquire_ms,compose_ms,present_ms,trace_ms,hook_ms,events_ms,wait_ms,field,replay,aggregate,field_seconds,period_ns,presentations");
 #if SNESRECOMP_PRIVATE_REVIEW
-      fprintf(f, ",present_cpu_ms,present_non_cpu_ms,picture_changed,cx4_raw_ns,cx4_ns,cx4_timed_batches,cx4_timed_spans,cx4_clock_reads,cx4_clock_pair_ns,cx4_unmatched_raw_ns,cx4_unmatched_ns,cx4_unmatched_batches,cx4_overflow_raw_ns,cx4_overflow_ns,cx4_overflow_batches,cx4_entries");
+      fprintf(f, ",present_cpu_ms,present_non_cpu_ms,picture_changed,cx4_raw_ns,cx4_ns,cx4_timed_batches,cx4_timed_spans,cx4_clock_reads,cx4_clock_pair_ns,cx4_unmatched_raw_ns,cx4_unmatched_ns,cx4_unmatched_batches,cx4_overflow_raw_ns,cx4_overflow_ns,cx4_overflow_batches,cx4_entries,audio_producer_wait_ms,audio_producer_delay_calls");
 #endif
       fputc('\n', f);
       for (unsigned n = 0; n < g_frame_timing_count; ++n) {
@@ -6128,6 +6150,11 @@ error_reading:;
               (unsigned long long)e->ns, (unsigned long long)e->batches);
         }
         fprintf(f, "]\"");
+        /* This explicit pacing delay is already inside raw guest/raster
+         * spans. Export separately so work accounting subtracts it once;
+         * it is not another additive stage or the deadline-wait column. */
+        fprintf(f, ",%.6f,%llu", t->audio_producer_wait * 1000,
+            (unsigned long long)t->audio_producer_delay_calls);
 #endif
         fputc('\n', f);
       }
