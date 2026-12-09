@@ -20,6 +20,15 @@ typedef struct SuperFxPixelCache {
   uint8_t data[8];
 } SuperFxPixelCache;
 
+/* Streamed separately from the unchanged hardware-core range. The final
+ * forward fetch belongs to STOP's atomic issue, after the >=6-credit check. */
+typedef struct SuperFxSemanticProgress {
+  uint64_t before_stop_clocks;
+  uint32_t stop_fetch_clocks;
+  uint32_t active;
+  uint32_t entry_pc24; /* queued real R15 start, consumed before first opcode */
+} SuperFxSemanticProgress;
+
 typedef struct SuperFxTraceEntry {
   uint64_t sequence;
   uint16_t r15;
@@ -103,7 +112,31 @@ typedef struct SuperFx {
   uint16_t ws_center_ram, ws_max_ram;
   uint8_t ws_task_pbr;
   struct SuperFxPresentationReplay *presentation;
+  SuperFxSemanticProgress semantic_progress;
+  struct SuperFxSemanticJob *semantic_job;
 } SuperFx;
+
+/* Private result for one whole semantic job. No reference instructions run
+ * here. The allocation/handle is host ownership; progress/results are streamed
+ * explicitly. Use store8 even for unchanged semantic writes. */
+typedef struct SuperFxSemanticOutput {
+  SuperFx *core;
+  uint8_t *written;
+} SuperFxSemanticOutput;
+SuperFxSemanticOutput *superfx_semantic_begin(SuperFx *fx);
+void superfx_semantic_store8(SuperFxSemanticOutput *out, uint32_t address,
+                            uint8_t value);
+/* Pack an already composited indexed rectangle into the current target's real
+ * planar format. Each supplied pixel is a semantic write, including index0. */
+bool superfx_semantic_pack_indices(SuperFxSemanticOutput *out,
+                                  const uint8_t *pixels, size_t pitch,
+                                  unsigned width, unsigned height,
+                                  unsigned origin_x, unsigned origin_y);
+bool superfx_semantic_submit(SuperFx *fx, uint64_t before_stop_clocks,
+                            uint32_t stop_fetch_clocks);
+void superfx_semantic_decline(SuperFx *fx);
+bool superfx_semantic_pending(const SuperFx *fx);
+bool superfx_semantic_progress_valid(const SuperFxSemanticProgress *progress);
 
 /* A title may edit only the private RAM supplied to prepare. Returning false
  * declines this task. Complete receives a temporary, read-only replay result,

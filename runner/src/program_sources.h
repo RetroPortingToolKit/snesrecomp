@@ -94,6 +94,10 @@ unsigned snes_program_sources_invalidated(void);
 unsigned snes_program_sources_last_span_checks(void);
 unsigned snes_program_sources_last_image_hashes(void);
 unsigned snes_program_sources_unsafe_commits(void);
+/* Host data caches key the loaded image by this epoch as well as pointer/size.
+ * It changes on a new machine and successful edits that actually change bytes;
+ * compiled-source selection need not change for a valid data-only edit. */
+uint64_t snes_loaded_image_generation(void);
 /* Soft failure: preserve the game and all image writes on counted fallback. */
 void snes_program_sources_interpreter_only(const char *reason);
 

@@ -134,6 +134,9 @@ include(${SNESRECOMP_RUNNER_ROOT}/dsp1_backend.cmake)
 set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/snes/cx4.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_CX4_GRAPHICS_HLE=$<NOT:$<STREQUAL:${SNESRECOMP_ENGINE_PATH},lle>>)
+set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SNESRECOMP_SUPERFX_TASK_HLE=$<NOT:$<STREQUAL:${SNESRECOMP_ENGINE_PATH},lle>>)
 # The framework checkout itself (runner/..). Derived, not taken from the
 # caller's SNESRECOMP_ROOT: that one is the includer's own spelling and a
 # project is free not to define it at all.

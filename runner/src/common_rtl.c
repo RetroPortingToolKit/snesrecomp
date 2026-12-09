@@ -504,7 +504,8 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
 /* v16: combined device timing and port state for this build. */
 /* v17: semantic Cx4 graphics completion; execution states are build-specific. */
 /* v18: queued Cx4 program-start tuple and dispatch state. */
-#define RTL_SAV_VERSION 18u
+/* v19: queued Super FX semantic output and logical completion progress. */
+#define RTL_SAV_VERSION 19u
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN RTL_SAV_VERSION
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
@@ -613,6 +614,16 @@ static void snapshot_check_func(SaveLoadInfo *sli, void *data, size_t n) {
   if (m->error || m->position > m->capacity || n > m->capacity - m->position) {
     m->error = true;
     return;
+  }
+  if (g_snes && g_snes->cart && g_snes->cart->superfx &&
+      data == &g_snes->cart->superfx->semantic_progress &&
+      n == sizeof(SuperFxSemanticProgress)) {
+    SuperFxSemanticProgress progress;
+    memcpy(&progress, m->data + m->position, sizeof(progress));
+    if (!superfx_semantic_progress_valid(&progress)) {
+      m->error = true;
+      return;
+    }
   }
   if (g_snes && g_snes->apu && g_snes->apu->dsp &&
       data == &g_snes->apu->dsp->clk && n == sizeof(DspClock)) {

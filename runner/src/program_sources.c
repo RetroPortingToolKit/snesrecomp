@@ -50,6 +50,8 @@ static char s_fingerprint[65];
 static uint8_t s_image_hash[32];
 static const SnesProgramModule *s_selected_program;
 static unsigned s_last_image_hashes, s_unsafe_commits, s_selection_generation;
+/* Host cache lifetime only; never reset to a reused machine's initial value. */
+static uint64_t s_image_data_generation;
 static unsigned s_dropped_labels;
 static int s_forced_interpreter, s_program_bad, s_warned;
 static char s_fallback_reason[96], s_program_reason[96];
@@ -108,6 +110,7 @@ void snes_program_sources_interpreter_only(const char *reason) {
 }
 
 void snes_program_sources_begin(void) {
+    ++s_image_data_generation;
     /* Stop referring to owned tables before freeing them. */
     if (s_selected_program) {
         const SnesProgramModule *p = s_selected_program;
@@ -394,6 +397,7 @@ unsigned snes_program_sources_invalidated(void) { return s_invalidated; }
 unsigned snes_program_sources_last_span_checks(void) { return s_last_checks; }
 unsigned snes_program_sources_last_image_hashes(void) { return s_last_image_hashes; }
 unsigned snes_program_sources_unsafe_commits(void) { return s_unsafe_commits; }
+uint64_t snes_loaded_image_generation(void) { return s_image_data_generation; }
 void snes_program_sources_report(FILE *out) {
     if (!s_active) {
         if (s_forced_interpreter) fprintf(out, "[program-sources] interpreter-only: %s\n", s_fallback_reason);
@@ -507,6 +511,7 @@ int snes_image_edit_commit(SnesImageEdit *edit) {
         memcpy(edit->image + start, edit->data + start, at - start);
         changed = 1;
     }
+    if (changed) ++s_image_data_generation;
     if (active && changed) refresh(edit->entry, touched, 1);
     else if (s_forced_interpreter && changed) {
         s_last_image_hashes = 0; image_hash(); interpreter_tables(s_fallback_reason);
