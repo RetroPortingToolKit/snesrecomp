@@ -132,6 +132,7 @@ static void rtl_report_execution_at_exit(void) {
   PpuReportFrameServices(stderr);
   dsp_reportServices(stderr, dsp_referenceClocks());
   dsp1_report_unsupported(stderr);
+  cx4_report_services(stderr);
   InterpExecutionShare share;
   uint64_t native_dispatches, misses;
   InterpExecutionShareGet(&share);

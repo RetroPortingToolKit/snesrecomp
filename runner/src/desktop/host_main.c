@@ -5520,6 +5520,12 @@ error_reading:;
       g_profile = true;
       profile_window_start = MonotonicSeconds();
 #if SNESRECOMP_PRIVATE_REVIEW
+      if (g_snes && g_snes->cart && g_snes->cart->cx4) {
+        const char *shadow = HostGetenv("CX4_SHADOW");
+        cx4_set_graphics_shadow(g_snes->cart->cx4, shadow && strcmp(shadow, "1") == 0);
+        if (shadow && strcmp(shadow, "1") == 0)
+          host_report_breadcrumb("Cx4 graphics output shadow: original drives; native private output checked at completion");
+      }
       const char *cx4_costs = HostGetenv("CX4_HOST_COSTS");
       if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->cx4 &&
           (!cx4_costs || strcmp(cx4_costs, "0") != 0)) {
@@ -6125,7 +6131,7 @@ error_reading:;
     if (f) {
       fprintf(f, "frame,present_seconds,guest_periods,guest_ms,raster_ms,acquire_ms,compose_ms,present_ms,trace_ms,hook_ms,events_ms,wait_ms,field,replay,aggregate,field_seconds,period_ns,presentations");
 #if SNESRECOMP_PRIVATE_REVIEW
-      fprintf(f, ",present_cpu_ms,present_non_cpu_ms,picture_changed,cx4_raw_ns,cx4_ns,cx4_timed_batches,cx4_timed_spans,cx4_clock_reads,cx4_clock_pair_ns,cx4_unmatched_raw_ns,cx4_unmatched_ns,cx4_unmatched_batches,cx4_overflow_raw_ns,cx4_overflow_ns,cx4_overflow_batches,cx4_entries,audio_producer_wait_ms,audio_producer_delay_calls");
+      fprintf(f, ",present_cpu_ms,present_non_cpu_ms,picture_changed,cx4_raw_ns,cx4_ns,cx4_timed_batches,cx4_timed_spans,cx4_clock_reads,cx4_clock_pair_ns,cx4_unmatched_raw_ns,cx4_unmatched_ns,cx4_unmatched_batches,cx4_overflow_raw_ns,cx4_overflow_ns,cx4_overflow_batches,cx4_entries,audio_producer_wait_ms,audio_producer_delay_calls,cx4_native_jobs,cx4_declined_jobs,cx4_shadow_jobs,cx4_shadow_equal,cx4_shadow_mismatch");
 #endif
       fputc('\n', f);
       for (unsigned n = 0; n < g_frame_timing_count; ++n) {
@@ -6159,6 +6165,9 @@ error_reading:;
          * it is not another additive stage or the deadline-wait column. */
         fprintf(f, ",%.6f,%llu", t->audio_producer_wait * 1000,
             (unsigned long long)t->audio_producer_delay_calls);
+        fprintf(f, ",%llu,%llu,%llu,%llu,%llu", (unsigned long long)c->native_jobs,
+            (unsigned long long)c->declined_jobs, (unsigned long long)c->shadow_jobs,
+            (unsigned long long)c->shadow_equal, (unsigned long long)c->shadow_mismatch);
 #endif
         fputc('\n', f);
       }

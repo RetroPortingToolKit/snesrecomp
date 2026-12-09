@@ -129,6 +129,11 @@ set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/crc32.c" APPEND PROPERTY
 message(STATUS "SNES IEEE CRC: ${SNESRECOMP_CRC32_IMPL}")
 unset(_SNESRECOMP_CRC32_SLICES)
 include(${SNESRECOMP_RUNNER_ROOT}/dsp1_backend.cmake)
+# The existing named reference build retains the instruction-level Cx4 floor.
+# All other hosts use the shared semantic graphics provider by default.
+set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/snes/cx4.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SNESRECOMP_CX4_GRAPHICS_HLE=$<NOT:$<STREQUAL:${SNESRECOMP_ENGINE_PATH},lle>>)
 # The framework checkout itself (runner/..). Derived, not taken from the
 # caller's SNESRECOMP_ROOT: that one is the includer's own spelling and a
 # project is free not to define it at all.

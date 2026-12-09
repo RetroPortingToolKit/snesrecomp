@@ -2,6 +2,7 @@
 #define SNES_CX4_H
 
 #include <stdint.h>
+#include <stdio.h>
 
 /* Capcom Cx4 — a Hitachi HG51B S169 DSP in a Capcom package.
  *
@@ -9,11 +10,10 @@
  * declare it through the internal header as chipset $F3 (ROM + coprocessor,
  * coprocessor id $F "custom") with the $FFBF sub-type byte $10.
  *
- * This is INSTRUCTION-LEVEL emulation: the DSP fetches and executes the Cx4
- * program out of cartridge ROM, so it is the faithful floor per PRINCIPLES.md
- * rather than a host-side reimplementation of what that program computes.
- * There is consequently no "unknown command" surface — whatever the game's own
- * Cx4 code does, the core runs.
+ * Supported wireframe programs use a host-native bitmap/transform service.
+ * Other programs and unsupported contracts use the instruction-level floor,
+ * with loud, counted declines. The named LLE build retains that floor for all
+ * work. Neither selector depends on a title's whole-ROM identity.
  *
  * Ported from ares (ISC licence) — see THIRD_PARTY_ATTRIBUTION.md.
  *
@@ -58,11 +58,14 @@ typedef struct Cx4HostFrameCosts {
   uint64_t raw_ns, ns, timed_batches, timed_spans, clock_reads, clock_pair_ns;
   uint64_t unmatched_raw_ns, unmatched_ns, unmatched_batches;
   uint64_t overflow_raw_ns, overflow_ns, overflow_batches;
+  uint64_t native_jobs, declined_jobs, shadow_jobs, shadow_equal, shadow_mismatch;
 } Cx4HostFrameCosts;
 void cx4_set_host_cost_clock(Cx4 *cx4, uint64_t (*clock_ns)(void),
                              uint64_t minimum_clock_pair_ns);
 /* Drains counters, not the latched in-flight program identity. */
 void cx4_take_host_frame_costs(Cx4 *cx4, Cx4HostFrameCosts *out);
+/* Validation only: the original drives while a private semantic result is checked. */
+void cx4_set_graphics_shadow(Cx4 *cx4, int enabled);
 #endif
 
 /* Presentation observers see the original DSP's untruncated RAM register.
@@ -80,6 +83,7 @@ void cx4_set_ram_write_observer(Cx4 *cx4, Cx4RamWriteObserver observer,
 Cx4 *cx4_create(const uint8_t *rom, uint32_t rom_size,
                 uint8_t *ram, uint32_t ram_size);
 void cx4_destroy(Cx4 *cx4);
+void cx4_report_services(FILE *stream);
 void cx4_reset(Cx4 *cx4);
 
 /* Advance the DSP to the given SNES master clock. MUST be called before any

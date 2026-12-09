@@ -501,7 +501,8 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
 /* v14: native live-BRR sample index and queued miss record. */
 /* v15: per-voice previous effective pitch (hardware BRR fetch position). */
 /* v16: combined device timing and port state for this build. */
-#define RTL_SAV_VERSION 16u
+/* v17: semantic Cx4 graphics completion; execution states are build-specific. */
+#define RTL_SAV_VERSION 17u
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN RTL_SAV_VERSION
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */

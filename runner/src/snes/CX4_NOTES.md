@@ -1,6 +1,16 @@
 # Cx4 — Hitachi HG51B S169
 
-**Status: LLE floor, permissively licensed, no release blocker.**
+**Status: native wireframe producer with a counted instruction-level floor.**
+
+The default HLE build serves the recognized `PB08:PC01` clear-and-draw and
+`PB08:PC00` append jobs as one host transform/segment-raster producer. Its
+fixed-point arithmetic, reciprocal-table quantization, tiled bitmap layout,
+wrapped writes and RAM-write notifications follow the in-tree core's observed
+program behavior. Program identity covers the actual two-page program footprint;
+geometry, angles, tables and valid memory overlays remain live inputs. Other
+programs or unsupported contracts decline loudly to the original core, with
+separate job and interpreted-work counters. The named LLE build retains the
+instruction-level implementation throughout.
 
 `cx4.c` is an instruction-level emulation of the HG51B S169 DSP that Capcom
 packaged as the Cx4, ported from **ares** (**ISC** — permissive, notice-only,
