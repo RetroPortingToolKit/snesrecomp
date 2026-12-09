@@ -393,6 +393,7 @@ static inline void PpuResetLayerPolicies(Ppu *ppu) {
   ppu->wsWindowExpandWindows = 0;
   ppu->wsWindowScaleLayers = 0;
   ppu->wsWindowScaleWindows = 0;
+  ppu->wsWindowOpenLayers = 0;
   ppu->wsViewAnchor = 0;
   ppu->wsOamFullXOn = 0;
 }
@@ -589,6 +590,10 @@ void PpuSetWidescreenWindowScale(Ppu *ppu, uint8_t layer_mask,
                                  uint8_t window_mask) {
   ppu->wsWindowScaleLayers = layer_mask & 0x3f;
   ppu->wsWindowScaleWindows = window_mask & 0x03;
+}
+
+void PpuSetWidescreenWindowOpen(Ppu *ppu, uint8_t layer_mask) {
+  ppu->wsWindowOpenLayers = layer_mask & 0x3f;
 }
 
 void PpuSetWidescreenLayerMirror(Ppu *ppu, uint8_t mask) {
@@ -1302,6 +1307,10 @@ static void PpuWindows_CalcWithExtra(PpuWindows *win, Ppu *ppu, uint layer,
         ppu->window2left <= ppu->window2right)
       PpuWidescreenScaleWindow(ppu->window2left, ppu->window2right, lo, hi,
                                win->edges[0], window_right, &w2l, &w2r);
+  }
+  if (ppu->wsWindowOpenLayers & (1u << layer)) {
+    w1l = win->edges[0];
+    w1r = window_right - 1;
   }
   bool w1_ena = (winflags & kWindow1Enabled) && w1l <= w1r;
   if (w1_ena) {

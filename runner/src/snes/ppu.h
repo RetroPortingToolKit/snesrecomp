@@ -311,6 +311,7 @@ struct Ppu {
   // widened picture, on the same point, instead of cutting the margins off
   // on its first frame. Same bit layout as Expand; Scale wins.
   uint8_t wsWindowScaleLayers, wsWindowScaleWindows;
+  uint8_t wsWindowOpenLayers;  // window 1 clips nothing on these layers
   // Strict decode of ambiguous left-margin OAM positions. A NULL hint pointer
   // disables strict mode; a zeroed hint array enables strict mode with no slots
   // explicitly allowed.
@@ -1024,6 +1025,12 @@ void PpuSetWidescreenWindowExpansion(Ppu *ppu, uint8_t layer_mask,
 // disable.
 void PpuSetWidescreenWindowScale(Ppu *ppu, uint8_t layer_mask,
                                  uint8_t window_mask);
+
+// Treat window 1 as covering the whole widened line on the selected layers,
+// so it clips nothing: for a title that applies a game-authored wipe box to
+// the finished frame itself (e.g. scaled in both directions on a taller
+// frame). Re-apply per frame; zero disables.
+void PpuSetWidescreenWindowOpen(Ppu *ppu, uint8_t layer_mask);
 
 // Fill Mode-1 background margins by reflecting or cyclically repeating the
 // authentic rendered scanline. Rendering remains layer-, priority-, window-,
