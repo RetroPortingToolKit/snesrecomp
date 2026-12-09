@@ -111,6 +111,8 @@ int cx4_irq_pending(const Cx4 *cx4);
 void cx4_irq_acknowledge(Cx4 *cx4);
 
 void cx4_saveload(Cx4 *cx4, struct SaveLoadInfo *sli);
+/* Call after a successful restore, never for saves or layout/validation walks. */
+void cx4_state_restored(Cx4 *cx4);
 
 /* ── data ROM ─────────────────────────────────────────────────────────────
  * The HG51B S169 carries a 1024-entry x 24-bit internal data ROM that is NOT

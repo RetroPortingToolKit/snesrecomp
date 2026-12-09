@@ -46,24 +46,37 @@ uint64_t cx4_interpreted_instructions(void) { return s_cx4_instructions; }
 
 enum { kCx4DeclineIdentity, kCx4DeclineProgram, kCx4DeclineState,
        kCx4DeclineInput, kCx4DeclineMemory, kCx4DeclineCount };
+enum { kCx4ShadowReset, kCx4ShadowRestore, kCx4ShadowCpuStop,
+       kCx4ShadowDestroy, kCx4ShadowReplaced, kCx4ShadowCancelCount };
 static struct {
   uint64_t offered, native_jobs, segments, pixels;
   uint64_t declined[kCx4DeclineCount];
-  uint64_t shadow_jobs, shadow_equal, shadow_mismatch;
+  uint64_t shadow_jobs, shadow_equal, shadow_mismatch, shadow_pending, shadow_cancelled;
+  uint64_t shadow_cancel_reasons[kCx4ShadowCancelCount];
 } s_graphics;
 static const char *const kCx4DeclineNames[kCx4DeclineCount] = {
   "program-entry", "program-content", "device-state", "semantic-input-bound", "allocation"
+};
+static const char *const kCx4ShadowCancelNames[kCx4ShadowCancelCount] = {
+  "reset", "restore", "cpu-stop", "destroy", "replaced-stopped-job"
 };
 
 void cx4_report_services(FILE *stream) {
   fprintf(stream, "{\"snesrecomp_cx4_services\":{\"provider\":\"%s\","
       "\"offered_jobs\":%llu,\"native_jobs\":%llu,\"segments\":%llu,\"pixels\":%llu,"
-      "\"shadow_jobs\":%llu,\"shadow_equal\":%llu,\"shadow_mismatch\":%llu,\"declined\":{",
+      "\"shadow_jobs\":%llu,\"shadow_equal\":%llu,\"shadow_mismatch\":%llu,"
+      "\"shadow_pending\":%llu,\"shadow_cancelled\":%llu,\"cancelled_by_reason\":{",
       SNESRECOMP_CX4_GRAPHICS_HLE ? "native-wireframe" : "instruction-reference",
       (unsigned long long)s_graphics.offered, (unsigned long long)s_graphics.native_jobs,
       (unsigned long long)s_graphics.segments, (unsigned long long)s_graphics.pixels,
       (unsigned long long)s_graphics.shadow_jobs, (unsigned long long)s_graphics.shadow_equal,
-      (unsigned long long)s_graphics.shadow_mismatch);
+      (unsigned long long)s_graphics.shadow_mismatch,
+      (unsigned long long)s_graphics.shadow_pending,
+      (unsigned long long)s_graphics.shadow_cancelled);
+  for (unsigned i = 0; i < kCx4ShadowCancelCount; ++i)
+    fprintf(stream, "%s\"%s\":%llu", i ? "," : "", kCx4ShadowCancelNames[i],
+        (unsigned long long)s_graphics.shadow_cancel_reasons[i]);
+  fprintf(stream, "},\"declined\":{");
   for (unsigned i = 0; i < kCx4DeclineCount; ++i)
     fprintf(stream, "%s\"%s\":%llu", i ? "," : "", kCx4DeclineNames[i],
         (unsigned long long)s_graphics.declined[i]);
@@ -149,8 +162,9 @@ struct Cx4 {
   void *ram_observer_context;
   uint32_t observer_instruction;
 
-  /* One attempt per real program start, never a changing-PC selector. These
-   * host dispatch/shadow caches are not persistent guest execution state. */
+  /* One attempt per real program start, never a changing-PC selector. The
+   * start tuple/entry latch are serialized continuation state; the trial and
+   * shadow/cost caches below are host-only. */
   uint32_t graphics_start_base;
   uint16_t graphics_start_pb;
   uint8_t graphics_start_pc, graphics_entry;
@@ -188,6 +202,7 @@ struct Cx4 {
 
 static int cx4_try_graphics(Cx4 *c);
 static void cx4_compare_graphics(Cx4 *c);
+static void cx4_cancel_graphics_shadow(Cx4 *c, unsigned reason);
 
 #if SNESRECOMP_PRIVATE_REVIEW
 void cx4_set_host_cost_clock(Cx4 *c, uint64_t (*clock_ns)(void),
@@ -863,7 +878,7 @@ static int cx4_try_graphics(Cx4 *c) {
   if (c->graphics_start_base != 0x028000 || c->graphics_start_pb != 8 || c->graphics_start_pc > 1)
     return graphics_decline(c, kCx4DeclineIdentity);
   const unsigned page = c->io.cache.page, other = page ^ 1;
-  if (c->io.lock || c->io.suspend.enable || c->io.dma.enable || c->io.bus.enable ||
+  if (!c->firmware_ok || c->io.lock || c->io.suspend.enable || c->io.dma.enable || c->io.bus.enable ||
       c->io.bus.pending || c->io.bus.reading || c->io.bus.writing ||
       c->io.cache.lock[0] || c->io.cache.lock[1] || c->r.pb != 8 ||
       c->r.pc != c->graphics_start_pc || c->io.cache.base != 0x028000 ||
@@ -897,6 +912,7 @@ static int cx4_try_graphics(Cx4 *c) {
 #if SNESRECOMP_PRIVATE_REVIEW
   if (c->graphics_shadow) {
     c->graphics_shadow_pending = 1;
+    ++s_graphics.shadow_pending;
     ++s_graphics.shadow_jobs; ++c->host_costs.shadow_jobs;
     return 0; /* the real, unchanged instruction path owns this validation run */
   }
@@ -939,6 +955,7 @@ static void cx4_compare_graphics(Cx4 *c) {
 #if SNESRECOMP_PRIVATE_REVIEW
   if (!c->graphics_shadow_pending || !c->graphics_trial) return;
   c->graphics_shadow_pending = 0;
+  --s_graphics.shadow_pending;
   const Cx4 *expected = c->graphics_trial;
   const int bitmap_equal = memcmp(c->dataRAM + 0x300, expected->dataRAM + 0x300, 0x900) == 0;
   const int endpoints_equal = c->dataRAM[0x286] == expected->dataRAM[0x286] &&
@@ -958,6 +975,20 @@ static void cx4_compare_graphics(Cx4 *c) {
   }
 #else
   (void)c;
+#endif
+}
+
+static void cx4_cancel_graphics_shadow(Cx4 *c, unsigned reason) {
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (c->graphics_shadow_pending) {
+    c->graphics_shadow_pending = 0;
+    --s_graphics.shadow_pending;
+    ++s_graphics.shadow_cancelled;
+    ++s_graphics.shadow_cancel_reasons[reason];
+  }
+#else
+  (void)c;
+  (void)reason;
 #endif
 }
 
@@ -1338,6 +1369,7 @@ static void cx4_io_write(Cx4 *c, uint32_t address, uint8_t data) {
        * model treated these values as opcodes; they are really addresses. */
       c->io.cache.pc = data;
       if (c->io.halt) {
+        cx4_cancel_graphics_shadow(c, kCx4ShadowReplaced);
         c->io.halt = 0;
         c->r.pb = c->io.cache.pb;
         c->r.pc = c->io.cache.pc;
@@ -1373,7 +1405,10 @@ static void cx4_io_write(Cx4 *c, uint32_t address, uint8_t data) {
 
     case 0x7f52: c->io.rom = data & M1; return;
 
-    case 0x7f53: c->io.lock = 0; c->io.halt = 1; return;
+    case 0x7f53:
+      cx4_cancel_graphics_shadow(c, kCx4ShadowCpuStop);
+      c->io.lock = 0; c->io.halt = 1;
+      return;
 
     case 0x7f55: c->io.suspend.enable = 1; c->io.suspend.duration =   0; return;
     case 0x7f56: c->io.suspend.enable = 1; c->io.suspend.duration =  32; return;
@@ -1417,7 +1452,13 @@ Cx4 *cx4_create(const uint8_t *rom, uint32_t rom_size,
   return c;
 }
 
-void cx4_destroy(Cx4 *c) { if (c) free(c->graphics_trial); free(c); }
+void cx4_destroy(Cx4 *c) {
+  if (c) {
+    cx4_cancel_graphics_shadow(c, kCx4ShadowDestroy);
+    free(c->graphics_trial);
+  }
+  free(c);
+}
 
 void cx4_set_ram_write_observer(Cx4 *c, Cx4RamWriteObserver observer,
                                 void *context) {
@@ -1428,10 +1469,8 @@ void cx4_set_ram_write_observer(Cx4 *c, Cx4RamWriteObserver observer,
 
 void cx4_reset(Cx4 *c) {
   if (!c) return;
+  cx4_cancel_graphics_shadow(c, kCx4ShadowReset);
   c->graphics_entry = 0;
-#if SNESRECOMP_PRIVATE_REVIEW
-  c->graphics_shadow_pending = 0;
-#endif
 #if SNESRECOMP_PRIVATE_REVIEW
   c->host_job_valid = 0;
   c->host_cost_entry = -2;
@@ -1700,19 +1739,9 @@ void cx4_saveload_clock(Cx4 *c, struct SaveLoadInfo *sli) {
 
 void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) {
   if (!c || !sli) return;
-  c->graphics_entry = 0;
-#if SNESRECOMP_PRIVATE_REVIEW
-  c->graphics_shadow_pending = 0;
-#endif
-#if SNESRECOMP_PRIVATE_REVIEW
-  /* This stream API does not distinguish saving from loading. Invalidate
-   * conservatively on either: a restored running job is unmatched until the
-   * next observed start, never attributed to a pre-restore entry. */
-  c->host_job_valid = 0;
-  c->host_cost_entry = -2;
-#endif
-  /* Guest-visible device state only. The data ROM is static; the rings are host
-   * observability and are deliberately not snapshotted. */
+  /* Stream only: saves and layout walks must not cancel a queued start or a
+   * pending output comparison. The queued IO start is real continuation
+   * state; host pointers, expected outputs and cost observations are not. */
   sli->func(sli, c->programRAM, sizeof(c->programRAM));
   sli->func(sli, c->dataRAM, sizeof(c->dataRAM));
   sli->func(sli, &c->r, sizeof(c->r));
@@ -1721,6 +1750,20 @@ void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) {
   sli->func(sli, &c->irq_line, sizeof(c->irq_line));
   sli->func(sli, &c->budget, sizeof(c->budget));
   sli->func(sli, &c->frac, sizeof(c->frac));
+  sli->func(sli, &c->graphics_start_base, sizeof(c->graphics_start_base));
+  sli->func(sli, &c->graphics_start_pb, sizeof(c->graphics_start_pb));
+  sli->func(sli, &c->graphics_start_pc, sizeof(c->graphics_start_pc));
+  sli->func(sli, &c->graphics_entry, sizeof(c->graphics_entry));
+}
+
+void cx4_state_restored(Cx4 *c) {
+  if (!c) return;
+  cx4_cancel_graphics_shadow(c, kCx4ShadowRestore);
+#if SNESRECOMP_PRIVATE_REVIEW
+  c->host_job_valid = 0;
+  c->host_cost_entry = -2;
+  c->host_span_active = 0;
+#endif
 }
 
 uint32_t cx4_run_ring_count(const Cx4 *c) { return c ? c->run_seq : 0; }
