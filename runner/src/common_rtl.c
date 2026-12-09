@@ -1114,10 +1114,12 @@ bool RtlRunFrame(uint32 inputs) {
    * tail of the video period. That is elapsed hardware time even though it
    * contains no CPU instructions. Keep the master-clock APU supplied for the
    * whole frame; otherwise light frames produce only a fraction of their PCM.
-   * Beam-owned drivers already account for this time, and long loaders retain
-   * their actual duration. The renderer owns raster/HDMA work, so rebase its
+   * Hardware-clock owners already account for this time independently of
+   * raster ownership, and long loaders retain their actual duration. For a
+   * render-owned clock the renderer owns raster/HDMA work, so rebase its
    * anchor instead of running that work a second time during the idle tail. */
   if (rtl_apu_master_clock() && !g_snes->ppuBeamState &&
+      !(g_rtl_game_info && g_rtl_game_info->owns_master_clock) &&
       g_apu_frame_time_valid && g_cpu.master_cycles >= g_apu_frame_start_master &&
       g_cpu.master_cycles - g_apu_frame_start_master < RTL_MASTER_CYCLES_PER_FRAME) {
     g_cpu.master_cycles = g_apu_frame_start_master + RTL_MASTER_CYCLES_PER_FRAME;

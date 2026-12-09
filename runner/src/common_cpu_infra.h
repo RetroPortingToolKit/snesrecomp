@@ -208,6 +208,10 @@ typedef struct RtlGameInfo {
    * frame (end of playback or invalid input). NULL preserves ordinary input. */
   bool (*frame_begin)(uint32_t *inputs);
   void (*frame_end)(void);
+  /* run_frame advances the CPU, beam and coprocessors to its own hardware
+   * frame boundary. This is independent of ppuBeamState/raster ownership;
+   * the shared audio tail must not rebase a driver-owned hardware clock. */
+  bool owns_master_clock;
 } RtlGameInfo;
 
 extern const RtlGameInfo *g_rtl_game_info;
