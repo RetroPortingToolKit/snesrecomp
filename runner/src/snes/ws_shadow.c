@@ -95,7 +95,9 @@ enum { kAuditSlots = 1 << 14, kAuditProbe = 16, kAuditNone = 0xff };
 typedef struct {
   uint32_t key;     /* (tx << 16 | ty) + 1; 0 = empty */
   uint32_t frame;   /* audit frame of the prediction */
+  uint32_t seenFrame; /* audit frame of the last native sighting; 0 = none */
   uint16_t entry;
+  uint16_t seenEntry; /* the game's entry at that sighting */
   uint8_t source;
   uint8_t judged;
 } AuditSlot;
@@ -1632,6 +1634,7 @@ static void AuditTile(int layerIndex, int screenX, uint32_t wrappedY,
     s->entry = out;
     s->source = s_tileSource;
     s->judged = 0;
+    s->seenFrame = 0;
     st->predictions++;
     return;
   }
@@ -1639,6 +1642,18 @@ static void AuditTile(int layerIndex, int screenX, uint32_t wrappedY,
   if (!s || s->judged || s->frame >= s_audit.frame ||
       s->frame < s_audit.runStart[layerIndex] ||
       s_audit.frame - s->frame > (uint32_t)s_audit.window)
+    return;
+  /* Judge only an entry the game kept: the same on the previous frame of
+   * this run. On the frame a row or column streams in, a cell can still
+   * hold the old tile for a frame. */
+  if (s->seenFrame == s_audit.frame)
+    return;
+  const bool stable = s->seenFrame && s->seenFrame + 1 == s_audit.frame &&
+                      s->seenFrame >= s_audit.runStart[layerIndex] &&
+                      s->seenEntry == realTile;
+  s->seenFrame = s_audit.frame;
+  s->seenEntry = realTile;
+  if (!stable)
     return;
   s->judged = 1;
   st->checks++;

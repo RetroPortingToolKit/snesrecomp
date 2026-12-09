@@ -5,6 +5,8 @@
  * frame (FFMQ): WsShadowReset, SetWorld/SetScroll/provider, WsShadowFrame,
  * then the renderer's WsShadowTile calls. Scroll stays 0, so world X is
  * SetWorld X + screen X and world Y is SetWorld Y + the wrapped line.
+ * A native cell is judged once the game shows the same entry on two
+ * consecutive frames, so SEE() draws a native sighting on two frames.
  *
  * Load-bearing assertions:
  *   1. a right resolver: the margin tile is judged once and matches;
@@ -17,7 +19,9 @@
  *      judged; a prediction is judged only once;
  *   8. the audit never changes the returned entry, and off means no stats;
  *   9. WsShadowAuditBreak ends the run;
- *  10. judged rows limit native observations, not margin logging. */
+ *  10. judged rows limit native observations, not margin logging;
+ *  11. a native cell is judged only once stable: a stale first frame is
+ *      not a mismatch, and a cell seen natively on one frame is not judged. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -50,6 +54,9 @@ static void frame(uint32_t world_x, int blank) {
 static uint16_t native(uint32_t world_x, int sx, uint32_t line) {
   return WsShadowTile(0, sx, line, 0, 0x5000, truth((world_x + sx) / 8, line / 8));
 }
+/* Two frames at world_x, running body (native sightings) on each. */
+#define SEE(world_x, blank, body) \
+  do { frame((world_x), (blank)); body; frame((world_x), (blank)); body; } while (0)
 static WsShadowAuditStat stats(void) {
   WsShadowAuditStat s;
   WsShadowGetAuditStats(0, &s);
@@ -69,8 +76,7 @@ int main(void) {
   WsShadowAuditEnable(false, 120);
   frame(0x400, -1);
   const uint16_t off_entry = WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
-  frame(0x440, -1);
-  (void)native(0x440, 192, line);
+  SEE(0x440, -1, (void)native(0x440, 192, line));
   assert(stats().predictions == 0 && stats().checks == 0);
   fresh();
   frame(0x400, -1);
@@ -78,9 +84,10 @@ int main(void) {
   assert(off_entry == truth(0x500 / 8, line / 8));
   (void)WsShadowTile(0, 256, line + 1, 0, 0x5400, 0xdead); /* same tile */
   assert(stats().predictions == 1);
+  SEE(0x440, -1, (void)native(0x440, 192, line);
+                 (void)native(0x440, 192, line + 1));       /* judged once */
   frame(0x440, -1);
-  (void)native(0x440, 192, line);
-  (void)native(0x440, 192, line + 1);                       /* judged once */
+  (void)native(0x440, 192, line);                            /* still once */
   WsShadowAuditStat s = stats();
   assert(s.checks == 1 && s.mismatches == 0);
   assert(s.checksBySource[kWsAuditExact] == 1);
@@ -89,8 +96,7 @@ int main(void) {
   fresh(); offset = 1;
   frame(0x400, -1);
   (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
-  frame(0x440, -1);
-  (void)native(0x440, 192, line);
+  SEE(0x440, -1, (void)native(0x440, 192, line));
   s = stats();
   assert(s.checks == 1 && s.mismatches == 1);
   assert(s.mismatchesBySource[kWsAuditExact] == 1);
@@ -107,8 +113,7 @@ int main(void) {
   fresh(); result = kWsShadowMiss;
   frame(0x400, 0x0000);
   assert(WsShadowTile(0, 256, line, 0, 0x5400, 0xdead) == 0x0000);
-  frame(0x440, 0x0000);
-  (void)native(0x440, 192, line);
+  SEE(0x440, 0x0000, (void)native(0x440, 192, line));
   s = stats();
   assert(s.mismatches == 1 && s.mismatchesBySource[kWsAuditBlank] == 1);
 
@@ -117,10 +122,8 @@ int main(void) {
   frame(0x400, -1);
   (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);       /* 0x500 */
   (void)WsShadowTile(0, 304, line, 0, 0x5400, 0xdead);       /* 0x530 */
-  frame(0x500, -1);
-  (void)native(0x500, 0, line);                               /* edge */
-  frame(0x438, -1);
-  (void)native(0x438, 0x100 - 8, line);                       /* 248: edge */
+  SEE(0x500, -1, (void)native(0x500, 0, line));               /* edge */
+  SEE(0x438, -1, (void)native(0x438, 0x100 - 8, line));       /* 248: edge */
   assert(stats().checks == 0);
 
   /* 6: a pillarboxed frame in between ends the run. */
@@ -128,8 +131,7 @@ int main(void) {
   frame(0x400, -1);
   (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
   WsShadowReset();                                             /* 4:3 frame */
-  frame(0x440, -1);
-  (void)native(0x440, 192, line);
+  SEE(0x440, -1, (void)native(0x440, 192, line));
   assert(stats().checks == 0);
 
   /* 7: same frame, and older than the window. */
@@ -143,8 +145,7 @@ int main(void) {
   (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
   frame(0x400, -1);
   frame(0x400, -1);
-  frame(0x440, -1);                      /* three frames later */
-  (void)native(0x440, 192, line);
+  SEE(0x440, -1, (void)native(0x440, 192, line));   /* 3 and 4 frames later */
   assert(stats().checks == 0);
 
   /* 9: WsShadowAuditBreak (a room change) ends the run, even with one
@@ -153,8 +154,7 @@ int main(void) {
   frame(0x400, -1);
   (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
   WsShadowAuditBreak();
-  frame(0x440, -1);
-  (void)native(0x440, 192, line);
+  SEE(0x440, -1, (void)native(0x440, 192, line));
   assert(stats().predictions == 1 && stats().checks == 0);
 
   /* 10: judged rows: native cells outside [first, end) are not judged,
@@ -165,17 +165,38 @@ int main(void) {
   (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);      /* line 16 */
   (void)WsShadowTile(0, 256, 8, 0, 0x5400, 0xdead);         /* line 8 */
   assert(stats().predictions == 2);
-  frame(0x440, -1);
-  (void)native(0x440, 192, line);                            /* skipped */
-  (void)native(0x440, 192, 8);                               /* judged */
+  SEE(0x440, -1, (void)native(0x440, 192, line);             /* skipped */
+                 (void)native(0x440, 192, 8));               /* judged */
   s = stats();
   assert(s.checks == 1 && s.mismatches == 1);
   WsShadowAuditEnable(true, 120);                            /* clears it */
   frame(0x400, -1);
   (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
+  SEE(0x440, -1, (void)native(0x440, 192, line));
+  assert(stats().checks == 1);
+
+  /* 11: stability. The game's first native frame holds a stale tile, then
+   * the right one: judged on the second matching frame, no mismatch. */
+  fresh();
+  frame(0x400, -1);
+  (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
+  frame(0x440, -1);
+  (void)WsShadowTile(0, 192, line, 0, 0x5000, 0x0bad);        /* stale */
   frame(0x440, -1);
   (void)native(0x440, 192, line);
-  assert(stats().checks == 1);
+  assert(stats().checks == 0);
+  frame(0x440, -1);
+  (void)native(0x440, 192, line);
+  s = stats();
+  assert(s.checks == 1 && s.mismatches == 0);
+  /* Seen natively on one frame only, then back in a margin: not judged. */
+  fresh(); offset = 1;
+  frame(0x400, -1);
+  (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
+  frame(0x440, -1);
+  (void)native(0x440, 192, line);
+  frame(0x400, -1);
+  assert(stats().checks == 0);
 
   WsShadowAuditEnable(false, 120);
   printf("ws_margin_audit_test: OK\n");

@@ -237,7 +237,10 @@ uint32_t WsShadowScrollY(int layer);
  *    Override and MarginOverride results are deliberate substitutions and
  *    are never judged: return those for cells a title fills on purpose.
  *  - A native observation counts only well inside the view (8 px in from
- *    either edge), where a column upload cannot be in flight.
+ *    either edge), where a column upload cannot be in flight, and only
+ *    once the game has shown the same entry there on two consecutive
+ *    frames (a cell mid-stream can hold a stale tile for a frame). A cell
+ *    seen natively on one frame only is never judged.
  *  - Prediction and observation must lie in one unbroken run of widened
  *    frames of that layer (a frame without WsShadowFrame for it, or with
  *    the layer inactive, ends the run), on different frames, at most the
