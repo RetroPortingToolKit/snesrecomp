@@ -5520,7 +5520,9 @@ error_reading:;
       g_profile = true;
       profile_window_start = MonotonicSeconds();
 #if SNESRECOMP_PRIVATE_REVIEW
-      if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->cx4) {
+      const char *cx4_costs = HostGetenv("CX4_HOST_COSTS");
+      if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->cx4 &&
+          (!cx4_costs || strcmp(cx4_costs, "0") != 0)) {
         g_service_clock_pair_ns = UINT64_MAX;
         /* One bounded calibration of this exact clock adapter, not another
          * workload. Report the minimum pair cost beside unadjusted time. */
@@ -5530,6 +5532,8 @@ error_reading:;
           if (cost < g_service_clock_pair_ns) g_service_clock_pair_ns = cost;
         }
         cx4_set_host_cost_clock(g_snes->cart->cx4, HostCostClockNs, g_service_clock_pair_ns);
+      } else if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->cx4) {
+        host_report_breadcrumb("Cx4 per-entry cost clocks disabled for matched stage measurement; field, picture and explicit producer waits retained");
       }
 #endif
     }
