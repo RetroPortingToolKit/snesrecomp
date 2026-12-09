@@ -256,9 +256,20 @@ bool rtl_apu_frame_timeline_active(void) {
   return g_apu_frame_time_valid;
 }
 
+static bool rtl_driver_owns_master_clock(void) {
+  return g_rtl_game_info && g_rtl_game_info->owns_master_clock;
+}
+
 double RtlLastFramePeriods(void) {
-  return g_extended_frame_timing && g_apu_frame_clock.last_duration
+  return g_extended_frame_timing && (g_apu_frame_clock.last_duration ||
+      (g_apu_frame_time_valid && rtl_driver_owns_master_clock()))
       ? (double)g_apu_frame_clock.last_duration / RTL_APU_CYCLES_PER_FRAME : 1.0;
+}
+
+static uint64_t rtl_finish_apu_frame_clock(void) {
+  return rtl_driver_owns_master_clock()
+      ? rtl_apu_clock_finish_elapsed(&g_apu_frame_clock, g_cpu.master_cycles)
+      : rtl_apu_clock_finish(&g_apu_frame_clock, g_cpu.master_cycles);
 }
 
 void RtlEnableExtendedFrameTiming(void) {
@@ -1119,7 +1130,7 @@ bool RtlRunFrame(uint32 inputs) {
    * render-owned clock the renderer owns raster/HDMA work, so rebase its
    * anchor instead of running that work a second time during the idle tail. */
   if (rtl_apu_master_clock() && !g_snes->ppuBeamState &&
-      !(g_rtl_game_info && g_rtl_game_info->owns_master_clock) &&
+      !rtl_driver_owns_master_clock() &&
       g_apu_frame_time_valid && g_cpu.master_cycles >= g_apu_frame_start_master &&
       g_cpu.master_cycles - g_apu_frame_start_master < RTL_MASTER_CYCLES_PER_FRAME) {
     g_cpu.master_cycles = g_apu_frame_start_master + RTL_MASTER_CYCLES_PER_FRAME;
@@ -2509,7 +2520,7 @@ static void rtl_apu_master_sync_locked(void) {
  * idle tail in master time; do not add another frame budget here. */
 static void rtl_apu_master_frame_end_locked(void) {
   if (g_extended_frame_timing)
-    (void)rtl_apu_clock_finish(&g_apu_frame_clock, g_cpu.master_cycles);
+    (void)rtl_finish_apu_frame_clock();
   if (!apu_runThroughCycle(g_snes->apu, rtl_apu_read_last(), 1u << 24))
     fprintf(stderr, "[apu] frame-boundary master-clock sync timed out\n");
 }
@@ -2731,7 +2742,7 @@ static void rtl_sync_apu_frame_boundary(void) {
    * boundary after the completed frame; adding its stale within-frame master
    * offset here would count the frame body twice. */
   uint64_t boundary = g_extended_frame_timing
-      ? rtl_apu_clock_finish(&g_apu_frame_clock, g_cpu.master_cycles)
+      ? rtl_finish_apu_frame_clock()
       : (uint64_t)snes_frame_counter * RTL_APU_CYCLES_PER_FRAME;
   /* An NMI-disabled loader can consume many video periods in one host
    * iteration (SM's unpause restoration takes 42-44 on the original ROM).

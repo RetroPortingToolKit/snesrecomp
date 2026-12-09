@@ -23,14 +23,27 @@ static inline uint64_t rtl_apu_clock_now(const RtlApuFrameClock *clock,
                                RTL_MASTER_CYCLES_PER_FRAME;
 }
 
-static inline uint64_t rtl_apu_clock_finish(RtlApuFrameClock *clock,
-                                           uint64_t master) {
+/* A hardware-clock owner can return at different positions after successive
+ * NMIs. Preserve those fractional intervals: rounding each short callback up
+ * would stretch host playback without producing any additional audio. */
+static inline uint64_t rtl_apu_clock_finish_elapsed(RtlApuFrameClock *clock,
+                                                   uint64_t master) {
   uint64_t end = rtl_apu_clock_now(clock, master);
-  uint64_t minimum = clock->start_guest + RTL_APU_CYCLES_PER_FRAME;
-  if (end < minimum) end = minimum;  /* WAI still advances a hardware frame. */
   clock->last_duration = end - clock->start_guest;
   clock->next_guest = end;
   /* Leave the current origin intact: raster IRQs can still touch APU ports
    * between the completed game iteration and the next clock_begin. */
+  return end;
+}
+
+static inline uint64_t rtl_apu_clock_finish(RtlApuFrameClock *clock,
+                                           uint64_t master) {
+  uint64_t end = rtl_apu_clock_finish_elapsed(clock, master);
+  uint64_t minimum = clock->start_guest + RTL_APU_CYCLES_PER_FRAME;
+  if (end < minimum) {
+    end = minimum;  /* A render-owned WAI still advances a hardware frame. */
+    clock->last_duration = RTL_APU_CYCLES_PER_FRAME;
+    clock->next_guest = end;
+  }
   return end;
 }
