@@ -56,6 +56,8 @@ void ConfigEnableInputActions(int count) { s_input_actions = count >= 0 && count
 bool ConfigHasPlayerSource(int player) {
   return (unsigned)player < kSnesHostPadSeats && s_player_src_seen[player];
 }
+static bool s_widescreen_seen;
+bool ConfigHasWidescreen(void) { return s_widescreen_seen; }
 
 #define REMAP_SDL_KEYCODE(key) ((key) & SDLK_SCANCODE_MASK ? kKeyMod_ScanCode : 0) | (key) & (kKeyMod_ScanCode - 1)
 #define _(x) REMAP_SDL_KEYCODE(x)
@@ -668,9 +670,12 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return ParseBool(value, &g_config.linear_filtering);
     } else if (StringEqualsNoCase(key, "BlurBorders")) {
       return ParseBool(value, &g_config.blur_borders);
+    } else if (StringEqualsNoCase(key, "IntegerScaling")) {
+      return ParseBool(value, &g_config.integer_scaling);
     } else if (StringEqualsNoCase(key, "NoSpriteLimits")) {
       return ParseBool(value, &g_config.no_sprite_limits);
     } else if (StringEqualsNoCase(key, "Widescreen")) {
+      s_widescreen_seen = true;
       return ParseBool(value, &g_config.widescreen);
     } else if (StringEqualsNoCase(key, "Shader")) {
       g_config.shader = *value ? value : NULL;
@@ -856,6 +861,7 @@ void ParseConfigFile(const char *filename) {
     g_config.player_src[i] = 0;
   }
   for (int i = 0; i < kSnesHostPadSeats; ++i) s_player_src_seen[i] = false;
+  s_widescreen_seen = false;
   memset(g_config.player_guid, 0, sizeof(g_config.player_guid));
   g_config.gamepad_deadzone = SNES_CONFIG_DEFAULT_DEADZONE;
   for (int i = 0; i < kSnesHostPadSeats; ++i) g_config.gamepad_deadzone_player[i] = -1;
@@ -1065,6 +1071,7 @@ void WriteConfigFile(const char *filename) {
     { "Graphics", "OutputMethod" },
     { "Graphics", "LinearFiltering" },
     { "Graphics", "BlurBorders" },
+    { "Graphics", "IntegerScaling" },
     { "Graphics", "Shader" },
     { "Graphics", "Widescreen" },
     { "Sound",    "EnableAudio" },
@@ -1072,6 +1079,7 @@ void WriteConfigFile(const char *filename) {
     { "GamepadMap", "EnableGamepad1" },
     { "GamepadMap", "EnableGamepad2" },
     { "General",    "SkipLauncher" },
+    { "General",    "DisplayPerfInTitle" },
     { "GamepadMap", "GamepadDeadzone" },
     { "Netplay",    "PlayerName" },
     { "Graphics",   "FrameBlend" },
@@ -1136,6 +1144,7 @@ void WriteConfigFile(const char *filename) {
          g_config.output_method == kOutputMethod_SDLSoftware ? "SDL-Software" : "SDL");
   CfgSet(kvs, N, "Graphics", "LinearFiltering", "%d", g_config.linear_filtering ? 1 : 0);
   CfgSet(kvs, N, "Graphics", "BlurBorders", "%d", g_config.blur_borders ? 1 : 0);
+  CfgSet(kvs, N, "Graphics", "IntegerScaling", "%d", g_config.integer_scaling ? 1 : 0);
   CfgSet(kvs, N, "Graphics", "Shader", "%s", g_config.shader ? g_config.shader : "");
   CfgSet(kvs, N, "Graphics", "Widescreen", "%d", g_config.widescreen ? 1 : 0);
   CfgSet(kvs, N, "Sound", "EnableAudio", "%d", g_config.enable_audio ? 1 : 0);
@@ -1145,6 +1154,7 @@ void WriteConfigFile(const char *filename) {
   CfgSet(kvs, N, "GamepadMap", "EnableGamepad2", "%s",
          g_config.enable_gamepad[1] ? "true" : "false");
   CfgSet(kvs, N, "General", "SkipLauncher", "%d", g_config.skip_launcher ? 1 : 0);
+  CfgSet(kvs, N, "General", "DisplayPerfInTitle", "%d", g_config.display_perf_title ? 1 : 0);
   CfgSet(kvs, N, "GamepadMap", "GamepadDeadzone", "%d", g_config.gamepad_deadzone);
   for (int player = 0; player < kSnesHostPadSeats; ++player) {
     char key[32]; snprintf(key, sizeof(key), "DeadzoneP%d", player + 1);

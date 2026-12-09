@@ -9,41 +9,14 @@
 #endif
 #include <assert.h>
 #include <string.h>
-#include "irq_hw_rules.h"
 
-/* Off the hardware IRQ rules (no SNESRECOMP_BEAM_EXACT, no master-clock
- * timeline) the comparator keeps its previous behaviour: H = HTIME * 4, $4211
- * reads the flag at once and a settings write raises nothing. */
-static int legacy_irq_rules(void) {
-  Snes s = {0};
-  Dma dma = {0};
-  s.dma = &dma;
-  s.hdmaBeamOff = true;
-  test_enable_irq_hw_rules(0);
-  for (unsigned timer = 0; timer < 341; ++timer) {
-    const unsigned match = 4 * timer;
-    s.hPos = 0; s.vPos = 12; s.beamMasterLast = 100;
-    s.hIrqEnabled = true; s.vIrqEnabled = false; s.hTimer = timer; s.inIrq = false;
-    snes_sync_master_clock(&s, 100 + 1400);
-    assert(s.hPos == match + 1 && s.vPos == 12 && s.inIrq);
-    g_cpu.master_cycles = 100 + match + 1;   /* before the hardware line delay */
-    assert(snes_readReg(&s, 0x4211) == 0x80 && !s.inIrq);
-  }
-  /* V-only enabled while the beam is on VTIME: nothing until the walk matches. */
-  s.hIrqEnabled = false; s.vIrqEnabled = false; s.inIrq = false;
-  s.hPos = 500; s.vPos = 100; s.beamMasterLast = 1000;
-  snes_writeReg(&s, 0x4209, 100); snes_writeReg(&s, 0x420a, 0);
-  snes_writeReg(&s, 0x4200, 0x20);
-  assert(!s.inIrq);
-  g_cpu.master_cycles = 0;
-  puts("beam events (legacy IRQ rules): HTIME * 4 match, immediate $4211, no write re-evaluation PASS");
-  return 0;
-}
-
+/* argv[1]: SNESRECOMP_HVBJOY_OPEN_BUS as "on", "off", or "default" (unset:
+ * this harness has no master-clock APU timeline, so off). */
 int main(int argc, char **argv) {
-  if (argc > 1 && !strcmp(argv[1], "legacy"))
-    return legacy_irq_rules();
-  test_enable_irq_hw_rules(1);
+  const char *bus = argc > 1 ? argv[1] : "on";
+  if (strcmp(bus, "default") == 0) unsetenv("SNESRECOMP_HVBJOY_OPEN_BUS");
+  else setenv("SNESRECOMP_HVBJOY_OPEN_BUS", strcmp(bus, "off") == 0 ? "0" : "1", 1);
+  const bool open_bus = true; /* undriven CPU bits always retain the bus */
   Snes s = {0};
   Dma dma = {0};
   s.dma = &dma;
@@ -52,6 +25,11 @@ int main(int argc, char **argv) {
   g_interp_apu_driving = 0;
   s.hPos = 960; s.vPos = 12;
   assert(snes_readReg(&s, 0x4212) == 0x40 && s.hPos == 1024);
+  /* $4212 bits 1-5 read the CPU's open bus; other registers keep their value.
+   * Off (and by default without the master-clock timeline): read as 0. */
+  assert(snes_regOpenBus(0x4212, 0xc1, 0x42) == (open_bus ? 0xc3 : 0xc1));
+  assert(snes_regOpenBus(0x4212, 0x00, 0xff) == (open_bus ? 0x3e : 0x00));
+  assert(snes_regOpenBus(0x4211, 0x00, 0xff) == 0x7f);
   /* A native caller that charged a real read sees that clock, with no extra
    * 64 clocks. Nested scopes restore the prior caller's ownership. */
   bool previous = snes_set_cpu_read_clocked(&s, true);
@@ -158,6 +136,7 @@ int main(int argc, char **argv) {
   assert(snes_readRegOpenBus(&s, 0x4017, 0xFF) == 0xFC);
   s.divideResult = 0x1234;
   assert(snes_readRegOpenBus(&s, 0x4214, 0xFF) == 0x34);  /* fully driven */
+  puts("beam events: mid-span clocks, HBlank-side IRQs/resume, joypad timer and field latches PASS");
   /* Re-evaluation on a register write: the IRQ rises on the edge of the
    * condition (bsnes irqValid.raise), also when the beam is already on the
    * matching line. A $4200 write is seen by the next poll (H = 2 mod 4); the

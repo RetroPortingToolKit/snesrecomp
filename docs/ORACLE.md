@@ -135,7 +135,7 @@ The port uses instruction blocks and region pacing.
     around its IRQ frame wait, `$0C:8000`. The game then reaches a BRK at
     `$00:930D` after Start on the title.
   - Per call, that code is unjudged: it only returns after an interrupt.
-  - Per frame, from power-on with the TAS input, it is flagged:
+  - Per frame, from power-on with a recorded input, it is flagged:
     `frame 457: compiled code hung (watchdog) in ffmq_wait_frame_M1X1; the
     interpreted frame finished. Compiled variants entered this frame:
     0C8000:E0M1X1`.

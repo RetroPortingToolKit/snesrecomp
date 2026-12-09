@@ -24,6 +24,9 @@ use snesrecomp_analyzer::decoder::{
     FunctionDecodeGraph, IndirectDispatchSite, NONLOCAL_RETURN_DEPENDENCY,
 };
 use snesrecomp_analyzer::insn::Mode;
+use snesrecomp_analyzer::source_reads;
+#[path = "analyze/source_certificate.rs"]
+mod source_certificate;
 use snesrecomp_analyzer::rom::{
     addr_to_rom_offset, detect_rom_mapping, execution_mirror_bank as mirror_bank, is_rom_address,
     load_rom, vector_table_offset, RelocRegion, RomMapping,
@@ -184,15 +187,17 @@ fn mirror_pc24(mapping: RomMapping, pc24: u32) -> Option<u32> {
 }
 
 fn rom_u16(rom: &[u8], offset: usize) -> Option<u32> {
-    Some(*rom.get(offset)? as u32 | ((*rom.get(offset + 1)? as u32) << 8))
+    Some(
+        *source_reads::get_byte(rom, offset)? as u32
+            | ((*source_reads::get_byte(rom, offset + 1)? as u32) << 8),
+    )
 }
 
 fn rom_byte(rom: &[u8], mapping: RomMapping, bank: u32, addr: u32) -> Option<u8> {
     if !is_rom_address(mapping, bank, addr) {
         return None;
     }
-    rom.get(addr_to_rom_offset(mapping, bank, addr, &[]))
-        .copied()
+    source_reads::get_byte(rom, addr_to_rom_offset(mapping, bank, addr, &[])).copied()
 }
 
 /// `brk_rti` is sound only where the byte is a BRK and the native BRK vector
@@ -609,7 +614,9 @@ fn target_is_code(key: VariantKey, inputs: &Inputs, rom: &[u8], mapping: RomMapp
         return false;
     }
     let offset = addr_to_rom_offset(mapping, bank, pc, &[]);
-    if offset >= rom.len() || offset >= inputs.rom_image_size {
+    if !source_reads::available(rom, offset + 1)
+        || !source_reads::original_available(inputs.rom_image_size, offset + 1)
+    {
         return false;
     }
     if inputs
@@ -1001,7 +1008,7 @@ fn discover_inline_args(
 type ExitDependency = (u32, u8, u8);
 type ExitAssumption = (ExitDependency, u8, u8);
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ExitEquation {
     local_modes: BTreeSet<(u8, u8)>,
     dependencies: BTreeSet<ExitDependency>,
@@ -1445,11 +1452,31 @@ fn solve_exit_equation_sccs_with_candidates(
     (solved, candidates)
 }
 
+#[cfg(test)]
 fn analyze(
     inputs: &Inputs,
     rom: &[u8],
     max_insns: usize,
     max_nodes: usize,
+) -> Result<
+    (
+        BTreeMap<VariantKey, NodeSummary>,
+        HashMap<(u32, u8, u8), (u8, u8)>,
+        HashMap<(u32, u8, u8), Vec<(u8, u8)>>,
+        HashMap<u32, String>,
+        HashMap<u32, i32>,
+    ),
+    String,
+> {
+    analyze_certified(inputs, rom, max_insns, max_nodes, None)
+}
+
+fn analyze_certified(
+    inputs: &Inputs,
+    rom: &[u8],
+    max_insns: usize,
+    max_nodes: usize,
+    certificate_path: Option<&Path>,
 ) -> Result<
     (
         BTreeMap<VariantKey, NodeSummary>,
@@ -2069,6 +2096,30 @@ fn analyze(
                     );
                 }
             }
+            if let Some(path) = certificate_path {
+                let graphs = summary_cache
+                    .iter()
+                    .map(|(&key, row)| (key, row.0.clone()))
+                    .collect();
+                let certificate = source_certificate::certify(
+                    inputs,
+                    rom,
+                    max_insns,
+                    &nodes,
+                    &graphs,
+                    source_certificate::FinalFacts {
+                        exact: &active_exact,
+                        sets: &active_sets,
+                        helpers: &helpers,
+                        inline_args: &inline_args,
+                    },
+                )?;
+                fs::write(
+                    path,
+                    serde_json::to_string_pretty(&certificate).map_err(|e| e.to_string())? + "\n",
+                )
+                .map_err(|e| format!("write source certificate: {e}"))?;
+            }
             return Ok((nodes, active_exact, active_sets, helpers, inline_args));
         }
     }
@@ -2274,8 +2325,15 @@ fn main() {
     inputs
         .roots
         .retain(|key| !inputs.force_lle.contains(&key.pc24));
-    let (nodes, exact, sets, helpers, inline_args) =
-        analyze(&inputs, &rom, max_insns, max_nodes).expect("native analysis");
+    let certificate_path = arg_value(&args, "--source-reads-out").map(PathBuf::from);
+    let (nodes, exact, sets, helpers, inline_args) = analyze_certified(
+        &inputs,
+        &rom,
+        max_insns,
+        max_nodes,
+        certificate_path.as_deref(),
+    )
+    .expect("native analysis");
     let manifest = manifest_json(&inputs, &nodes, &exact, &sets, &helpers, &inline_args);
     let text = serde_json::to_string_pretty(&manifest).expect("serialize manifest") + "\n";
     fs::write(&manifest_path, text).expect("write manifest");

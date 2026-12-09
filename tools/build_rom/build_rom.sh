@@ -98,7 +98,7 @@ if [ "$REBUILD" = 1 ]; then
     # shellcheck disable=SC2086
     git -C "$P/snesrecomp" diff --quiet "$old" "$new" -- $TPL ||
         { echo "--rebuild: the project scaffold templates differ between the two framework commits: run a full build_rom.sh" >&2; exit 3; }
-    GEN="recompiler recompiler-rs snesrecomp_cli.py tools :(exclude)tools/new_project :(exclude)tools/build_rom :(exclude)tools/compile_list :(exclude)tools/tas"
+    GEN="recompiler recompiler-rs snesrecomp_cli.py tools :(exclude)tools/new_project :(exclude)tools/build_rom :(exclude)tools/compile_list"
     # shellcheck disable=SC2086
     git -C "$P/snesrecomp" diff --quiet "$old" "$new" -- $GEN && REGEN=0 || REGEN=1
     git -C "$P/snesrecomp" checkout -q --detach "$new"

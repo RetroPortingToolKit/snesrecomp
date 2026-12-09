@@ -19,7 +19,6 @@
 #undef main
 #include <assert.h>
 #include <stdlib.h>
-#include "irq_hw_rules.h"
 
 static Ppu s_ppu;
 #define MAX_SEEN 16
@@ -117,7 +116,6 @@ static void check_case(const Case *c, const char *what) {
 }
 
 int main(void) {
-  test_enable_irq_hw_rules(1);   /* the bsnes match rules are the opt-in ones */
   setenv("SNESRECOMP_SHORT_LINE", "1", 1);
   g_interp_apu_driving = 1;
   static const unsigned htimes[] = {0, 1, 2, 100, 321, 322, 323, 324, 326, 327, 328, 336, 337, 338, 339, 340, 341, 511};

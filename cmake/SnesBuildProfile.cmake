@@ -4,11 +4,12 @@ include_guard(GLOBAL)
 # including this file inside one add-game call must not miss later titles.
 macro(snesrecomp_configure_build_profile)
     set(SNESRECOMP_BUILD_PROFILE quick CACHE STRING
-        "quick: local/review builds; release: optimized distributable builds")
+        "quick: agent engineering; release: optimized human review and player builds")
     set_property(CACHE SNESRECOMP_BUILD_PROFILE PROPERTY STRINGS quick release)
     if(NOT SNESRECOMP_BUILD_PROFILE MATCHES "^(quick|release)$")
         message(FATAL_ERROR "SNESRECOMP_BUILD_PROFILE must be quick or release")
     endif()
+    option(SNESRECOMP_PRIVATE_REVIEW "Nonpublishable optimized native review controls" OFF)
     set(SNESRECOMP_ENGINE_PATH hle CACHE STRING
         "hle: native with counted interpreter fallback; lle: reference; qa-stop: stop on a miss")
     set_property(CACHE SNESRECOMP_ENGINE_PATH PROPERTY STRINGS hle lle qa-stop)
@@ -88,7 +89,7 @@ macro(snesrecomp_configure_build_profile)
     get_property(_snes_profile_written DIRECTORY PROPERTY SNESRECOMP_PROFILE_WRITTEN)
     if(NOT _snes_profile_written)
         file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/snesrecomp-profile-$<CONFIG>.json"
-            CONTENT "{\n  \"profile\": \"${SNESRECOMP_BUILD_PROFILE}\",\n  \"configuration\": \"$<CONFIG>\",\n  \"engine_path\": \"${SNESRECOMP_ENGINE_PATH}\",\n  \"debug_rings\": $<IF:${SNESRECOMP_DEBUG_RINGS},true,false>,\n  \"optimization\": \"${_snes_optimization}\",\n  \"compiler\": \"${CMAKE_C_COMPILER_ID}\"\n}\n")
+            CONTENT "{\n  \"profile\": \"${SNESRECOMP_BUILD_PROFILE}\",\n  \"configuration\": \"$<CONFIG>\",\n  \"engine_path\": \"${SNESRECOMP_ENGINE_PATH}\",\n  \"debug_rings\": $<IF:${SNESRECOMP_DEBUG_RINGS},true,false>,\n  \"private_review\": $<IF:$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>,true,false>,\n  \"optimization\": \"${_snes_optimization}\",\n  \"compiler\": \"${CMAKE_C_COMPILER_ID}\"\n}\n")
         set_property(DIRECTORY PROPERTY SNESRECOMP_PROFILE_WRITTEN TRUE)
     endif()
     message(STATUS "snesrecomp: ${SNESRECOMP_BUILD_PROFILE} build, ${SNESRECOMP_ENGINE_PATH} path; debug rings follow the configuration")

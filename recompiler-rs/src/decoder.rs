@@ -67,7 +67,7 @@ impl DecodeKey {
 }
 
 /// One instruction decoded at one specific (pc, m, x) entry state.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedInsn {
     pub key: DecodeKey,
     pub insn: Insn, // m_flag/x_flag set to entry m/x
@@ -75,7 +75,7 @@ pub struct DecodedInsn {
 }
 
 /// JSR (abs,X) site whose fall-through edge was severed (no cfg dispatch table).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuppressedIndirectCall {
     pub site_pc24: u32,
     pub table_base: u32,
@@ -86,7 +86,7 @@ pub struct SuppressedIndirectCall {
 
 /// Dispatch-table entry the decoder refused because the target lands in a
 /// cfg `data_region`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchTargetSuppressed {
     pub site_pc24: u32,
     pub target_pc24: u32,
@@ -96,7 +96,7 @@ pub struct DispatchTargetSuppressed {
 
 /// Indirect JMP/JML/JSR whose static target list could not be recovered.
 /// v2_regen hard-fails on any non-empty list (no-stub policy).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnresolvedIndirect {
     pub site_pc24: u32,
     pub mnem: String, // 'JMP' | 'JML' | 'JSR'
@@ -108,7 +108,7 @@ pub struct UnresolvedIndirect {
 }
 
 /// BEQ/BNE rewritten to an unconditional Goto by the constant-Z fold pass.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConstZFold {
     pub branch_pc24: u32,
     pub prev_pc24: u32,
@@ -128,7 +128,7 @@ pub struct ConstZFold {
 /// Output of `decode_function` for one function entry. `insns` preserves
 /// insertion order (the Python used an insertion-ordered dict); lookup is via
 /// the `index` side-map.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionDecodeGraph {
     pub entry: Option<DecodeKey>,
     pub authority_conflict: bool,
@@ -401,10 +401,10 @@ fn dispatch_target_is_padding(
         Some(o) => o,
         None => return true,
     };
-    if off + WINDOW > rom.len() {
+    if !crate::source_reads::available(rom, off + WINDOW) {
         return true;
     }
-    let blob = &rom[off..off + WINDOW];
+    let blob = crate::source_reads::slice(rom, off..off + WINDOW);
     if blob.iter().all(|&b| b == 0xFF) {
         return true;
     }
@@ -569,12 +569,13 @@ fn autorecover_indirect_xtable(
             Some(o) => o,
             None => break,
         };
-        if off + (entry_size as usize) > rom.len() {
+        if !crate::source_reads::available(rom, off + (entry_size as usize)) {
             break;
         }
-        let addr16 = rom[off] as u32 | ((rom[off + 1] as u32) << 8);
+        let addr16 = crate::source_reads::byte(rom, off) as u32
+            | ((crate::source_reads::byte(rom, off + 1) as u32) << 8);
         let (eb, full) = if entry_size == 3 {
-            let eb = rom[off + 2] as u32;
+            let eb = crate::source_reads::byte(rom, off + 2) as u32;
             (eb, (eb << 16) | addr16)
         } else {
             (bank, (bank << 16) | addr16)
@@ -640,7 +641,7 @@ fn autorecover_local_stride_runway(
             return None;
         }
         let offset = try_rom_offset(mapping, bank, pc, reloc)?;
-        rom.get(offset).copied()
+        crate::source_reads::get_byte(rom, offset).copied()
     };
 
     let site_pc = site_pc & 0xFFFF;
@@ -780,17 +781,17 @@ fn resolve_indirect_dispatch_targets(
         for i in 0..count {
             let lo_off = try_rom_offset(mapping, bank, (lo_base + i) & 0xFFFF, reloc)?;
             let hi_off = try_rom_offset(mapping, bank, (hi_base + i) & 0xFFFF, reloc)?;
-            if lo_off.max(hi_off) >= rom.len() {
+            if !crate::source_reads::available(rom, lo_off.max(hi_off) + 1) {
                 return None;
             }
-            let lo = rom[lo_off] as u32;
-            let hi = rom[hi_off] as u32;
+            let lo = crate::source_reads::byte(rom, lo_off) as u32;
+            let hi = crate::source_reads::byte(rom, hi_off) as u32;
             if let Some(bk) = bk_base {
                 let bk_off = try_rom_offset(mapping, bank, (bk + i) & 0xFFFF, reloc)?;
-                if bk_off >= rom.len() {
+                if !crate::source_reads::available(rom, bk_off + 1) {
                     return None;
                 }
-                let eb = rom[bk_off] as u32;
+                let eb = crate::source_reads::byte(rom, bk_off) as u32;
                 entries.push((eb << 16) | (hi << 8) | lo);
             } else {
                 entries.push((bank << 16) | (hi << 8) | lo);
@@ -812,12 +813,13 @@ fn resolve_indirect_dispatch_targets(
             return None;
         }
         let off = try_rom_offset(mapping, bank, tbl_pc & 0xFFFF, reloc)?;
-        if off + (entry_size as usize) > rom.len() {
+        if !crate::source_reads::available(rom, off + (entry_size as usize)) {
             return None;
         }
-        let addr16 = rom[off] as u32 | ((rom[off + 1] as u32) << 8);
+        let addr16 = crate::source_reads::byte(rom, off) as u32
+            | ((crate::source_reads::byte(rom, off + 1) as u32) << 8);
         if entry_size == 3 {
-            let eb = rom[off + 2] as u32;
+            let eb = crate::source_reads::byte(rom, off + 2) as u32;
             entries.push((eb << 16) | addr16);
         } else {
             entries.push((bank << 16) | addr16);
@@ -842,10 +844,12 @@ fn pea_ptrcall_return_pc(
     let Some(off) = try_rom_offset(mapping, bank, prev_pc, reloc) else {
         return fallback_next & 0xFFFF;
     };
-    if off + 2 >= rom.len() || rom[off] != 0xF4 {
+    if !crate::source_reads::available(rom, off + 3) || crate::source_reads::byte(rom, off) != 0xF4
+    {
         return fallback_next & 0xFFFF;
     }
-    let pea_operand = rom[off + 1] as u32 | ((rom[off + 2] as u32) << 8);
+    let pea_operand = crate::source_reads::byte(rom, off + 1) as u32
+        | ((crate::source_reads::byte(rom, off + 2) as u32) << 8);
     (pea_operand + 1) & 0xFFFF
 }
 
@@ -931,6 +935,7 @@ fn labeled_successors(
         let mut eff_next_pc = next_pc;
         let skip_map = env.callee_inline_skip.or(env.global_inline_skip);
         if let (Some(map), Some(tp)) = (skip_map, target_pc24) {
+            crate::source_reads::fact("inline", tp, post_m, post_x);
             let mut skip = map.get(&tp).copied();
             if skip.is_none() {
                 let tbank = (tp >> 16) & 0xFF;
@@ -947,6 +952,7 @@ fn labeled_successors(
         let mut callee_exit_known = false;
         if let Some(cem) = env.callee_exit_mx {
             if let Some(tp) = target_pc24 {
+                crate::source_reads::fact("exit", tp, post_m, post_x);
                 let mut hit = cem.get(&(tp, post_m, post_x)).copied();
                 if hit.is_none() {
                     let tbank = (tp >> 16) & 0xFF;
@@ -1056,33 +1062,20 @@ pub fn decode_function(
     end: Option<u32>,
     env: &DecodeEnv,
 ) -> FunctionDecodeGraph {
-    // A jump onto a sibling entry is a tail edge only when the path holds no
-    // bytes of its own on the stack. With outstanding PHB/PHA/PHX/PHY/PHD/...
-    // the sibling's pulls consume this entry's pushes, and split there its
-    // RTS looks like an outer-caller return (issue #323). Decode such
-    // siblings through, as for a pending PHP, until no split site holds a
-    // positive local stack delta.
-    //
     // An RTS that pops a word this function pushed (PEA <cont-1> ... RTS, or
     // a cfg `rtsstack` PHA) is a local goto, not a return. Which RTSes do
     // that is a property of the decoded graph, so decode, solve the pushed
     // words, and decode again with those RTSes as gotos until the set is
     // stable. A set that keeps changing is abandoned: those RTSes stay
     // returns and the variant keeps its unproven-nonlocal-return dependency.
-    let mut through: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     let mut rts_gotos: HashMap<DecodeKey, Vec<u32>> = HashMap::new();
     let mut rts_rounds = 0usize;
     let mut rts_abandoned = false;
     loop {
         let graph = decode_function_pass(
-            rom, bank, start, entry_m, entry_x, end, env, &through, &rts_gotos,
+            rom, bank, start, entry_m, entry_x, end, env, &rts_gotos,
         );
         let mut changed = false;
-        if let Some(sib) = env.sibling_entry_pcs {
-            let before = through.len();
-            through.extend(sibling_splits_with_pending_push(&graph, sib));
-            changed |= through.len() != before;
-        }
         if !rts_abandoned {
             let found = rts_continuation_targets(&graph, env);
             if found != rts_gotos {
@@ -1105,31 +1098,6 @@ pub fn decode_function(
 /// Re-decode rounds allowed for the pushed-continuation RTS set to settle.
 const RTS_GOTO_MAX_ROUNDS: usize = 16;
 
-/// 16-bit sibling entry PCs this graph splits at while the jumping path
-/// holds a positive local stack delta.
-fn sibling_splits_with_pending_push(
-    graph: &FunctionDecodeGraph,
-    sib: &std::collections::BTreeSet<u32>,
-) -> Vec<u32> {
-    let (out_states, _) = stack_delta_dataflow(graph);
-    let mut out = Vec::new();
-    for di in graph.insns() {
-        for successor in &di.successors {
-            let pc16 = successor.pc & 0xFFFF;
-            if graph.contains(successor) || !sib.contains(&pc16) {
-                continue;
-            }
-            let pending = out_states.get(&di.key).is_some_and(|states| {
-                states.iter().any(|state| matches!(state, Some(v) if *v > 0))
-            });
-            if pending {
-                out.push(pc16);
-            }
-        }
-    }
-    out
-}
-
 #[allow(clippy::too_many_arguments)]
 fn decode_function_pass(
     rom: &[u8],
@@ -1139,7 +1107,6 @@ fn decode_function_pass(
     entry_x: u8,
     end: Option<u32>,
     env: &DecodeEnv,
-    through: &std::collections::BTreeSet<u32>,
     rts_gotos: &HashMap<DecodeKey, Vec<u32>>,
 ) -> FunctionDecodeGraph {
     let mapping = env.rom_mapping;
@@ -1215,7 +1182,7 @@ fn decode_function_pass(
                 && sib.contains(&pc)
                 && !pred_in_territory
                 && key.p_stack.is_empty()
-                && !through.contains(&pc)
+                && !pending_local_push(&graph, addr24(bank, pred_pc as u32))
             {
                 let boundary = (addr24(bank, pred_pc as u32), key.clone());
                 if !graph.boundary_exits.contains(&boundary) {
@@ -1233,8 +1200,11 @@ fn decode_function_pass(
             Some(o) => o,
             None => continue,
         };
-        if offset >= rom.len()
-            || (!in_reloc && env.rom_image_size.is_some_and(|size| offset >= size))
+        if !crate::source_reads::available(rom, offset + 1)
+            || (!in_reloc
+                && env
+                    .rom_image_size
+                    .is_some_and(|size| !crate::source_reads::original_available(size, offset + 1)))
         {
             continue;
         }
@@ -1263,7 +1233,7 @@ fn decode_function_pass(
         // runs from a code start into data remain authority conflicts.
         let pred_is_cond_branch = pred_pc >= 0
             && try_rom_offset(mapping, bank, (pred_pc as u32) & 0xFFFF, reloc)
-                .and_then(|o| rom.get(o).copied())
+                .and_then(|o| crate::source_reads::get_byte(rom, o).copied())
                 .is_some_and(|op| {
                     matches!(op, 0x10 | 0x30 | 0x50 | 0x70 | 0x90 | 0xB0 | 0xD0 | 0xF0)
                 });
@@ -1291,7 +1261,9 @@ fn decode_function_pass(
         if let Some(authority) = env.authority_bytes.filter(|_| !authority_data_trap) {
             let size = insn.length as usize;
             if authority.get(&key.pc).is_some_and(|raw| {
-                raw.len() != size || rom.get(offset..offset + size) != Some(raw.as_slice())
+                raw.len() != size
+                    || crate::source_reads::get_slice(rom, offset..offset + size)
+                        != Some(raw.as_slice())
             }) || (1..size).any(|n| {
                 authority
                     .get(&(key.pc + n as u32))
@@ -1333,6 +1305,9 @@ fn decode_function_pass(
         // JSL/JML dispatch-helper table.
         let is_jsl_or_jml = insn.mnem == "JSL" || (insn.mnem == "JMP" && insn.length == 4);
         let helper_kind: Option<String> = if is_jsl_or_jml {
+            if env.dispatch_helpers.is_some() {
+                crate::source_reads::fact("helper", insn.operand, key.m, key.x);
+            }
             env.dispatch_helpers
                 .and_then(|m| m.get(&(insn.operand & 0xFFFFFF)).cloned())
         } else {
@@ -1377,14 +1352,14 @@ fn decode_function_pass(
                     Some(o) => o,
                     None => break,
                 };
-                if tbl_off + (entry_size as usize) > rom.len() {
+                if !crate::source_reads::available(rom, tbl_off + (entry_size as usize)) {
                     break;
                 }
-                let lo = rom[tbl_off] as u32;
-                let hi = rom[tbl_off + 1] as u32;
+                let lo = crate::source_reads::byte(rom, tbl_off) as u32;
+                let hi = crate::source_reads::byte(rom, tbl_off + 1) as u32;
                 let addr16 = lo | (hi << 8);
                 if hk == "long" {
-                    let eb = rom[tbl_off + 2] as u32;
+                    let eb = crate::source_reads::byte(rom, tbl_off + 2) as u32;
                     if addr16 == 0 && eb == 0 {
                         entries.push(0);
                         tbl_pc += entry_size;
@@ -1537,17 +1512,18 @@ fn decode_function_pass(
                     2usize
                 };
                 let rom_ok = match try_rom_offset(mapping, bank, tbl_pc, reloc) {
-                    Some(tbl_off) => tbl_off + need - 1 < rom.len(),
+                    Some(tbl_off) => crate::source_reads::available(rom, tbl_off + need),
                     None => false,
                 };
                 if rom_ok {
                     let tbl_off = try_rom_offset(mapping, bank, tbl_pc, reloc).unwrap();
-                    let tgt16 = rom[tbl_off] as u32 | ((rom[tbl_off + 1] as u32) << 8);
+                    let tgt16 = crate::source_reads::byte(rom, tbl_off) as u32
+                        | ((crate::source_reads::byte(rom, tbl_off + 1) as u32) << 8);
                     // A 24-bit `JML [abs]` pointer names its own bank; gate
                     // the target where it actually lives (as the Python
                     // decoder does), not in the site's bank.
                     let tgt_bank = if need == 3 {
-                        rom[tbl_off + 2] as u32
+                        crate::source_reads::byte(rom, tbl_off + 2) as u32
                     } else {
                         bank
                     };
@@ -2127,12 +2103,13 @@ fn decode_function_pass(
                         Some(o) => o,
                         None => break,
                     };
-                    if tbl_off + (entry_size as usize) > rom.len() {
+                    if !crate::source_reads::available(rom, tbl_off + (entry_size as usize)) {
                         break;
                     }
-                    let addr16 = rom[tbl_off] as u32 | ((rom[tbl_off + 1] as u32) << 8);
+                    let addr16 = crate::source_reads::byte(rom, tbl_off) as u32
+                        | ((crate::source_reads::byte(rom, tbl_off + 1) as u32) << 8);
                     if kind == "long" {
-                        let eb = rom[tbl_off + 2] as u32;
+                        let eb = crate::source_reads::byte(rom, tbl_off + 2) as u32;
                         entries.push((eb << 16) | addr16);
                     } else {
                         entries.push(addr16);
@@ -2667,6 +2644,18 @@ fn stack_adjust_tcs_deltas(graph: &FunctionDecodeGraph) -> HashMap<DecodeKey, i3
 /// `None` is an indeterminate height after TCS/TXS.
 fn return_stack_delta_states(graph: &FunctionDecodeGraph) -> HashMap<u32, HashSet<Option<i32>>> {
     stack_delta_dataflow(graph).1
+}
+
+/// True when the instruction at `pc24` hands its successor a positive local
+/// stack delta. A sibling jump with outstanding local pushes still belongs to
+/// this frame (issue #323): the sibling's pulls consume this entry's pushes.
+/// Uses the exit solver's stack model. Peer: `_pending_local_push` in
+/// decoder.py.
+fn pending_local_push(graph: &FunctionDecodeGraph, pc24: u32) -> bool {
+    let (out_states, _) = stack_delta_dataflow(graph);
+    out_states.iter().any(|(key, states)| {
+        (key.pc & 0xFFFFFF) == pc24 && states.iter().any(|s| matches!(s, Some(n) if *n > 0))
+    })
 }
 
 /// Per-key local stack deltas after each non-return instruction executes
@@ -3437,6 +3426,7 @@ fn lookup_exit_mx(
     x: u8,
 ) -> Option<(u8, u8)> {
     let map = callee_exit_mx?;
+    crate::source_reads::fact("exit", pc24, m, x);
     let key = (pc24 & 0xFFFFFF, m & 1, x & 1);
     map.get(&key).copied().or_else(|| {
         let bank = (pc24 >> 16) & 0xFF;
@@ -3461,6 +3451,7 @@ fn lookup_exit_mx_modes(
         return Some(vec![(exact.0 & 1, exact.1 & 1)]);
     }
     let map = callee_exit_mx_modes?;
+    crate::source_reads::fact("exit", pc24, m, x);
     let key = (pc24 & 0xFFFFFF, m & 1, x & 1);
     let mut result = map.get(&key).cloned().or_else(|| {
         let bank = (pc24 >> 16) & 0xFF;
@@ -3578,6 +3569,7 @@ pub fn analyze_function_exit_mx(
                 } else {
                     (dispatcher_bank << 16) | (entry & 0xFFFF)
                 };
+                crate::source_reads::fact("exit", tgt_pc24, site_m, site_x);
                 match cem.get(&(tgt_pc24, site_m, site_x)) {
                     None => return (None, None),
                     Some(&(hm, hx)) => accumulate(
@@ -3757,7 +3749,7 @@ pub fn classify_dispatch_helper_with_barrier(
             return None;
         }
         let offset = rom_offset_opt(mapping, bank, pc)?;
-        if offset >= rom.len() {
+        if !crate::source_reads::available(rom, offset + 1) {
             return None;
         }
         let ins = decode_insn(rom, offset, pc, bank, m, x)?;
@@ -4039,7 +4031,7 @@ pub fn detect_inline_arg_bytes_with_barrier(
             return None;
         }
         let offset = rom_offset_opt(mapping, bank, pc)?;
-        if offset >= rom.len() {
+        if !crate::source_reads::available(rom, offset + 1) {
             return None;
         }
         let ins = decode_insn(rom, offset, pc, bank, m, x)?;

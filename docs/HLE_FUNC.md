@@ -230,7 +230,7 @@ slice) before every instruction and stops exactly there. A helper runs
 straight through, so a deadline that falls inside it is taken late, after the
 helper returns. When a helper is called often, a deadline lands inside it
 often enough to move the run: on Final Fantasy Mystic Quest, three game-flag
-helpers (about 230,000 calls in a TAS run) gave up to 161 oracle frames that
+helpers (about 230,000 calls in a recorded playthrough) gave up to 161 oracle frames that
 differed.
 
 Declare the helper's worst-case cost to fix this:

@@ -535,8 +535,9 @@ int  RtlGetMultitap(int port);
 /* Seats reachable in the current configuration: 2, 5, or 8. */
 int  RtlPlayerCount(void);
 
-/* Master-clock APU timeline (see common_rtl.c); lead: master clocks from an
- * instruction's start to its port access. */
+/* Master-clock APU timeline (see common_rtl.c). On by default; on=false (or
+ * SNESRECOMP_APU_MASTER_CLOCK=0) selects the frame-quantized model. lead:
+ * master clocks from an instruction's start to its port access. */
 void RtlApuUseMasterClock(bool on, uint32_t lead);
 /* The master clock of a port access by the instruction starting at `start`,
  * `lead` clocks in: a host that places stalls (DRAM refresh) adds those that

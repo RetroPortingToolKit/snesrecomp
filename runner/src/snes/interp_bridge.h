@@ -368,10 +368,6 @@ void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void));
  * driver that delivers one calls interp_bridge_irq_poll_reset. */
 uint8 interp_bridge_irq_poll_i(const CpuState *cpu);
 void interp_bridge_irq_poll_reset(void);
-/* The delayed poll is part of the hardware interrupt rules and applies only
- * on the master-clock timeline (RtlApuUseMasterClock sets it), or when
- * SNESRECOMP_BEAM_EXACT says so. Off, the poll uses the live I. */
-void interp_bridge_set_irq_poll_delay(bool on);
 
 /* True only while a paired AOT bounce is executing inside an auto-quiescent
  * scheduler whose current frame deadline has been reached. Long,
@@ -457,15 +453,20 @@ typedef struct {
      *                               (docs/IDLE_POLL.md), table wait loops
      *                               fast-forwarded (same doc, "Table
      *                               loops") and a synthesized wait loop;
-     *   native_cycles               cpu_cycles - interp - replayed (compiled);
+     *   native_cycles               physical_cpu_cycles - interp - replayed (compiled remainder);
      *   native_resumes              compiled resumes taken from a record. */
     uint64_t interp_insns, interp_cycles, cpu_cycles, master_cycles;
     uint64_t scpu_replayed_cycles, native_cycles, native_resumes;
+    uint64_t physical_cpu_cycles, accounted_cpu_cycles, cycle_rounding_excess;
+    uint64_t clock_rebases, untracked_clock_rebases;
     /* SA-1 core's interpreted opcodes/cycles, on the SA-1 clock. */
     uint64_t sa1_interp_insns, sa1_interp_cycles;
     int frame;
-    double interp_cycle_pct, aot_cycle_pct;
+    double interp_cycle_pct, aot_cycle_pct, idle_cycle_pct;
 } InterpExecutionShare;
+/* Call before replacing a guest clock, then rebase immediately after. */
+void InterpExecutionObserveCpu(void);
+void InterpExecutionRebaseCpu(void);
 void InterpExecutionShareGet(InterpExecutionShare *out);
 /* Post-mortem section "execution_share", with the trailing comma the other
  * dump_*_json sections use. */

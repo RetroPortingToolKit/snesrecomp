@@ -42,9 +42,6 @@ struct Spc {
   uint8_t accessCycle;  /* cycle of the access in progress */
   bool dry;             /* probe run: no side effects, port accesses recorded */
   int8_t dryLastPort;   /* latest port ($F4-$F7) access cycle seen in a probe, -1 none */
-  uint8_t dryWrites;    /* writes seen in a probe */
-  int8_t dryPortWrite[4]; /* write ordinal of each port write in a probe */
-  uint8_t dryPortWrites;
 };
 
 Spc* spc_init(Apu* apu);
@@ -55,5 +52,9 @@ int spc_runOpcode(Spc* spc);
  * opcode's first) on which it reads or writes $F4-$F7, or -1 if it does not. */
 int spc_probePortCycle(Spc* spc);
 void spc_saveload(Spc *spc, SaveLoadInfo *sli);
+
+/* Physical process totals, including speculative/presentation execution. */
+uint64_t spc_interpreted_instructions(void);
+uint64_t spc_interpreted_probe_instructions(void);
 
 #endif

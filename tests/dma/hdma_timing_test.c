@@ -121,6 +121,10 @@ void ppu_runLineState(Ppu *ppu, int line) { (void)ppu; (void)line; }
 bool ppu_checkOverscan(Ppu *ppu) { (void)ppu; return false; }
 void ppu_handleVblank(Ppu *ppu) { (void)ppu; }
 void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli) { (void)ppu; (void)sli; }
+void ppu_rb_residue_get(const Ppu *ppu, PpuRollbackResidue *out) {
+    (void)ppu; memset(out, 0, sizeof(*out));
+}
+void ppu_rb_residue_set(Ppu *ppu, const PpuRollbackResidue *in) { (void)ppu; (void)in; }
 #endif
 
 Cart *cart_init(Snes *snes) { (void)snes; return NULL; }

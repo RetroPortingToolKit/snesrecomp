@@ -1,9 +1,13 @@
 /* Exercise the actual production implementations, including MMIO observers. */
+#define _POSIX_C_SOURCE 200112L /* setenv */
 #define SNESRECOMP_SA1_TIMER_TEST 1
 #ifndef SNESRECOMP_SA1_TIMER_NATIVE
 #define SNESRECOMP_SA1_TIMER_NATIVE 1
 #endif
 #include "../../runner/src/snes/sa1.c"
+
+/* sa1.c reads the savestate version (snes.c); these tests save none. */
+uint32_t snes_saveload_get_version(void) { return 13; }
 #include <stdio.h>
 
 static uint32_t seed = 0x5a108166u;
@@ -153,6 +157,10 @@ int main(void) {
   }
   printf("SA-1 timer span differential: %llu cases passed\n",
          (unsigned long long)cases);
+  /* Instruction boundaries as the hybrid model runs them: whole
+   * instructions, the interrupt polled at the next one's start
+   * (sa1_timing_test covers the timed models). */
+  setenv("SNESRECOMP_SA1_TIMING", "hybrid", 1);
   interrupt_boundary();
   puts("SA-1 timer instruction-boundary IRQ/MMIO/ready checks passed");
   return 0;

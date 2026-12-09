@@ -61,7 +61,7 @@ jobs:
           python -m pip install pytest
           python -m pytest -c pytest.ini --rootdir . tests/test_release_workflows.py -v
       - name: Run C runtime tests
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libsdl2-dev

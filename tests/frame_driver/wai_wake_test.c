@@ -21,7 +21,6 @@
 #include "../dma/hdma_timing_test.c"
 #undef main
 #include "../../runner/src/beam_frame_driver.c"
-#include "../dma/irq_hw_rules.h"
 /* The compiled-code oracle (snes/aot_oracle.c) is not linked here: off. */
 bool aot_oracle_frame(const AotOracleFrameOps *ops) { (void)ops; return false; }
 /* The bridge's event deadline (interp_bridge.c): this scripted CPU has none. */
@@ -325,7 +324,6 @@ int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "exact";
   s_refresh = strcmp(mode, "refresh") == 0;
   s_exact = s_refresh || strcmp(mode, "exact") == 0;
-  test_enable_irq_hw_rules(1);   /* the WAI wake clock is part of the opt-in rules */
   setenv("SNESRECOMP_BEAM_EXACT", s_exact ? "1" : "0", 1);
   setenv("SNESRECOMP_REFRESH_AT_BEAM", s_refresh ? "1" : "0", 1);
   setenv("SNESRECOMP_SHORT_LINE", "0", 1);

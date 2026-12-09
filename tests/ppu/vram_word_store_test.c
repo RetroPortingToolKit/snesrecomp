@@ -14,6 +14,7 @@
 Snes *g_snes;
 CpuState g_cpu;
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) { (void)snes; (void)master_clock; }
+void snes_refresh_charge(void) {}
 static unsigned shadow_writes;
 void WsShadowOnVramWrite(uint16_t address, uint16_t value) { (void)address; (void)value; ++shadow_writes; }
 

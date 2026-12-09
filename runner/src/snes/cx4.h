@@ -143,4 +143,7 @@ int cx4_locked(const Cx4 *cx4);
  * predates this anchor; stream it from the versioned title extension. */
 void cx4_saveload_clock(Cx4 *cx4, struct SaveLoadInfo *sli);
 
+/* Physical process totals, including speculative/presentation execution. */
+uint64_t cx4_interpreted_instructions(void);
+
 #endif /* SNES_CX4_H */

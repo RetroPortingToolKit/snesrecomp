@@ -11,6 +11,8 @@
 #include "program_module.h"
 #include "sha256.h"
 #include "snes/tier2_capture.h"
+#include "snes/interp_bridge.h"
+#include "program_sources.h"
 
 typedef struct recomp_snap_entry recomp_snap_entry;
 typedef struct Ppu Ppu;
@@ -112,8 +114,7 @@ void tier2_capture_set_identity(const char *rom, const char *module,
 }
 void tier2_capture_set_build_digest(const char *digest) { (void)digest; abort(); }
 /* The execution report and policy (SnesInit's atexit hook) reach these. */
-struct InterpExecutionShare;
-void InterpExecutionShareGet(struct InterpExecutionShare *out) { (void)out; abort(); }
+void InterpExecutionShareGet(InterpExecutionShare *out) { (void)out; abort(); }
 struct InterpIdleFfStats;
 void interp_bridge_idle_ff_stats(struct InterpIdleFfStats *out) { (void)out; abort(); }
 /* SnesInit selects the module's idle-loop table (interp_bridge.c). */
@@ -126,6 +127,34 @@ void dsp_reportServices(FILE *stream, uint64_t reference_clocks) { (void)stream;
 long interp_tier_hit_count(void) { abort(); }
 unsigned snesrecomp_execution_fallback_count(void) { abort(); }
 int snesrecomp_execution_mode(int default_mode) { (void)default_mode; abort(); }
+/* MinGW's lld keeps references --gc-sections drops on Linux; never called. */
+void interp_bridge_set_pre_opcode_hook(uint32_t pc24, InterpPreOpcodeHook hook) {
+  (void)pc24; (void)hook; abort();
+}
+uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
+  (void)cart; (void)bank; (void)adr; abort();
+}
+void snes_program_sources_interpreter_only(const char *reason) { (void)reason; abort(); }
+int snes_program_sources_require_interpreter(uint32_t offset, const char *entry) {
+  (void)offset; (void)entry; abort();
+}
+void snes_program_sources_report(FILE *out) { (void)out; abort(); }
+void snes_program_sources_begin(void) { abort(); }
+int snes_program_sources_apply(const SnesProgramModule *program, uint8_t *image,
+                               size_t size, const char *entry) {
+  (void)program; (void)image; (void)size; (void)entry; abort();
+}
+void dsp1_report_unsupported(FILE *stream) { (void)stream; abort(); }
+void InterpExecutionObserveCpu(void) { abort(); }
+void InterpExecutionRebaseCpu(void) { abort(); }
+void snes_rebase_master_clock(Snes *snes, uint64_t master_clock) {
+  (void)snes; (void)master_clock; abort();
+}
+uint64_t spc_interpreted_instructions(void) { abort(); }
+uint64_t spc_interpreted_probe_instructions(void) { abort(); }
+uint64_t superfx_interpreted_instructions(void) { abort(); }
+uint64_t cx4_interpreted_instructions(void) { abort(); }
+uint64_t superfx_native_hook_entries(void) { abort(); }
 
 static int check(int condition, const char *message) {
   if (!condition)

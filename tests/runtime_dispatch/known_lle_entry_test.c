@@ -24,6 +24,16 @@ static int g_lle_calls;
 static uint32 g_lle_target;
 static uint32 g_lle_site;
 static uint16 g_lle_restore_s;
+static int g_paired_bridge, g_rewritten_calls;
+static uint32 g_rewritten_pc, g_rewritten_site;
+
+int interp_bridge_has_direct_paired_bounce(void) { return g_paired_bridge; }
+RecompReturn interp_tier_dispatch_rewritten_return(CpuState *cpu,
+        uint32 pc, uint32 site) {
+    (void)cpu; ++g_rewritten_calls;
+    g_rewritten_pc = pc; g_rewritten_site = site;
+    return RECOMP_RETURN_SKIP_1;
+}
 
 int snes_frame_counter;
 const char *g_last_recomp_func = "known_lle_entry_test";
@@ -352,6 +362,17 @@ int main(void) {
                    == RECOMP_RETURN_NORMAL, "unknown return");
     fails += check(g_lle_calls == 1, "unknown continuation does not run LLE");
     fails += check(cpu.S == 0x1D7, "unknown continuation restores stack");
+    /* PHK; JSR; JML; RTL: the bridge owns the actual popped continuation.
+     * Its original two-byte call contract must not replace this PC or S. */
+    g_paired_bridge = 1;
+    cpu.S = 0x1FC; cpu.PB = 3;
+    fails += check(cpu_dispatch_pc_from(&cpu, 0x0080BCu, 0x1FB, 0x039805u)
+                   == RECOMP_RETURN_SKIP_1, "paired continuation propagates bridge result");
+    fails += check(g_rewritten_calls == 1 && g_rewritten_pc == 0x0080BCu &&
+                   g_rewritten_site == 0x039805u, "paired continuation keeps popped PC");
+    fails += check(cpu.S == 0x1FC && cpu.PB == 0,
+                   "paired continuation keeps actual post-RTL stack and bank");
+    g_paired_bridge = 0;
 
     memset(&cpu, 0, sizeof cpu);
     cpu.S = 0x1C0;

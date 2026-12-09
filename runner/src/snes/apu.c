@@ -135,21 +135,6 @@ bool apu_reference_mesen(void) {
   return mesen;
 }
 
-/* The bsnes power-on (the SPC's first instruction at cycle 0) is part of the
- * master-clock timeline, like the port edges: other builds keep the 3-cycle
- * reset their timing was measured with. SNESRECOMP_APU_REFERENCE=bsnes|mesen
- * picks either outright. RtlApuUseMasterClock reports the timeline here; the
- * environment switch covers hosts that select it before the first reset. */
-static bool s_apu_master_timeline;
-void apu_set_master_timeline(bool on) { s_apu_master_timeline = on; }
-static bool apu_reset_bsnes(void) {
-  const char *e = getenv("SNESRECOMP_APU_REFERENCE");
-  if (e && !strcmp(e, "mesen")) return false;
-  if (e && !strcmp(e, "bsnes")) return true;
-  const char *m = getenv("SNESRECOMP_APU_MASTER_CLOCK");
-  return s_apu_master_timeline || (m && m[0] == '1');
-}
-
 void apu_reset(Apu* apu) {
   apu->romReadable = true; // before resetting spc, because it reads reset vector from it
   spc_reset(apu->spc);
@@ -174,7 +159,7 @@ void apu_reset(Apu* apu) {
   /* Access-exact timing: bsnes runs the IPL's first instruction from cycle 0
    * (its $F4 poll then starts on cycle 2404); MesenCE has it land on cycle
    * 2407, which a 3-cycle reset gives this core. */
-  apu->cpuCyclesLeft = apu_accessCycles() ? (apu_reset_bsnes() ? 0 : 3) : 7;
+  apu->cpuCyclesLeft = apu_accessCycles() ? (apu_reference_mesen() ? 3 : 0) : 7;
   apu->portClock = 0;
   apu->holdActive = false;
   apu->held = false;
@@ -498,6 +483,9 @@ const char *apu_time_implementation(void) {
 }
 
 uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
+  /* The S-DSP shares $F3 and this RAM (its echo writes): a read on cycle k of
+   * the opcode sees what the S-DSP did up to there. A probe has no effects. */
+  if (!apu->spc->dry) apu_dspTo(apu, apu->spc->accessCycle);
   switch(adr) {
     case 0xf0:
     case 0xf1:
@@ -510,7 +498,6 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
       return apu->dspAdr;
     }
     case 0xf3: {
-      if (!apu->spc->dry) apu_dspTo(apu, apu->spc->accessCycle);
       uint8_t v = dsp_read(apu->dsp, apu->dspAdr & 0x7f);
       if (apu_dspLog() && !apu->spc->dry)
         fprintf(stderr, "[pl] SD %02X %llu %02X\n", v,
@@ -587,6 +574,10 @@ int g_spc_recent_outport_idx = 0;
 #endif
 
 void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
+  /* The S-DSP reads $F3's registers and this RAM on its own clocks (BRR
+   * samples, the directory, the echo buffer): a write on cycle k of the opcode
+   * lands after the S-DSP's clocks before it, not at the opcode's first clock. */
+  apu_dspTo(apu, apu->spc->accessCycle);
 #if SNESRECOMP_SPC_DIAGNOSTICS
   if (adr < 0x100) g_spc_write_counts[adr]++;
   if (adr >= 0xF4 && adr <= 0xF7) {
@@ -629,7 +620,6 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
       if (apu_dspLog())
         fprintf(stderr, "[pl] SE %02X %llu %02X\n", val,
                 (unsigned long long)(apu->portClock + apu->spc->accessCycle), apu->dspAdr);
-      apu_dspTo(apu, apu->spc->accessCycle);
       if(apu->dspAdr < 0x80) dsp_write(apu->dsp, apu->dspAdr, val);
       break;
     }

@@ -5,6 +5,7 @@
 
 #include "crc32.h"
 #include "sha256.h"
+#include "program_sources.h"
 #include "mod_paths.h"
 
 #include <algorithm>
@@ -1531,11 +1532,10 @@ bool unset_process_env(const char* name) {
 #endif
 }
 
-/* True once a selected pack has set SNESRECOMP_MSU1 in this process, so a later
- * commit that deselects it can take it back. A value the user exported
- * (SNESRECOMP_MSU1=1, a path, or an opt-out) is not ours to clear, and with no
- * pack selected the runner auto-detects "<rom>.msu" beside the ROM. */
+/* Restore the caller's explicit choice when the selected pack is removed. */
 bool g_msu1_env_from_pack = false;
+bool g_msu1_env_was_present = false;
+std::string g_msu1_env_before_pack;
 
 bool apply_committed_resource_environment(Runtime& runtime,
                                           std::string* error) {
@@ -1564,12 +1564,21 @@ bool apply_committed_resource_environment(Runtime& runtime,
     }
     if (msu1_path.empty()) {
         if (!g_msu1_env_from_pack) return true;
-        if (!unset_process_env("SNESRECOMP_MSU1")) {
-            set_error(error, "cannot clear MSU-1 resource environment");
+        const bool restored = g_msu1_env_was_present
+            ? set_process_env("SNESRECOMP_MSU1", g_msu1_env_before_pack)
+            : unset_process_env("SNESRECOMP_MSU1");
+        if (!restored) {
+            set_error(error, "cannot restore MSU-1 resource environment");
             return false;
         }
         g_msu1_env_from_pack = false;
+        g_msu1_env_before_pack.clear();
         return true;
+    }
+    if (!g_msu1_env_from_pack) {
+        const char* previous = std::getenv("SNESRECOMP_MSU1");
+        g_msu1_env_was_present = previous != nullptr;
+        g_msu1_env_before_pack = previous ? previous : "";
     }
     if (!set_process_env("SNESRECOMP_MSU1", msu1_path)) {
         set_error(error, "cannot set MSU-1 resource environment");
@@ -3476,6 +3485,12 @@ extern "C" int snes_mod_runtime_effective_set_c(char* out, uint32_t cap) {
                 text += '\n';
             }
         }
+    }
+    const char* native = snes_program_sources_fingerprint();
+    if (native && *native) {
+        text += "native-source=";
+        text += native;
+        text += '\n';
     }
     if (text.empty())
         text = "(none)\n";

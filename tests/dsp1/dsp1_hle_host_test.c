@@ -87,7 +87,17 @@ static int activate_hle(Dsp1 *d) {
          !dsp1_firmware_loaded(d) && dsp1_hle_active(d);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "unknown-report")) {
+    Dsp1 *d = dsp1_create();
+    if (!d) return 1;
+    int failed = !activate_hle(d) || !write_command(d, 0x7f) ||
+        !dsp1_hle_failed(d) || dsp1_hle_failed_command(d) != 0x7f ||
+        (status(d) & kRqm);
+    dsp1_report_unsupported(stdout);
+    dsp1_destroy(d);
+    return failed ? 1 : 0;
+  }
   int fails = 0;
   Dsp1 *source = dsp1_create();
   Dsp1 *restored = dsp1_create();

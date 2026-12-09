@@ -257,9 +257,20 @@ bool rtl_apu_frame_timeline_active(void) {
   return g_apu_frame_time_valid;
 }
 
+static bool rtl_driver_owns_master_clock(void) {
+  return g_rtl_game_info && g_rtl_game_info->owns_master_clock;
+}
+
 double RtlLastFramePeriods(void) {
-  return g_extended_frame_timing && g_apu_frame_clock.last_duration
+  return g_extended_frame_timing && (g_apu_frame_clock.last_duration ||
+      (g_apu_frame_time_valid && rtl_driver_owns_master_clock()))
       ? (double)g_apu_frame_clock.last_duration / RTL_APU_CYCLES_PER_FRAME : 1.0;
+}
+
+static uint64_t rtl_finish_apu_frame_clock(void) {
+  return rtl_driver_owns_master_clock()
+      ? rtl_apu_clock_finish_elapsed(&g_apu_frame_clock, g_cpu.master_cycles)
+      : rtl_apu_clock_finish(&g_apu_frame_clock, g_cpu.master_cycles);
 }
 
 void RtlEnableExtendedFrameTiming(void) {
@@ -299,8 +310,11 @@ static int16 g_audio_last_output_l;
 static int16 g_audio_last_output_r;
 static void rtl_sync_apu_frame_boundary(void);
 
-/* Master-clock APU timeline. Off by default; SNESRECOMP_APU_MASTER_CLOCK=1 or
- * RtlApuUseMasterClock turns it on. The SPC's time is the CPU's master clock
+/* Master-clock APU timeline. On by default. SNESRECOMP_APU_MASTER_CLOCK=0 or
+ * RtlApuUseMasterClock(false, ...) selects the frame-quantized model; any other
+ * env value (including empty) keeps the default. The call overrides the env
+ * var and may come at any time; the default is decided on the first query, so
+ * it is in effect before the first APU, beam or save-state use. The SPC's time is the CPU's master clock
  * since power-on scaled to the SMP's 2 x 1,025,280 half-cycles per
  * 21,477,272 master clocks, with no per-frame rebasing,
  * relative catch-up or boot path: a CPU write is queued at the SPC cycle that
@@ -325,7 +339,7 @@ static int64_t s_apu_spc_offset;
 bool rtl_apu_master_clock(void) {
   if (s_apu_master < 0) {
     const char *e = getenv("SNESRECOMP_APU_MASTER_CLOCK");
-    s_apu_master = e && e[0] == '1';
+    s_apu_master = !(e && e[0] == '0');
     if ((e = getenv("SNESRECOMP_APU_LEAD"))) s_apu_lead = (uint32_t)atoi(e);
     s_apu_kr = (e = getenv("SNESRECOMP_APU_KR")) ? atoi(e) : 0;
     s_apu_kw = (e = getenv("SNESRECOMP_APU_KW")) ? atoi(e) : 0;
@@ -339,8 +353,6 @@ void RtlApuUseMasterClock(bool on, uint32_t lead) {
   rtl_apu_master_clock();
   s_apu_master = on;
   snes_refresh_rule_changed();   /* snes_refresh_at_beam follows this */
-  apu_set_master_timeline(on);
-  interp_bridge_set_irq_poll_delay(on);
   if (!getenv("SNESRECOMP_APU_LEAD")) s_apu_lead = lead;
 }
 static RtlCpuAccessClockHook s_cpu_access_clock;
@@ -396,15 +408,30 @@ static int64_t rtl_apu_spc_cycle(int64_t half) {
   return c;
 }
 /* A write at half-cycle h is seen by SPC accesses from half-cycle h + 2 on. */
+static int64_t rtl_apu_edge_cycle(uint64_t master, int64_t half_offset,
+                                  bool ceiling) {
+  /* Divide before multiplying the unbounded clock. The remainder product
+   * and signed experimental offset both fit int64_t on portable hosts. */
+  const uint64_t denominator = 2u * RTL_MASTER_PER_SEC;
+  const int64_t d = (int64_t)denominator;
+  const int64_t whole = (int64_t)((master / denominator) * RTL_SMP_HALF_PER_SEC);
+  int64_t remainder = (int64_t)((master % denominator) * RTL_SMP_HALF_PER_SEC)
+                    + half_offset * (int64_t)RTL_MASTER_PER_SEC;
+  if (ceiling)
+    remainder = remainder >= 0 ? (remainder + d - 1) / d : remainder / d;
+  else {
+    --remainder; /* the read edge is strictly earlier than the CPU sample */
+    remainder = remainder >= 0 ? remainder / d : (remainder - (d - 1)) / d;
+  }
+  return whole + remainder;
+}
+
 static uint64_t rtl_apu_write_target(void) {
   if (!rtl_apu_edges_mesen()) {
     /* First c with (2c+1) half-cycles >= the write's end, in master clocks:
      * c >= (m*H - M) / 2M, H/M the half-cycle/master ratio. */
-    const int64_t m = (int64_t)rtl_apu_access_master();
-    const int64_t M = (int64_t)RTL_MASTER_PER_SEC, H = (int64_t)RTL_SMP_HALF_PER_SEC;
-    const int64_t num = m * H - M + (int64_t)s_apu_kr * M;
-    const int64_t cyc = num <= 0 ? 0 : (num + 2 * M - 1) / (2 * M);
-    int64_t c = rtl_apu_spc_cycle(2 * cyc);
+    const int64_t cyc = rtl_apu_edge_cycle(rtl_apu_access_master(), (int64_t)s_apu_kr - 1, true);
+    int64_t c = rtl_apu_spc_cycle(2 * (cyc > 0 ? cyc : 0));
     return c < 0 ? 0 : (uint64_t)c;
   }
   int64_t c = rtl_apu_spc_cycle((int64_t)rtl_apu_half_ticks() + 3 + s_apu_kr);
@@ -415,11 +442,8 @@ static uint64_t rtl_apu_read_last(void) {
   if (!rtl_apu_edges_mesen()) {
     /* Last c with (2c+2) half-cycles < the read's sample point:
      * c < (m*H - 2M) / 2M. */
-    const int64_t m = (int64_t)rtl_apu_access_master();
-    const int64_t M = (int64_t)RTL_MASTER_PER_SEC, H = (int64_t)RTL_SMP_HALF_PER_SEC;
-    const int64_t num = m * H - 2 * M - (int64_t)s_apu_kw * M;
-    if (num <= 0) return 0;
-    const int64_t cyc = (num - 1) / (2 * M);
+    const int64_t cyc = rtl_apu_edge_cycle(rtl_apu_access_master(), -2 - (int64_t)s_apu_kw, false);
+    if (cyc < 0) return 0;
     int64_t c = rtl_apu_spc_cycle(2 * cyc);
     return c < 0 ? 0 : (uint64_t)c;
   }
@@ -480,9 +504,10 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
  *      v11 files load with the parity of a fresh reset. */
 /* v14: native live-BRR sample index and queued miss record. */
 /* v15: per-voice previous effective pitch (hardware BRR fetch position). */
-#define RTL_SAV_VERSION 15u
+/* v16: combined device timing and port state for this build. */
+#define RTL_SAV_VERSION 16u
 /* States are build-specific. Older blobs lack required live DSP phases. */
-#define RTL_SAV_VERSION_MIN 15u
+#define RTL_SAV_VERSION_MIN RTL_SAV_VERSION
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
 #define RTL_SAV_MAX_SIZE (16u * 1024u * 1024u)
 
@@ -704,8 +729,7 @@ void RtlReset(int mode) {
   ++s_state_generation;
   rtl_reset_host_pacing();
   snes_reset(g_snes, true);
-  g_snes->beamMasterLast = g_cpu.master_cycles;
-  g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
+  snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   SnesEnterNativeMode();
   ppu_reset(g_ppu);
   if (!(mode & 1))
@@ -1103,6 +1127,24 @@ bool RtlRunFrame(uint32 inputs) {
   g_fp_max_frame = (uint64_t)snes_frame_counter;
 #endif
 
+  /* A render-owned host can yield at WaitForNMI without executing the idle
+   * tail of the video period. That is elapsed hardware time even though it
+   * contains no CPU instructions. Keep the master-clock APU supplied for the
+   * whole frame; otherwise light frames produce only a fraction of their PCM.
+   * Hardware-clock owners already account for this time independently of
+   * raster ownership, and long loaders retain their actual duration. For a
+   * render-owned clock the renderer owns raster/HDMA work, so rebase its
+   * anchor instead of running that work a second time during the idle tail. */
+  if (rtl_apu_master_clock() && !g_snes->ppuBeamState &&
+      !rtl_driver_owns_master_clock() &&
+      g_apu_frame_time_valid && g_cpu.master_cycles >= g_apu_frame_start_master &&
+      g_cpu.master_cycles - g_apu_frame_start_master < RTL_MASTER_CYCLES_PER_FRAME) {
+    g_cpu.master_cycles = g_apu_frame_start_master + RTL_MASTER_CYCLES_PER_FRAME;
+    g_cpu.coprocessor_master_cycles = g_cpu.master_cycles;
+    snes_refresh_exempt();
+    snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
+  }
+
   snes_frame_counter++;
   Tier2CoverageTick(snes_frame_counter);
   /* Every runner client gets the same guest-frame/APU coupling. Presentation
@@ -1362,6 +1404,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
   /* Drop an MSU-1 trailer before anything measures the payload. */
   size_t msu1_size = 0;
   const uint8 *msu1_image = rtl_split_msu1_trailer(data, &size, &msu1_size);
+  if (msu1_image && !msu1_state_valid(msu1_image, msu1_size)) return false;
 
   /* Keep the title preflight outside the APU lock: existing hooks use the
    * public guest-layout query, which acquires that lock itself. */
@@ -1396,6 +1439,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
     rtl_reset_audio_delivery();
   RtlApuUnlock();
   if (memory.error) return false;
+  snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   if (user_file && !s_rollback_load) {
     if (msu1_image) {
       if (!msu1_load_state(msu1_image, msu1_size)) msu1_state_absent();
@@ -1403,8 +1447,6 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
       msu1_state_absent();
     }
   }
-  g_snes->beamMasterLast = g_cpu.master_cycles;
-  g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
   if(!s_rollback_load) snes_mod_audio_stop_all();
   PpuResetWidescreenOamHistory(g_snes->ppu);
   /* Every load, rollback corrections included (RtlStateGeneration ignores
@@ -1421,7 +1463,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 9u
+#define RTL_RB_RESIDUE_VERSION 10u
 
 typedef struct RtlRollbackResidue {
   uint32 magic;
@@ -1640,12 +1682,13 @@ static void rtl_rb_residue_capture(RtlRollbackResidue *r) {
 }
 
 static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
+  InterpExecutionObserveCpu();
   uint8 *ram_ptr = g_cpu.ram;
   g_cpu = r->cpu;
+  InterpExecutionRebaseCpu();
   g_cpu.ram = ram_ptr; /* host pointer, not simulation state */
   apu_port_sched_restore(g_snes->apu, &r->apu_port);
   g_snes->beamMasterLast = r->beam_master_last;
-  g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
   snes_frame_counter = r->frame_counter;
   rtl_apu_pace_resync_set(r->apu_pace_cycles_estimate, r->apu_last_sync_cycles,
                           r->apu_last_sync_master, r->apu_frame_start_master,
@@ -1835,9 +1878,6 @@ void RtlOracleSpeculative(bool on) {
 }
 
 static bool s_loaded_execution_valid;
-/* A v6 savestate predates apu_frame_clock; it loads with the live clock, as
- * every savestate did before v7. */
-static bool s_loaded_execution_keeps_clock;
 
 size_t RtlExecutionStateSize(void) {
   return sizeof(uint32) + sizeof(RtlRollbackResidue) +
@@ -1889,21 +1929,17 @@ bool RtlLoadExecutionState(SaveLoadInfo *sli) {
   uint32 size = 0;
   s_loaded_execution_valid = false;
   sli->func(sli, &size, sizeof(size));
-  const uint32 v6_size = (uint32)offsetof(RtlRollbackResidue, apu_frame_clock);
-  if (size != sizeof(s_loaded_execution) && size != v6_size) return false;
+  if (size != sizeof(s_loaded_execution)) return false;
   memset(&s_loaded_execution, 0, sizeof(s_loaded_execution));
   sli->func(sli, &s_loaded_execution, size);
   cx4_saveload_clock(g_snes->cart->cx4, sli);
   dsp1_saveload_clock(g_snes->cart->dsp1, sli);
-  s_loaded_execution_keeps_clock = size == v6_size;
   return s_loaded_execution_valid =
       s_loaded_execution.magic == RTL_RB_RESIDUE_MAGIC &&
-      s_loaded_execution.version == (s_loaded_execution_keeps_clock ? 6u : RTL_RB_RESIDUE_VERSION);
+      s_loaded_execution.version == RTL_RB_RESIDUE_VERSION;
 }
 
 void RtlApplyExecutionState(void) {
-  if (s_loaded_execution_valid && s_loaded_execution_keeps_clock)
-    s_loaded_execution.apu_frame_clock = g_apu_frame_clock;
   if (s_loaded_execution_valid) rtl_rb_residue_apply(&s_loaded_execution);
   s_loaded_execution_valid = false;
 }
@@ -2176,15 +2212,29 @@ uint8 *RomPtr(uint32_t addr) {
  * interpreter has settled by then and this adds nothing. Not inside a guest
  * scope, whose clock the ordinary settlement leaves alone too. */
 static void rtl_settle_refresh_for_access(void) {
-  /* Only with refresh charged at the beam (SNESRECOMP_REFRESH_AT_BEAM / the
-   * master-clock timeline): the phase-accumulated default keeps settling
-   * refresh where it always has. */
-  if (g_snes && !s_guest_scope_active && !snes_refresh_is_settled() && snes_refresh_at_beam())
-    snes_refresh_charge();
+  if (g_snes && !s_guest_scope_active && !snes_refresh_is_settled()) snes_refresh_charge();
 }
 
 static int _writereg_ppu_count = 0;
 static int _writereg_dma_count = 0;
+/* The S-CPU clock an SA-1 window access ($2200-$23FF, I-RAM $3000-$37FF:
+ * 6-clock bus cycles) meets the SA-1 at: a read 2 clocks into its bus cycle,
+ * a write at its end, as on hardware (bsnes syncs the coprocessors at those
+ * points). The interpreter knows where in the instruction the access falls;
+ * elsewhere, and in the hybrid SA-1 model, the CPU's clock as it stands.
+ * A DRAM refresh point from the instruction's start up to the access stalls
+ * the CPU before the access, so the SA-1 sees it 40 clocks later; the CPU's
+ * clock pays for that stall only when the instruction ends. */
+static uint64_t sa1_cpu_access_clock(uint16 reg, bool write) {
+  extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+  if (sa1_timing_is_hybrid()) return g_cpu.master_cycles;
+  uint32_t lead = interp_bridge_access_lead(reg, 0xffffffffu);
+  if (lead == 0xffffffffu) return g_cpu.master_cycles;
+  if (write) lead += 4u;
+  const uint64_t start = g_cpu.master_cycles;
+  return start + lead + snes_refresh_stall(g_snes, start, lead);
+}
+
 void WriteReg(uint16 reg, uint8 value) {
   /* Register state (IRQ timers and enables, NMITIMEN, DMA) feeds the timing
    * horizon, and this sync may not move the beam: the interpreter calls in at
@@ -2219,7 +2269,7 @@ void WriteReg(uint16 reg, uint8 value) {
   if (g_snes && cart_has_sa1(g_snes->cart) &&
       ((reg >= 0x2200 && reg < 0x2400) ||
        (reg >= 0x3000 && reg < 0x3800))) {
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    cart_sync_coprocessors(g_snes->cart, sa1_cpu_access_clock(reg, true));
     cart_write(g_snes->cart, 0, reg, value);
     debug_server_on_reg_write(reg, value);
     return;
@@ -2282,7 +2332,7 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
   if (g_snes && cart_has_sa1(g_snes->cart) &&
       ((reg >= 0x2200 && reg < 0x2400) ||
        (reg >= 0x3000 && reg < 0x3800))) {
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    cart_sync_coprocessors(g_snes->cart, sa1_cpu_access_clock(reg, false));
     return sa1_cpu_read(g_snes->cart->sa1, 0, reg, open_bus);
   }
   if (reg >= 0x2000 && reg < 0x2008) {
@@ -2379,10 +2429,7 @@ void WriteRegWord(uint16 reg, uint16 value) {
      * syncs the beam, applies VMAIN's increment and address remap, and goes
      * through ppu_write, so both bytes reach the raster journal. A word
      * written straight into VRAM reached live memory but not the field's
-     * replay: the picture showed it one field late. The old word fast path
-     * also skipped VMAIN's remap: Final Fantasy Mystic Quest's font blitter
-     * ($00:8E54, VMAIN=$88, remap mode 2) built the save screen's font
-     * unremapped. */
+     * replay: the picture showed it one field late. */
     WriteReg(0x2118, (uint8)value);
     WriteReg(0x2119, (uint8)(value >> 8));
     return;
@@ -2671,11 +2718,11 @@ static void rtl_apu_master_sync_locked(void) {
   g_snes->apu->holdTarget = rtl_apu_read_last();
 }
 
-/* The same at a frame end: guest time is the master clock, so there is no
- * minimum frame of SPC time. */
+/* The same at a frame end. RtlRunFrame has already included any render-owned
+ * idle tail in master time; do not add another frame budget here. */
 static void rtl_apu_master_frame_end_locked(void) {
   if (g_extended_frame_timing)
-    (void)rtl_apu_clock_finish(&g_apu_frame_clock, g_cpu.master_cycles);
+    (void)rtl_finish_apu_frame_clock();
   if (!apu_runThroughCycle(g_snes->apu, rtl_apu_read_last(), 1u << 24))
     fprintf(stderr, "[apu] frame-boundary master-clock sync timed out\n");
 }
@@ -2897,7 +2944,7 @@ static void rtl_sync_apu_frame_boundary(void) {
    * boundary after the completed frame; adding its stale within-frame master
    * offset here would count the frame body twice. */
   uint64_t boundary = g_extended_frame_timing
-      ? rtl_apu_clock_finish(&g_apu_frame_clock, g_cpu.master_cycles)
+      ? rtl_finish_apu_frame_clock()
       : (uint64_t)snes_frame_counter * RTL_APU_CYCLES_PER_FRAME;
   /* An NMI-disabled loader can consume many video periods in one host
    * iteration (SM's unpause restoration takes 42-44 on the original ROM).

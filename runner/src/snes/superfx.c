@@ -16,6 +16,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Physical execution totals, excluded from guest snapshots. */
+static uint64_t s_superfx_instructions, s_superfx_native_hooks;
+uint64_t superfx_interpreted_instructions(void) { return s_superfx_instructions; }
+uint64_t superfx_native_hook_entries(void) { return s_superfx_native_hooks; }
+
 #ifndef SNESRECOMP_SUPERFX_IDLE_NATIVE
 #define SNESRECOMP_SUPERFX_IDLE_NATIVE 0
 #endif
@@ -473,15 +478,19 @@ void superfx_hook_redirect(SuperFx *f, uint16_t address) {
 
 static void run_one(SuperFx *f) {
   if (!(f->sfr & SFR_G)) { step_clocks(f, 6); return; }
-  if (f->pc_hook_count && run_pc_hook(f)) return;
+  if (f->pc_hook_count && run_pc_hook(f)) { s_superfx_native_hooks++; return; }
   uint8_t op=f->pipeline;
-  uint64_t sequence=++f->instruction_count;
+  s_superfx_instructions++;
+  ++f->instruction_count;
+#if SNESRECOMP_DEBUG_RINGS
+  uint64_t sequence=f->instruction_count;
   SuperFxTraceEntry *trace=&f->trace[sequence&255];
   trace->sequence=sequence;
   trace->r15=rv(f,15);
   trace->sfr=f->sfr;
   trace->pbr=f->pbr;
   trace->opcode=op;
+#endif
   f->pipeline_pc=((uint32_t)f->pbr<<16)|rv(f,15);
   f->pipeline=read_opcode(f,rv(f,15));
   f->r[15].modified=false;

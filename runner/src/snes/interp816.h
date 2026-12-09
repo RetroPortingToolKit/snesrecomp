@@ -53,6 +53,10 @@ struct Interp816 {
   /* optional word bus (NULL => byte-pair behavior, bit-for-bit as before) */
   Interp816ReadWordHandler  read_word;
   Interp816WriteWordHandler write_word;
+  /* optional: called for each internal (no bus access) cycle, in bus order,
+   * so a caller can time every cycle of an instruction (SA-1). NULL => none;
+   * cycle counting (cyclesUsed) is the same either way. */
+  void (*idle)(void *mem);
   /* registers (saved block begins at `a`) */
   uint16_t a;
   uint16_t x;
@@ -81,6 +85,7 @@ Interp816 *interp816_init(void *mem, Interp816ReadHandler read,
 void     interp816_free(Interp816 *cpu);
 void     interp816_reset(Interp816 *cpu);
 void     interp816_set_brk_hook_enabled(Interp816 *cpu, bool enabled);
+void     interp816_set_idle_handler(Interp816 *cpu, void (*idle)(void *mem));
 int      interp816_runOpcode(Interp816 *cpu);   /* runs one opcode; returns cycles */
 /* cfg `mod_operand`: asked, while an immediate is fetched, whether a mod has
  * given the instruction at pc24 another operand (runner/src/mod_operand.c). */

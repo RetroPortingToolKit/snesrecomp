@@ -11,6 +11,7 @@
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
 #include "tier2_capture.h"
+#include "cpu_trace.h"
 #include "snes.h"   /* Snes, apuCatchupCycles, snes_catchupApu */
 #include "snes_cycles.h"  /* SNES_MODE_* (idle-loop fast-forward) */
 #include "apu.h"
@@ -202,25 +203,169 @@ static inline unsigned bridge_ctz64(uint64_t v) {
 #endif
 }
 
+/* The running instruction's cycles in bus order: where each ends (master
+ * clocks from the instruction's start), its speed, and whether it is a read
+ * (bsnes steps a read in two parts, so the beam is checked 4 clocks before its
+ * end as well). Internal cycles are 6-clock non-reads. */
+enum { kBridgeCycleMax = 24 };
+typedef struct { uint16_t end; uint8_t speed, read; } BridgeCycle;
+static BridgeCycle s_cycles[kBridgeCycleMax];
+static unsigned s_ncycles;
+static uint32_t s_interp_idle_master;
+static void bridge_note_cycle(unsigned speed, bool read) {
+    if (s_ncycles < kBridgeCycleMax)
+        s_cycles[s_ncycles] = (BridgeCycle){
+            (uint16_t)(s_interp_bus_master + s_interp_idle_master), (uint8_t)speed, read};
+    s_ncycles++;
+}
+
 /* Where in the running instruction an I/O access samples or lands: master
  * clocks from the instruction's start to 2 clocks into the access's own bus
  * cycle (MesenCE's sample point), for the low and high byte of the access the
  * interpreter is making. Valid while s_interp_bus_timing_active. */
 static uint16_t s_access_adr;
 static uint32_t s_access_lead_lo, s_access_lead_hi;
+/* Internal cycles of the running instruction so far (6 master clocks each,
+ * reported in bus order by interp816), and how many of them preceded the
+ * access noted last; whether that access was a claimed word. The access leads
+ * above count bus transfers only; the DMA edge below needs the whole time. */
+static uint32_t s_access_idle;
+static uint32_t s_access_speed_lo, s_access_speed_hi;
+/* The interpreter context whose instruction is running (for the next PC). */
+static const Interp816 *s_interp_running;
+static void bridge_idle(void *mem) {
+    (void)mem;
+    if (!s_interp_bus_timing_active) return;
+    s_interp_idle_master += 6u;
+    bridge_note_cycle(6u, false);
+}
 
-/* One bus access by the interpreter: its bus cycles' clocks, then where it
- * lands (above). Each byte's region speed is looked up once, for both. A word
- * access is two bytes at adrl and adrl + 1 (bridge_hw_word). */
-static inline void bridge_bus_access(uint32_t adrl, int word) {
+/* One bus access by the interpreter: its bus cycles' clocks and cycle
+ * records, then where it lands (above). Each byte's region speed is looked up
+ * once, for both. A word access is two bytes at adrl and adrl + 1
+ * (bridge_hw_word). */
+static inline void bridge_bus_access(uint32_t adrl, int word, bool read) {
     if (!s_interp_bus_timing_active) { s_access_adr = 0; return; }
     const unsigned sl = bridge_region_speed(adrl);
     const unsigned sh = word ? bridge_region_speed(adrl + 1) : 0;
-    s_interp_bus_cycles += word ? 2u : 1u;
-    s_interp_bus_master += sl + sh;
+    s_interp_bus_cycles++;
+    s_interp_bus_master += sl;
+    bridge_note_cycle(sl, read);
+    if (word) {
+        s_interp_bus_cycles++;
+        s_interp_bus_master += sh;
+        bridge_note_cycle(sh, read);
+    }
     s_access_adr = (uint16_t)adrl;
     s_access_lead_lo = (uint32_t)(s_interp_bus_master - sl - sh + 2);
     s_access_lead_hi = s_access_lead_lo + sl;
+    s_access_idle = s_interp_idle_master;
+    s_access_speed_lo = sl;
+    s_access_speed_hi = sh;
+}
+/* An instruction byte for timing only: ROM or WRAM, read without a bus
+ * access. False elsewhere (I/O, cartridge RAM), where the bytes are not
+ * needed to be known exactly. */
+static bool bridge_code_byte(uint32_t adr, uint8_t *out) {
+    const uint8_t bank = (uint8_t)(adr >> 16);
+    const uint16_t a = (uint16_t)adr;
+    if (!g_snes) return false;
+    if (!g_snes->ram && (bank == 0x7e || bank == 0x7f || a < 0x2000)) return false;
+    if (bank == 0x7e || bank == 0x7f) { *out = g_snes->ram[((uint32_t)(bank & 1) << 16) | a]; return true; }
+    if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) && a < 0x2000) { *out = g_snes->ram[a]; return true; }
+    const uint8_t *rom = g_snes->cart ? cart_getRomPtr(g_snes->cart, bank, a) : NULL;
+    if (!rom) return false;
+    *out = *rom;
+    return true;
+}
+/* The 65816's one-byte instructions: their second cycle is internal (the
+ * implied operations, pushes, pulls and returns); every other instruction's
+ * is the fetch of its first operand byte. */
+static bool bridge_one_byte_opcode(uint8_t op) {
+    const uint8_t lo = op & 0x0f;
+    return lo == 0x08 || lo == 0x0a || lo == 0x0b || op == 0x40 || op == 0x60;
+}
+/* The speed of the second cycle of the instruction at `pc`. */
+static unsigned bridge_second_cycle_speed(uint32_t pc) {
+    uint8_t op;
+    const bool one_byte = bridge_code_byte(pc, &op) && bridge_one_byte_opcode(op);
+    return one_byte ? 6u : bridge_region_speed((pc & 0xff0000u) | (uint16_t)(pc + 1u));
+}
+/* g_snes_dma_edge_hook: where the $420B write the running instruction makes
+ * falls in its bus cycles, and the two cycles after it. A store's write is its
+ * last cycle, except the low byte of a word store, whose high byte follows;
+ * then comes the next instruction: its opcode fetch, and its operand fetch or,
+ * for a one-byte instruction, an internal cycle (6 clocks). */
+static bool bridge_dma_edge(uint16_t adr, SnesDmaEdge *edge) {
+    if (!s_interp_bus_timing_active || !s_access_adr || !s_interp_running) return false;
+    uint32_t after[3];
+    unsigned n = 0;
+    if (adr == s_access_adr) {
+        edge->write_end = s_access_lead_lo - 2u + s_access_speed_lo + s_access_idle;
+        if (s_access_speed_hi) after[n++] = s_access_speed_hi;
+    } else if (s_access_speed_hi && adr == (uint16_t)(s_access_adr + 1)) {
+        edge->write_end = s_access_lead_hi - 2u + s_access_speed_hi + s_access_idle;
+    } else {
+        return false;
+    }
+    const uint32_t pc = ((uint32_t)s_interp_running->k << 16) | s_interp_running->pc;
+    after[n++] = bridge_region_speed(pc);
+    if (n < 2) after[n++] = bridge_second_cycle_speed(pc);
+    edge->next = after[0];
+    edge->preempted = after[1];
+    return true;
+}
+
+/* The instruction that ran last, for the beam walk that follows it: its start
+ * clock, its cycles and the next PC. Valid from its end until the next
+ * instruction starts, and only when every cycle was reported in order. */
+static struct {
+    bool valid;
+    uint64_t start;
+    uint32_t next_pc;
+    unsigned n;
+    BridgeCycle cycles[kBridgeCycleMax];
+} s_last_insn;
+
+/* The clock of a step boundary `offset` clocks into the instruction that
+ * started at `i0`, after the refresh stall a check there starts (once). */
+static uint64_t bridge_step_clock(uint64_t i0, uint32_t offset, uint64_t refresh, uint64_t *shift) {
+    uint64_t at = i0 + offset + *shift;
+    if (!*shift && refresh <= at) { *shift = 40u; at += 40u; }
+    return at;
+}
+
+/* g_snes_hdma_edge_hook: a line's HDMA request at `trigger` inside the
+ * instruction that just ran. bsnes checks the request after each step: a
+ * write's or internal cycle's end, and 4 clocks before and at a read's end; a
+ * DRAM refresh point reached at such a check stalls 40 clocks first. The
+ * request is seen by the next bus cycle, which runs whole; the HDMA takes the
+ * bus at its end, before the cycle after it (either may be the next
+ * instruction's opcode fetch or its second cycle). */
+static bool bridge_hdma_edge(uint64_t trigger, uint64_t *start, uint32_t *preempted) {
+    if (!s_last_insn.valid || !g_snes || trigger <= s_last_insn.start) return false;
+    const uint64_t i0 = s_last_insn.start;
+    const uint64_t refresh = snes_refresh_at_beam() ? snes_next_refresh(g_snes, i0 - 1u) : UINT64_MAX;
+    uint64_t shift = 0;
+    const unsigned n = s_last_insn.n;
+    unsigned seen = n;  /* the cycle whose check sees the request */
+    for (unsigned j = 0; j < n && seen == n; j++) {
+        const BridgeCycle *c = &s_last_insn.cycles[j];
+        if (c->read && c->speed > 4u && bridge_step_clock(i0, c->end - 4u, refresh, &shift) >= trigger) seen = j;
+        else if (bridge_step_clock(i0, c->end, refresh, &shift) >= trigger) seen = j;
+    }
+    if (seen == n) return false;  /* after this instruction: not ours to place */
+    /* The cycles after the one that saw it: the rest of this instruction, then
+     * the next instruction's opcode fetch and second cycle. */
+    const uint32_t pc = s_last_insn.next_pc;
+    const unsigned next_fetch = bridge_region_speed(pc);
+    uint64_t end = i0 + s_last_insn.cycles[n - 1].end + shift;
+    if (seen + 1u < n) end = bridge_step_clock(i0, s_last_insn.cycles[seen + 1u].end, refresh, &shift);
+    else { const uint64_t e = end + next_fetch; end = !shift && refresh <= e ? e + 40u : e; }
+    *start = end;
+    *preempted = seen + 2u < n ? s_last_insn.cycles[seen + 2u].speed
+               : seen + 2u == n ? next_fetch : bridge_second_cycle_speed(pc);
+    return true;
 }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
     if (!s_interp_bus_timing_active || !s_access_adr) return fallback;
@@ -242,6 +387,24 @@ static int s_idle_poll_now;
  * hand-synthesized wait loop below. They are neither interpreted nor compiled. */
 static uint64_t s_scpu_replayed_cycles;
 static uint64_t s_native_resumes;
+/* Host work counters are not guest clock positions and never rewind. */
+static uint64_t s_scpu_physical_cycles, s_scpu_cycle_origin;
+static uint64_t s_scpu_clock_rebases, s_scpu_untracked_rebases;
+void InterpExecutionObserveCpu(void) {
+    extern CpuState g_cpu;
+    const uint64_t now = g_cpu.cycles;
+    if (now >= s_scpu_cycle_origin)
+        s_scpu_physical_cycles += now - s_scpu_cycle_origin;
+    else
+        s_scpu_untracked_rebases++;
+    s_scpu_cycle_origin = now;
+}
+void InterpExecutionRebaseCpu(void) {
+    extern CpuState g_cpu;
+    s_scpu_cycle_origin = g_cpu.cycles;
+    s_scpu_clock_rebases++;
+}
+
 #define BRIDGE_CHARGE_REPLAYED(cpu_, n_) do { \
         (cpu_)->cycles += (n_); s_scpu_replayed_cycles += (n_); } while (0)
 
@@ -340,7 +503,7 @@ static int bridge_read_is_stable(uint32_t adr) {
 
 static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
     CpuState *cpu = (CpuState *)mem;
-    bridge_bus_access(adr, 0);
+    bridge_bus_access(adr, 0, true);
     uint8_t value;
     int stable_rom = 0;
 #if SNESRECOMP_INTERP_FUSED_ROM_READ
@@ -412,7 +575,7 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
         if (a16 >= 0x2100 && a16 <= 0x43FF)
           fprintf(stderr, "[regwrite] -> $%04X = %02X\n", (unsigned)a16,
                   (unsigned)val); } }
-    bridge_bus_access(adr, 0);
+    bridge_bus_access(adr, 0, false);
     g_interp_bridge_write_epoch++;
     CpuState *cpu = (CpuState *)mem;
     const int is_apu_port = bridge_is_apu_port(adr);
@@ -463,7 +626,7 @@ static int bridge_hw_word(uint32_t adrl, uint32_t adrh) {
 static bool bridge_bus_read_word(void *mem, uint32_t adrl, uint32_t adrh,
                                  uint16_t *out) {
     if (!bridge_hw_word(adrl, adrh)) return false;
-    bridge_bus_access(adrl, 1);   /* adrh == adrl + 1 */
+    bridge_bus_access(adrl, 1, true);    /* adrh == adrl + 1 */
     s_interp_volatile_read_epoch++;  /* a claimed word is always MMIO */
     if (bridge_continuous_read(adrl) || bridge_continuous_read(adrh))
         s_interp_continuous_read_epoch++;
@@ -496,7 +659,7 @@ static bool bridge_bus_write_word(void *mem, uint32_t adrl, uint32_t adrh,
     /* reversed = RMW write-back (high byte first on hardware); keep those on
      * the faithful byte path — WriteRegWord would flip non-APU order. */
     if (reversed || !bridge_hw_word(adrl, adrh)) return false;
-    bridge_bus_access(adrl, 1);   /* adrh == adrl + 1 */
+    bridge_bus_access(adrl, 1, false);   /* adrh == adrl + 1 */
     g_interp_bridge_write_epoch++;
     CpuState *cpu = (CpuState *)mem;
     const int is_apu_port = bridge_is_apu_port(adrl);
@@ -1873,25 +2036,7 @@ void interp_bridge_set_lle_resume_pc(uint32_t pc) {
 static uint64_t s_irq_poll_cycles;
 static uint8_t  s_irq_poll_state;
 
-/* Scoped to the hardware interrupt rules (interp_bridge.h): the master-clock
- * timeline turns them on, SNESRECOMP_BEAM_EXACT overrides either way, and
- * SNESRECOMP_APU_MASTER_CLOCK=1 forces the timeline. Off, nothing is
- * recorded and every poll uses the live I, as before. */
-static bool s_irq_poll_delay_timeline;
-void interp_bridge_set_irq_poll_delay(bool on) { s_irq_poll_delay_timeline = on; }
-static bool irq_poll_delay_on(void) {
-    static int env = -2;
-    if (env == -2) {
-        const char *e = getenv("SNESRECOMP_BEAM_EXACT");
-        const char *m = getenv("SNESRECOMP_APU_MASTER_CLOCK");
-        env = e ? e[0] != '0' : (m && m[0] == '1') ? 1 : -1;
-    }
-    return env >= 0 ? env : s_irq_poll_delay_timeline;
-}
-
 void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i) {
-    if (!irq_poll_delay_on())
-        return;
     s_irq_poll_cycles = cpu->cycles;
     s_irq_poll_state = i ? 2u : 1u;
 }
@@ -1928,8 +2073,7 @@ typedef struct {
     int      lle_wai_yield;
     uint64_t lle_master_deadline;
     BridgeDynamicValue dynamic_values[64];
-    /* The interrupt poll the last instruction made (irq_poll_i). Appended:
-     * the residue zero-fills the blob, so an older state loads as "none". */
+    /* The interrupt poll the last instruction made (irq_poll_i). */
     uint64_t irq_poll_cycles;
     uint32_t irq_poll_state;
 } InterpBridgeRbState;
@@ -2180,7 +2324,11 @@ static void aot_resume_walk(int slot, uint32_t pc, uint16_t at_s,
             if (!cpu_entry_frame(slot, &e, &h, &tail)) { slot = base - 1; break; }
         }
         slot--;
-        at_s = (uint16_t)(entry_s + hrv);
+        /* A caller's continuation is pending until the child actually
+         * returns. JSR describes the pushed frame, not the eventual pop:
+         * PHK; JSR; JML may legitimately finish with RTL. Keep the child's
+         * entry as a lower bound, then bind the actual return PC and S. */
+        at_s = entry_s;
         pc = 0;
     }
     aot_resume_push(chain, k);
@@ -2226,15 +2374,16 @@ static void aot_resume_capture_tail(const CpuState *cpu, uint32_t pc24,
         return;
     }
     if (hrv != 2 && hrv != 3) return;
-    /* The transferring variant's slot is gone: which variant it was is not
-     * known here, so the frame itself goes on interpreted (fn NULL). */
+    /* The transferring variant's slot is gone; keep it interpreted. Preserve
+     * the current actual-pop boundary when walking its caller frames. */
     chain[0] = (AotResumeRec){ pc24 & 0xFFFFFFu, cpu->S, entry_s, hrv, NULL };
-    aot_resume_walk(slot, 0, (uint16_t)(entry_s + hrv), chain, 1);
+    aot_resume_walk(slot, 0, entry_s, chain, 1);
 }
 
 static void aot_resume_push(const AotResumeRec *chain, int k) {
     if (!k) return;
-    while (s_aot_resume_n && s_aot_resume[s_aot_resume_n - 1].s <= chain[k - 1].s)
+    while (s_aot_resume_n &&
+           s_aot_resume[s_aot_resume_n - 1].entry_s <= chain[k - 1].entry_s)
         s_aot_resume_n--;
     for (int i = k - 1; i >= 0; i--) {
         if (s_aot_resume_n == AOT_RESUME_RECS) {
@@ -2242,6 +2391,21 @@ static void aot_resume_push(const AotResumeRec *chain, int k) {
             s_aot_resume_n--;
         }
         s_aot_resume[s_aot_resume_n++] = chain[i];
+    }
+}
+
+/* Complete a pending caller using an executed RTS/RTL, rather than guessing
+ * its pop width from the child's original entry contract. Internal returns
+ * stay at or below the child's entry S and cannot bind this continuation. */
+static void aot_resume_note_return(uint32_t pc24, uint16_t sp) {
+    while (s_aot_resume_n && sp > s_aot_resume[s_aot_resume_n - 1].entry_s)
+        --s_aot_resume_n;
+    if (s_aot_resume_n) {
+        AotResumeRec *r = &s_aot_resume[s_aot_resume_n - 1];
+        if (!r->pc && sp > r->s) {
+            r->pc = pc24 & 0xFFFFFFu;
+            r->s = sp;
+        }
     }
 }
 
@@ -2938,9 +3102,23 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
     const uint8_t *st = cpu->ram;
     const uint16_t lo = st[(uint16_t)(entry_s + 1u) & 0x1FFFu];
     const uint16_t hi = st[(uint16_t)(entry_s + 2u) & 0x1FFFu];
+    /* For a short hardware return PB is live. A resumed body may have
+     * crossed banks since entry; its resume PC is not a return bank. Popped
+     * dispatch continuations use their actual PC through the unwind path. */
     (void)pc24;
     const uint32_t bank = hrv == 3 ? st[(uint16_t)(entry_s + 3u) & 0x1FFFu] : cpu->PB;
     return (bank << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
+}
+
+/* A declared wait must charge stalls at the same instruction boundaries as
+ * its ordinary execution, even while I masks delivery of a latched IRQ. */
+static uint64_t idle_beam_event(const Snes *snes) {
+    uint64_t bound = snes_next_beam_stall(snes);
+    uint64_t match;
+    if ((snes->hIrqEnabled || snes->vIrqEnabled) &&
+        snes_next_irq_master(snes, snes->beamMasterLast, &match) && match + 1u < bound)
+        bound = match + 1u;
+    return bound;
 }
 
 static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
@@ -2962,7 +3140,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     in.write = bridge_bus_write;
     in.read_word = bridge_bus_read_word;
     in.write_word = bridge_bus_write_word;
+    in.idle = bridge_idle;
     in.brkHookEnabled = true;
+    g_snes_dma_edge_hook = bridge_dma_edge;
+    g_snes_hdma_edge_hook = bridge_hdma_edge;
     /* Read once: this runs on every bridge entry, and a getenv per entry
      * (ucrt's is slow) took half of Final Fantasy Mystic Quest's frame time. */
     static int s_wlog_state_sync = -1;
@@ -3149,6 +3330,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
           if (ib_lo >= 0 && snes_frame_counter >= ib_lo && snes_frame_counter <= ib_hi)
             fprintf(stderr, "[aotblk] f=%d pc=$%06X master=%llu I\n", snes_frame_counter,
                     (unsigned)pc_before, (unsigned long long)cpu->master_cycles); }
+#if SNESRECOMP_TRACE
+        /* Continuous observation, with no arm, pause or stepping requirement.
+         * Match the register snapshot available for compiled block entries. */
+        sync_interp_to_cpu(&in, cpu);
+        cpu_trace_event(cpu, pc_before, CPU_TR_INTERP_INSN, 0, 0);
+#endif
 #if SNESRECOMP_REVERSE_DEBUG
         /* The reverse debugger must observe whichever execution tier owns the
          * next guest instruction. AOT blocks arrive through cpu_trace_block;
@@ -3540,6 +3727,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                     cart_has_sa1(g_snes->cart), false);
                             const QuiescentState *at = &qring[first & 63];
                             int capped = 0;
+                            uint64_t beam_event = idle_beam_event(g_snes);
                             for (long j = 0;; j++) {
                                 const long e = (first + j % period) & 63;
                                 at = &qring[e];
@@ -3554,6 +3742,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                 cpu->master_cycles += idle_cost[e].master;
                                 snes_refresh_charge();
                                 cpu->open_bus = idle_cost[e].open_bus;
+                                if (cpu->master_cycles >= beam_event) {
+                                    cpu->coprocessor_master_cycles = cpu->master_cycles;
+                                    snes_sync_master_clock(g_snes, cpu->master_cycles);
+                                    beam_event = idle_beam_event(g_snes);
+                                }
                                 if (apu_pending) {
                                     s_apu_pending_master += idle_cost[e].master;
                                     if (s_apu_pending_master >= bridge_bounce_flush_thresh()) {
@@ -4236,6 +4429,9 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         const uint16_t sp_before = in.sp;
         s_interp_bus_master=0;
         s_interp_bus_cycles=0;
+        s_interp_idle_master=0;
+        s_ncycles=0;
+        s_last_insn.valid=false;
         s_interp_bus_timing_active=1;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only
@@ -4254,8 +4450,13 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             g_interp_bridge_pc_hook(pc_before & 0xFFFFFFu,
                                     in.mf ? 1 : 0, in.xf ? 1 : 0);
         if (s_idle_poll_count) s_idle_poll_now = bridge_is_idle_poll(pc_before);
+        const Interp816 *running_before = s_interp_running;
+        s_interp_running = &in;
         const uint8_t i_before = in.i;
         int _cyc = interp816_runOpcode(&in);   /* executes the opcode; pushes/pops frames */
+        if (compiled_resume && is_ret)
+            aot_resume_note_return(((uint32_t)in.k << 16) | in.pc, in.sp);
+        s_interp_running = running_before;
         s_idle_poll_now = 0;
         if (s_interp_pctrace && steps < 4)
             fprintf(stderr, "[pctrace] step=%ld post-runOpcode cyc=%d pc=%02X:%04X\n",
@@ -4287,6 +4488,15 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             unsigned _internal = (unsigned)_cyc > s_interp_bus_cycles
                                ? (unsigned)_cyc - s_interp_bus_cycles : 0;
             uint64_t _master = s_interp_bus_master + (uint64_t)_internal * 6u;
+            /* The beam walk below may place a line's HDMA in this instruction. */
+            s_last_insn.valid = s_ncycles && s_ncycles <= kBridgeCycleMax &&
+                s_cycles[s_ncycles - 1].end == _master;
+            if (s_last_insn.valid) {
+                s_last_insn.start = cpu->master_cycles;
+                s_last_insn.next_pc = ((uint32_t)in.k << 16) | in.pc;
+                s_last_insn.n = s_ncycles;
+                memcpy(s_last_insn.cycles, s_cycles, s_ncycles * sizeof *s_cycles);
+            }
             g_interp_bridge_steps++;
             cpu->cycles        += (uint64_t)_cyc;
             interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)_cyc);
@@ -4520,6 +4730,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     g_interp_bridge_oracle_collect(interp_bridge_oracle_key(cpu, target));
                 if (!resume_fn && g_interp_bridge_oracle_call)
                     g_interp_bridge_oracle_call(cpu, target, _fs);
+                cpu_trace_event(cpu, target, CPU_TR_AOT_ENTER, _fs, resume_fn != NULL);
                 RecompReturn _air = resume_fn
                     ? cpu_dispatch_resume_paired(cpu, target, resume_entry_s, _fs, resume_fn)
                     : cpu_dispatch_pc_paired(cpu, target, _fs);
@@ -4548,6 +4759,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     : (pc_before & 0xFF0000u) |
                       ((pc_before + (uint32_t)call_len +
                         (uint32_t)cpu_dispatch_inline_arg_bytes(target)) & 0xFFFFu);
+                cpu_trace_event(cpu, s_lle_unwind_active ? s_lle_unwind_pc24 : ret,
+                                CPU_TR_AOT_EXIT, _air != RECOMP_RETURN_NORMAL,
+                                resume_fn != NULL);
+                if (_air == RECOMP_RETURN_NORMAL)
+                    aot_resume_note_return(ret, in.sp);
                 edge_expect = ret;
                 if (_air != RECOMP_RETURN_NORMAL) {
                     if (s_lle_unwind_active) {
@@ -5436,6 +5652,31 @@ RecompReturn interp_tier_dispatch_balanced(CpuState *cpu, uint32_t target_pc24,
     return cpu_unresolved_abandon_balanced(cpu, site_pc24, entry_s, hrv);
 }
 
+/* The routine whose RTS/RTL tiered down to interp_tier_dispatch_popped_return.
+ * Generated code pops its host frame immediately before that call
+ * (RecompStackPop), which leaves the frame record intact at
+ * g_recomp_yield_popped_top. Its entry S is the routine's own frame boundary
+ * (inherited for a tail-entered frame). The caller's miss_restore_s is that
+ * entry S plus the width of the computed RTS/RTL; a record that does not
+ * match one of those two widths belongs to another frame and is not used.
+ * Returns 1 only for an internal computed return (post-pop S at or below the
+ * entry S); a genuine inherited tail frame keeps the current-S boundary. */
+static int popped_return_routine_entry(const CpuState *cpu,
+                                       uint16_t miss_restore_s,
+                                       uint16_t *entry_s) {
+    const int slot = g_recomp_yield_popped_top;
+    uint16_t e; uint8_t h; int t;
+    if (slot < 0 || slot != g_recomp_stack_top || !cpu_entry_frame(slot, &e, &h, &t))
+        return 0;
+    const uint16_t width = (uint16_t)(miss_restore_s - e);
+    if (width != 2u && width != 3u)
+        return 0;
+    if ((uint16_t)(e - cpu->S) >= 0x8000u)
+        return 0;
+    *entry_s = e;
+    return 1;
+}
+
 RecompReturn interp_tier_dispatch_popped_return(CpuState *cpu,
                                                 uint32_t target_pc24,
                                                 uint32_t site_pc24,
@@ -5446,13 +5687,21 @@ RecompReturn interp_tier_dispatch_popped_return(CpuState *cpu,
     const uint8_t mx = tier2_entry_mx(cpu);
     tier2_discover(site_pc24, target_pc24, mx, TIER2_KIND_DISPATCH, -1);
 
-    /* cpu_dispatch_pc_from is entered after the previous compiled routine has
-     * already popped the RTS/RTL that selected target_pc24.  The target thus
-     * inherits the next guest return frame.  Starting from the current S and
-     * stopping when its RTS/RTL moves above it exactly matches an hrv=0 AOT
-     * tail dispatch; using the enclosing routine's entry_s would conflate two
-     * distinct stack frames. */
-    const uint16_t target_entry_s = cpu->S;
+    /* A real tail target inherits the next guest frame: stop after a return
+     * crosses its current S. An internal computed return (the post-pop S is
+     * still at or below the enclosing routine's entry S) is different.
+     * PHK/PEA/PEA/JML can first return through a small RTL trampoline, then
+     * execute a local suffix and its final RTS; stopping at that first RTL
+     * would skip the suffix and resume the C caller with the enclosing return
+     * frame still on the guest stack. Keep running until a return leaves S
+     * above the routine's own entry S, whatever width that return pops: a
+     * JSR-entered routine may jump through RTL and still end in RTS. The entry
+     * S is the routine's live frame record; miss_restore_s only adds the width
+     * of the computed RTS/RTL, so it cannot name the routine's own frame. */
+    uint16_t target_entry_s = cpu->S;
+    uint16_t routine_entry_s;
+    if (popped_return_routine_entry(cpu, miss_restore_s, &routine_entry_s))
+        target_entry_s = routine_entry_s;
     uint32_t landing = target_pc24;
     int ok = interp_bridge_run_ex2(cpu, target_pc24, target_entry_s, &landing,
                                    NULL, 0, 0, 0, 0, NULL, 0, 0);
@@ -5494,8 +5743,10 @@ RecompReturn interp_tier_dispatch_rewritten_return(CpuState *cpu,
         const int crossed_into_compiled_ancestor =
             s_interp_bounce_recomp_base > 0 &&
             interp_owner_crossed(cpu->S);
-        if (!crossed_into_compiled_ancestor)
+        if (!crossed_into_compiled_ancestor) {
+            aot_resume_note_return(target_pc24, cpu->S);
             return interp_bridge_lle_yield_unwind(cpu, target_pc24);
+        }
     }
 
     interp_tier_note(target_pc24);
@@ -5730,6 +5981,7 @@ void InterpExecutionShareGet(InterpExecutionShare *out) {
     /* The S-CPU's own terms only. The SA-1 core runs the same interpreter but
      * on its own clock; it is reported separately and never enters the
      * S-CPU's share. */
+    InterpExecutionObserveCpu();
     out->interp_insns = interp816_domain_insns(INTERP816_DOMAIN_SCPU);
     out->interp_cycles = interp816_domain_cycles(INTERP816_DOMAIN_SCPU);
     out->scpu_replayed_cycles = s_scpu_replayed_cycles;
@@ -5739,20 +5991,22 @@ void InterpExecutionShareGet(InterpExecutionShare *out) {
     out->cpu_cycles = g_cpu.cycles;
     out->master_cycles = g_cpu.master_cycles;
     out->frame = snes_frame_counter;
-    /* Every cycle charged to g_cpu.cycles is interpreted (charged per opcode
-     * above), replayed (charged without an opcode), or compiled (the rest), so
-     * the subtraction cannot go negative unless g_cpu.cycles was reset while
-     * these counters were not. Guard that one case instead of wrapping. */
+    out->physical_cpu_cycles = s_scpu_physical_cycles;
+    out->clock_rebases = s_scpu_clock_rebases;
+    out->untracked_clock_rebases = s_scpu_untracked_rebases;
+    /* Physical interpreter/replay work survives restored guest clocks. Derive
+     * native modeled cycles from that same accumulated S-CPU clock domain. */
     const uint64_t not_native = out->interp_cycles + out->scpu_replayed_cycles;
-    out->native_cycles = out->cpu_cycles > not_native
-        ? out->cpu_cycles - not_native : 0;
-    double pct = out->cpu_cycles
-        ? 100.0 * (double)out->interp_cycles / (double)out->cpu_cycles : 0.0;
-    /* The interpreter's bus-cycle rounding can put it a hair over the total;
-     * a headline above 100% is a sub-percent accounting artifact. */
-    if (pct > 100.0) pct = 100.0;
-    out->interp_cycle_pct = pct;
-    out->aot_cycle_pct = out->cpu_cycles ? 100.0 - pct : 0.0;
+    out->native_cycles = out->physical_cpu_cycles > not_native
+        ? out->physical_cpu_cycles - not_native : 0;
+    out->accounted_cpu_cycles = out->native_cycles + not_native;
+    out->cycle_rounding_excess = not_native > out->physical_cpu_cycles
+        ? not_native - out->physical_cpu_cycles : 0;
+    const double scale = out->accounted_cpu_cycles
+        ? 100.0 / (double)out->accounted_cpu_cycles : 0.0;
+    out->interp_cycle_pct = (double)out->interp_cycles * scale;
+    out->aot_cycle_pct = (double)out->native_cycles * scale;
+    out->idle_cycle_pct = (double)out->scpu_replayed_cycles * scale;
 }
 
 void InterpExecutionShareDumpJson(FILE *f) {
@@ -5775,6 +6029,12 @@ void InterpExecutionShareDumpJson(FILE *f) {
             (unsigned long long)s.sa1_interp_insns,
             (unsigned long long)s.sa1_interp_cycles,
             (unsigned long long)s.native_resumes);
+    fprintf(f, "  \"execution_physical\": {\"cpu_cycles\": %llu, \"accounted_cycles\": %llu, "
+        "\"guest_position_cycles\": %llu, \"idle_cycle_pct\": %.4f, "
+        "\"rounding_excess\": %llu, \"clock_rebases\": %llu, \"untracked_clock_rebases\": %llu},\n",
+        (unsigned long long)s.physical_cpu_cycles, (unsigned long long)s.accounted_cpu_cycles,
+        (unsigned long long)s.cpu_cycles, s.idle_cycle_pct, (unsigned long long)s.cycle_rounding_excess,
+        (unsigned long long)s.clock_rebases, (unsigned long long)s.untracked_clock_rebases);
 }
 
 void Tier2CoverageDumpJson(FILE *f) {
@@ -5890,6 +6150,10 @@ typedef struct BridgeSpeculationKeep {
     uint32_t resume_skip;
     uint64_t domain_cycles[INTERP816_DOMAIN_COUNT], domain_insns[INTERP816_DOMAIN_COUNT];
     uint64_t replayed_cycles, native_resumes;
+    /* The physical S-CPU clock counters (InterpExecutionObserveCpu): the
+     * rollback load observes the speculative cycles; they go back with the
+     * interpreted and replayed counts they are compared against. */
+    uint64_t physical_cycles, cycle_origin, clock_rebases, untracked_rebases;
 } BridgeSpeculationKeep;
 _Static_assert(sizeof(BridgeSpeculationKeep) <= INTERP_BRIDGE_SPECULATION_KEEP_BYTES,
                "INTERP_BRIDGE_SPECULATION_KEEP_BYTES too small");
@@ -5904,6 +6168,8 @@ void interp_bridge_speculation_keep(void *out) {
         k.domain_insns[d] = interp816_domain_insns((Interp816Domain)d);
     }
     k.replayed_cycles = s_scpu_replayed_cycles; k.native_resumes = s_native_resumes;
+    k.physical_cycles = s_scpu_physical_cycles; k.cycle_origin = s_scpu_cycle_origin;
+    k.clock_rebases = s_scpu_clock_rebases; k.untracked_rebases = s_scpu_untracked_rebases;
     memcpy(out, &k, sizeof k);
 }
 
@@ -5916,6 +6182,8 @@ void interp_bridge_speculation_restore(const void *in) {
     for (int d = 0; d < INTERP816_DOMAIN_COUNT; d++)
         interp816_domain_set((Interp816Domain)d, k.domain_cycles[d], k.domain_insns[d]);
     s_scpu_replayed_cycles = k.replayed_cycles; s_native_resumes = k.native_resumes;
+    s_scpu_physical_cycles = k.physical_cycles; s_scpu_cycle_origin = k.cycle_origin;
+    s_scpu_clock_rebases = k.clock_rebases; s_scpu_untracked_rebases = k.untracked_rebases;
 }
 
 /* ── Oracle support: bridge state and one speculative call ────────────────

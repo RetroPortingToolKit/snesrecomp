@@ -210,6 +210,10 @@ typedef struct RtlGameInfo {
    * frame (end of playback or invalid input). NULL preserves ordinary input. */
   bool (*frame_begin)(uint32_t *inputs);
   void (*frame_end)(void);
+  /* run_frame owns the CPU, beam and coprocessor frame schedule independently
+   * of ppuBeamState/raster ownership. Its short/long callback intervals can
+   * compensate each other: neither rebase its clock nor round each one up. */
+  bool owns_master_clock;
 } RtlGameInfo;
 
 extern const RtlGameInfo *g_rtl_game_info;

@@ -21,7 +21,6 @@ LINUXDEPLOY_SHA=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
 APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
 APPIMAGETOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
-REPO="${SNES_RELEASE_TITLE:?title root required}"
 BUILD="" ASSETS="" NOTICES="" OUTPUT="" EXE="$APP_NAME"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,6 +42,7 @@ for helper in $HELPERS $PYINSTALLER_HELPER; do
   [ -x "$BUILD/$helper" ] || { echo "missing helper executable $BUILD/$helper" >&2; exit 1; }
 done
 [ -f "$ASSETS/fonts/LatoLatin-Regular.ttf" ] || { echo "staged launcher assets missing at $ASSETS" >&2; exit 1; }
+[ -d "$NOTICES" ] || { echo "prepared dependency notices missing at $NOTICES" >&2; exit 1; }
 
 WORK="$(mktemp -d "$BUILD/appimage-work.XXXXXX")"
 cleanup() { chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"; }
@@ -161,35 +161,11 @@ done
 # own directory (inside the mount); the game reads content from its cwd.
 mkdir -p "$APPDIR/usr/bin/assets"
 cp -r "$ASSETS/." "$APPDIR/usr/bin/assets/"
-python3 "$REPO/tools/stage_linux_notices.py" "$APPDIR"
-
-# Every bundled library ships with its notice: Debian packages carry theirs
-# in /usr/share/doc/<package>/copyright; source-built libraries (SDL3 in
-# /usr/local) are covered by stage_linux_notices.py.
-mkdir -p "$NOTICES"
-cp "$APPDIR/usr/share/doc/snesrecomp-game/licenses/${SNESRECOMP_SDL_BACKEND:-SDL3}.txt" "$NOTICES/"
-# Read whole outputs from files: an early-exiting reader in a pipeline would
-# SIGPIPE the writer and, under pipefail, abort the script without a message.
-LDCACHE="$WORK/ldconfig.txt"
-env -u LD_LIBRARY_PATH ldconfig -p > "$LDCACHE"
-if [ -d "$APPDIR/usr/lib" ]; then
-  for f in "$APPDIR"/usr/lib/*; do
-    [ -e "$f" ] || continue
-    lib="$(basename "$f")"
-    case "$lib" in libSDL3.so*|libSDL2*.so*) continue;; esac
-    origin="$(awk -v l="$lib" '$1 == l && !found { print $NF; found = 1 }' "$LDCACHE")"
-    pkg=""
-    if [ -n "$origin" ]; then
-      pkg="$(dpkg -S "$(readlink -f "$origin")" 2>/dev/null | awk -F: 'NR == 1 { print $1 }' || true)"
-      [ -n "$pkg" ] || pkg="$(dpkg -S "$origin" 2>/dev/null | awk -F: 'NR == 1 { print $1 }' || true)"
-    fi
-    copyright="/usr/share/doc/$pkg/copyright"
-    [ -n "$pkg" ] && [ -f "$copyright" ] || {
-      echo "no license notice found for bundled library $lib (${origin:-not in ldconfig})" >&2; exit 1; }
-    cp "$copyright" "$NOTICES/$pkg.txt"
-    cp "$copyright" "$APPDIR/usr/share/doc/snesrecomp-game/licenses/$pkg.txt"
-  done
-fi
+# package_game.py has already prepared the runtime, static-library and source
+# notices for this build. Carry that same payload inside the AppImage rather
+# than depending on a title-owned collector or deriving a second notice set.
+mkdir -p "$APPDIR/usr/share/doc/snesrecomp-game/licenses"
+cp -r "$NOTICES/." "$APPDIR/usr/share/doc/snesrecomp-game/licenses/"
 
 rm -f "$APPDIR/AppRun"
 cat > "$APPDIR/AppRun" <<EOF
@@ -233,8 +209,6 @@ chmod +x "$APPDIR/AppRun"
 
 mkdir -p "$(dirname "$OUTPUT")"
 [ ! -e "$OUTPUT" ] || { echo "Output exists: $OUTPUT" >&2; exit 1; }
-if [ -z "${SNES_RELEASE_ROM:-}" ]; then echo "Original image required for AppDir scan" >&2; exit 1; fi
-"${SNES_RELEASE_PYTHON:-python3}" "$(dirname -- "$0")/../source_image_scan.py" --rom "$SNES_RELEASE_ROM" --stage "$APPDIR"
 ARCH=x86_64 $APPIMAGETOOL --runtime-file "$RUNTIME" --no-appstream "$APPDIR" "$OUTPUT"
 chmod 0755 "$OUTPUT"
 echo "AppImage: $OUTPUT"

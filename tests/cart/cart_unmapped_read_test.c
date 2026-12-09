@@ -34,6 +34,14 @@ void cpu_arm_aot_resume(uint32_t pc, uint16_t s, uint8_t hrv) {
 uint32_t cpu_take_aot_resume(uint16_t *s, uint8_t *hrv) {
     (void)s; (void)hrv; abort();
 }
+/* cpu_dispatch_pc_from reaches these on a dispatch miss; this bus fixture
+ * dispatches nothing. MinGW's lld resolves them even under --gc-sections. */
+int interp_bridge_has_direct_paired_bounce(void) { return 0; }
+RecompReturn interp_tier_dispatch_rewritten_return(CpuState *cpu,
+                                                    uint32 target_pc24,
+                                                    uint32 site_pc24) {
+    (void)cpu; (void)target_pc24; (void)site_pc24; abort();
+}
 
 uint8 ReadReg(uint16 reg) { (void)reg; return 0; }
 uint16 ReadRegWord(uint16 reg) { (void)reg; return 0; }

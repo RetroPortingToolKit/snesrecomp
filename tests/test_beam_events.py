@@ -20,13 +20,31 @@ def test_ppu_render_reads(tmp_path, mode):
     exe = tmp_path / 'render-reads.exe'
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-Irunner/src', '-Irunner/src/snes', 'tests/ppu/ppu_render_reads_test.c',
-        'runner/src/snes/ppu.c', 'runner/src/snes/hd_jobs.c',
+        'runner/src/snes/ppu.c', 'runner/src/snes/hd_jobs.c', 'runner/src/execution_mode.c',
         'runner/src/snes/ppu_legacy.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     env = dict(os.environ, SNESRECOMP_PPU_RENDER_READS='1' if mode == 'on' else '0')
     subprocess.run([str(exe), mode], env=env, check=True)
 
 
-def test_beam_events_and_midspan_sync(tmp_path):
+@pytest.mark.parametrize('off', ['', 'cgram15', 'ppu2bus', 'vramwrites'])
+def test_ppu_register_fidelity(tmp_path, off):
+    cc = shutil.which('gcc') or shutil.which('cc')
+    if cc is None:
+        pytest.skip('C compiler unavailable')
+    exe = tmp_path / 'register-fidelity.exe'
+    subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
+        '-Irunner/src', '-Irunner/src/snes', 'tests/ppu/ppu_register_fidelity_test.c',
+        'runner/src/execution_mode.c',
+        'runner/src/snes/ppu.c', 'runner/src/snes/hd_jobs.c',
+        'runner/src/snes/ppu_legacy.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+    switches = {'cgram15': 'SNESRECOMP_CGRAM_15BIT', 'ppu2bus': 'SNESRECOMP_PPU2_OPEN_BUS',
+                'vramwrites': 'SNESRECOMP_PPU_RENDER_VRAM_WRITES'}
+    env = dict(os.environ, **{v: '0' if k == off else '1' for k, v in switches.items()})
+    subprocess.run([str(exe)] + ([off] if off else []), env=env, check=True)
+
+
+@pytest.mark.parametrize('open_bus', ['on', 'off', 'default'])
+def test_beam_events_and_midspan_sync(tmp_path, open_bus):
     cc = shutil.which('gcc') or shutil.which('cc')
     if cc is None:
         pytest.skip('C compiler unavailable')
@@ -36,9 +54,22 @@ def test_beam_events_and_midspan_sync(tmp_path):
         '-Irunner/src/snes', '-Itests/dma', 'tests/dma/beam_events_test.c',
         'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
-    subprocess.run([str(exe)], check=True)
-    # Off the hardware IRQ rules the comparator keeps its previous timing.
-    subprocess.run([str(exe), 'legacy'], check=True)
+    subprocess.run([str(exe), open_bus], check=True)
+
+
+@pytest.mark.parametrize('mode', ['on', 'off'])
+def test_dma_beam_refresh(tmp_path, mode):
+    cc = shutil.which('gcc') or shutil.which('cc')
+    if cc is None:
+        pytest.skip('C compiler unavailable')
+    exe = tmp_path / 'dma_beam_refresh.exe'
+    subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
+        '-ffunction-sections', '-fdata-sections', '-Irunner/src',
+        '-Irunner/src/snes', '-Itests/dma', 'tests/dma/dma_beam_refresh_test.c',
+        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+    env = dict(os.environ, SNESRECOMP_DMA_BEAM='1' if mode == 'on' else '0')
+    subprocess.run([str(exe), mode], env=env, check=True)
 
 
 def test_live_hdma_cpu_stalls(tmp_path):
@@ -72,7 +103,7 @@ def test_render_hdma_picture_ownership(tmp_path):
             '-Irunner/src','-Irunner/src/snes','-Itests/dma',
             'tests/dma/'+name+'.c',str(driver),'runner/src/snes/snes.c',
             'runner/src/snes/dma.c','runner/src/snes/sdd1.c',
-            'runner/src/snes/ppu.c','runner/src/snes/hd_jobs.c','runner/src/snes/ppu_legacy.c','-lm','-o',str(exe)],cwd=ROOT,check=True)
+            'runner/src/snes/ppu.c','runner/src/snes/hd_jobs.c','runner/src/execution_mode.c','runner/src/snes/ppu_legacy.c','-lm','-o',str(exe)],cwd=ROOT,check=True)
         subprocess.run([str(exe)],check=True)
 
 
@@ -92,6 +123,7 @@ def test_short_line(tmp_path, mode):
 
 @pytest.mark.parametrize('test,extra', [
     ('dma/hvbjoy_refresh_test.c', []),
+    ('dma/muldiv_latency_test.c', []),
     ('dma/refresh_access_clock_test.c', []),
     ('dma/irq_match_test.c', []),
     ('dma/last_cycle_test.c', ['runner/src/snes/last_cycle.c']),

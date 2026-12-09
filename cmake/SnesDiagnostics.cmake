@@ -1,8 +1,12 @@
 # One configuration property owns all forensic histories. Functional health
 # counters, replay recording, mod hooks and writes remain available to players.
 add_compile_definitions(SNESRECOMP_TRACE=$<BOOL:${SNESRECOMP_DEBUG_RINGS}>)
+option(SNESRECOMP_GAMEPLAY_CONTROL
+    "Keep gameplay TCP controls in optimized developer/review builds, without histories" OFF)
+set(SNESRECOMP_CONTROL_SERVER "$<OR:${SNESRECOMP_DEBUG_RINGS},$<BOOL:${SNESRECOMP_GAMEPLAY_CONTROL}>>")
+add_compile_definitions(SNESRECOMP_CONTROL_SERVER=$<BOOL:${SNESRECOMP_CONTROL_SERVER}>)
 list(APPEND SNESRECOMP_RUNNER_SOURCES
-    "$<${SNESRECOMP_DEBUG_RINGS}:${SNESRECOMP_RUNNER_ROOT}/src/debug_server.c>"
+    "$<${SNESRECOMP_CONTROL_SERVER}:${SNESRECOMP_RUNNER_ROOT}/src/debug_server.c>"
     "$<${SNESRECOMP_DEBUG_RINGS}:${SNESRECOMP_RUNNER_ROOT}/src/desktop/post_mortem.c>")
 if(EXISTS "${SNESRECOMP_RUNNER_ROOT}/src/emu_oracle_cmds.c")
     list(APPEND SNESRECOMP_RUNNER_SOURCES
@@ -10,7 +14,7 @@ if(EXISTS "${SNESRECOMP_RUNNER_ROOT}/src/emu_oracle_cmds.c")
 endif()
 if(WIN32)
     list(APPEND SNESRECOMP_RUNNER_LIBRARIES
-        "$<${SNESRECOMP_DEBUG_RINGS}:ws2_32>"
+        "$<${SNESRECOMP_CONTROL_SERVER}:ws2_32>"
         "$<${SNESRECOMP_DEBUG_RINGS}:dbghelp>")
 endif()
 set_property(SOURCE
@@ -36,3 +40,12 @@ set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/snes/apu.c"
 set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/audio_trace.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_AUDIO_TRACE_HISTORY=$<IF:${SNESRECOMP_DEBUG_RINGS},2,0>)
+
+# A private optimized panel needs controls, never the forensic server or rings.
+list(APPEND SNESRECOMP_RUNNER_SOURCES
+    "$<$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>:${SNESRECOMP_RUNNER_ROOT}/src/desktop/review_control.c>")
+set_property(SOURCE
+    "${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c"
+    "${SNESRECOMP_RUNNER_ROOT}/src/desktop/review_control.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SNESRECOMP_PRIVATE_REVIEW=$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>)

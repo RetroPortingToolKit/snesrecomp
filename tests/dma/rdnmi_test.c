@@ -40,21 +40,19 @@ int main(void) {
   assert(snes_readReg(&s,0x4210)==0x82 && snes_readReg(&s,0x4210)==2);
   static Buffer b;
   b.base.func=transfer;
-  size_t legacy_size=0;
-  for(unsigned version=9;version<=10;++version) {
+  /* Only the current-build snapshot layout is supported. */
+  for(unsigned version=16;version<=16;++version) {
     for(unsigned pending=0;pending<2;++pending) {
       snes_saveload_set_version(version);s.rdnmiPending=pending;
       b.pos=0;b.reading=false;snes_saveload(&s,&b.base);
       size_t saved=b.pos;
-      if(version==9) legacy_size=saved;
-      else assert(saved==legacy_size+1);
       s.rdnmiPending=!pending;b.pos=0;b.reading=true;
       snes_saveload(&s,&b.base);
       assert(b.pos==saved);
-      assert(s.rdnmiPending==(version>=10 && pending));
+      assert(s.rdnmiPending==pending);
     }
   }
   s.rdnmiPending=true;snes_reset(&s,false);assert(!s.rdnmiPending);
-  puts("RDNMI: disabled/enabled NMI, read-clear, field expiry, instance isolation, host compatibility, v9/v10 snapshots and reset PASS");
+  puts("RDNMI: disabled/enabled NMI, read-clear, field expiry, instance isolation, host compatibility, current snapshots and reset PASS");
   return 0;
 }

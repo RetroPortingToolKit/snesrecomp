@@ -115,7 +115,7 @@ struct OpEntry {
 }
 
 /// One decoded 65816 instruction.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Insn {
     pub addr: u32, // (bank << 16) | pc
     pub opcode: u8,
@@ -528,7 +528,7 @@ fn build_opcode_table() -> [Option<OpEntry>; 256] {
 /// Decode one 65816 instruction at `data[offset]` with logical (bank, pc) and
 /// current (m, x) width state. Returns `None` on unknown opcode.
 pub fn decode_insn(data: &[u8], offset: usize, pc: u32, bank: u32, m: u8, x: u8) -> Option<Insn> {
-    let op = *data.get(offset)?;
+    let op = *crate::source_reads::get_byte(data, offset)?;
     let entry = opcode_table()[op as usize]?;
     let length: u8 = match entry.len {
         LenSpec::Fixed(l) => l,
@@ -555,7 +555,7 @@ pub fn decode_insn(data: &[u8], offset: usize, pc: u32, bank: u32, m: u8, x: u8)
         return None;
     }
 
-    let b = |n: usize| -> u32 { data[offset + n] as u32 };
+    let b = |n: usize| -> u32 { crate::source_reads::byte(data, offset + n) as u32 };
     let word = || -> u32 { b(1) | (b(2) << 8) };
     let long24 = || -> u32 { b(1) | (b(2) << 8) | (b(3) << 16) };
     let rel8 = || -> u32 {

@@ -40,6 +40,7 @@ static bool beam_state_valid(const BeamFrameState *s) {
   size_t size = beam_state_size(s->magic);
   return size && s->size == size &&
       s->wai_halted <= 1 && s->resume_pc <= 0xffffffu &&
+      (!s->wai_done || s->wai_done >= 12u) &&
       (s->wai_halted || (!s->wai_done && !s->wai_rise)) &&
       (!s->resume_pc || cpu_pc24_resumable(s->resume_pc)) &&
       s->last_pc <= 0xffffffu && !s->pad && (s->last_pc || !s->dma_since_last);

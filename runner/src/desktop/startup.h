@@ -1,4 +1,6 @@
 #pragma once
 
-/* Preserve inherited redirection; otherwise use logging.ini or session logs. */
+/* Retain session logs while preserving inherited output destinations. */
 void SnesDesktopStartupLogging(const char *application_id, const char *env_prefix);
+/* Drain forwarding and restore inherited streams before relaunch or exit. */
+void SnesDesktopFinishLogging(void);

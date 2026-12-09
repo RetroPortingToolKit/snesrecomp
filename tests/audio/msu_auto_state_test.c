@@ -1,4 +1,4 @@
-/* MSU-1 auto-detection beside the ROM, and the whole-chip save-state image. */
+/* Explicit MSU-1 selection and the whole-chip save-state image. */
 #include "snes/msu1.h"
 #include <assert.h>
 #include <stdio.h>
@@ -53,16 +53,15 @@ static void test_auto_detect(void) {
     set_env(NULL); msu1_init(); msu1_set_rom_path("msu-auto-game.sfc");
     assert(!msu1_enabled() && msu1_read(0x2002) == 0);
 
-    /* A .msu beside the ROM turns it on with that base and serves its data. */
+    /* A neighboring file does not override an absent or saved Off selection. */
     write_file("msu-auto-game.msu", "S-MSU1 data", 11);
     msu1_init(); assert(!msu1_enabled());
     msu1_set_rom_path("msu-auto-game.sfc");
-    assert(msu1_enabled() && msu1_read(0x2002) == 'S');
-    seek_data(2); assert(msu1_read(0x2001) == 'M');
+    assert(!msu1_enabled());
 
     /* A ROM path with no extension works too. */
     msu1_init(); msu1_set_rom_path("./msu-auto-game");
-    assert(msu1_enabled());
+    assert(!msu1_enabled());
 
     /* SNESRECOMP_MSU1=1 alone also derives the base from the ROM. */
     set_env("1"); msu1_init(); assert(!msu1_enabled());

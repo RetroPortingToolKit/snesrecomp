@@ -421,6 +421,10 @@ static uint32_t dma_hdmaLoadDescriptor(Dma* dma, int index, bool setup) {
       ch->size |= snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8;
     } else {
       const uint32_t reads = dma_hdmaLaterChannelLive(dma, index, setup) ? 2u : 1u;
+      const uint8_t first = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
+      ch->size = (uint16_t)first << 8;
+      if (reads == 2u)
+        ch->size = (snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8) | first;
       clocks += 8 * reads;
     }
   }
@@ -433,6 +437,14 @@ void dma_initHdma(Dma* dma) {
 }
 
 uint32_t dma_initHdmaWithClocks(Dma* dma) {
+  const uint32_t clocks = dma_initHdmaWork(dma);
+  /* Match the shared general-DMA clock model's fixed sync/setup cost. The
+   * descriptor and payload slots below are eight master clocks each. This
+   * is not a claim of sub-instruction CPU/DMA divider alignment precision. */
+  return clocks ? clocks + 18 : 0;
+}
+
+uint32_t dma_initHdmaWork(Dma* dma) {
   uint32_t clocks = 0;
   for (int i = 0; i < 8; i++) {
     DmaChannel* ch = &dma->channel[i];
@@ -442,10 +454,7 @@ uint32_t dma_initHdmaWithClocks(Dma* dma) {
     clocks += dma_hdmaLoadDescriptor(dma, i, true);
     ch->offIndex = 0;
   }
-  /* Match the shared general-DMA clock model's fixed sync/setup cost. The
-   * descriptor and payload slots below are eight master clocks each. This
-   * is not a claim of sub-instruction CPU/DMA divider alignment precision. */
-  return clocks ? clocks + 18 : 0;
+  return clocks;
 }
 
 void dma_primeHdmaFirstLine(Dma* dma) {
@@ -472,6 +481,11 @@ void dma_doHdma(Dma* dma) {
 }
 
 uint32_t dma_doHdmaWithClocks(Dma* dma) {
+  const uint32_t clocks = dma_doHdmaWork(dma);
+  return clocks ? clocks + 18 : 0;
+}
+
+uint32_t dma_doHdmaWork(Dma* dma) {
   uint32_t clocks = 0;
   for (int i = 0; i < 8; i++) {
     DmaChannel* ch = &dma->channel[i];
@@ -512,7 +526,7 @@ uint32_t dma_doHdmaWithClocks(Dma* dma) {
     if ((ch->repCount & 0x7f) == 0)
       clocks += dma_hdmaLoadDescriptor(dma, i, false) - 8;
   }
-  return clocks ? clocks + 18 : 0;
+  return clocks;
 }
 
 /* ── HDMA ────────────────────────────────────────────────────────────────

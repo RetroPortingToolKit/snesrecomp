@@ -5,6 +5,7 @@ index-to-function substitution. Unsupported effects/joins terminate recovery.
 This intentionally keeps uncertainty on the interpreter path.
 """
 from snes65816 import IMM, ABS_X, ABS_Y, LONG_X, DP, ACC, lorom_offset
+from v2.source_reads import image_length
 
 
 def recover_pointer_targets(rom, graph, site_key, pointer, long_pointer=False,
@@ -77,7 +78,7 @@ def recover_pointer_targets(rom, graph, site_key, pointer, long_pointer=False,
                 except (AssertionError, ValueError):
                     valid = False; break
                 size = 1 if insn.m_flag else 2
-                if offset < 0 or offset + size > len(rom) or address + size > 0x10000:
+                if offset < 0 or offset + size > image_length(rom) or address + size > 0x10000:
                     valid = False; break
                 regs["A"] = int.from_bytes(rom[offset:offset + size], "little")
             elif name in ("TAX", "TAY"):

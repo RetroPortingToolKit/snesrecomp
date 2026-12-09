@@ -3,6 +3,167 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <stdint.h>
+
+/* A launcher can inherit pipes without the player deliberately redirecting
+ * a terminal. Keep its output usable and retain the same text in the local
+ * session file. Only redirected streams need a small forwarding pipe; normal
+ * GUI launches still write the file directly. */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <io.h>
+#include <fcntl.h>
+#include <process.h>
+#define startup_read _read
+#define startup_write _write
+#define startup_close _close
+#define startup_dup _dup
+#define startup_dup2 _dup2
+#define startup_fileno _fileno
+#else
+#include <unistd.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#define startup_read read
+#define startup_write write
+#define startup_close close
+#define startup_dup dup
+#define startup_dup2 dup2
+#define startup_fileno fileno
+#endif
+
+typedef struct StartupOutput {
+  FILE *stream;
+  int target, input, original, saved, log;
+#ifdef _WIN32
+  HANDLE thread;
+#else
+  pthread_t thread;
+#endif
+} StartupOutput;
+static StartupOutput startup_outputs[2];
+static unsigned startup_output_count;
+
+static int startup_write_all(int fd, const char *data, unsigned size) {
+  while (size) {
+    int written = (int)startup_write(fd, data, size);
+    if (written < 0 && errno == EINTR) continue;
+    if (written <= 0) return 0;
+    data += written;
+    size -= (unsigned)written;
+  }
+  return 1;
+}
+
+#ifdef _WIN32
+static unsigned __stdcall startup_output_worker(void *argument) {
+#else
+static void *startup_output_worker(void *argument) {
+  /* A closed parent pipe must not terminate the game while its local log
+   * remains usable. The mask is confined to this forwarding thread. */
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &signals, NULL);
+#endif
+  StartupOutput *output = argument;
+  char bytes[4096];
+  for (;;) {
+    int size = (int)startup_read(output->input, bytes, sizeof(bytes));
+    if (size < 0 && errno == EINTR) continue;
+    if (size <= 0) break;
+    if (output->log >= 0 && !startup_write_all(output->log, bytes, (unsigned)size)) {
+      static const char warning[] = "[logging] session log write failed\n";
+      if (output->original >= 0)
+        startup_write_all(output->original, warning, sizeof(warning)-1);
+      startup_close(output->log);
+      output->log = -1;
+    }
+    if (output->original >= 0 && !startup_write_all(output->original, bytes, (unsigned)size)) {
+      startup_close(output->original);
+      output->original = -1;
+    }
+  }
+  startup_close(output->input);
+  if (output->original >= 0) startup_close(output->original);
+  if (output->log >= 0) startup_close(output->log);
+  return 0;
+}
+
+static void startup_output_join(StartupOutput *output) {
+#ifdef _WIN32
+  WaitForSingleObject(output->thread, INFINITE);
+  CloseHandle(output->thread);
+#else
+  pthread_join(output->thread, NULL);
+#endif
+}
+void SnesDesktopFinishLogging(void) {
+  for (unsigned i = 0; i < startup_output_count; ++i) fflush(startup_outputs[i].stream);
+  /* Restore both parent streams before draining. A relaunched process must
+   * never inherit a forwarding pipe whose reader belongs to this process. */
+  for (unsigned i = 0; i < startup_output_count; ++i) {
+    StartupOutput *output = &startup_outputs[i];
+    if (startup_dup2(output->saved, output->target) < 0) startup_close(output->target);
+    startup_close(output->saved);
+  }
+  for (unsigned i = 0; i < startup_output_count; ++i) startup_output_join(&startup_outputs[i]);
+  startup_output_count = 0;
+}
+static int startup_private_fd(int fd) {
+  if (fd < 0) return 0;
+#ifdef _WIN32
+  return SetHandleInformation((HANDLE)_get_osfhandle(fd), HANDLE_FLAG_INHERIT, 0) != 0;
+#else
+  int flags = fcntl(fd, F_GETFD);
+  return flags >= 0 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
+#endif
+}
+static int startup_output_tee(FILE *stream, int log) {
+  if (startup_output_count == 2) return 0;
+  int descriptors[2];
+#ifdef _WIN32
+  if (_pipe(descriptors, 4096, _O_BINARY | _O_NOINHERIT)) return 0;
+#else
+  if (pipe(descriptors)) return 0;
+#endif
+  StartupOutput *output = &startup_outputs[startup_output_count];
+  *output = (StartupOutput){.stream=stream, .target=startup_fileno(stream),
+      .input=descriptors[0], .original=-1, .saved=-1, .log=-1};
+  fflush(stream);
+  output->original = startup_dup(output->target);
+  output->saved = startup_dup(output->target);
+  output->log = startup_dup(log);
+  int started = 0;
+  if (startup_private_fd(output->original) && startup_private_fd(output->saved) &&
+      startup_private_fd(output->log) && startup_private_fd(descriptors[0]) &&
+      startup_private_fd(descriptors[1])) {
+#ifdef _WIN32
+    output->thread = (HANDLE)_beginthreadex(NULL, 0, startup_output_worker, output, 0, NULL);
+    started = output->thread != NULL;
+#else
+    started = pthread_create(&output->thread, NULL, startup_output_worker, output) == 0;
+#endif
+  }
+  int installed = started && startup_dup2(descriptors[1], output->target) >= 0;
+  startup_close(descriptors[1]);
+  if (!installed) {
+    if (started) startup_output_join(output);
+    else {
+      startup_close(output->input);
+      if (output->original >= 0) startup_close(output->original);
+      if (output->log >= 0) startup_close(output->log);
+    }
+    if (output->saved >= 0) startup_close(output->saved);
+    return 0;
+  }
+  if (!startup_output_count) atexit(SnesDesktopFinishLogging);
+  ++startup_output_count;
+  return 1;
+}
 
 #define SESSION_LOG_RETENTION_SECONDS (7 * 24 * 60 * 60)
 
@@ -81,7 +242,7 @@ static int open_log(const wchar_t *root) {
       now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
       (unsigned long)GetCurrentProcessId());
   if (n < 0 || n >= 32768) return -1;
-  return _wopen(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+  return _wopen(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_APPEND, _S_IREAD | _S_IWRITE);
 }
 void SnesDesktopStartupLogging(const char *application_id, const char *env_prefix) {
   wchar_t root[32768], config[32768];
@@ -111,7 +272,7 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
     if (!out) freopen("CONOUT$", "w", stdout);
     if (!err) freopen("CONOUT$", "w", stderr);
     freopen("CONIN$", "r", stdin);
-  } else if (!out || !err) {
+  } else if (!console) {
     int fd = open_log(root);
     if (fd < 0) {
       wchar_t id[256];
@@ -124,7 +285,15 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
     }
     if (fd >= 0) {
       if (!out) { freopen("NUL", "w", stdout); _dup2(fd, _fileno(stdout)); }
+      else if (!startup_output_tee(stdout, fd)) {
+        static const char warning[] = "[logging] stdout forwarding unavailable\n";
+        _write(fd, warning, sizeof(warning)-1);
+      }
       if (!err) { freopen("NUL", "w", stderr); _dup2(fd, _fileno(stderr)); }
+      else if (!startup_output_tee(stderr, fd)) {
+        static const char warning[] = "[logging] stderr forwarding unavailable\n";
+        _write(fd, warning, sizeof(warning)-1);
+      }
       _close(fd);
     }
   }
@@ -203,12 +372,12 @@ static int open_log(const char *folder, char *path, size_t capacity) {
   time_t now = time(NULL); struct tm *t = localtime(&now);
   if (t) strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", t);
   if (snprintf(path, capacity, "%s/session-%s-%ld.log", folder, stamp, (long)getpid()) >= (int)capacity) return -1;
-  return open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+  return open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_APPEND, 0644);
 }
 void SnesDesktopStartupLogging(const char *application_id, const char *env_prefix) {
   int console = console_requested(env_prefix);
   int out = redirected(STDOUT_FILENO), err = redirected(STDERR_FILENO);
-  if (!console && (!out || !err)) {
+  if (!console) {
     char folder[1200], path[1400];
     int fd = -1;
     if (snesrecomp_exe_dir_path("logs", folder, sizeof(folder))) fd = open_log(folder, path, sizeof(path));
@@ -228,7 +397,15 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
       if (!err && isatty(STDERR_FILENO)) fprintf(stderr, "[%s] logging to %s\n", application_id, path);
       fflush(stdout); fflush(stderr);
       if (!out) dup2(fd, STDOUT_FILENO);
+      else if (!startup_output_tee(stdout, fd)) {
+        static const char warning[] = "[logging] stdout forwarding unavailable\n";
+        write(fd, warning, sizeof(warning)-1);
+      }
       if (!err) dup2(fd, STDERR_FILENO);
+      else if (!startup_output_tee(stderr, fd)) {
+        static const char warning[] = "[logging] stderr forwarding unavailable\n";
+        write(fd, warning, sizeof(warning)-1);
+      }
       close(fd);
     }
   }

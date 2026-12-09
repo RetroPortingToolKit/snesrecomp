@@ -177,3 +177,22 @@ static inline void SnesDisplayAspect_ComputeViewport(
   viewport->x = (drawable_width - viewport->width) / 2;
   viewport->y = (drawable_height - viewport->height) / 2;
 }
+
+/* Apply after the title's viewport callback too: fitting a widescreen or
+ * split view must not bypass the player's integer scaling preference.
+ * Keep the selected pixel aspect inside that view's rectangle. In square-
+ * pixel mode both dimensions are exact source multiples, even when an
+ * adaptive field rounded its column count to an even number. Below native
+ * size the existing fitter retains the image instead of cropping it. */
+static inline void SnesDisplayAspect_ApplyIntegerScaling(
+    int source_width, int source_height, SnesDisplayAspect aspect,
+    SnesDisplayViewport *viewport) {
+  if (!viewport || viewport->width <= 0 || viewport->height <= 0)
+    return;
+  SnesDisplayViewport fitted;
+  SnesDisplayAspect_ComputeViewport(source_width, source_height,
+      viewport->width, viewport->height, aspect, false, true, &fitted);
+  fitted.x += viewport->x;
+  fitted.y += viewport->y;
+  *viewport = fitted;
+}

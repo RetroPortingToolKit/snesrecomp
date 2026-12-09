@@ -648,12 +648,18 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr);
    with no read path), the CPU sees open bus. */
 bool ppu_reg_drives_bus(uint8_t adr);
 void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val);
+/* The PPU is drawing a visible line with the display on, so VRAM port access
+ * (B-bus $16-$19, $39, $3A) now does nothing useful; see ppu.c. */
+bool ppu_vramBusy(const Ppu *ppu, uint8_t adr);
 /* Notified on every CPU write to VRAM through $2118/$2119, with the BYTE
  * address written and the value. Mirrors snes_set_wram_write_log_hook():
  * a host can name the instruction responsible, which the AOT-side
  * watchpoints cannot do on the interp816 path. Unset by default. */
 typedef void (*PpuVramWriteLogHook)(uint32_t byte_addr, uint8_t value);
 void ppu_set_vram_write_log_hook(PpuVramWriteLogHook hook);
+/* Whether a write to VRAM through `adr` ($2118/$2119) lands now: only in
+ * vblank and forced blank while the beam hook answers. */
+bool ppu_vramWritable(const Ppu *ppu, uint16_t adr);
 
 /* Raster journal — per-line replay of mid-field PPU register writes for
  * frame-model hosts. See the block comment in ppu.c. The beam cuts it into

@@ -14,7 +14,6 @@
 #undef main
 #include "../../runner/src/beam_frame_driver.c"
 #include "driver_link_stubs.h"
-#include "../dma/irq_hw_rules.h"
 /* The compiled-code oracle (snes/aot_oracle.c) is not linked here: off. */
 bool aot_oracle_frame(const AotOracleFrameOps *ops) { (void)ops; return false; }
 /* The bridge's event deadline (interp_bridge.c): this scripted CPU has none. */
@@ -109,7 +108,6 @@ static uint64_t irq_clock(int halt_instr, int halt_is_dma) {
 }
 
 int main(void) {
-  test_enable_irq_hw_rules(1);   /* the IRQ approach is part of the opt-in rules */
   setenv("SNESRECOMP_BEAM_EXACT", "1", 1);
   setenv("SNESRECOMP_REFRESH_AT_BEAM", "0", 1);
   setenv("SNESRECOMP_SHORT_LINE", "0", 1);

@@ -70,7 +70,8 @@ struct Apu {
   /* Cycles each timer has already been advanced past portClock, by a timer
    * access on its own cycle inside the running opcode (apu.c). */
   uint8_t timerAhead[3];
-  /* The same for the per-clock S-DSP (dsp_clock.c), stepped to a $F3 access's cycle. */
+  /* The same for the per-clock S-DSP (dsp_clock.c), stepped to the cycle of
+   * an S-SMP access to $F3 or audio RAM. */
   uint8_t dspAhead;
 };
 
@@ -106,8 +107,6 @@ Apu* apu_init();
 void apu_free(Apu* apu);
 void apu_reset(Apu* apu);
 bool apu_reference_mesen(void);
-/* The master-clock timeline is on (RtlApuUseMasterClock): power on as bsnes. */
-void apu_set_master_timeline(bool on);
 void apu_cycle(Apu* apu);
 /* Advance one bounded job. The build selects scalar clocks or native event
  * spans; both preserve port order, SPC/timer state and DSP sample edges. */

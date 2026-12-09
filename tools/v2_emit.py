@@ -468,6 +468,7 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
             executable=native_path,
             max_insns=args.max_insns,
             max_nodes=args.max_nodes,
+            collect_source_reads=True,
             coverage_out=args.native_coverage)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(f"native analysis failed: {exc}")

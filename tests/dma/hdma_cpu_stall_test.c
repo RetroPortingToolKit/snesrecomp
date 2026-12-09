@@ -64,9 +64,7 @@ static uint64_t stall_walk(Snes *s) {
   return execute(s, 1);
 }
 
-#include "irq_hw_rules.h"
 int main(void) {
-  test_enable_irq_hw_rules(1);   /* its H-IRQ timing is #365's */
   Snes s; Dma d;
   setup(&s, &d);
   ram[0x100] = 0x82; ram[0x101] = 0x11; ram[0x102] = 0x22;

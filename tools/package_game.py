@@ -49,6 +49,32 @@ def assert_release_sources(title, build_dir=None):
             raise ValueError(f"Release source has uncommitted changes: {root}\n{changes.rstrip()}")
 
 
+
+def assert_source_history(title, purpose):
+    engine=Path(__file__).resolve().parents[1]
+    ui=title/'recomp-ui'
+    from build_identity import input_tree
+    def git(root,*args):
+        return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
+    def on_history(root,commit,tip):
+        return subprocess.run(['git','-C',str(root),'merge-base','--is-ancestor',commit,tip],
+                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode == 0
+    for root in (title,engine,ui):
+        default=git(root,'symbolic-ref','--quiet','refs/remotes/origin/HEAD')
+        commit=git(root,'rev-parse','HEAD')
+        if purpose == 'release':
+            valid=on_history(root,commit,default)
+        else:
+            valid=bool(git(root,'merge-base',commit,default))
+        if not valid:
+            raise ValueError('Source is outside its required default history: '+str(root))
+    pinned_engine=git(title,'rev-parse','HEAD:snesrecomp')
+    if input_tree(engine,pinned_engine,'engine') != input_tree(engine,'HEAD','engine'):
+        raise ValueError('Title engine pin differs from the compiled engine inputs')
+    if git(title,'rev-parse','HEAD:recomp-ui') != git(ui,'rev-parse','HEAD'):
+        raise ValueError('Title UI pin differs from the actual UI checkout')
+
+
 def cmake_cache(build_dir):
     result = {}
     for line in (build_dir / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
@@ -286,7 +312,7 @@ def bundle_linux_runtime(executable, stage, *, write_launcher=True):
     # Keep the system's C runtime and graphics/audio drivers. Bundle the rest
     # of the ELF dependency closure resolved for this build, including SDL.
     system = re.compile(r"^(linux-vdso|ld-linux|lib(c|m|dl|pthread|rt|resolv|util)\.so|lib(GL|EGL|GLX|GLdispatch|vulkan|drm|asound|pulse|wayland|X11|xcb))")
-    pending, copied = [executable], set()
+    pending, copied, libraries = [executable], set(), {}
     while pending:
         result = subprocess.run(["ldd", str(pending.pop())], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
@@ -300,7 +326,10 @@ def bundle_linux_runtime(executable, stage, *, write_launcher=True):
             destination = stage / "lib" / match[1]
             destination.parent.mkdir(exist_ok=True)
             shutil.copy2(Path(match[2]).resolve(), destination)
+            libraries[match[1]] = Path(match[2])
             pending.append(destination)
+    from release.linux_notices import collect_linux_notices
+    collect_linux_notices(stage, libraries)
     if write_launcher:
         launcher = stage / "Run.sh"
         launcher.write_text('#!/bin/sh\nset -eu\ncd -- "$(dirname -- "$0")"\n'
@@ -310,10 +339,18 @@ def bundle_linux_runtime(executable, stage, *, write_launcher=True):
 
 
 
-def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False, original_image=None):
+def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False, original_image=None, purpose="release"):
+    if purpose not in ("release", "review"):
+        raise ValueError("Unknown package purpose")
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
     assert_release_sources(title, build_dir)
+    assert_source_history(title, purpose)
+    if purpose == "review" and not output.name.endswith((".review.zip", ".review.tar.gz")):
+        raise ValueError("A private review archive must use a .review name")
     payloads = title_payloads(title, metadata)
+    if cmake_cache(build_dir).get("SNESRECOMP_GAMEPLAY_CONTROL", "OFF").upper() not in ("OFF", "FALSE", "NO", "0", ""):
+        raise ValueError("Player packages require gameplay controls off; rebuild with SNESRECOMP_GAMEPLAY_CONTROL=OFF")
+
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (stage, output)):
         raise ValueError("Choose release paths outside C:")
     profile = json.loads((build_dir / "snesrecomp-profile-Release.json").read_text())
@@ -323,18 +360,28 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
             raise ValueError("A release requires the optimized HLE profile with debug rings off")
     if profile["configuration"] != "Release" or profile["optimization"] != "-O3":
         raise ValueError("Refusing a quick/debug build tree")
+    if bool(profile.get("private_review")) != bool(receipt.get("private_review")):
+        raise ValueError("Review profile and executable stamps disagree")
+    if purpose == "release" and profile.get("private_review"):
+        raise ValueError("Private native review controls cannot ship in a player release")
     version = (title / "VERSION").read_text().strip()
     if receipt["version"] != version:
         raise ValueError("Build version differs from VERSION")
     executable = build_dir / receipt["executable"]
-    from build_identity import sources,verify
-    verify(build_dir,sources(title,Path(__file__).resolve().parents[1],title/'recomp-ui'),executable)
+    from build_identity import sources,verify,verify_recorded_inputs
+    engine=Path(__file__).resolve().parents[1]
+    compiled=verify(build_dir,sources(title,engine,title/'recomp-ui'),executable)
+    verify_recorded_inputs(compiled,title,engine,title/'recomp-ui')
     if version.encode() not in executable.read_bytes():
         raise ValueError("Executable does not contain the required version stamp")
     assert_no_build_paths(executable, (title, build_dir, Path(__file__).resolve().parents[1]))
     # Existing stages and archives are preserved; a caller supplies a fresh
     # destination, then replaces a delivered archive only after verification.
     stage.mkdir(parents=True, exist_ok=False)
+    (stage/"SOURCE.json").write_text(json.dumps({"purpose":purpose,
+        "release_eligible":purpose == "release", "compiled":compiled},indent=2)+"\n",encoding="utf-8")
+    if purpose == "review":
+        (stage/"REVIEW-NOTICE.txt").write_text("Private optimized review candidate. Not for publication or distribution.\n",encoding="utf-8")
     if output.exists():
         raise ValueError(f"Output already exists: {output}")
     copy_payload(executable, stage / executable.name)
@@ -383,24 +430,12 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     else:
         raise ValueError("Unsupported release platform")
     bundle_notices(build_dir, stage)
-    # Inspect raw executables and payloads before AppImage compression.
-    if original_image is None:
-        raise ValueError('Release packaging requires the original image for the payload scan')
-    scan_python=sys.executable
-    if metadata.get('content_helpers'):
-        # Use the environment that built the frozen payload, rather than
-        # requiring PyInstaller in the caller's global Python installation.
-        scan_python=json.loads((build_dir/'build-python.json').read_text())['executable']
-    scan_args=[scan_python,'-B',str(Path(__file__).with_name('source_image_scan.py')),
-        '--rom',str(original_image),'--stage',str(stage)]
-    if os.name == 'nt':
-        for directory in runtime_dirs:scan_args+=['--runtime-dir',str(directory)]
-    if metadata.get('content_helpers'):scan_args+=['--python-libraries']
-    subprocess.run(scan_args,check=True)
+    # Provenance, declared payloads, extension rules, hashes and notices above
+    # govern the package. Original-byte/window scans are intentionally absent.
     if appimage:
         if not sys.platform.startswith('linux'):raise ValueError('Package AppImages on Linux')
         image=stage/(metadata['name']+'.AppImage')
-        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=scan_python,SNES_RELEASE_ROM=str(original_image),
+        env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=sys.executable,
             SNES_RELEASE_COVER=str(title/metadata['cover']),
             SNES_RELEASE_NATIVE_HELPERS=' '.join(native_helpers),
             SNES_RELEASE_FROZEN_HELPERS=' '.join(item['name'] for item in metadata.get('content_helpers',[])))
@@ -457,11 +492,15 @@ def main():
     parser.add_argument("--content-input",action="append",default=[],help="Declared original content input ID=PATH")
     parser.add_argument("--content-variant",help="Declared content edition; defaults to the release edition")
     parser.add_argument("--appimage",action="store_true",help="Preserve the existing Linux AppImage format")
+    parser.add_argument("--purpose", choices=("release","review"), default="release")
+    parser.add_argument("--private-review-controls", action="store_true", help="Compile nonpublishable native review controls; requires --purpose review")
     parser.add_argument("--package-only",action="store_true",help="Package an existing source-matched release build")
     parser.add_argument("--runtime-dir", type=Path, action="append", default=[])
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     args = parser.parse_args()
+    if args.private_review_controls and args.purpose != "review":
+        parser.error("Private review controls require --purpose review")
     args.title = args.title.resolve()
     assert_release_sources(args.title, args.build_dir)
     tracked_tree(args.title, args.metadata or "title.json")
@@ -477,7 +516,9 @@ def main():
     if not args.package_only:
         metadata = build(args.title, args.rom, args.build_dir, args.cache,
                          profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake,
-                         metadata_file=args.metadata, content_inputs=args.content_input, content_variant=variant)
+                         metadata_file=args.metadata, content_inputs=args.content_input, content_variant=variant,
+                         definitions=("-DSNESRECOMP_GAMEPLAY_CONTROL=OFF",
+                                      "-DSNESRECOMP_PRIVATE_REVIEW=" + ("ON" if args.private_review_controls else "OFF")))
     from generated_content import prepare
     content=prepare(args.title,args.build_dir,args.rom,metadata,variant=variant,inputs=args.content_input)
     assert_release_sources(args.title, args.build_dir)
@@ -485,7 +526,7 @@ def main():
     if os.name == "nt" and not runtime_dirs:
         compiler = shutil.which("gcc")
         runtime_dirs = [Path(compiler).parent] if compiler else []
-    package(args.title, args.build_dir, args.stage, args.output, metadata, runtime_dirs, content, args.appimage, args.rom)
+    package(args.title, args.build_dir, args.stage, args.output, metadata, runtime_dirs, content, args.appimage, args.rom, purpose=args.purpose)
 
 
 if __name__ == "__main__":

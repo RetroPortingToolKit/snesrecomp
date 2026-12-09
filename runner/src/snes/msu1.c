@@ -244,14 +244,8 @@ void msu1_init(void) {
     fflush(stdout);
 }
 
-static bool msu_file_exists(const char *path) {
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
-}
-
 void msu1_set_rom_path(const char *rom_path) {
-    if (g.opted_out || g.have_base || !rom_path || !*rom_path) return;
-    if (g.armed && !g.auto_base) return;   /* an explicit pack was selected */
+    if (!g.armed || g.opted_out || !g.auto_base || g.have_base || !rom_path || !*rom_path) return;
     char base[MSU1_PATH_MAX];
     strncpy(base, rom_path, sizeof(base) - 1);
     base[sizeof(base) - 1] = '\0';
@@ -262,21 +256,6 @@ void msu1_set_rom_path(const char *rom_path) {
     char *bsl = strrchr(base, '\\');
     if (bsl > sep) sep = bsl;
     if (dot && (!sep || dot > sep)) *dot = '\0';
-    if (!g.armed) {
-        /* Nothing asked for MSU-1: turn it on by itself only when the user
-         * has put "<rom base name>.msu" beside the ROM. */
-        char data[MSU1_PATH_MAX + 8];
-        snprintf(data, sizeof(data), "%s.msu", base);
-        if (!msu_file_exists(data)) {
-            size_t n = strlen(data);   /* also accept an upper-case suffix */
-            memcpy(data + n - 4, ".MSU", 4);
-            if (!msu_file_exists(data)) return;
-        }
-        g.armed = true;
-        g.auto_base = true;
-        printf("[MSU-1] enabled: found %s beside the ROM\n", data);
-        fflush(stdout);
-    }
     snprintf(g.base, sizeof(g.base), "%s", base);
     g.have_base = true;
 }

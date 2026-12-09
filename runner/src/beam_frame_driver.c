@@ -129,7 +129,7 @@ static uint32_t s_last_pc;
 
 /* Parked time: the beam, APU and coprocessors advance; the CPU does not. */
 static void advance_parked(uint64_t until) {
-  if (snes_irq_hw_timing()) s_last_pc = 0; /* no instruction ran: nothing to finish before an interrupt */
+  s_last_pc = 0; /* no instruction ran: nothing to finish before an interrupt */
   g_cpu.master_cycles = until;
   snes_refresh_exempt();
   snes_sync_master_clock_parked(g_snes, g_cpu.master_cycles);
@@ -201,7 +201,7 @@ static uint64_t wai_resume_clock(uint64_t done, uint64_t rise) {
  * where hardware resumes; the beam and coprocessors run on with it. */
 static void wai_wake(uint64_t rise) {
   s_wai_halted = false;
-  if (!snes_irq_hw_timing() || !s_wai_done) return;   /* the opt-in rules (snes.h) */
+  if (s_wai_done < BFD_WAI_TAIL_CLOCKS) return;
   const uint64_t at = wai_resume_clock(s_wai_done, rise);
   if (at > g_cpu.master_cycles) advance_parked(at);
 }
@@ -484,7 +484,7 @@ static void stop_after_nmi_enable(void) {
 
 /* The field's NMI line rises at H=BFD_NMI_LINE_CLOCKS of V=225. */
 static void wai_wake_for_nmi(void) {
-  if (!s_wai_halted || !snes_irq_hw_timing()) return;
+  if (!s_wai_halted) return;
   const bool at_field_start = g_snes->vPos == BFD_VBLANK_LINE && g_snes->hPos == 0;
   wai_wake(at_field_start ? g_snes->beamMasterLast + BFD_NMI_LINE_CLOCKS
                           : g_cpu.master_cycles);
@@ -572,11 +572,11 @@ static void run_frame_exact(void) {
     }
     /* A WAI that began with its line already up wakes now, not after a park
      * step. */
-    if (s_wai_halted && irq_line_asserted() && snes_irq_hw_timing())
+    if (s_wai_halted && irq_line_asserted())
       continue;
     if (g_cpu.master_cycles >= frame_end)
       break;
-    if (!s_wai_halted && snes_irq_hw_timing()) finish_irq_approach();
+    if (!s_wai_halted) finish_irq_approach();
     if (g_cpu.master_cycles >= frame_end)
       break;
     if (irq_wanted()) {
@@ -589,11 +589,10 @@ static void run_frame_exact(void) {
       cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
       continue;
     }
-    /* A parked CPU wakes where it sees the line. */
     const uint32_t match = snes_master_clocks_until_irq(g_snes);
     uint32_t to_irq = match;
     if (to_irq)
-      to_irq += snes_irq_hw_timing() ? SNES_IRQ_SEEN_DELAY : 1u;
+      to_irq += SNES_IRQ_SEEN_DELAY;
     if (to_irq == 0 || to_irq > BFD_MASTER_CYCLES_PER_LINE)
       to_irq = BFD_MASTER_CYCLES_PER_LINE;
     uint64_t next = g_cpu.master_cycles + to_irq;
@@ -720,7 +719,7 @@ static void run_frame_body(void) {
      * instruction, and the next delivery stacked a second interrupt frame on
      * top: Doom's bottom split DMAs from line 199 across V=225 (the forced-
      * blank borders exist to give it that time), so this was every field. */
-    if (s_wai_halted && irq_line_asserted() && snes_irq_hw_timing())
+    if (s_wai_halted && irq_line_asserted())
       continue;
     if (g_cpu.master_cycles >= frame_end)
       break;
@@ -795,7 +794,8 @@ void snes_beam_frame_driver_draw_ppu_frame_observed(
     /* A split is written in H-blank after its line is drawn, so the previous
      * line's entries take effect on this one. */
     ppu_rasterApplyLine(g_ppu, line - 1);
-    ppu_renderRasterLine(g_ppu, line);
+    if (!g_snes->disableRender || observer)
+      ppu_renderRasterLine(g_ppu, line);
     if (observer)
       observer(g_ppu, (unsigned)line, context);
   }

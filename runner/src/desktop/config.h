@@ -104,6 +104,7 @@ typedef struct Config {
   bool enable_audio;
   bool linear_filtering;
   bool blur_borders;   /* fill the bars beside the picture with a blur of it */
+  bool integer_scaling; /* Keep source rows equally tall, including custom views. */
   SnesHdSettings mode7; /* Local presentation; defaults to GPU 8x. */
   uint8 output_method;
   uint16 audio_freq;
@@ -282,6 +283,7 @@ bool ConfigDeadzoneMigrated(void);
  * device, and the caller falls back to the older EnableGamepadN spelling
  * rather than to the seeded default. player is 0 or 1. */
 bool ConfigHasPlayerSource(int player);
+bool ConfigHasWidescreen(void);
 /* Accept an empty preference or a 32-digit SDL GUID, canonicalized to lowercase.
  * Invalid input leaves the previous preference untouched. */
 bool ConfigSetPlayerGuid(int player, const char *value);
