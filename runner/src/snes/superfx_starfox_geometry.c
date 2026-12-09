@@ -37,6 +37,44 @@ static uint16_t geometry_sine(const SuperFx *f, uint16_t angle) {
   return (uint16_t)(low | ((uint16_t)high << 8));
 }
 
+static uint8_t geometry_depth_byte(const SuperFx *f, uint16_t address) {
+  const uint32_t offset = ((uint32_t)3u << 15) | (address & 0x7fffu);
+  return f->rom[offset & f->rom_mask];
+}
+
+bool superfx_starfox_init_material(SuperFxSemanticOutput *out,
+                                   uint8_t *depth_group) {
+  if (!out || !out->core || !depth_group || !out->core->ram ||
+      out->core->ram_size < 0x8000u || out->core->rambr != 0 ||
+      !out->core->rom || !out->core->rom_size) return false;
+  SuperFx *f = out->core;
+  f->rombr = 3;
+  const uint8_t depth_override = (uint8_t)geometry_word(f, 0x01a4);
+  uint16_t pointer = depth_override ? (uint16_t)(0x8f9au + 4u * (depth_override - 1u))
+                              : geometry_word(f, 0x0050);
+  const uint16_t z = geometry_word(f, 0x002a);
+  unsigned group = 3;
+  for (unsigned threshold = 0; threshold < 3; ++threshold) {
+    const uint16_t distance = (uint16_t)geometry_depth_byte(f, pointer) << 8;
+    pointer = (uint16_t)(pointer - 1u);
+    if ((uint16_t)(distance + z) & 0x8000u) {
+      group = threshold;
+      break;
+    }
+  }
+  geometry_store(out, 0x004c, (uint16_t)(0x8b2au + 0x18u * group));
+  geometry_store(out, 0x0052, (uint16_t)(geometry_word(f, 0x004e) + 32u * group));
+  /* Each source DEC R14 requests the following threshold byte. Its buffer
+   * finishes during the remaining selection/publication code, even on the
+   * earliest branch; preserve the completed value and actual pointer. */
+  f->r[14].data = pointer;
+  f->romdr = geometry_depth_byte(f, pointer);
+  f->romcl = 0;
+  f->sfr &= (uint16_t)~(1u << 6);
+  *depth_group = (uint8_t)group;
+  return true;
+}
+
 bool superfx_starfox_build_transform(SuperFxSemanticOutput *out,
                                      SuperFxStarFoxTransform *transform) {
   if (!out || !out->core || !transform || !out->core->ram ||
@@ -207,4 +245,59 @@ SuperFxStarFoxPoint superfx_starfox_camera_point(
     (int16_t)geometry_signed((uint16_t)((uint16_t)rotated.x + t->translation[0])),
     (int16_t)geometry_signed((uint16_t)((uint16_t)rotated.y + t->translation[1])),
     (int16_t)geometry_signed((uint16_t)((uint16_t)rotated.z + t->translation[2]))};
+}
+
+static uint16_t geometry_divide(uint32_t numerator, uint16_t divisor) {
+  /* Original approximate divider halves BOTH operands when either has its
+   * top bit set; odd-divisor truncation is observable source behavior. */
+  if ((numerator & UINT32_C(0x80000000)) || (divisor & 0x8000u)) {
+    numerator >>= 1;
+    divisor >>= 1;
+  }
+  return divisor ? (uint16_t)(numerator / divisor) : 0xffffu;
+}
+
+static uint16_t geometry_magnitude(int16_t value) {
+  return value < 0 ? (uint16_t)(0u - (uint16_t)value) : (uint16_t)value;
+}
+
+bool superfx_starfox_project_point(
+    SuperFxStarFoxPoint camera, int16_t vanish_x, int16_t vanish_y,
+    const SuperFxStarFoxProjectionBounds *bounds,
+    SuperFxStarFoxProjectedPoint *projected) {
+  if (!bounds || !projected) return false;
+  const bool behind = camera.z < 0;
+  uint16_t depth = geometry_magnitude(camera.z);
+  if (!depth) depth = 1;
+  const uint16_t mx = geometry_magnitude(camera.x), my = geometry_magnitude(camera.y);
+  const bool swapped = my > mx;
+  const uint16_t dominant = swapped ? my : mx, minor = swapped ? mx : my;
+  uint16_t pd, pm;
+  if ((dominant >> 8) >= depth) {
+    pd = 0x3fff;
+    pm = geometry_divide((uint32_t)minor * 0x3fffu, dominant);
+  } else {
+    const uint16_t d = geometry_divide((uint32_t)dominant << 8, depth);
+    const uint16_t m = geometry_divide((uint32_t)minor << 8, depth);
+    pd = d <= 0x3fffu ? d : 0x3fff;
+    /* The middle source saturation rescales its two INTEGER quotients,
+     * preserving both roundings rather than using a fresh floating ratio. */
+    pm = d <= 0x3fffu ? m : geometry_divide((uint32_t)m * 0x3fffu, d);
+  }
+  const uint16_t px = swapped ? pm : pd, py = swapped ? pd : pm;
+  const uint16_t rx = ((camera.x < 0) != behind) ? (uint16_t)(0u - px) : px;
+  const uint16_t ry = ((camera.y < 0) != behind) ? (uint16_t)(0u - py) : py;
+  projected->relative_x = (int16_t)geometry_signed(rx);
+  projected->relative_y = (int16_t)geometry_signed(ry);
+  projected->x = (int16_t)geometry_signed((uint16_t)(rx + (uint16_t)vanish_x));
+  projected->y = (int16_t)geometry_signed((uint16_t)(ry + (uint16_t)vanish_y));
+  const unsigned xcode = projected->x <= bounds->left ? 1u :
+      projected->x <= bounds->right ? 0u : 2u;
+  const unsigned ycode = projected->y <= bounds->top ? 1u :
+      projected->y <= bounds->bottom ? 0u : 2u;
+  projected->outcode = (uint8_t)((behind ? 16u : 0u) + xcode * 4u + ycode);
+  projected->packed_outcode = (uint16_t)(projected->outcode |
+      ((uint16_t)(31u ^ projected->outcode) << 8));
+  projected->behind = behind;
+  return true;
 }

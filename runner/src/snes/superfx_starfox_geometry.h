@@ -22,6 +22,10 @@ typedef struct SuperFxStarFoxTransform {
   bool small8;
 } SuperFxStarFoxTransform;
 
+/* Set the current object's real depth/material pointers. The provider has
+ * already selected its normal/shadow object flags. */
+bool superfx_starfox_init_material(SuperFxSemanticOutput *out,
+                                   uint8_t *depth_group);
 /* Build original per-object matrix/scale from the provider's actual private
  * record scratch and live image/world matrix. No presentation interpolation. */
 bool superfx_starfox_build_transform(SuperFxSemanticOutput *out,
@@ -39,5 +43,24 @@ bool superfx_starfox_transform_block(
 
 SuperFxStarFoxPoint superfx_starfox_camera_point(
     const SuperFxStarFoxTransform *transform, SuperFxStarFoxPoint rotated);
+
+typedef struct SuperFxStarFoxProjectionBounds {
+  int16_t left, right, top, bottom;
+} SuperFxStarFoxProjectionBounds;
+
+typedef struct SuperFxStarFoxProjectedPoint {
+  int16_t x, y;
+  int16_t relative_x, relative_y;
+  uint8_t outcode;
+  uint16_t packed_outcode; /* original(31^outcode) highbyte, outcode lowbyte */
+  bool behind;
+} SuperFxStarFoxProjectedPoint;
+
+/* Whole original signed projection9263..9428 as semantic math. Preserves
+ * integer division normalization/saturation and the low-bound equality rule. */
+bool superfx_starfox_project_point(
+    SuperFxStarFoxPoint camera, int16_t vanish_x, int16_t vanish_y,
+    const SuperFxStarFoxProjectionBounds *bounds,
+    SuperFxStarFoxProjectedPoint *projected);
 
 #endif
