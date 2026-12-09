@@ -187,6 +187,27 @@ without LTO. With it, the same edit took 0.7-0.8 s, and editing one large
 generated bank rebuilt in 1.9-2.6 s against 3.7-4.1 s without LTO; the cache
 held 33 MB. GCC and MSVC are unmeasured, so `AUTO` leaves them off.
 
+`SNESRECOMP_PGO` adds profile-guided optimization on top, opt-in and Clang
+only, for release packaging. Configure one build folder with
+`-DSNESRECOMP_PGO=GENERATE` and play or replay that instrumented build; every
+run adds counts to `<build>/pgo-raw/*.profraw`. Merge them with
+`llvm-profdata merge -o game.profdata <build>/pgo-raw/*.profraw` and configure
+the release folder with `-DSNESRECOMP_PGO=<path>/game.profdata`. A profile
+belongs to one game and one regen: regenerate and you train again (Clang warns
+about out-of-date functions). Measured on six titles with ThinLTO and the
+timing horizon on (Clang 22, MinGW, `ld.lld`), each trained on input it was
+not timed on: Chrono Trigger, Kirby Super Star, Mega Man X, Super Mario Kart
+and Super Mario World on a seeded 6,000-frame random-button script, then timed
+on the 3,000-frame boot script; FFMQ on its point 10000 and 100000 runs, then
+timed on point 110000. Main-thread CPU, 12 interleaved runs each, medians: Kirby
+Super Star -22%, Super Mario Kart -16%, Chrono Trigger -16%, Super Mario World
+-16%, FFMQ -15% and Mega Man X -14%. PGO was faster in all 72 pairs, and WRAM
+and the end-of-run state matched the non-PGO build in every title. Trained on
+the timed input itself the results were similar (-10% to -20%), so the gain did
+not depend on the training matching the play. Code the training never ran is
+optimized as cold, so train on play that reaches the parts of the game that
+matter.
+
 Run-ahead saves and loads a whole-machine snapshot every displayed frame, and
 rewind saves one every six. On a beam-frame-driver title 921,720 of the
 snapshot's 1,246,799 bytes (FFMQ) are the PPU raster journal: two fields of

@@ -245,6 +245,42 @@ unset(_snesrecomp_lto_cache)
 unset(_snesrecomp_lto_flags)
 unset(_snesrecomp_lto_flag)
 unset(_snesrecomp_lto_lld)
+
+# Profile-guided optimization, opt-in, Clang only. Two builds:
+#   1. -DSNESRECOMP_PGO=GENERATE: an instrumented build. Play or replay it
+#      (headless and unpaced is fine); each run adds counts to
+#      <build>/pgo-raw/*.profraw.
+#   2. llvm-profdata merge -o game.profdata <build>/pgo-raw/*.profraw, then
+#      -DSNESRECOMP_PGO=<path>/game.profdata in the release build folder.
+# A profile belongs to one game and one regen: after regenerating, train
+# again (Clang's out-of-date warnings say so). Train on gameplay that covers
+# the game broadly. Measured 2026-12-08 on six titles, on top of ThinLTO:
+# trained on one input, timed on another: 14-22% less main-thread CPU, WRAM
+# identical (docs/PERFORMANCE.md).
+set(SNESRECOMP_PGO "" CACHE STRING
+    "Profile-guided optimization: empty (off), GENERATE, or a merged .profdata path")
+if(SNESRECOMP_PGO)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "SNESRECOMP_PGO needs Clang (this is ${CMAKE_C_COMPILER_ID})")
+    endif()
+    if(SNESRECOMP_PGO STREQUAL "GENERATE")
+        set(_snesrecomp_pgo_flag "-fprofile-generate=${CMAKE_BINARY_DIR}/pgo-raw")
+        message(STATUS "SNES PGO: instrumented build; runs write ${CMAKE_BINARY_DIR}/pgo-raw/*.profraw")
+    else()
+        get_filename_component(_snesrecomp_pgo_path "${SNESRECOMP_PGO}" ABSOLUTE)
+        if(NOT EXISTS "${_snesrecomp_pgo_path}")
+            message(FATAL_ERROR "SNESRECOMP_PGO: no profile at ${_snesrecomp_pgo_path} "
+                "(merge one with llvm-profdata, or use GENERATE)")
+        endif()
+        set(_snesrecomp_pgo_flag "-fprofile-use=${_snesrecomp_pgo_path}")
+        add_compile_options(-Wno-profile-instr-unprofiled)
+        message(STATUS "SNES PGO: optimizing with ${_snesrecomp_pgo_path}")
+    endif()
+    add_compile_options(${_snesrecomp_pgo_flag})
+    add_link_options(${_snesrecomp_pgo_flag})
+    unset(_snesrecomp_pgo_flag)
+    unset(_snesrecomp_pgo_path)
+endif()
 include(${SNESRECOMP_RUNNER_ROOT}/dsp1_backend.cmake)
 # The framework checkout itself (runner/..). Derived, not taken from the
 # caller's SNESRECOMP_ROOT: that one is the includer's own spelling and a
