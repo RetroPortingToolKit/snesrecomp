@@ -5476,6 +5476,13 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_ppu_render_flags = g_config.new_renderer * kPpuRenderFlags_NewRenderer |
     g_config.no_sprite_limits * kPpuRenderFlags_NoSpriteLimits;
 
+  /* RecompLauncher's Big Picture mode (a controller on the couch) starts the
+   * game full screen for this run; its desktop mode keeps the player's choice. */
+  {
+    const char *rl_mode = getenv("RECOMPLAUNCHER_MODE");
+    if (rl_mode && strcmp(rl_mode, "bigpicture") == 0 && g_config.fullscreen == 0)
+      g_config.fullscreen = 1;
+  }
   if (capture_mode) {
     g_config.fullscreen = 0;
     g_win_flags = SDL_WINDOW_HIDDEN;
