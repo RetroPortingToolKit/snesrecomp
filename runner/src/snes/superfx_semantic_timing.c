@@ -1,6 +1,7 @@
 #include "superfx_semantic_timing.h"
 #include "superfx_starfox_hud.h"
 #include "superfx_starfox_geometry.h"
+#include "superfx_starfox_material.h"
 
 #include <limits.h>
 #include <string.h>
@@ -201,6 +202,353 @@ bool superfx_semantic_timing_project_fast_batch(
   /* A hot8B57 line can retain d-4h of this final shape-pointer request;
    * a cold line fills before the following face-handoff observation. */
   return fetch_span(t, 0x8af2, 3) && fetch_span(t, 0x8b57, 1);
+}
+
+/* Whole original BSP collection and replay. Source-derived phase summaries;
+ * no ISA execution or asset parser. The existing decoder supplies commands.
+ * All list/stack accesses use live private RAM:0B02 overlaps projected
+ * endpoints144+, and a replayed face may change a later list word or0056.
+ * UNBUILT source proposal; include declarations in semantic_timing.h. */
+typedef struct BspTimingContext {
+  const SuperFxBspTimingCallbacks *cb;
+  void *context;
+  uint16_t sp;
+  uint32_t remaining;
+} BspTimingContext;
+
+static bool bsp_store(SuperFxSemanticTiming *t, BspTimingContext *b,
+                      uint16_t address, uint16_t value) {
+  return publish_word(t) && b->cb->store_word(b->context, address, value);
+}
+
+static bool bsp_read(SuperFxSemanticTiming *t, BspTimingContext *b,
+                     uint16_t address, uint16_t *value) {
+  return advance(t, t->ram_wait) &&
+      b->cb->read_word(b->context, address, value);
+}
+
+static bool bsp_push(SuperFxSemanticTiming *t, BspTimingContext *b,
+                     uint16_t value) {
+  if (!bsp_store(t, b, b->sp, value)) return false;
+  b->sp = (uint16_t)(b->sp + 2u);
+  return true;
+}
+
+static bool bsp_pop(SuperFxSemanticTiming *t, BspTimingContext *b,
+                    uint16_t *value) {
+  b->sp = (uint16_t)(b->sp - 2u);
+  return bsp_read(t, b, b->sp, value);
+}
+
+/* entry is the already-prefetched plain POP_PC body. Return contents are
+ * read from actual RAM; an unsupported modified continuation declines before
+ * publication, rather than treating a saved expected word as authoritative. */
+static bool bsp_return(SuperFxSemanticTiming *t, BspTimingContext *b,
+                       uint16_t entry, uint16_t expected) {
+  uint16_t actual;
+  return fetch_span(t, (uint16_t)(entry + 1u), 4) &&
+      bsp_pop(t, b, &actual) && actual == expected &&
+      fetch_span(t, actual, 1);
+}
+
+/* Common original append:ALT1/LMS1 bspptr;STW1;INC1;INC1;
+ * ALT2/SMS1 bspptr. Entry is8B96 (leaf) or8BEC (visible node). */
+static bool bsp_append(SuperFxSemanticTiming *t, BspTimingContext *b,
+                       uint16_t entry, uint16_t batch) {
+  uint16_t pointer;
+  return fetch_span(t, (uint16_t)(entry + 1u), 3) &&
+      bsp_read(t, b, 0x0056, &pointer) &&
+      fetch_span(t, (uint16_t)(entry + 4u), 1) &&
+      bsp_store(t, b, pointer, batch) &&
+      fetch_span(t, (uint16_t)(entry + 5u), 5) &&
+      bsp_store(t, b, 0x0056, (uint16_t)(pointer + 2u));
+}
+
+static bool bsp_collect(SuperFxSemanticTiming *t, BspTimingContext *b,
+                        uint16_t address, uint16_t consume,
+                        uint16_t return_pc, unsigned depth) {
+  /* Finite decoded-data/depth bounds protect host preparation. A decline is
+   * a counted unsupported whole job; it is never a ban on writable mods. */
+  if (depth > 64u) return false;
+next_command:
+  if (!b->remaining) return false;
+  --b->remaining;
+  SuperFxBspTimingCommand c;
+  if (!b->cb->command(b->context, address, &c) ||
+      !superfx_semantic_timing_shape_command(t, consume, c.opcode)) return false;
+  const uint32_t d = bus_cost(t);
+  switch (c.opcode) {
+    case 0x00: {
+      uint16_t actual;
+      b->sp = (uint16_t)(b->sp - 2u);
+      return b->cb->finish_pixels(b->context) &&
+          b->cb->read_word(b->context, b->sp, &actual) && actual == return_pc &&
+          superfx_semantic_timing_finish_object(t, actual);
+    }
+    case 0x40:
+      return bsp_return(t, b, 0x8b9f, return_pc);
+    case 0x48:
+      return bsp_return(t, b, 0x86e7, return_pc);
+    case 0x44:
+      /* GETB low;INC14;ALT1/GETBH;ADD14. The high byte follows INC14. */
+      if (!fetch_span(t, 0x8b92, 1) || !advance(t, t->rom_wait) ||
+          !fetch_span(t, 0x8b93, 1)) return false;
+      t->rom_wait = d;
+      if (!fetch_span(t, 0x8b94, 2) || !advance(t, t->rom_wait) ||
+          !fetch_span(t, 0x8b96, 1) ||
+          !bsp_append(t, b, 0x8b96, c.face_batch)) return false;
+      return bsp_return(t, b, 0x8b9f, return_pc);
+    case 0x28:
+      break;
+    default:
+      return false;
+  }
+
+  /* Shared node visibility-index read and LDB of the actual0E72 cache byte.
+   * Its sign, supplied by the same live output path, selects both traversal
+   * and this source phase. No host geometric visibility estimate is used. */
+  if (!fetch_span(t, 0x8ba5, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8ba6, 1)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0x8ba7, 6) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8bad, 5) ||
+      !fetch_span(t, c.visible ? 0x8bd0 : 0x8bb2, 1)) return false;
+
+  if (!c.visible) {
+    /* Preserve the alternate-slot cursor before optional alternate call. */
+    if (!fetch_span(t, 0x8bb3, 1)) return false;
+    t->rom_wait = d;
+    if (!fetch_span(t, 0x8bb4, 1)) return false;
+    t->rom_wait = d;
+    if (!fetch_span(t, 0x8bb5, 2) ||
+        !bsp_push(t, b, (uint16_t)(address + 4u)) ||
+        !fetch_span(t, 0x8bb7, 3) || !advance(t, t->rom_wait) ||
+        !fetch_span(t, 0x8bba, 3) ||
+        !fetch_span(t, c.has_alternate ? 0x8bbd : 0x8bc8, 1)) return false;
+    if (c.has_alternate) {
+      if (!fetch_span(t, 0x8bbe, 2)) return false;
+      t->rom_wait = d;
+      if (!fetch_span(t, 0x8bc0, 4) || !bsp_push(t, b, 0x8bc7) ||
+          !fetch_span(t, 0x8bc4, 2) ||
+          !bsp_collect(t, b, c.alternate, 0x8bc5, 0x8bc7, depth + 1u) ||
+          !fetch_span(t, 0x8bc8, 1)) return false;
+      t->rom_wait = d; /* Returned INC14 is executed again. */
+    }
+    uint16_t alternate_slot;
+    if (!fetch_span(t, 0x8bc9, 4) ||
+        !bsp_pop(t, b, &alternate_slot)) return false;
+    t->rom_wait = d; /* TO14/LDW overwrites the ROM cursor. */
+    if (!fetch_span(t, 0x8bcd, 1)) return false;
+    t->rom_wait = d; /* Skip alternate byte with INC14. */
+    address = (uint16_t)(alternate_slot + 1u);
+    consume = 0x8bcd;
+    goto next_command; /* Source tail dispatch does not consume stack depth. */
+  }
+
+  /* Visible:fallthrough call, append own face pointer, alternate tailcall. */
+  if (!fetch_span(t, 0x8bd1, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8bd2, 1)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0x8bd3, 2) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8bd5, 3)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0x8bd8, 2) ||
+      !bsp_push(t, b, (uint16_t)(address + 4u)) ||
+      !fetch_span(t, 0x8bda, 3)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0x8bdd, 2) || !bsp_push(t, b, c.face_batch) ||
+      !fetch_span(t, 0x8bdf, 6) || !bsp_push(t, b, 0x8be8) ||
+      !fetch_span(t, 0x8be5, 2) ||
+      !bsp_collect(t, b, c.fallthrough, 0x8be6, 0x8be8, depth + 1u) ||
+      !fetch_span(t, 0x8be9, 1)) return false;
+  t->rom_wait = d; /* Returned INC14 is executed again. */
+  uint16_t batch, alternate_slot;
+  if (!fetch_span(t, 0x8bea, 3) || !bsp_pop(t, b, &batch) ||
+      !bsp_append(t, b, 0x8bec, batch) ||
+      !fetch_span(t, 0x8bf6, 4) ||
+      !bsp_pop(t, b, &alternate_slot)) return false;
+  /* The cached decoded alternate describes this exact source data slot.
+   * If an aliased source write changed its saved cursor, that new data path
+   * needs fresh decoding; never use the old has_alternate decision. */
+  if (alternate_slot != (uint16_t)(address + 4u)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0x8bfa, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8bfb, 3) ||
+      !fetch_span(t, c.has_alternate ? 0x8bfe : 0x8c03, 1)) return false;
+  if (!c.has_alternate) return bsp_return(t, b, 0x8c03, return_pc);
+  if (!fetch_span(t, 0x8bff, 2)) return false;
+  t->rom_wait = d;
+  address = c.alternate;
+  consume = 0x8c00;
+  goto next_command;
+}
+
+bool superfx_semantic_timing_bsp(
+    SuperFxSemanticTiming *t, uint16_t root, uint16_t *stack_pointer,
+    uint32_t command_budget, const SuperFxBspTimingCallbacks *cb, void *context) {
+  if (!t || !t->valid || t->pbr != 1 || !stack_pointer || !command_budget ||
+      !cb || !cb->command || !cb->read_word || !cb->store_word ||
+      !cb->finish_pixels || !cb->face_batch) return false;
+  BspTimingContext b = {cb, context, *stack_pointer, command_budget};
+  if (!fetch_span(t, 0x8b82, 6) || !bsp_store(t, &b, 0x0056, 0x0b02) ||
+      !fetch_span(t, 0x8b88, 4) || !bsp_push(t, &b, 0x8c08) ||
+      !fetch_span(t, 0x8b8c, 3)) goto incomplete;
+  rebase_cache(t, 0x8b80);
+  if (!bsp_collect(t, &b, root, 0x8b8e, 0x8c08, 0) ||
+      !fetch_span(t, 0x8c09, 4)) goto incomplete;
+  uint16_t pointer;
+  if (!bsp_read(t, &b, 0x0056, &pointer) ||
+      !fetch_span(t, 0x8c0d, 1) || !bsp_store(t, &b, pointer, 0) ||
+      !fetch_span(t, 0x8c0e, 6) ||
+      !bsp_store(t, &b, 0x0056, 0x0b02)) goto incomplete;
+
+  /* Replay reads the actual list afresh every iteration. This is essential
+   * when face output/list/stack addresses alias; no immutable batch vector. */
+  for (;;) {
+    uint16_t batch;
+    if (!b.remaining) goto incomplete;
+    --b.remaining;
+    if (!fetch_span(t, 0x8c14, 3) ||
+        !bsp_read(t, &b, 0x0056, &pointer) ||
+        !fetch_span(t, 0x8c17, 2) ||
+        !bsp_read(t, &b, pointer, &batch)) goto incomplete;
+    t->rom_wait = bus_cost(t); /* TO14/LDW1. */
+    if (!fetch_span(t, 0x8c19, 5) ||
+        !bsp_store(t, &b, 0x0056, (uint16_t)(pointer + 2u)) ||
+        !fetch_span(t, 0x8c1e, 4) ||
+        !fetch_span(t, batch ? 0x8c22 : 0x8c2d, 1)) goto incomplete;
+    if (!batch) {
+      uint16_t actual;
+      if (!fetch_span(t, 0x8c2e, 3) ||
+          !fetch_span(t, 0x8ebc, 1) ||
+          !cb->finish_pixels(context)) goto incomplete;
+      /* The BSP command's8C08 and replay8C29 returns are already popped.
+       * The original object-stream marker8EBC remains:FinishModel performs
+       * RPIX and returns to itself once before8456's final outer return. */
+      b.sp = (uint16_t)(b.sp - 2u);
+      if (!cb->read_word(context, b.sp, &actual) || actual != 0x8ebc ||
+          !superfx_semantic_timing_finish_object(t, actual)) goto incomplete;
+      *stack_pointer = b.sp;
+      return true;
+    }
+    if (!fetch_span(t, 0x8c23, 3) || !bsp_push(t, &b, 0x8c29) ||
+        !fetch_span(t, 0x8c26, 2)) goto incomplete;
+    const uint64_t before = t->clocks;
+    if (!cb->face_batch(context, t, batch, &b.sp) || !t->valid ||
+        t->pbr != 1 || t->clocks <= before ||
+        !fetch_span(t, 0x8c2a, 1)) goto incomplete;
+    t->rom_wait = bus_cost(t); /* Returned INC14 executes again. */
+    if (!fetch_span(t, 0x8c2b, 2) ||
+        !fetch_span(t, 0x8c13, 1)) goto incomplete;
+  }
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+/* Include superfx_starfox_material.h. Whole904F..9199 material operation,
+ * not a descriptor/ISA interpreter. The existing semantic output supplies
+ * nested animation selections and the final material/light branch.
+ * UNBUILT source-derived closed forms, actual retail331-byte footprint. */
+bool superfx_semantic_timing_material(
+    SuperFxSemanticTiming *t, const SuperFxStarFoxMaterialStep *steps,
+    uint32_t count, const SuperFxStarFoxMaterial *m, uint16_t return_pc) {
+  if (!t || !t->valid || t->pbr != 1 || !m || return_pc != 0x8d59 ||
+      m->shape_bank >= 0x40u ||
+      !matrix_code_uncached(t, 0x904f, 0x9199)) return false;
+  const bool shadow = (m->source_flags & 0x2000u) &&
+                      !(m->source_flags & 0x1000u);
+  uint64_t bytes, requests, stores, products = 0;
+  if (shadow) {
+    if (count || m->kind != kSuperFxMaterialShadow) return false;
+    /*38encoded prefix/shadow bytes +9common footer bytes. Final MOV14
+     * issues one ROM request; two original word publications serialize. */
+    bytes = 47; requests = 1; stores = 2;
+  } else {
+    if (!steps || !count || count > 32768u ||
+        m->kind == kSuperFxMaterialShadow) return false;
+    /* Common prefix13 or20, colour/table selection12, terminal descriptor
+     * read/classification11, common footer9. Each animated descriptor adds
+     * one complete34-byte selection (11+5+18), with three R14 requests:
+     * descriptor highbyte, animation-count address, selected-frame address.
+     * The final descriptor contributes one highbyte request; initial colour
+     * table selection and final shape-pointer restoration contribute oneeach.
+     * Actual frame values do not change this complete animation phase. */
+    bytes = (m->source_flags & 0x2000u) ? 20u : 13u;
+    bytes += 12u + 11u + 9u;
+    requests = 3; stores = 2;
+    for (uint32_t i = 0; i + 1u < count; ++i) {
+      if ((steps[i].descriptor & 0xc000u) != 0x8000u) return false;
+      bytes += 34u;
+      requests += 3u;
+    }
+    const uint16_t descriptor = steps[count - 1u].descriptor;
+    if (descriptor != m->descriptor ||
+        (descriptor & 0xc000u) == 0x8000u) return false;
+    if ((descriptor & 0xc000u) == 0xc000u) {
+      if (m->kind != kSuperFxMaterialSmooth) return false;
+      bytes += 5u + 25u; /* second sign test + whole smooth publication */
+    } else if (descriptor & 0x4000u) {
+      if (m->kind != kSuperFxMaterialTexture ||
+          m->high_texture_nibble != ((descriptor & 0x80u) != 0)) return false;
+      /* Positive choice16 (includes DEC0), nibble test5, optional high mode6,
+       * complete texture descriptor/data/bank/coordinates58. Seven R14
+       * requests, four further word publications and one unsigned8 product. */
+      bytes += 16u + 5u + 58u;
+      requests += 7u; stores += 4u; products = 1;
+      if (m->high_texture_nibble) { bytes += 6u; ++stores; }
+    } else {
+      bytes += 15u; /* positive untextured choice skips the DEC0 byte */
+      const uint8_t type = (uint8_t)(descriptor >> 8);
+      if (type == 63u) {
+        if (m->kind != kSuperFxMaterialFlat) return false;
+        bytes += 16u; /*9fixed test +4long branch +3COLR*/
+      } else if (type == 62u) {
+        if (m->kind != kSuperFxMaterialDepth) return false;
+        bytes += 26u; /*9fixed test +5depth test +12depth lookup*/
+        ++requests;
+      } else {
+        if (m->kind != kSuperFxMaterialDiffuse ||
+            m->light_enabled != ((m->source_flags & 0x8000u) != 0)) return false;
+        /*9fixed test +5depth test +4long branch +12light-enabled test. */
+        bytes += 30u;
+        if (!m->light_enabled) {
+          bytes += 3u; /* source uses the type byte directly for COLR */
+        } else {
+          if (m->light_clamp < -1 || m->light_clamp > 1) return false;
+          /* Whole shadetable/normal-dot body52, actual clamp5/7/9,
+           * then13bytes of intensity-indexed lookup and bank selection.
+           * Seven R14 requests:shadeptr/highbyte, source normalptr, three
+           * normal advances, final shaded-colour pointer. Three signed8
+           * products; no full-precision or host-normal lighting substitute. */
+          bytes += 52u + (m->light_clamp < 0 ? 5u :
+                          m->light_clamp > 0 ? 9u : 7u) + 13u;
+          requests += 7u; products = 3;
+        }
+      }
+    }
+  }
+  const uint64_t d = bus_cost(t);
+  const uint64_t multiply = (t->cfgr & 0x20u) ? 0u : cache_cost(t);
+  /* Every source fetch here is uncached. A newly issued R14 request is
+   * synchronized by the next ROM code fetch, costing exactlyd beforethat
+   * fetch. Word low->high serialization addsd; the subsequent code fetch
+   * retires the pending highbyte before another publication/read. All source
+   * stores are >=9uncached footer fetches before return, leaving no residual.
+   * The entry904F byte was already prefetched, so bytes-1 remain here;
+   * the actual caller fetch (possibly cached under BSP8B80) is separate. */
+  if (!advance(t, t->rom_wait) ||
+      !advance(t, (bytes - 1u + requests + stores) * d + products * multiply))
+    goto incomplete;
+  t->rom_wait = t->ram_wait = 0;
+  t->rombr = m->shape_bank;
+  t->colr = m->colr;
+  t->por = m->por;
+  if (!fetch_span(t, return_pc, 1)) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
 }
 
 static bool timing_hud_rotation(SuperFxSemanticTiming *t, uint16_t return_pc) {
@@ -1108,6 +1456,42 @@ bool superfx_semantic_timing_projection_outcodes(
 
 static uint16_t magnitude_word(int16_t value) {
   return value < 0 ? (uint16_t)(0u - (uint16_t)value) : (uint16_t)value;
+}
+
+bool superfx_semantic_timing_divide_signed(SuperFxSemanticTiming *t,
+                                           int32_t numerator, int16_t divisor,
+                                           uint16_t return_pc) {
+  if (!t || !t->valid || t->pbr != 1) return false;
+  const bool negative_n = numerator < 0, negative_d = divisor < 0;
+  const uint32_t magnitude_n = negative_n ? 0u - (uint32_t)numerator
+                                        : (uint32_t)numerator;
+  const uint16_t magnitude_d = magnitude_word(divisor);
+  if (magnitude_d && (magnitude_n >> 16) >= magnitude_d) return false;
+  const uint16_t quotient = magnitude_d ? (uint16_t)(magnitude_n / magnitude_d)
+                                        : 0xffffu;
+  const uint32_t failures = 16u - popcount32(quotient);
+  if (!fetch_span(t, 0x814e, 1)) return false;
+  rebase_cache(t, 0x8140);
+  if (!fetch_span(t, 0x814f, 9) ||
+      !fetch_span(t, negative_d ? 0x8158 : 0x8159, 1) ||
+      (negative_d && !fetch_span(t, 0x8159, 1)) ||
+      !fetch_span(t, 0x815a, 4) ||
+      !fetch_span(t, negative_n ? 0x815e : 0x8162, 1) ||
+      (negative_n && !fetch_span(t, 0x815f, 4)) ||
+      !fetch_span(t, 0x8163, 8)) return false;
+  /* Whole restoring division: successful subtraction executes8source bytes,
+   * failed subtraction9. The prefetched initial816A is replaced by the last
+   * iteration's next-opcode fetch on8170's line. Only a successful final
+   * bit executes the three-byte BRA/NOP exit after LOOP stopped looping.
+   * No data request/store occurs anywhere in this fixed semantic operation. */
+  if (!fetch_line_count(t, 0x8160, 95u - 2u * failures) ||
+      !fetch_line_count(t, 0x8170, 33u + 3u * failures +
+                                         ((quotient & 1u) ? 3u : 0u)) ||
+      !fetch_span(t, 0x817b, 4) ||
+      !fetch_span(t, negative_n != negative_d ? 0x817f : 0x8181, 1) ||
+      ((negative_n != negative_d) && !fetch_span(t, 0x8180, 2)) ||
+      !fetch_span(t, 0x8182, 1)) return false;
+  return fetch_span(t, return_pc, 1);
 }
 
 bool superfx_semantic_timing_project_point(
@@ -2289,7 +2673,9 @@ static bool object_lighting_and_stream_init(SuperFxSemanticTiming *t,
       fetch_span(t, 0x86e3, 2);
 }
 
-static bool object_finish_phase(SuperFxSemanticTiming *t, uint16_t return_pc) {
+bool superfx_semantic_timing_finish_object(SuperFxSemanticTiming *t,
+                                          uint16_t return_pc) {
+  if (!t || !t->valid || t->pbr != 1) return false;
   return fetch_span(t, 0x8ebd, 6) && flush_pixel(t, 1) && flush_pixel(t, 0) &&
       advance(t, (uint64_t)planes(t) * bus_cost(t)) &&
       fetch_span(t, 0x8ec3, 6) && advance(t, t->ram_wait) &&
@@ -2306,7 +2692,8 @@ bool superfx_semantic_timing_object8456(
   const uint64_t before = t->clocks;
   if (!callee(context, t, kSuperFxObjectPointFaceStreams) || !t->valid ||
       t->pbr != 1 || t->clocks <= before) goto incomplete;
-  if (!object_finish_phase(t, in->shadow ? 0x8466 : 0xaf6c)) goto incomplete;
+  if (!superfx_semantic_timing_finish_object(t, in->shadow ? 0x8466 : 0xaf6c))
+    goto incomplete;
   if (in->shadow &&
       (!fetch_span(t, 0x8467, 4) || !advance(t, t->ram_wait) ||
        !fetch_span(t, 0xaf6c, 1))) goto incomplete;
@@ -2326,6 +2713,81 @@ static bool point_command_dispatch(SuperFxSemanticTiming *t, uint16_t consume,
   t->rom_wait = bus_cost(t);
   return fetch_span(t, (uint16_t)(opcode + 1u), 3) &&
       fetch_span(t, target, 1);
+}
+
+bool superfx_semantic_timing_shape_command(SuperFxSemanticTiming *t,
+                                           uint16_t consume, uint8_t command) {
+  if (!t || !t->valid || t->pbr != 1) return false;
+  uint16_t target;
+  switch (command) {
+    case 0x00: target = 0x8ebc; break;
+    case 0x04: target = 0x8938; break;
+    case 0x08: case 0x4c: target = 0x8709; break;
+    case 0x0c: target = 0x8a4b; break;
+    case 0x10: target = 0x8c31; break;
+    case 0x14: target = 0x8d14; break;
+    case 0x18: case 0x24: case 0x2c: case 0x48: target = 0x86e7; break;
+    case 0x1c: target = 0x86ec; break;
+    case 0x20: target = 0x8700; break;
+    case 0x28: target = 0x8ba4; break;
+    case 0x30: target = 0x919a; break;
+    case 0x34: target = 0x8790; break;
+    case 0x38: target = 0x89af; break;
+    case 0x3c: target = 0x8b81; break;
+    case 0x40: target = 0x8b9f; break;
+    case 0x44: target = 0x8b91; break;
+    case 0x50: target = 0x8ca2; break;
+    case 0x54: target = 0x8c8f; break;
+    default: t->valid = false; return false;
+  }
+  if (!point_command_dispatch(t, consume, command, target)) {
+    t->valid = false;
+    return false;
+  }
+  return true;
+}
+
+bool superfx_semantic_timing_visibilities(SuperFxSemanticTiming *t,
+                                          bool onscreen, uint32_t count) {
+  if (!t || !t->valid || t->pbr != 1 || !count || count > 65536u) return false;
+  const uint64_t h = cache_cost(t), d = bus_cost(t);
+  const uint64_t byte_multiply = (t->cfgr & 0x20u) ? 0 : h;
+  const uint64_t long_multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * h;
+  if (!fetch_span(t, 0x919b, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x919e, 6) ||
+      !fetch_span(t, onscreen ? 0x91a4 : 0x91a8, 1)) return false;
+  if (onscreen &&
+      (!fetch_span(t, 0x91a5, 3) || !fetch_span(t, 0x920b, 1))) return false;
+  const uint16_t p = onscreen ? 0x920b : 0x91a8;
+  if (!fetch_span(t, (uint16_t)(p + 1u), 2) ||
+      !advance(t, t->rom_wait) ||
+      !fetch_span(t, (uint16_t)(p + 3u), 1)) return false;
+  t->rom_wait = (uint32_t)d;
+  if (!fetch_span(t, (uint16_t)(p + 4u), 6) ||
+      !fetch_span(t, (uint16_t)(p + 10u), 1)) return false;
+  rebase_cache(t, onscreen ? 0x9210 : 0x91b0);
+  if (!fetch_span(t, (uint16_t)(p + 11u), 2)) return false;
+  const uint32_t touched = onscreen ? UINT32_C(0x1f) : UINT32_C(0x3f);
+  const uint64_t fills = popcount32(touched & ~t->cache_valid);
+  /* Every original triangle emits one BYTE cache value; no word-store
+   * serialization is charged. Three data-pointer requests are ready before
+   * their consumers (>=10cached fetches). Between the prior cache-byte write
+   * and next projected-point RAM read are >=7fetches, so no RAM stall.
+   *
+   * Normal91B4..9207:84fetches,3signed8 index products,2long cross products.
+   * Onscreen9217..9252:60fetches,3unsigned8 index products,2signed8 cross
+   * products, after source ASR1 of each coordinate difference. These are
+   * distinct operations and must share their actual output branch choice. */
+  const uint64_t work = onscreen
+      ? 60u * h + 5u * byte_multiply
+      : 84u * h + 3u * byte_multiply + 2u * long_multiply;
+  if (!advance(t, count * work + fills * (16u * d - h))) return false;
+  t->cache_valid |= touched;
+  t->rom_wait = 0;
+  /* STB's high-level request follows its fetch, then LOOP and its INC11 delay
+   * execute two cached fetches before the next command TO15 is prefetched. */
+  t->ram_wait = d > 2u * h ? (uint32_t)(d - 2u * h) : 0;
+  return true;
 }
 
 static bool point_relative_target(SuperFxSemanticTiming *t) {
@@ -2455,7 +2917,7 @@ bool superfx_semantic_timing_face_handoff(
      * controller always receives8EBC with only its caller on the stack. */
     if (!fetch_span(t, 0x8b64, 3) || !fetch_span(t, 0x8ecb, 1) ||
         !fetch_span(t, 0x8ecc, 2) || !fetch_span(t, 0x8ebc, 1) ||
-        !object_finish_phase(t, 0x8ebc)) goto incomplete;
+        !superfx_semantic_timing_finish_object(t, 0x8ebc)) goto incomplete;
     return true;
   }
   const bool clipped = (aggregate & 0x1fu) != 0;
@@ -2468,6 +2930,402 @@ bool superfx_semantic_timing_face_handoff(
   if (!fetch_span(t, 0x8b79, 3) || !advance(t, t->ram_wait)) goto incomplete;
   t->rom_wait = bus_cost(t);
   if (!fetch_span(t, 0x8b7c, 3) || !publish_word(t)) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+static bool face_header(SuperFxSemanticTiming *t, bool terminal) {
+  if (!fetch_span(t, 0x8d15, 3)) return false;
+  /* COLOR70 executes before CMODE2; its actual prior mode therefore still
+   * determines high/low-nibble retention at this source boundary. */
+  t->colr = (t->por & 4u) ? (uint8_t)((t->colr & 0xf0u) | 7u)
+      : (t->por & 8u) ? (uint8_t)(t->colr & 0xf0u) : 0x70u;
+  if (!fetch_span(t, 0x8d18, 4)) return false;
+  t->por = 2;
+  if (!fetch_span(t, 0x8d1c, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8d1d, 3) ||
+      !fetch_span(t, terminal ? 0x8d07 : 0x8d20, 1)) return false;
+  t->rom_wait = bus_cost(t);
+  return true;
+}
+
+static bool face_callee(SuperFxSemanticTiming *t,
+                         SuperFxFaceSemanticCallee *callee, void *context,
+                         SuperFxFaceSemanticStage stage, uint32_t index,
+                         const SuperFxFaceTimingInput *face) {
+  const uint64_t before = t->clocks;
+  return callee && callee(context, t, stage, index, face) && t->valid &&
+      t->pbr == 1 && t->clocks > before;
+}
+
+bool superfx_semantic_timing_face_group(
+    SuperFxSemanticTiming *t, const SuperFxFaceTimingInput *faces, uint32_t count,
+    uint8_t terminal, uint16_t return_pc, SuperFxFaceSemanticCallee *callee,
+    void *context, SuperFxFaceGroupTimingEnd *end) {
+  if (!t || !t->valid || t->pbr != 1 || (count && !faces) || !end ||
+      !(terminal & 0x80u)) return false;
+  memset(end, 0, sizeof(*end));
+  for (uint32_t i = 0; i < count; ++i) {
+    const SuperFxFaceTimingInput *face = &faces[i];
+    if ((face->count & 0x80u) || !face_header(t, false) ||
+        !fetch_span(t, 0x8d21, 7) || !publish_word(t) ||
+        !fetch_span(t, 0x8d28, 4)) goto incomplete;
+    const bool line = (face->count & 63u) == 2u;
+    if (!fetch_span(t, line ? 0x8d54 : 0x8d2c, 1)) goto incomplete;
+    t->rom_wait = bus_cost(t); /* INC14 in the count==2 branch delay */
+    if (line) {
+      if (!face_callee(t, callee, context, kSuperFxFaceLine, i, face))
+        goto incomplete;
+      continue;
+    }
+    if (!fetch_span(t, 0x8d2d, 1)) goto incomplete;
+    t->rom_wait = bus_cost(t); /* DEC14 restores visibility-byte pointer */
+    if (!fetch_span(t, 0x8d2e, 1) || !advance(t, t->rom_wait) ||
+        !fetch_span(t, 0x8d2f, 3)) goto incomplete;
+    t->rom_wait = bus_cost(t); /* skip visibility+colour+normal to indices */
+    if (!fetch_span(t, 0x8d32, 6) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x8d38, 4) ||
+        !fetch_span(t, (face->visibility & 0x80u) ? 0x8d51 : 0x8d3c, 1))
+      goto incomplete;
+    if (face->visibility & 0x80u) {
+      if (!face_callee(t, callee, context, kSuperFxFacePolygon, i, face))
+        goto incomplete;
+      continue;
+    }
+    if (!fetch_span(t, 0x8d3d, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x8d40, 4) ||
+        !fetch_span(t, face->expansion ? 0x8d44 : 0x8d48, 1)) goto incomplete;
+    if (face->expansion) {
+      if (!fetch_span(t, 0x8d45, 3) || !fetch_span(t, 0x8f3a, 1) ||
+          !face_callee(t, callee, context, kSuperFxFaceBackExpansion, i, face))
+        goto incomplete;
+    } else {
+      if (!fetch_span(t, 0x8d49, 3) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0x8d4c, 5) || !fetch_span(t, 0x8d14, 1))
+        goto incomplete;
+      t->rom_wait = bus_cost(t);
+    }
+  }
+  if (!face_header(t, true) || !fetch_span(t, 0x8d08, 4) ||
+      !fetch_span(t, terminal == 0xffu ? 0x8d0f : 0x8d0c, 1)) goto incomplete;
+  if (terminal != 0xffu) {
+    end->consume_address = 0x8d0c;
+    return true;
+  }
+  if (!fetch_span(t, 0x8d10, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, return_pc, 1)) goto incomplete;
+  end->returned = true;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+static bool face_body_callee(SuperFxSemanticTiming *t,
+                              SuperFxFaceBodySemanticCallee *callee,
+                              void *context, SuperFxFaceBodySemanticStage stage,
+                              SuperFxFaceBodyTimingInput *in) {
+  const uint64_t before = t->clocks;
+  return callee && callee(context, t, stage, in) && t->valid && t->pbr == 1 &&
+      t->clocks > before;
+}
+
+static bool face_copy_projected(SuperFxSemanticTiming *t,
+                                 const SuperFxFaceBodyTimingInput *in) {
+  if (!in->count || in->count > 63u ||
+      !matrix_code_uncached(t, 0x8dd7, 0x8e38)) return false;
+  const uint64_t d = bus_cost(t);
+  const uint64_t multiply = (t->cfgr & 0x20u) ? 0 : cache_cost(t);
+  if (!fetch_span(t, 0x8dd8, 11) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8de3, 2)) return false;
+  /* Whole source record copy, not a loop over guest instructions. All of
+   * its bounded code is uncached in the admitted call graph; the explicit
+   * guard prevents an unsupported cache intersection becoming a guess.
+   *
+   * No attributes:33encoded fetches,1R14 request,2word serializations.
+   * Smooth/other:53fetches,1request,4word serializations.
+   * Texture:68fetches,5requests,6word serializations (includes pointer saves,
+   * two UV bytes and ROM-bank switches). Each R14 request is synchronized
+   * by its next uncached code fetch. A d-cost fetch retires each prior word
+   * high byte before its next RAM read/publication. One UMULT6 per vertex.
+   *
+   * Source output at0982 can alias later07A2 source vertices. The provider
+   * must derive aggregate_outcode from those actual sequential RAM reads;
+   * an immutable host point list is not this operation's semantic input. */
+  const uint64_t coefficient = !in->attributes ? 36u
+      : in->attributes == 0xffffu ? 79u : 58u;
+  if (!advance(t, (uint64_t)in->count * (coefficient * d + multiply)))
+    return false;
+  if (in->attributes == 0xffffu) t->rombr = in->shape_bank;
+  t->rom_wait = t->ram_wait = 0;
+  return true; /*8E38 already prefetched by the final LOOP delay */
+}
+
+static bool face_restore_pointer(SuperFxSemanticTiming *t) {
+  if (!fetch_span(t, 0x8eb6, 3) || !advance(t, t->ram_wait)) return false;
+  t->rom_wait = bus_cost(t);
+  return fetch_span(t, 0x8eb9, 3) && fetch_span(t, 0x8d14, 1);
+}
+
+static bool face_next_header(SuperFxSemanticTiming *t) {
+  return fetch_span(t, 0x8eb9, 3) && fetch_span(t, 0x8d14, 1);
+}
+
+bool superfx_semantic_timing_face_body(
+    SuperFxSemanticTiming *t, bool line, SuperFxFaceBodyTimingInput *in,
+    SuperFxFaceBodySemanticCallee *callee, void *context) {
+  if (!t || !t->valid || t->pbr != 1 || !in || !callee ||
+      !in->count || in->count > 63u || (line && in->count != 2u) ||
+      in->shape_bank > 0x7fu) return false;
+  const uint32_t d = bus_cost(t);
+  in->result_count = in->count;
+  if (!line) {
+    if (!fetch_span(t, 0x8d52, 3)) goto incomplete;
+    t->rom_wait = d;
+  }
+  if (!fetch_span(t, 0x8d55, 4) || !fetch_span(t, 0x904f, 1) ||
+      !face_body_callee(t, callee, context, kSuperFxFaceMaterial904F, in) ||
+      !fetch_span(t, 0x8d5a, 3)) goto incomplete;
+  t->rom_wait = d; /* return to vertex-index data after colour/normal fields */
+  if (!fetch_span(t, 0x8d5d, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8d60, 4) ||
+      !fetch_span(t, in->expansion ? 0x8d64 : 0x8d68, 1)) goto incomplete;
+  if (in->expansion) {
+    if (!fetch_span(t, 0x8d65, 3) || !fetch_span(t, 0x8ece, 1) ||
+        !face_body_callee(t, callee, context, kSuperFxFaceExpanded8ECE, in))
+      goto incomplete;
+    return true;
+  }
+  /* Retail8D6F is an unconditional IWT15#8DD7 after the original4000test.
+   * Its older fast-copy body8D73..8DD6 is not selected by this job path. */
+  if (!fetch_span(t, 0x8d69, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8d6c, 7) || !fetch_span(t, 0x8dd7, 1) ||
+      !face_copy_projected(t, in) ||
+      !fetch_span(t, 0x8e39, 3) || !publish_word(t) ||
+      !fetch_span(t, 0x8e3c, 4) ||
+      !fetch_span(t, (in->aggregate_outcode & 0xffu) ? 0x8e47 : 0x8e40, 1))
+    goto incomplete;
+  if (!(in->aggregate_outcode & 0xffu)) {
+    if (!fetch_span(t, 0x8e41, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x8e44, 3) || !fetch_span(t, 0x8ea1, 1)) goto incomplete;
+    goto raster;
+  }
+  const bool behind = (in->aggregate_outcode & 0x10u) != 0;
+  if (!fetch_span(t, 0x8e48, 5) ||
+      !fetch_span(t, behind ? 0x8e4d : 0x8e73, 1)) goto incomplete;
+  if (behind) {
+    const bool rejected = !(in->aggregate_outcode & 0x1000u);
+    if (!fetch_span(t, 0x8e4e, 8) ||
+        !fetch_span(t, rejected ? 0x8eb8 : 0x8e56, 1)) goto incomplete;
+    if (rejected) return face_next_header(t);
+    if (!fetch_span(t, 0x8e57, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x8e5a, 3) ||
+        !fetch_span(t, (in->attributes & 0xff00u) ? 0x8e5d : 0x8e61, 1))
+      goto incomplete;
+    if (in->attributes & 0xff00u) {
+      if (!fetch_span(t, 0x8e5e, 3) || !fetch_span(t, 0x8eb8, 1)) goto incomplete;
+      return face_next_header(t);
+    }
+    if (!fetch_span(t, 0x8e62, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x8e65, 2)) goto incomplete;
+    t->rom_wait = d;
+    if (!fetch_span(t, 0x8e67, 4) || !fetch_span(t, 0x9728, 1) ||
+        !face_body_callee(t, callee, context, kSuperFxFaceClip3D9728, in) ||
+        !fetch_span(t, 0x8e6c, 4) ||
+        !fetch_span(t, in->result_count ? 0x8e70 : 0x8eb5, 1)) goto incomplete;
+    if (!in->result_count) return face_restore_pointer(t);
+    if (!fetch_span(t, 0x8e71, 2) || !fetch_span(t, 0x8e86, 1)) goto incomplete;
+    goto clip_solid;
+  }
+  const bool rejected = (in->aggregate_outcode & 0x0f00u) != 0x0f00u;
+  if (!fetch_span(t, 0x8e74, 8) ||
+      !fetch_span(t, rejected ? 0x8eb8 : 0x8e7c, 1)) goto incomplete;
+  if (rejected) return face_next_header(t);
+  if (!fetch_span(t, 0x8e7d, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8e80, 3) ||
+      !fetch_span(t, (in->attributes & 0xff00u) ? 0x8e94 : 0x8e83, 1))
+    goto incomplete;
+  if (in->attributes & 0xff00u) {
+    if (!fetch_span(t, 0x8e95, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x8e98, 4) || !fetch_span(t, 0x988b, 1) ||
+        !face_body_callee(t, callee, context, kSuperFxFaceClipAttributes988B, in) ||
+        !fetch_span(t, 0x8e9d, 4) ||
+        !fetch_span(t, in->result_count ? 0x8ea1 : 0x8eb5, 1)) goto incomplete;
+    if (!in->result_count) return face_restore_pointer(t);
+    goto raster;
+  }
+  if (!fetch_span(t, 0x8e84, 3) || !advance(t, t->ram_wait)) goto incomplete;
+clip_solid:
+  if (!fetch_span(t, 0x8e87, 4) || !fetch_span(t, 0xa010, 1) ||
+      !face_body_callee(t, callee, context, kSuperFxFaceClipSolidA010, in) ||
+      !fetch_span(t, 0x8e8c, 4) ||
+      !fetch_span(t, in->result_count ? 0x8e90 : 0x8eb5, 1)) goto incomplete;
+  if (!in->result_count) return face_restore_pointer(t);
+  if (!fetch_span(t, 0x8e91, 3) || !fetch_span(t, 0x8ea1, 1)) goto incomplete;
+raster:
+  if (!fetch_span(t, 0x8ea2, 3) || !publish_word(t) ||
+      !fetch_span(t, 0x8ea5, 5) || !advance(t, t->rom_wait)) goto incomplete;
+  t->rombr = 0;
+  if (!fetch_span(t, 0x8eaa, 3) || !fetch_span(t, 0xa66b, 1) ||
+      !face_body_callee(t, callee, context, kSuperFxFaceRasterA66B, in) ||
+      !fetch_span(t, 0x8eae, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8eb1, 2) || !advance(t, t->rom_wait)) goto incomplete;
+  t->rombr = in->shape_bank;
+  if (!fetch_span(t, 0x8eb3, 3) || !advance(t, t->ram_wait) ||
+      !face_restore_pointer(t)) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+static bool solid_exit(SuperFxSemanticTiming *t) {
+  return fetch_span(t, 0xa784, 3) && fetch_span(t, 0x8ead, 1);
+}
+
+/* EnteredA6E1 (left) orA721 (right). Only semantic endpoint Y is needed to
+ * count horizontal/descending/ascending source edge operations; interpolation
+ * and original row coordinates/advancement flags come from the shared span
+ * producer. This is an edge-data walk, never an ISA or new raster loop. */
+static bool solid_edge(SuperFxSemanticTiming *t, bool left,
+                        const SuperFxRasterPointTiming *points, uint32_t count,
+                        uint32_t *vertex, uint32_t *attempts, uint16_t y,
+                        uint16_t *remaining, bool *active) {
+  const uint32_t d = bus_cost(t);
+  const uint64_t multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * cache_cost(t);
+  for (;;) {
+    if (++*attempts > count) return false;
+    *vertex = left ? (*vertex + 1u) % count : (*vertex + count - 1u) % count;
+    const int32_t dy = (int32_t)(uint8_t)points[*vertex].y - y;
+    if (left) {
+      if (!fetch_span(t, 0xa6e2, 3) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xa6e5, 4) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xa6e9, 6) ||
+          !fetch_span(t, dy < 0 ? 0xa6ef : 0xa6f3, 1)) return false;
+    } else {
+      if (!fetch_span(t, 0xa722, 4) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xa726, 5) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xa72b, 4) ||
+          !fetch_span(t, dy < 0 ? 0xa72f : 0xa733, 1)) return false;
+    }
+    if (dy < 0) {
+      *active = false;
+      return fetch_span(t, left ? 0xa6f0 : 0xa730, 3) &&
+          fetch_span(t, 0xa783, 1);
+    }
+    if (!fetch_span(t, left ? 0xa6f4 : 0xa734, 2) ||
+        !fetch_span(t, left ? (dy ? 0xa6f6 : 0xa6df)
+                            : (dy ? 0xa736 : 0xa71f), 1)) return false;
+    if (!dy) {
+      if (!fetch_span(t, left ? 0xa6e0 : 0xa720, 2)) return false;
+      continue;
+    }
+    *remaining = (uint16_t)dy;
+    *active = true;
+    if (left) {
+      if (!fetch_span(t, 0xa6f7, 6)) return false;
+      t->rom_wait = d;
+      if (!fetch_span(t, 0xa6fd, 3) || !publish_word(t) ||
+          !fetch_span(t, 0xa700, 4) || !advance(t, t->rom_wait) ||
+          !fetch_span(t, 0xa704, 1)) return false;
+      t->rom_wait = d;
+      return fetch_span(t, 0xa705, 6) && advance(t, t->rom_wait) &&
+          fetch_span(t, 0xa70b, 2) && advance(t, multiply) &&
+          fetch_span(t, 0xa70d, 9);
+    }
+    if (!fetch_span(t, 0xa737, 6)) return false;
+    t->rom_wait = d;
+    if (!fetch_span(t, 0xa73d, 4) || !advance(t, t->rom_wait) ||
+        !fetch_span(t, 0xa741, 1)) return false;
+    t->rom_wait = d;
+    return fetch_span(t, 0xa742, 6) && advance(t, t->rom_wait) &&
+        fetch_span(t, 0xa748, 2) && advance(t, multiply) &&
+        fetch_span(t, 0xa74a, 9);
+  }
+}
+
+bool superfx_semantic_timing_raster_solid_polygon(
+    SuperFxSemanticTiming *t, const SuperFxRasterPointTiming *points,
+    uint32_t count, const SuperFxSolidRowTiming *rows, uint32_t row_count) {
+  if (!t || !t->valid || t->pbr != 1 || t->rombr != 0 || !points || count < 3u ||
+      count > (0x10000u - 0x0982u) / 8u || (row_count && !rows)) return false;
+  uint32_t minimum = 0, minimum_changes = 0, maximum_changes = 0;
+  uint16_t minimum_y = 1023, maximum_y = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t y = (uint8_t)points[i].y;
+    if (y < minimum_y) { minimum_y = y; minimum = i; ++minimum_changes; }
+    if (y >= maximum_y) { maximum_y = y; ++maximum_changes; }
+  }
+  if (!fetch_span(t, 0xa66c, 1)) goto incomplete;
+  rebase_cache(t, 0xa660);
+  if (!fetch_span(t, 0xa66d, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xa670, 4) || !fetch_span(t, 0xa678, 1) ||
+      !fetch_span(t, 0xa679, 4) || !fetch_span(t, 0xa681, 1) ||
+      !fetch_span(t, 0xa682, 21)) goto incomplete;
+  /* Source min/max scan copies two BYTE values per input vertex, not words.
+   * >=6fetches separate each publication from the next RAM read, so writes
+   * add no serialization stall. Final-prefetch substitutesA6B4 forA696. */
+  if (!fetch_line_count(t, 0xa690, 10u * (uint64_t)count - 1u) ||
+      !fetch_line_count(t, 0xa6a0, 11u * (uint64_t)count +
+                         4u * minimum_changes + maximum_changes) ||
+      !fetch_line_count(t, 0xa6b0, 3u * (uint64_t)count + maximum_changes + 1u) ||
+      !fetch_span(t, 0xa6b5, 4) ||
+      !fetch_span(t, minimum_y == maximum_y ? 0xa6b9 : 0xa6bd, 1))
+    goto incomplete;
+  if (minimum_y == maximum_y) {
+    if (row_count || !fetch_span(t, 0xa6ba, 3) ||
+        !fetch_span(t, 0xa783, 1) || !solid_exit(t)) goto incomplete;
+    return true;
+  }
+  if (!fetch_span(t, 0xa6be, 8) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xa6c6, 12) || !fetch_span(t, 0xa6e1, 1)) goto incomplete;
+  uint32_t left_vertex = minimum, right_vertex = minimum;
+  uint32_t left_attempts = 0, right_attempts = 0, used = 0;
+  uint16_t left_remaining = 0, right_remaining = 0, y = minimum_y;
+  bool active;
+  if (!solid_edge(t, true, points, count, &left_vertex, &left_attempts, y,
+                  &left_remaining, &active)) goto incomplete;
+  if (!active) goto complete_edges;
+  for (;;) {
+    /* A715 tests the actual right-edge remaining word. Initialdy2 is0. */
+    if (!fetch_span(t, 0xa716, 4) ||
+        !fetch_span(t, right_remaining ? 0xa752 : 0xa71a, 1)) goto incomplete;
+    if (!right_remaining) {
+      if (!fetch_span(t, 0xa71b, 7) ||
+          !solid_edge(t, false, points, count, &right_vertex, &right_attempts, y,
+                      &right_remaining, &active)) goto incomplete;
+      if (!active) goto complete_edges;
+    }
+    uint32_t run = 0;
+    do { ++run; }
+    while ((uint16_t)(left_remaining - run) &
+           (uint16_t)(right_remaining - run));
+    if (run > left_remaining || run > right_remaining || run > row_count - used)
+      goto incomplete;
+    for (uint32_t i = 0; i < run; ++i)
+      if (rows[used + i].y != (uint8_t)(y + i)) goto incomplete;
+    if (!superfx_semantic_timing_solid_rows(t, rows + used, run) ||
+        !fetch_span(t, 0xa780, 3) || !fetch_span(t, 0xa6d2, 1)) goto incomplete;
+    used += run;
+    y = (uint16_t)(y + run);
+    left_remaining = (uint16_t)(left_remaining - run);
+    right_remaining = (uint16_t)(right_remaining - run);
+    /* Original row loop exits on bitwiseAND==0, which can happen while both
+     * counters are nonzero. The following checks still execute in that case. */
+    if (!fetch_span(t, 0xa6d3, 4) ||
+        !fetch_span(t, left_remaining ? 0xa715 : 0xa6d7, 1)) goto incomplete;
+    if (!left_remaining) {
+      if (!fetch_span(t, 0xa6d8, 8) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xa6e0, 2) ||
+          !solid_edge(t, true, points, count, &left_vertex, &left_attempts, y,
+                      &left_remaining, &active)) goto incomplete;
+      if (!active) goto complete_edges;
+    }
+  }
+complete_edges:
+  if (used != row_count || !solid_exit(t)) goto incomplete;
   return true;
 incomplete:
   t->valid = false;
