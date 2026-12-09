@@ -243,7 +243,8 @@ uint32_t WsShadowScrollY(int layer);
  *    seen natively on one frame only is never judged.
  *  - Prediction and observation must lie in one unbroken run of widened
  *    frames of that layer (a frame without WsShadowFrame for it, or with
- *    the layer inactive, ends the run), on different frames, at most the
+ *    the layer inactive, or mosaic larger than 1 on that layer at
+ *    WsShadowFrame, ends the run), on different frames, at most the
  *    window apart. Each prediction is judged once.
  *  - retainHistory and VRAM-filter layers are not audited (no world key).
  *  - Detached lines (PpuDrawDetachedLine) are not told apart: audit with

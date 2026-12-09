@@ -1139,7 +1139,11 @@ void WsShadowFrame(const struct Ppu *ppu) {
     layer->vramMarginContext = NULL;
     layer->active = layer->registered;
     layer->registered = false;
-    if (!layer->active || layer->retainHistory)
+    /* Under mosaic (block size > 1) a native cell is not its tile: a frame
+     * with it on is not part of a run (FFMQ's battle transition writes
+     * the battle tilemap over the field rows during its mosaic). */
+    const bool mosaic = ppu && PPU_mosaicEnabled(ppu, i) && PPU_mosaicSize(ppu) > 1;
+    if (!layer->active || layer->retainHistory || mosaic)
       s_audit.runStart[i] = 0;
     else if (audit_break || !s_audit.runStart[i])
       s_audit.runStart[i] = s_audit.frame;

@@ -21,7 +21,8 @@
  *   9. WsShadowAuditBreak ends the run;
  *  10. judged rows limit native observations, not margin logging;
  *  11. a native cell is judged only once stable: a stale first frame is
- *      not a mismatch, and a cell seen natively on one frame is not judged. */
+ *      not a mismatch, and a cell seen natively on one frame is not judged;
+ *  12. mosaic larger than 1 on the layer ends the run. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -197,6 +198,23 @@ int main(void) {
   (void)native(0x440, 192, line);
   frame(0x400, -1);
   assert(stats().checks == 0);
+
+  /* 12: mosaic (size > 1) on the layer ends the run; size 1 does not. */
+  fresh(); offset = 1;
+  frame(0x400, -1);
+  (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
+  p.mosaic = 0x31;                                   /* BG1, 4x4 blocks */
+  SEE(0x440, -1, (void)native(0x440, 192, line));
+  p.mosaic = 0;
+  SEE(0x440, -1, (void)native(0x440, 192, line));
+  assert(stats().checks == 0);
+  fresh(); offset = 1;
+  p.mosaic = 0x01;                                   /* BG1, 1x1: no-op */
+  frame(0x400, -1);
+  (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
+  SEE(0x440, -1, (void)native(0x440, 192, line));
+  p.mosaic = 0;
+  assert(stats().checks == 1 && stats().mismatches == 1);
 
   WsShadowAuditEnable(false, 120);
   printf("ws_margin_audit_test: OK\n");
