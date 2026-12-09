@@ -30,7 +30,7 @@ def sources(title,engine,ui):
         def git(*args):
             return subprocess.check_output(['git','-C',str(path),*args])
         result[name]={'commit':git('rev-parse','HEAD').decode().strip(),
-            'tree':git('rev-parse','HEAD^{tree}').decode().strip(),
+            'tree':git('log','-1','--format=%T').decode().strip(),
             'build_input_tree_sha256':input_tree(path,'HEAD',name),
             'changes':hashlib.sha256(git('diff','--binary','HEAD')+
                 git('status','--porcelain','--ignore-submodules=none')).hexdigest()}
