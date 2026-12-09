@@ -526,9 +526,14 @@ static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
  * late-swap-tearing ("adaptive" in the launcher -- sync above the refresh,
  * immediate below, so a dropped frame tears instead of halving the rate).
  * A decoupled presentation or an explicitly disabled frame delay paces
- * elsewhere and must not also wait on the driver. */
+ * elsewhere and must not also wait on the driver. A lockstep game also uses
+ * its own timer when the display does not match the simulation rate: waiting
+ * on both clocks can otherwise stretch a game frame across two refreshes.
+ * Keep the saved Off/On/Adaptive choice for a matching display. */
 static int VSyncInterval(void) {
   if (PresentationDecoupled() || g_config.disable_frame_delay || g_turbo) return 0;
+  double refresh = DisplayRefresh();
+  if (refresh > 0 && fabs(refresh - g_simulation_hz) > 1.5) return 0;
   switch (g_config.vsync) {
     case kSnesVSync_Off:      return 0;
     case kSnesVSync_Adaptive: return -1;
@@ -652,17 +657,28 @@ int snesrecomp_get_vsync(void)
     return (int)g_config.vsync;
 }
 
-/* Unlock VSync while turbo fast-forward is held so frequent visual updates do not
- * stall simulation on VBlank, then restore the configured swap interval on release. */
-static void SyncTurboVSync(bool *last_turbo, double *last_turbo_present)
+/* Follow display changes as well as turbo without replacing the saved setting.
+ * Reconfigure only when the effective interval changes. */
+static void SyncPresentationVSync(bool capture_mode, bool *last_turbo,
+    double *last_turbo_present, int *last_interval, double *next_check)
 {
+    if (capture_mode) return;
     bool cur = g_turbo != 0;
-    if (cur == *last_turbo)
+    bool turbo_changed = cur != *last_turbo;
+    double now = MonotonicSeconds();
+    if (!turbo_changed && now < *next_check)
         return;
-    *last_turbo = cur;
-    *last_turbo_present = 0.0;
+    *next_check = now + 0.25;
+    if (turbo_changed) {
+        *last_turbo = cur;
+        *last_turbo_present = 0.0;
+    }
+    int interval = VSyncInterval();
+    if (!turbo_changed && interval == *last_interval)
+        return;
+    *last_interval = interval;
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-    snesrecomp_opengl_set_vsync(VSyncInterval());
+    snesrecomp_opengl_set_vsync(interval);
 #endif
     if (g_renderer_funcs.Reconfigure)
         g_renderer_funcs.Reconfigure();
@@ -5343,6 +5359,8 @@ error_reading:;
   double next_display_check = 0;
   bool last_turbo = false;
   double last_turbo_present = 0.0;
+  int last_vsync_interval = -2;
+  double next_vsync_check = 0.0;
 
   /* Rewind ring: reads the env overrides and reserves slot headers; the
    * buffer itself is allocated lazily on the first capture. */
@@ -5509,7 +5527,8 @@ error_reading:;
       audiopaused = pause_audio;
       SetAudioPaused(audiopaused);
     }
-    SyncTurboVSync(&last_turbo, &last_turbo_present);
+    SyncPresentationVSync(capture_mode, &last_turbo, &last_turbo_present,
+        &last_vsync_interval, &next_vsync_check);
 
     if (lua_bridge_paused()) {
       snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
@@ -5831,7 +5850,8 @@ error_reading:;
     inputs |= SnesInputPackSeat(PollTitleActions(), 0);
     inputs |= TickScript();
     inputs |= HeadlessCapture_InputWord(frameCtr + 1);
-    SyncTurboVSync(&last_turbo, &last_turbo_present);
+    SyncPresentationVSync(capture_mode, &last_turbo, &last_turbo_present,
+        &last_vsync_interval, &next_vsync_check);
     if (g_script_quit) {
       running = false;
       exit_reason = g_script_failed ? "script until timed out" : "script quit";
