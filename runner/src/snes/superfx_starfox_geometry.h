@@ -63,4 +63,32 @@ bool superfx_starfox_project_point(
     const SuperFxStarFoxProjectionBounds *bounds,
     SuperFxStarFoxProjectedPoint *projected);
 
+typedef struct SuperFxStarFoxFastProjectedPoint {
+  SuperFxStarFoxPoint camera; /* original late translated words, before normalization */
+  SuperFxStarFoxProjectedPoint projected;
+  uint16_t lookup_depth;
+  bool far_clamped, near_path, near_behind;
+  /* Original near-axis branch:0nonnegative kept,1nonnegative clamped,
+   * 2negative kept,3negative clamped. Negative equality takes clamp. */
+  uint8_t near_x_case, near_y_case;
+  uint8_t x_outcode, y_outcode; /* actual fast-path0inside/1low/2high */
+} SuperFxStarFoxFastProjectedPoint;
+
+typedef struct SuperFxStarFoxFastBatchResult {
+  uint16_t aggregate_outcode;
+  uint16_t shape_pointer;
+  uint8_t shape_bank;
+} SuperFxStarFoxFastBatchResult;
+
+/* Whole fast endpoint batch8A4B, ending8B57 before object-outcode/face handoff.
+ * Caller has materialized actual rotated point words at05C2 (including
+ * source point modifications). Sequential07A2 output writes may alias later
+ * input points; reads follow actual RAM order, not an immutable host copy.
+ * shape_pointer is actual R14 after ENDPOINTS dispatch. count is effective,
+ * including65536 for an encoded0. Results are caller-owned transient data. */
+bool superfx_starfox_project_fast_batch(
+    SuperFxSemanticOutput *out, uint32_t count, uint16_t shape_pointer,
+    SuperFxStarFoxFastProjectedPoint *points, uint32_t capacity,
+    SuperFxStarFoxFastBatchResult *result);
+
 #endif

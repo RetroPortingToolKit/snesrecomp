@@ -301,3 +301,100 @@ bool superfx_starfox_project_point(
   projected->behind = behind;
   return true;
 }
+
+static uint8_t geometry_bus_byte(const SuperFx *f, uint8_t bank, uint16_t at) {
+  const uint32_t address = ((uint32_t)bank << 16) | at;
+  if (!(address & 0xc00000u))
+    return f->rom[(((address & 0x3f0000u) >> 1) | (address & 0x7fffu)) & f->rom_mask];
+  if ((address & 0xe00000u) == 0x400000u) return f->rom[address & f->rom_mask];
+  if ((address & 0xfe0000u) == 0x700000u) return f->ram[address & f->ram_mask];
+  return 0;
+}
+
+static uint8_t geometry_near_axis(uint16_t *coordinate) {
+  const bool negative = (*coordinate & 0x8000u) != 0;
+  const int32_t value = geometry_signed(*coordinate);
+  const bool clamp = negative ? value <= -1024 : value > 1024;
+  if (clamp) *coordinate = negative ? 0xfc00u : 0x0400u;
+  *coordinate = (uint16_t)(*coordinate << 4);
+  return (uint8_t)((negative ? 2u : 0u) + clamp);
+}
+
+bool superfx_starfox_project_fast_batch(
+    SuperFxSemanticOutput *out, uint32_t count, uint16_t shape_pointer,
+    SuperFxStarFoxFastProjectedPoint *points, uint32_t capacity,
+    SuperFxStarFoxFastBatchResult *result) {
+  if (!out || !out->core || !points || !result || !count || count > 65536u ||
+      count > capacity || !out->core->ram || out->core->ram_size < 0x8000u ||
+      out->core->rambr != 0 || !out->core->rom || !out->core->rom_size) return false;
+  SuperFx *f = out->core;
+  const uint16_t tx = geometry_word(f, 0x0026), ty = geometry_word(f, 0x0028);
+  const uint16_t tz = geometry_word(f, 0x002a);
+  f->rombr = 0x14;
+  geometry_store(out, 0x0138, 0);
+  geometry_store(out, 0x001a, shape_pointer);
+  uint16_t read_at = 0x05c2, write_at = 0x07a2;
+  for (uint32_t i = 0; i < count; ++i) {
+    SuperFxStarFoxFastProjectedPoint *p = &points[i];
+    memset(p, 0, sizeof(*p));
+    uint16_t x = (uint16_t)(geometry_word(f, read_at) + tx);
+    uint16_t y = (uint16_t)(geometry_word(f, (uint16_t)(read_at + 2u)) + ty);
+    uint16_t z = (uint16_t)(geometry_word(f, (uint16_t)(read_at + 4u)) + tz);
+    read_at = (uint16_t)(read_at + 6u);
+    p->camera = (SuperFxStarFoxPoint){(int16_t)geometry_signed(x),
+        (int16_t)geometry_signed(y), (int16_t)geometry_signed(z)};
+    /* BPL/BMI here inspect the wrapped subtraction's sign, not a host
+     * signed comparison. This matters for extreme valid source words. */
+    p->far_clamped = ((uint16_t)(0x3000u - z) & 0x8000u) != 0;
+    if (p->far_clamped) z = 0x2fff;
+    p->near_path = ((uint16_t)(0x0100u - z) & 0x8000u) == 0;
+    if (p->near_path) {
+      p->near_behind = (z & 0x8000u) != 0;
+      if (p->near_behind) {
+        x = (uint16_t)(0u - x); y = (uint16_t)(0u - y); z = (uint16_t)(0u - z);
+      }
+      z = (uint16_t)(z << 4);
+      p->near_x_case = geometry_near_axis(&x);
+      p->near_y_case = geometry_near_axis(&y);
+    }
+    p->lookup_depth = z & 0xfffeu;
+    const uint16_t reciprocal_at = (uint16_t)(0x896cu + p->lookup_depth);
+    const uint16_t reciprocal = (uint16_t)(geometry_bus_byte(f, 0x14, reciprocal_at) |
+        ((uint16_t)geometry_bus_byte(f, 0x14, (uint16_t)(reciprocal_at - 1u)) << 8));
+    const uint16_t rx = geometry_product(x, reciprocal);
+    const uint16_t screen_x = (uint16_t)(rx + geometry_word(f, 0x0034));
+    geometry_store(out, write_at, screen_x);
+    write_at = (uint16_t)(write_at + 2u);
+    /* Original Y-origin read follows the X publication. Keep this order
+     * even if a source buffer wraps into the shared working fields. */
+    const uint16_t ry = geometry_product(y, reciprocal);
+    const uint16_t screen_y = (uint16_t)(ry + geometry_word(f, 0x0036));
+    geometry_store(out, write_at, screen_y);
+    write_at = (uint16_t)(write_at + 2u);
+    p->x_outcode = (screen_x & 0x8000u) ? 1u :
+        ((uint16_t)(screen_x - geometry_word(f, 0x003a)) & 0x8000u) ? 0u : 2u;
+    p->y_outcode = (screen_y & 0x8000u) ? 1u :
+        ((uint16_t)(screen_y - geometry_word(f, 0x003e)) & 0x8000u) ? 0u : 2u;
+    const uint8_t code = (uint8_t)((p->near_behind ? 16u : 0u) +
+        p->x_outcode * 4u + p->y_outcode);
+    const uint16_t packed = (uint16_t)(code | ((uint16_t)(31u ^ code) << 8));
+    p->projected = (SuperFxStarFoxProjectedPoint){
+      (int16_t)geometry_signed(screen_x), (int16_t)geometry_signed(screen_y),
+      (int16_t)geometry_signed(rx), (int16_t)geometry_signed(ry), code, packed,
+      p->near_behind};
+    geometry_store(out, write_at, packed);
+    write_at = (uint16_t)(write_at + 2u);
+    geometry_store(out, 0x0138, (uint16_t)(packed | geometry_word(f, 0x0138)));
+  }
+  result->aggregate_outcode = geometry_word(f, 0x0138);
+  result->shape_bank = (uint8_t)(geometry_word(f, 0x001c) & 0x7fu);
+  result->shape_pointer = geometry_word(f, 0x001a);
+  f->rombr = result->shape_bank;
+  f->r[14].data = result->shape_pointer;
+  /* Private semantic consumers use completed data; the separate source
+   * timing model retains the actual remaining R14 request through8B57. */
+  f->romdr = geometry_bus_byte(f, f->rombr, f->r[14].data);
+  f->romcl = 0;
+  f->sfr &= (uint16_t)~(1u << 6);
+  return true;
+}
