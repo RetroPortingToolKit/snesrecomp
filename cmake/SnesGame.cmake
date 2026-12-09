@@ -239,84 +239,8 @@ function(snesrecomp_add_game target)
     file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _version)
     string(STRIP "${_version}" _version)
     target_compile_definitions(${target} PRIVATE SNESRECOMP_BUILD_VERSION="${_version}")
-    if(GAME_IDENTITY_SOURCES)
-        find_package(Git REQUIRED)
-        foreach(_kind game engine)
-            if(_kind STREQUAL game)
-                set(_root "${CMAKE_CURRENT_SOURCE_DIR}")
-            else()
-                set(_root "${SNESRECOMP_FRAMEWORK_ROOT}")
-            endif()
-            execute_process(COMMAND "${GIT_EXECUTABLE}" describe --always --dirty --abbrev=12
-                WORKING_DIRECTORY "${_root}" OUTPUT_VARIABLE _${_kind}_revision
-                OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-            execute_process(COMMAND "${GIT_EXECUTABLE}" diff --binary HEAD
-                WORKING_DIRECTORY "${_root}" OUTPUT_VARIABLE _${_kind}_changes
-                COMMAND_ERROR_IS_FATAL ANY)
-        endforeach()
-        set(_build_id "${_version} ${_game_revision} ${_engine_revision} ${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_C_COMPILER_ID}-${CMAKE_C_COMPILER_VERSION}-${CMAKE_BUILD_TYPE}-${SNESRECOMP_BUILD_PROFILE}-${SNESRECOMP_ENGINE_PATH}")
-        set(_identity_inputs "${_build_id};${target};${_game_changes};${_engine_changes}")
-        get_cmake_property(_cache_variables CACHE_VARIABLES)
-        list(SORT _cache_variables)
-        foreach(_key IN LISTS _cache_variables)
-            string(APPEND _identity_inputs ";${_key}=${${_key}}")
-        endforeach()
-        string(SHA256 _snapshot_id "${_identity_inputs}")
-        string(SUBSTRING "${_snapshot_id}" 0 24 _snapshot_id)
-        string(SHA256 _source_id "${_version};${_game_revision};${_engine_revision};${_game_changes};${_engine_changes}")
-        # Describe the UI actually compiled, including an external SDK checkout.
-        # A title need not carry a root-level recomp-ui gitlink.
-        set(_ui_revision "none")
-        set(_ui_changes "")
-        if(RECOMP_UI_ROOT AND IS_DIRECTORY "${RECOMP_UI_ROOT}")
-            execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
-                WORKING_DIRECTORY "${RECOMP_UI_ROOT}" OUTPUT_VARIABLE _ui_revision
-                OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE _ui_git_result)
-            execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --show-toplevel
-                WORKING_DIRECTORY "${RECOMP_UI_ROOT}" OUTPUT_VARIABLE _ui_git_root
-                OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-            file(REAL_PATH "${RECOMP_UI_ROOT}" _ui_actual_root)
-            if(_ui_git_result EQUAL 0 AND _ui_git_root STREQUAL _ui_actual_root)
-                execute_process(COMMAND "${GIT_EXECUTABLE}" diff --binary HEAD
-                    WORKING_DIRECTORY "${RECOMP_UI_ROOT}" OUTPUT_VARIABLE _ui_changes
-                    COMMAND_ERROR_IS_FATAL ANY)
-                execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=all
-                    WORKING_DIRECTORY "${RECOMP_UI_ROOT}" OUTPUT_VARIABLE _ui_status
-                    COMMAND_ERROR_IS_FATAL ANY)
-                string(APPEND _ui_changes "${_ui_status}")
-                execute_process(COMMAND "${GIT_EXECUTABLE}" -c core.quotepath=false ls-files --others --exclude-standard
-                    WORKING_DIRECTORY "${RECOMP_UI_ROOT}" OUTPUT_VARIABLE _ui_untracked
-                    OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-                string(REPLACE "\n" ";" _ui_untracked "${_ui_untracked}")
-                foreach(_ui_name IN LISTS _ui_untracked)
-                    if(NOT IS_SYMLINK "${RECOMP_UI_ROOT}/${_ui_name}" AND EXISTS "${RECOMP_UI_ROOT}/${_ui_name}")
-                        file(SHA256 "${RECOMP_UI_ROOT}/${_ui_name}" _ui_hash)
-                        string(APPEND _ui_changes "${_ui_name}=${_ui_hash};")
-                    endif()
-                endforeach()
-            else()
-                file(GLOB_RECURSE _ui_sources LIST_DIRECTORIES false
-                    "${RECOMP_UI_ROOT}/src/*" "${RECOMP_UI_ROOT}/CMakeLists.txt")
-                list(SORT _ui_sources)
-                set(_ui_changes "")
-                foreach(_ui_source IN LISTS _ui_sources)
-                    file(RELATIVE_PATH _ui_name "${RECOMP_UI_ROOT}" "${_ui_source}")
-                    file(SHA256 "${_ui_source}" _ui_hash)
-                    string(APPEND _ui_changes "${_ui_name}=${_ui_hash};")
-                endforeach()
-                string(SHA256 _ui_revision "${_ui_changes}")
-                set(_ui_revision "source-${_ui_revision}")
-            endif()
-        endif()
-        string(SHA256 _compatibility_id "${_identity_inputs};ui=${_ui_revision};${_ui_changes}")
-        set_property(SOURCE ${GAME_IDENTITY_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
-            SNESRECOMP_SOURCE_BUILD_ID="${_version} ${_game_revision} ${_engine_revision} ${_source_id}"
-            SNESRECOMP_SOURCE_DIGEST="${_source_id}"
-            SNESRECOMP_COMPATIBILITY_DIGEST="${_compatibility_id}"
-            SNESRECOMP_UI_REVISION="${_ui_revision}"
-            SNESRECOMP_ENGINE_REVISION="${_engine_revision}"
-            SNESRECOMP_GAME_BUILD_ID="${_build_id} ${_snapshot_id}"
-            SNESRECOMP_SNAPSHOT_ID="${_snapshot_id}")
+    if(GAME_IDENTITY_SOURCES OR _netplay OR SNESRECOMP_ENABLE_NET)
+        snesrecomp_register_build_identity(${target} SOURCES ${GAME_IDENTITY_SOURCES})
     endif()
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}-package-$<CONFIG>.json"
         CONTENT "{\n  \"executable\": \"$<TARGET_FILE_NAME:${target}>\",\n  \"version\": \"${_version}\",\n  \"profile\": \"${SNESRECOMP_BUILD_PROFILE}\",\n  \"engine_path\": \"${SNESRECOMP_ENGINE_PATH}\",\n  \"debug_rings\": $<IF:${SNESRECOMP_DEBUG_RINGS},true,false>,\n  \"private_review\": $<IF:$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>,true,false>\n}\n")

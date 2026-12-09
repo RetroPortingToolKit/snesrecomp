@@ -60,6 +60,30 @@ void snes_host_lobby_set_runtime_error(const char *error_code)
 
 static SnesHostLobbyOpts g_opts;
 
+/* Supplied per target by the engine's final source/profile/cache identity.
+ * Keep the friendly release in launcher labels; this is the existing wire pin.
+ * Both pinned online and LAN version fields have 32 bytes including NUL. */
+extern const char *snesrecomp_netplay_build_digest(void);
+static char g_wire_game_version[32];
+typedef char snes_wire_version_fits[RNET_LOBBY_VERSION_LEN >= 32 ? 1 : -1];
+
+static int snes_bind_build_identity(RecompNetplayHostHooks *hooks)
+{
+  const char *digest = snesrecomp_netplay_build_digest();
+  if (!digest || strlen(digest) != 64) {
+    fprintf(stderr, "netplay: missing engine build compatibility identity\n");
+    return -1;
+  }
+  const char *version = hooks->game_version && hooks->game_version[0]
+      ? hooks->game_version : "dev";
+  /* The full release string is already included in the digest. Truncating
+   * only its readable prefix leaves 96 identity bits on every existing wire. */
+  snprintf(g_wire_game_version, sizeof(g_wire_game_version),
+           "%.6s+%.24s", version, digest);
+  hooks->game_version = g_wire_game_version;
+  return 0;
+}
+
 /* ---- widescreen settlement ------------------------------------------------
  * The launcher's widescreen / HUD / aspect choices first, then the game's own
  * hook over the SNES-shaped caps -- the order the old default_caps used. */
@@ -277,6 +301,7 @@ int snes_host_lobby_init(const SnesHostLobbyIdentity *id,
   h.mods = &g_snes_mods;
 #endif
   if (g_opts.configure_hooks) g_opts.configure_hooks(&h);
+  if (snes_bind_build_identity(&h) != 0) return -1;
   return recomp_netplay_host_init(&h);
 }
 
