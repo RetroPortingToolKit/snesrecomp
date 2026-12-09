@@ -118,8 +118,9 @@ bool superfx_semantic_timing_dust(
     uint32_t trial_count, const SuperFxDustPointTiming points[120]);
 
 /* Whole signed-eight-bit point block on the retail small-shift path
- * 01:8938..89AB. original_shift is the actual source shift word, 0..2 for
- * this path. vertices is the original effective LOOP count (a zero count
+ * 01:8938..89AB. original_shift is the actual source shift word, normally0..2;
+ * its original signed16(shift-3)<0 predicate selects this operation.
+ * vertices is the original effective LOOP count (a zero count
  * byte means 65536 iterations), not the final number of visible vertices.
  * Entry 8938 is prefetched; returns after publishing the vertex pointer with
  * the following shape-command-consumption phase prefetched at89AC.
@@ -379,6 +380,82 @@ bool superfx_semantic_timing_view_draw(
 
 struct SuperFxStarFoxMeterInputs;
 struct SuperFxStarFoxHudInputs;
+
+typedef struct SuperFxObjectTimingInput {
+  bool shadow; /* original low byte of RAM01A2 is nonzero */
+  uint8_t depth_offset; /* original low byte of RAM01A4 */
+  uint8_t depth_group; /* actual init_material result, 0..3 */
+  uint8_t shape_bank;  /* actual RAM001C low byte */
+  uint16_t shift;     /* original RAM0032 */
+  uint16_t angles[3]; /* original full RAM0020/22/24, before negation */
+} SuperFxObjectTimingInput;
+
+typedef enum SuperFxObjectSemanticStage {
+  kSuperFxObjectPointFaceStreams,
+} SuperFxObjectSemanticStage;
+
+/* This is one whole original ordered point/projection/face stream, beginning
+ * with86E4prefetched (TO15 before the first command GETB). It MUST account
+ * for the actual selected command path, original projection and outcode
+ * decisions, ordered faces and all called primitives, through8EBCprefetched.
+ * The stream must have consumed its pushed8EBC marker, leaving the8456
+ * caller on top of the original stack. A source early exit via8ECB runs
+ * RPIX/POP to8EBCself once before this boundary, as face_handoff models.
+ * Host observer callback order is not the original stream's execution order.
+ * Any unsupported selected body declines the entire job transactionally. */
+typedef bool SuperFxObjectSemanticCallee(
+    void *context, SuperFxSemanticTiming *timing,
+    SuperFxObjectSemanticStage stage);
+
+/* Whole original8456 object service through AF6Cprefetched. The controller
+ * owns material initialization, matrix/lighting/packing, stream setup and
+ * the final RPIX/stack return. The mandatory stream callback owns everything
+ * between those complete phases; no leaf-only or zero-cost substitute is a
+ * complete object deadline. Guest outputs remain the provider's work. */
+bool superfx_semantic_timing_object8456(
+    SuperFxSemanticTiming *timing, const SuperFxObjectTimingInput *input,
+    SuperFxObjectSemanticCallee *callee, void *context);
+
+typedef struct SuperFxPointCommandTimingInput {
+  uint32_t address, target, table_entry; /* live-image data path, not code PCs */
+  int16_t relative;
+  uint8_t opcode, source_count; /* original command/count bytes */
+} SuperFxPointCommandTimingInput;
+
+/* Complete ordered point command stream86E4prefetched ->8A4Bprefetched.
+ * Includes the actual low-half command-dispatch aliases, animation modulo,
+ * relative data jumps and all six vertex forms. The supplied selected path
+ * MUST end with the original EndPoints command0C; missing/unsupported paths
+ * invalidate the whole model. Endpoint projection and face work follow.
+ * animation_frame is the actual RAM0044 word; the source uses its low6bits.
+ * Metadata comes from the existing decoder, not a second ISA/data parser. */
+bool superfx_semantic_timing_point_commands(
+    SuperFxSemanticTiming *timing, const SuperFxPointCommandTimingInput *commands,
+    uint32_t command_count, uint16_t shift, uint16_t animation_frame);
+
+struct SuperFxStarFoxFastProjectedPoint;
+struct SuperFxStarFoxFastBatchResult;
+/* Complete original fast endpoint8A4Bprefetched ->8B57prefetched. Uses the
+ * actual sequential batch's semantic branches, including near/far clamp,
+ * reciprocal lookup, source outcodes and restored shape-pointer ROM wait.
+ * This is distinct from the general9263 service used by new intersections. */
+bool superfx_semantic_timing_project_fast_batch(
+    SuperFxSemanticTiming *timing,
+    const struct SuperFxStarFoxFastProjectedPoint *points, uint32_t count,
+    const struct SuperFxStarFoxFastBatchResult *result);
+
+/* Whole original object-outcode/face-pointer handoff8B57..8B80. Rejection
+ * ends8EBCprefetched after its real RPIX/self-return; accepted objects end
+ * 8B7E TO15prefetched before the
+ * first face-command GETB. The provider owns the source0054 onscreen flag. */
+bool superfx_semantic_timing_face_handoff(
+    SuperFxSemanticTiming *timing, uint16_t aggregate_outcode, bool *rejected);
+
+bool superfx_semantic_timing_create_object_matrix(SuperFxSemanticTiming *timing);
+bool superfx_semantic_timing_transpose_object_matrix(SuperFxSemanticTiming *timing);
+bool superfx_semantic_timing_multiply_object_matrix(
+    SuperFxSemanticTiming *timing, uint16_t return_address);
+
 bool superfx_semantic_timing_boost_meter(
     SuperFxSemanticTiming *timing, const struct SuperFxStarFoxMeterInputs *inputs);
 bool superfx_semantic_timing_damage_meter(

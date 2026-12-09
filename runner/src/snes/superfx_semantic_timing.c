@@ -1,5 +1,6 @@
 #include "superfx_semantic_timing.h"
 #include "superfx_starfox_hud.h"
+#include "superfx_starfox_geometry.h"
 
 #include <limits.h>
 #include <string.h>
@@ -15,6 +16,192 @@ static unsigned planes(const SuperFxSemanticTiming *t);
 static bool flush_pixel(SuperFxSemanticTiming *t, unsigned which);
 static bool plot_span(SuperFxSemanticTiming *t, unsigned x, uint8_t y, unsigned count);
 static bool publish_word(SuperFxSemanticTiming *t);
+
+/* Whole semantic original matrix operations. Actual enclosing CACHE84EE
+ * prefetches84EF and therefore setsCBR84E0, NOT84F0. None of these callees
+ * changes CBR; their entire source-code footprints are uncached.
+ * UNBUILT, source-derived algebra only. */
+static bool matrix_code_uncached(const SuperFxSemanticTiming *t,
+                                 uint16_t first, uint16_t last) {
+  const uint16_t a = (uint16_t)(first - t->cbr);
+  const uint16_t b = (uint16_t)(last - t->cbr);
+  /* Each bounded footprint is shorter than512bytes and does not wrapPC.
+   * a>b means this span crossed the start of the current cache window. */
+  return a >= 512u && b >= 512u && a <= b;
+}
+
+bool superfx_semantic_timing_create_object_matrix(SuperFxSemanticTiming *t) {
+  if (!t || !t->valid || t->pbr != 1 ||
+      !matrix_code_uncached(t, 0x829f, 0x83bf)) return false;
+  const uint64_t d = bus_cost(t);
+  const uint64_t multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * cache_cost(t);
+  /* Actual829F..83BF is289encoded bytes, straight-line through JMP R11/NOP.
+   * Entry829F is already prefetched, leaving288source-byte fetches.
+   *
+   * 18long products:6sine-interpolation products,4temporary products,
+   * 8matrix products. The source still runs all6fraction products when
+   * object setup made their input fraction0; the host semantic output need
+   * not calculate those zero products to preserve this logical cost.
+   *
+   * 28real R14 requests:18DECrements,3IWT R14 #4000,6lookup-address ADDs,
+   * 1temporary T4 write. Every next UNCACHED code fetch synchronizes that
+   * request BEFORE charging d, so each contributes one whole d with no
+   * hidden overlap. The last request occurs long before return.
+   *
+   * Nine word publications each serialize low->high for d. Their remaining
+   * high-byte request retires in the next d-cost code fetch, before a read.
+   * Thus the whole operation is a closed form, not a code-byte walker. */
+  if (!fetch_span(t, 0x82a0, 288) ||
+      !advance(t, 37u * d + 18u * multiply)) return false;
+  t->rombr = 0;
+  t->rambr = 0;
+  t->rom_wait = t->ram_wait = 0;
+  return fetch_span(t, 0x85e6, 1);
+}
+
+bool superfx_semantic_timing_transpose_object_matrix(SuperFxSemanticTiming *t) {
+  if (!t || !t->valid || t->pbr != 1 ||
+      !matrix_code_uncached(t, 0x94fe, 0x952d)) return false;
+  /* Actual48byte straight-line offdiagonal swaps:47remaining fetches,
+   * six word publications, no ROM requests/products/CACHE. A d-cost fetch
+   * separates stores and subsequent reads, retiring every high-byte wait. */
+  if (!fetch_span(t, 0x94ff, 47) || !advance(t, 6u * bus_cost(t))) return false;
+  t->ram_wait = t->rom_wait = 0;
+  return fetch_span(t, 0x85ee, 1);
+}
+
+bool superfx_semantic_timing_multiply_object_matrix(SuperFxSemanticTiming *t,
+                                                  uint16_t return_pc) {
+  if (!t || !t->valid || t->pbr != 1 ||
+      (return_pc != 0x8609 && return_pc != 0x8615) ||
+      !matrix_code_uncached(t, 0x952e, 0x9629)) return false;
+  const uint64_t d = bus_cost(t);
+  const uint64_t multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * cache_cost(t);
+  /* Actual252byte straight-line3x3 composition, entered952Eprefetched:
+   * 251remaining fetches,27long products,9word serializations. NoR14/CACHE.
+   * Each output sums source-Q15-rounded products; timing does not execute
+   * or reinterpret the original data path to determine these counts. */
+  if (!fetch_span(t, 0x952f, 251) || !advance(t, 9u * d + 27u * multiply))
+    return false;
+  t->ram_wait = t->rom_wait = 0;
+  return fetch_span(t, return_pc, 1);
+}
+
+/* Whole original fast endpoint8A4B ->8B57prefetched. Semantic inputs come
+ * from the original ordered RAM batch, not generic9263 or host projection.
+ * Include superfx_starfox_geometry.h. UNBUILT, private proposal for review. */
+static bool fast_near_axis(SuperFxSemanticTiming *t, uint16_t base,
+                           uint8_t branch) {
+  const bool negative = (branch & 2u) != 0, clamped = (branch & 1u) != 0;
+  if (!fetch_span(t, (uint16_t)(base + 1u), 4) ||
+      !fetch_span(t, (uint16_t)(base + (negative ? 0x13u : 5u)), 1)) return false;
+  if (negative) {
+    if (!fetch_span(t, (uint16_t)(base + 0x14u), 7) ||
+        !fetch_span(t, (uint16_t)(base + (clamped ? 0x1bu : 0x1eu)), 1)) return false;
+    return !clamped || fetch_span(t, (uint16_t)(base + 0x1cu), 3);
+  }
+  if (!fetch_span(t, (uint16_t)(base + 6u), 7) ||
+      !fetch_span(t, (uint16_t)(base + (clamped ? 0x0du : 0x1eu)), 1)) return false;
+  return !clamped || (fetch_span(t, (uint16_t)(base + 0x0eu), 5) &&
+                      fetch_span(t, (uint16_t)(base + 0x1eu), 1));
+}
+
+static bool fast_endpoint_point(SuperFxSemanticTiming *t,
+                                const SuperFxStarFoxFastProjectedPoint *p,
+                                bool last) {
+  const uint64_t d = bus_cost(t);
+  const uint64_t multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * cache_cost(t);
+  if (!fetch_span(t, 0x8a6c, 1) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8a6d, 22) ||
+      !fetch_span(t, p->far_clamped ? 0x8a83 : 0x8a86, 1)) return false;
+  if (p->far_clamped && !fetch_span(t, 0x8a84, 3)) return false;
+  if (!fetch_span(t, 0x8a87, 6) ||
+      !fetch_span(t, p->near_path ? 0x8a8d : 0x8a91, 1)) return false;
+  if (p->near_path) {
+    if (!fetch_span(t, 0x8a8e, 3) || !fetch_span(t, 0x8af5, 1) ||
+        !fetch_span(t, 0x8af6, 4) ||
+        !fetch_span(t, p->near_behind ? 0x8afa : 0x8b05, 1)) return false;
+    if (p->near_behind && !fetch_span(t, 0x8afb, 11)) return false;
+    if (!fetch_span(t, 0x8b06, 6) ||
+        !fast_near_axis(t, 0x8b0b, p->near_x_case) ||
+        !fast_near_axis(t, 0x8b29, p->near_y_case) ||
+        !fetch_span(t, 0x8b48, 15) || !fetch_span(t, 0x8a91, 1)) return false;
+  }
+  if (!fetch_span(t, 0x8a92, 8)) return false;
+  t->rom_wait = (uint32_t)d;
+  if (!fetch_span(t, 0x8a9a, 2) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8a9c, 1)) return false;
+  t->rom_wait = (uint32_t)d;
+  if (!fetch_span(t, 0x8a9d, 3) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8aa0, 2)) return false;
+  /* Actual WITH4/TO14 uses R14 as outcode temporary and issues a real
+   * ROM request too; it retires concurrently during projection work. */
+  t->rom_wait = (uint32_t)d;
+  if (!fetch_span(t, 0x8aa2, 2) || !advance(t, multiply) ||
+      !fetch_span(t, 0x8aa4, 8) || !publish_word(t) ||
+      !fetch_span(t, 0x8aac, 4) || !advance(t, multiply) ||
+      !fetch_span(t, 0x8ab0, 8) || !publish_word(t) ||
+      !fetch_span(t, 0x8ab8, 3) ||
+      !fetch_span(t, 0x8abb, 5) ||
+      !fetch_span(t, p->x_outcode == 1 ? 0x8ac8 : 0x8ac0, 1)) return false;
+  if (p->x_outcode == 1) {
+    if (!fetch_span(t, 0x8ac9, 1)) return false;
+  } else {
+    if (!fetch_span(t, 0x8ac1, 6) ||
+        !fetch_span(t, p->x_outcode == 2 ? 0x8ac7 : 0x8ac9, 1)) return false;
+    if (p->x_outcode == 2 && !fetch_span(t, 0x8ac8, 2)) return false;
+  }
+  if (!fetch_span(t, 0x8aca, 3) ||
+      !advance(t, (t->cfgr & 0x20u) ? 0 : cache_cost(t)) ||
+      !fetch_span(t, 0x8acd, 4) ||
+      !fetch_span(t, p->y_outcode == 1 ? 0x8ad9 : 0x8ad1, 1)) return false;
+  if (p->y_outcode == 1) {
+    if (!fetch_span(t, 0x8ada, 1)) return false;
+  } else {
+    if (!fetch_span(t, 0x8ad2, 6) ||
+        !fetch_span(t, p->y_outcode == 2 ? 0x8ad8 : 0x8ada, 1)) return false;
+    if (p->y_outcode == 2 && !fetch_span(t, 0x8ad9, 2)) return false;
+  }
+  return fetch_span(t, 0x8adb, 7) && publish_word(t) &&
+      fetch_span(t, 0x8ae2, 5) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0x8ae7, 2) &&
+      fetch_span(t, last ? 0x8ae9 : 0x8a6b, 1) && publish_word(t);
+}
+
+bool superfx_semantic_timing_project_fast_batch(
+    SuperFxSemanticTiming *t, const SuperFxStarFoxFastProjectedPoint *points,
+    uint32_t count, const SuperFxStarFoxFastBatchResult *result) {
+  if (!t || !t->valid || t->pbr != 1 || !points || !result ||
+      !count || count > 65536u || result->shape_bank > 0x7fu) return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const SuperFxStarFoxFastProjectedPoint *p = &points[i];
+    if (p->near_x_case > 3 || p->near_y_case > 3 ||
+        p->x_outcode > 2 || p->y_outcode > 2 ||
+        (!p->near_path && (p->near_behind || p->near_x_case || p->near_y_case)))
+      return false;
+  }
+  /* Original translations are captured before bank selection. Pending
+   * stores from the point stream synchronize at the first LMS read. */
+  if (!fetch_span(t, 0x8a4c, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8a4f, 10) || !advance(t, t->rom_wait)) return false;
+  t->rombr = 0x14;
+  if (!fetch_span(t, 0x8a59, 4) || !publish_word(t) ||
+      !fetch_span(t, 0x8a5d, 9) || !publish_word(t) ||
+      !fetch_span(t, 0x8a66, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8a69, 1)) return false;
+  rebase_cache(t, 0x8a60);
+  if (!fetch_span(t, 0x8a6a, 2)) return false;
+  for (uint32_t i = 0; i < count; ++i)
+    if (!fast_endpoint_point(t, &points[i], i + 1u == count)) return false;
+  if (!fetch_span(t, 0x8aea, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8aed, 2) || !advance(t, t->rom_wait)) return false;
+  t->rombr = result->shape_bank;
+  if (!fetch_span(t, 0x8aef, 3) || !advance(t, t->ram_wait)) return false;
+  t->rom_wait = bus_cost(t);
+  /* A hot8B57 line can retain d-4h of this final shape-pointer request;
+   * a cold line fills before the following face-handoff observation. */
+  return fetch_span(t, 0x8af2, 3) && fetch_span(t, 0x8b57, 1);
+}
 
 static bool timing_hud_rotation(SuperFxSemanticTiming *t, uint16_t return_pc) {
   const uint64_t d = bus_cost(t);
@@ -531,7 +718,8 @@ bool superfx_semantic_timing_clear_bitmap_tail(SuperFxSemanticTiming *t) {
 
 bool superfx_semantic_timing_vertices8_small_shift(
     SuperFxSemanticTiming *t, uint16_t original_shift, uint32_t vertices) {
-  if (!t || !t->valid || t->pbr != 1 || original_shift > 2u ||
+  if (!t || !t->valid || t->pbr != 1 ||
+      !((uint16_t)(original_shift - 3u) & 0x8000u) ||
       !vertices || vertices > 65536u) return false;
   const uint64_t h = cache_cost(t), d = bus_cost(t);
 
@@ -701,7 +889,8 @@ bool superfx_semantic_timing_vertices16_mirrored(
 
 bool superfx_semantic_timing_vertices8_mirrored_small_shift(
     SuperFxSemanticTiming *t, uint16_t original_shift, uint32_t vertices) {
-  if (!t || !t->valid || t->pbr != 1 || original_shift > 2u ||
+  if (!t || !t->valid || t->pbr != 1 ||
+      !((uint16_t)(original_shift - 3u) & 0x8000u) ||
       !vertices || vertices > 65536u) return false;
   const uint64_t h = cache_cost(t), d = bus_cost(t);
   if (!fetch_span(t, 0x89b0, 3) || !advance(t, t->ram_wait) ||
@@ -921,21 +1110,6 @@ static uint16_t magnitude_word(int16_t value) {
   return value < 0 ? (uint16_t)(0u - (uint16_t)value) : (uint16_t)value;
 }
 
-static void projected_magnitudes(uint16_t dominant, uint16_t minor,
-                                 uint16_t depth, uint16_t *out_dominant,
-                                 uint16_t *out_minor) {
-  if ((dominant >> 8) >= depth) {
-    *out_dominant = 0x3fff;
-    *out_minor = source_division_result((uint32_t)minor * 0x3fffu, dominant);
-    return;
-  }
-  const uint16_t d = source_division_result((uint32_t)dominant << 8, depth);
-  const uint16_t m = source_division_result((uint32_t)minor << 8, depth);
-  *out_dominant = d <= 0x3fffu ? d : 0x3fff;
-  *out_minor = d <= 0x3fffu ? m :
-      source_division_result((uint32_t)m * 0x3fffu, d);
-}
-
 bool superfx_semantic_timing_project_point(
     SuperFxSemanticTiming *t, const SuperFxProjectPointTimingInput *in) {
   if (!t || !t->valid || t->pbr != 1 || !in) return false;
@@ -1000,12 +1174,14 @@ bool superfx_semantic_timing_project_point(
                    falls_through ? post_bytes : post_bytes - 1u) ||
       (!falls_through && !fetch_span(t, 0x93f0, 1))) return false;
 
-  uint16_t pd, pm;
-  projected_magnitudes(dominant, minor, depth, &pd, &pm);
-  const uint16_t px = swapped ? pm : pd, py = swapped ? pd : pm;
+  const SuperFxStarFoxProjectionBounds bounds = {
+    in->left, in->right, in->top, in->bottom,
+  };
+  SuperFxStarFoxProjectedPoint projected;
+  if (!superfx_starfox_project_point((SuperFxStarFoxPoint){in->x, in->y, in->z},
+        in->vanish_x, in->vanish_y, &bounds, &projected)) return false;
   SuperFxProjectionOutcodeInput outcode = {
-    (int16_t)signed_word(negative_x != behind ? 0u - px : px),
-    (int16_t)signed_word(negative_y != behind ? 0u - py : py),
+    projected.relative_x, projected.relative_y,
     in->vanish_x, in->vanish_y,
     in->left, in->right, in->top, in->bottom, in->return_address,
   };
@@ -1924,4 +2100,376 @@ bool superfx_semantic_timing_view_draw(
     return fetch_span(t, 0xaf64, 3) && fetch_span(t, 0xaf6c, 1);
   return fetch_span(t, 0xaf68, 4) && fetch_span(t, 0x8456, 1) &&
       view_draw_callee(t, callee, context, kSuperFxViewDrawObject8456);
+}
+
+/* Whole material/depth-table selection before the matrix CACHE. Each tested
+ * threshold requests the following byte, even when this threshold wins. */
+static bool object_material_init(SuperFxSemanticTiming *t,
+                                  const SuperFxObjectTimingInput *in) {
+  const uint32_t d = bus_cost(t);
+  if (!fetch_span(t, 0x8457, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x845a, 3) ||
+      !fetch_span(t, in->shadow ? 0x845d : 0x8479, 1)) return false;
+  if (in->shadow) {
+    if (!fetch_span(t, 0x845e, 2) || !publish_word(t) ||
+        !fetch_span(t, 0x8460, 6) || !fetch_span(t, 0x846b, 1) ||
+        !fetch_span(t, 0x846c, 9) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x8475, 4) || !fetch_span(t, 0x8485, 3) ||
+        !publish_word(t)) return false;
+  } else {
+    if (!fetch_span(t, 0x847a, 2) || !publish_word(t) ||
+        !fetch_span(t, 0x847c, 6) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x8482, 6) || !publish_word(t)) return false;
+  }
+  if (!fetch_span(t, 0x8488, 2) || !publish_word(t) ||
+      !fetch_span(t, 0x848a, 6) || !advance(t, t->rom_wait)) return false;
+  t->rombr = 3;
+  if (!fetch_span(t, 0x8490, 4) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8494, 3) || !advance(t, t->ram_wait)) return false;
+  t->rom_wait = d; /* original LMS R14 [0050] */
+  if (!fetch_span(t, 0x8497, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x849a, 3) ||
+      !fetch_span(t, in->depth_offset ? 0x849d : 0x84a5, 1)) return false;
+  if (in->depth_offset) {
+    if (!fetch_span(t, 0x849e, 8)) return false;
+    t->rom_wait = d; /* selected override depth-table pointer */
+  }
+  if (!fetch_span(t, 0x84a6, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x84a9, 3) || !advance(t, t->rom_wait)) return false;
+  /* Three semantic threshold tests; selected group3 means all three failed.
+   * The body lengths reflect the source's actual threshold-selection arms,
+   * not a guess from final material or the number of visible primitives. */
+  for (unsigned threshold = 0; threshold < 3; ++threshold) {
+    const uint16_t p = (uint16_t)(0x84abu + threshold * 0x12u);
+    if (!fetch_span(t, (uint16_t)(p + 1u), 1)) return false;
+    t->rom_wait = d; /* DEC R14 after reading this threshold */
+    if (!fetch_span(t, (uint16_t)(p + 2u), 3)) return false;
+    const bool selected = threshold == in->depth_group;
+    if (!fetch_span(t, selected ? (uint16_t)(p + 5u)
+                                : (uint16_t)(p + 15u), 1)) return false;
+    if (selected) {
+      if (!fetch_span(t, (uint16_t)(p + 6u), 9) ||
+          !fetch_span(t, 0x84e4, 1)) return false;
+      break;
+    }
+    if (threshold < 2) {
+      /* SUB/ALT1/GETBH of the following threshold, entered prefetched. */
+      if (!fetch_span(t, (uint16_t)(p + 16u), 3) ||
+          !advance(t, t->rom_wait)) return false;
+    } else if (!fetch_span(t, 0x84df, 6)) return false;
+  }
+  return fetch_span(t, 0x84e5, 3) && publish_word(t) &&
+      fetch_span(t, 0x84e8, 3) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0x84eb, 4) && publish_word(t) &&
+      fetch_span(t, 0x84ef, 1);
+}
+
+/* Direct unit/Y180 WORLD copy. This loop composes nine semantic matrix
+ * elements, including the original optional negations and word publication. */
+static bool object_direct_matrix(SuperFxSemanticTiming *t, bool y180,
+                                  bool shadow) {
+  uint16_t p = y180 ? 0x8585 : 0x8528;
+  for (unsigned element = 0; element < 9; ++element) {
+    const unsigned bytes = y180 && (element < 3 || element >= 6) ? 8u : 6u;
+    if (!fetch_span(t, (uint16_t)(p + 1u), 3) ||
+        !advance(t, t->ram_wait) ||
+        !fetch_span(t, (uint16_t)(p + 4u), bytes - 3u) ||
+        !publish_word(t)) return false;
+    p = (uint16_t)(p + bytes);
+  }
+  if (!fetch_span(t, (uint16_t)(p + 1u), 3) ||
+      !advance(t, t->ram_wait) ||
+      !fetch_span(t, (uint16_t)(p + 4u), 6) ||
+      !fetch_span(t, (uint16_t)(p + (shadow ? 10u : 19u)), 1)) return false;
+  if (shadow) {
+    for (unsigned row_element = 0; row_element < 3; ++row_element)
+      if (!fetch_span(t, (uint16_t)(p + 11u + row_element * 3u), 3) ||
+          !publish_word(t)) return false;
+  }
+  return fetch_span(t, (uint16_t)(p + 20u), 3) &&
+      fetch_span(t, 0x8615, 1);
+}
+
+static bool object_general_matrix(SuperFxSemanticTiming *t, bool shadow) {
+  if (!fetch_span(t, 0x85df, 7) || !fetch_span(t, 0x829f, 1) ||
+      !superfx_semantic_timing_create_object_matrix(t) ||
+      !fetch_span(t, 0x85e7, 7) || !fetch_span(t, 0x94fe, 1) ||
+      !superfx_semantic_timing_transpose_object_matrix(t) ||
+      !fetch_span(t, 0x85ef, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x85f2, 6) ||
+      !fetch_span(t, shadow ? 0x85f8 : 0x860d, 1)) return false;
+  if (shadow) {
+    for (unsigned row_element = 0; row_element < 3; ++row_element)
+      if (!fetch_span(t, (uint16_t)(0x85f9u + row_element * 3u), 3) ||
+          !publish_word(t)) return false;
+    return fetch_span(t, 0x8602, 7) && fetch_span(t, 0x952e, 1) &&
+        superfx_semantic_timing_multiply_object_matrix(t, 0x8609) &&
+        fetch_span(t, 0x860a, 3) && fetch_span(t, 0x8615, 1);
+  }
+  return fetch_span(t, 0x860e, 7) && fetch_span(t, 0x952e, 1) &&
+      superfx_semantic_timing_multiply_object_matrix(t, 0x8615);
+}
+
+static bool object_transform_init(SuperFxSemanticTiming *t,
+                                   const SuperFxObjectTimingInput *in) {
+  rebase_cache(t, 0x84e0); /* actual CACHE84EE fetched84EF first */
+  if (!fetch_span(t, 0x84f0, 2) || !fetch_span(t, 0x84f2, 3) ||
+      !advance(t, t->ram_wait) || !fetch_span(t, 0x84f5, 4) ||
+      !fetch_span(t, in->shift ? 0x84f9 : 0x84fd, 1)) return false;
+  if (in->shift &&
+      (!fetch_span(t, 0x84fa, 2) ||
+       !fetch_line_count(t, 0x84f0, 2u * in->shift))) return false;
+  if (!fetch_span(t, 0x84fe, 3) || !publish_word(t)) return false;
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    const uint16_t p = (uint16_t)(0x8500u + 9u * axis);
+    if (!fetch_span(t, (uint16_t)(p + 1u), 3) ||
+        !advance(t, t->ram_wait) ||
+        !fetch_span(t, (uint16_t)(p + 4u), 6) || !publish_word(t)) return false;
+  }
+  const bool xz = (in->angles[0] | in->angles[2]) != 0;
+  if (!fetch_span(t, 0x851c, 4) ||
+      !fetch_span(t, xz ? 0x8520 : 0x8524, 1)) return false;
+  if (xz) {
+    if (!fetch_span(t, 0x8521, 3) || !fetch_span(t, 0x85de, 1)) return false;
+  } else {
+    const uint16_t y = in->angles[1];
+    if (!fetch_span(t, 0x8525, 3) ||
+        !fetch_span(t, y ? 0x8575 : 0x8528, 1)) return false;
+    if (!y) return object_direct_matrix(t, false, in->shadow);
+    if (!fetch_span(t, 0x8576, 7) ||
+        !fetch_span(t, y == 64u ? 0x857d : 0x8581, 1)) return false;
+    if (y == 64u) {
+      if (!fetch_span(t, 0x857e, 3) || !fetch_span(t, 0x85de, 1)) return false;
+    } else {
+      if (!fetch_span(t, 0x8582, 3) ||
+          !fetch_span(t, y == 128u ? 0x8585 : 0x85de, 1)) return false;
+      if (y == 128u) return object_direct_matrix(t, true, in->shadow);
+    }
+  }
+  return object_general_matrix(t, in->shadow);
+}
+
+static bool object_lighting_and_stream_init(SuperFxSemanticTiming *t,
+                                            const SuperFxObjectTimingInput *in) {
+  const uint64_t d = bus_cost(t);
+  const uint64_t multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * cache_cost(t);
+  for (unsigned constant = 0; constant < 3; ++constant)
+    if (!fetch_span(t, (uint16_t)(0x8616u + constant * 6u), 6) ||
+        !publish_word(t)) return false;
+  for (unsigned light_axis = 0; light_axis < 3; ++light_axis)
+    if (!fetch_span(t, (uint16_t)(0x8628u + light_axis * 3u), 3) ||
+        !advance(t, t->ram_wait)) return false;
+  for (unsigned output_axis = 0; output_axis < 3; ++output_axis) {
+    const uint16_t p = (uint16_t)(0x8630u + output_axis * 27u);
+    if (!fetch_span(t, (uint16_t)(p + 1u), 3) ||
+        !advance(t, t->ram_wait) ||
+        !fetch_span(t, (uint16_t)(p + 4u), 24) ||
+        !advance(t, 3u * multiply) || !publish_word(t)) return false;
+  }
+  const bool small = ((uint16_t)(in->shift - 3u) & 0x8000u) != 0;
+  if (!fetch_span(t, 0x8682, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8685, 4) ||
+      !fetch_span(t, small ? 0x8689 : 0x86c9, 1)) return false;
+  if (small) {
+    /* Nine matrix high bytes packed into five words. Between each store
+     * and the next read are >=5cached fetches, so no high-byte residual
+     * survives to a read. The final word remains pending at this boundary. */
+    if (!fetch_span(t, 0x868a, 64) || !advance(t, 5u * d)) return false;
+    t->ram_wait = (uint32_t)d;
+  }
+  if (!fetch_span(t, 0x86ca, 4) || !publish_word(t) ||
+      !fetch_span(t, 0x86ce, 6) || !publish_word(t) ||
+      !fetch_span(t, 0x86d4, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x86d7, 2) || !advance(t, t->rom_wait)) return false;
+  t->rombr = in->shape_bank & 0x7fu;
+  if (!fetch_span(t, 0x86d9, 3) || !advance(t, t->ram_wait)) return false;
+  t->rom_wait = (uint32_t)d;
+  return fetch_span(t, 0x86dc, 3) && publish_word(t) &&
+      fetch_span(t, 0x86df, 4) && publish_word(t) &&
+      fetch_span(t, 0x86e3, 2);
+}
+
+static bool object_finish_phase(SuperFxSemanticTiming *t, uint16_t return_pc) {
+  return fetch_span(t, 0x8ebd, 6) && flush_pixel(t, 1) && flush_pixel(t, 0) &&
+      advance(t, (uint64_t)planes(t) * bus_cost(t)) &&
+      fetch_span(t, 0x8ec3, 6) && advance(t, t->ram_wait) &&
+      fetch_span(t, return_pc, 1);
+}
+
+bool superfx_semantic_timing_object8456(
+    SuperFxSemanticTiming *t, const SuperFxObjectTimingInput *in,
+    SuperFxObjectSemanticCallee *callee, void *context) {
+  if (!t || !t->valid || t->pbr != 1 || !in || in->depth_group > 3u ||
+      !callee) return false;
+  if (!object_material_init(t, in) || !object_transform_init(t, in) ||
+      !object_lighting_and_stream_init(t, in)) goto incomplete;
+  const uint64_t before = t->clocks;
+  if (!callee(context, t, kSuperFxObjectPointFaceStreams) || !t->valid ||
+      t->pbr != 1 || t->clocks <= before) goto incomplete;
+  if (!object_finish_phase(t, in->shadow ? 0x8466 : 0xaf6c)) goto incomplete;
+  if (in->shadow &&
+      (!fetch_span(t, 0x8467, 4) || !advance(t, t->ram_wait) ||
+       !fetch_span(t, 0xaf6c, 1))) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+static bool point_command_dispatch(SuperFxSemanticTiming *t, uint16_t consume,
+                                    uint8_t opcode, uint16_t target) {
+  /* GETB puts the raw data command into R15; its INC14 delay fetches the
+   * actual LOW-half01:00xx table stub. Code bytes alias ROM80xx, but cache
+   * addresses do not alias, so the logical fetch must retain00xx. */
+  if (!fetch_span(t, (uint16_t)(consume + 1u), 2) ||
+      !advance(t, t->rom_wait) || !fetch_span(t, opcode, 1)) return false;
+  t->rom_wait = bus_cost(t);
+  return fetch_span(t, (uint16_t)(opcode + 1u), 3) &&
+      fetch_span(t, target, 1);
+}
+
+static bool point_relative_target(SuperFxSemanticTiming *t) {
+  /* Whole relative-data-pointer operation8700..8705. The low and high
+   * bytes issue/consume real ROM requests; it ends8706 TO15prefetched. */
+  if (!fetch_span(t, 0x8701, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8702, 1)) return false;
+  t->rom_wait = bus_cost(t);
+  if (!fetch_span(t, 0x8703, 2) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x8705, 2)) return false;
+  t->rom_wait = bus_cost(t);
+  return true;
+}
+
+static bool point_animation_select(SuperFxSemanticTiming *t, uint8_t frames,
+                                    uint16_t animation_frame) {
+  if (!frames || !fetch_span(t, 0x86ed, 2) ||
+      !advance(t, t->rom_wait) || !fetch_span(t, 0x86ef, 1)) return false;
+  t->rom_wait = bus_cost(t);
+  if (!fetch_span(t, 0x86f0, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x86f3, 3)) return false;
+  const uint32_t subtractions = (animation_frame & 63u) / frames;
+  /* Eight source fetches per failed comparison/subtraction; five for the
+   * successful comparison including the final ADD0prefetch. No per-step
+   * arithmetic/ISA loop is retained: the count is the semantic quotient. */
+  if (!fetch_line_count(t, 0x86f0, 8u * subtractions + 5u) ||
+      !fetch_span(t, 0x86fe, 3)) return false;
+  t->rom_wait = bus_cost(t);
+  return point_relative_target(t);
+}
+
+bool superfx_semantic_timing_point_commands(
+    SuperFxSemanticTiming *t, const SuperFxPointCommandTimingInput *commands,
+    uint32_t count, uint16_t shift, uint16_t animation_frame) {
+  if (!t || !t->valid || t->pbr != 1 || !commands || !count) return false;
+  uint16_t consume = 0x86e4;
+  const bool small = ((uint16_t)(shift - 3u) & 0x8000u) != 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    const SuperFxPointCommandTimingInput *in = &commands[i];
+    const uint8_t op = in->opcode;
+    uint16_t entry;
+    switch (op) {
+      case 0x04: entry = 0x8938; break;
+      case 0x08: entry = 0x8709; break;
+      case 0x0c: entry = 0x8a4b; break;
+      case 0x1c: entry = 0x86ec; break;
+      case 0x20: entry = 0x8700; break;
+      case 0x34: entry = 0x8790; break;
+      case 0x38: entry = 0x89af; break;
+      case 0x4c: entry = 0x8709; break;
+      default: goto incomplete;
+    }
+    if ((in->address >> 16) != t->rombr ||
+        (i && commands[i - 1u].target != in->address) ||
+        !point_command_dispatch(t, consume, op, entry)) goto incomplete;
+    const uint32_t bank = in->address & UINT32_C(0xff0000);
+    const uint16_t address = (uint16_t)in->address;
+    if (op == 0x0c) {
+      if (i + 1u != count ||
+          in->target != (bank | (uint16_t)(address + 1u))) goto incomplete;
+      return true;
+    }
+    if (op == 0x1c || op == 0x20) {
+      uint16_t table = (uint16_t)(address + 1u);
+      if (op == 0x1c) {
+        if (!in->source_count) goto incomplete;
+        table = (uint16_t)(address + 2u +
+            2u * ((animation_frame & 63u) % in->source_count));
+      }
+      if (in->table_entry != (bank | table) ||
+          in->target != (bank | (uint16_t)(table + 1u + in->relative)))
+        goto incomplete;
+      if (!(op == 0x1c ? point_animation_select(t, in->source_count,
+                                                animation_frame)
+                       : point_relative_target(t))) goto incomplete;
+      consume = 0x8706;
+      continue;
+    }
+    const uint32_t vertices = in->source_count ? in->source_count : 65536u;
+    const unsigned coordinate_bytes = op == 0x08 || op == 0x34 || op == 0x4c
+        ? 6u : 3u;
+    if (in->target != (bank | (uint16_t)(address + 2u +
+                                        vertices * coordinate_bytes)))
+      goto incomplete;
+    if (op == 0x08 || op == 0x4c) {
+      if (!superfx_semantic_timing_vertices16(t, vertices)) goto incomplete;
+      consume = 0x878d;
+    } else if (op == 0x34) {
+      if (!superfx_semantic_timing_vertices16_mirrored(t, vertices)) goto incomplete;
+      consume = 0x881c;
+    } else if (small) {
+      if (!(op == 0x04
+              ? superfx_semantic_timing_vertices8_small_shift(t, shift, vertices)
+              : superfx_semantic_timing_vertices8_mirrored_small_shift(
+                    t, shift, vertices))) goto incomplete;
+      consume = op == 0x04 ? 0x89ac : 0x8a48;
+    } else {
+      const uint16_t selection = op == 0x04 ? 0x8938 : 0x89af;
+      const uint16_t large = op == 0x04 ? 0x881f : 0x88af;
+      if (!fetch_span(t, (uint16_t)(selection + 1u), 3) ||
+          !advance(t, t->ram_wait) ||
+          !fetch_span(t, (uint16_t)(selection + 4u), 4) ||
+          !fetch_span(t, (uint16_t)(selection + 8u), 4) ||
+          !fetch_span(t, large, 1) ||
+          !(op == 0x04 ? superfx_semantic_timing_vertices8_large_shift(t, vertices)
+                        : superfx_semantic_timing_vertices8_mirrored_large_shift(
+                              t, vertices))) goto incomplete;
+      consume = op == 0x04 ? 0x88ac : 0x8935;
+    }
+  }
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+bool superfx_semantic_timing_face_handoff(
+    SuperFxSemanticTiming *t, uint16_t aggregate, bool *rejected) {
+  if (!t || !t->valid || t->pbr != 1 || !rejected) return false;
+  *rejected = (aggregate & 0x1f00u) != 0x1f00u;
+  if (!fetch_span(t, 0x8b58, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8b5b, 8) ||
+      !fetch_span(t, *rejected ? 0x8b63 : 0x8b67, 1)) goto incomplete;
+  if (*rejected) {
+    /* This jump does NOT pop the FinishModel marker. Original RPIX/POP
+     * consequently returns to8EBC itself once before returning to caller.
+     * Consume that first whole self-return here, so the enclosing8456
+     * controller always receives8EBC with only its caller on the stack. */
+    if (!fetch_span(t, 0x8b64, 3) || !fetch_span(t, 0x8ecb, 1) ||
+        !fetch_span(t, 0x8ecc, 2) || !fetch_span(t, 0x8ebc, 1) ||
+        !object_finish_phase(t, 0x8ebc)) goto incomplete;
+    return true;
+  }
+  const bool clipped = (aggregate & 0x1fu) != 0;
+  if (!fetch_span(t, 0x8b68, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x8b6b, 5) ||
+      !fetch_span(t, clipped ? 0x8b78 : 0x8b70, 1)) goto incomplete;
+  if (!clipped &&
+      (!fetch_span(t, 0x8b71, 3) || !advance(t, t->ram_wait) ||
+       !fetch_span(t, 0x8b74, 5) || !publish_word(t))) goto incomplete;
+  if (!fetch_span(t, 0x8b79, 3) || !advance(t, t->ram_wait)) goto incomplete;
+  t->rom_wait = bus_cost(t);
+  if (!fetch_span(t, 0x8b7c, 3) || !publish_word(t)) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
 }
