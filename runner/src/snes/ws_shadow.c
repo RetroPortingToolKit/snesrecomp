@@ -105,6 +105,8 @@ static struct {
   uint32_t frame;          /* WsShadowFrame calls */
   uint32_t resetsSinceFrame;
   uint32_t runStart[kLayers]; /* 0 = no run */
+  bool breakPending;
+  int rowFirst[kLayers], rowEnd[kLayers]; /* judged screen lines; end 0 = all */
   AuditSlot *slots[kLayers];
   WsShadowAuditStat stat[kLayers];
 } s_audit;
@@ -139,7 +141,22 @@ static void AuditClear(void) {
       memset(s_audit.slots[i], 0, sizeof(AuditSlot) * kAuditSlots);
     memset(&s_audit.stat[i], 0, sizeof(s_audit.stat[i]));
     s_audit.runStart[i] = 0;
+    s_audit.rowFirst[i] = s_audit.rowEnd[i] = 0;
   }
+  s_audit.breakPending = false;
+}
+
+void WsShadowAuditBreak(void) {
+  for (int i = 0; i < kLayers; i++)
+    s_audit.runStart[i] = 0;
+  s_audit.breakPending = true;
+}
+
+void WsShadowAuditSetJudgedRows(int layerIndex, int first, int end) {
+  if (layerIndex < 0 || layerIndex >= kLayers)
+    return;
+  s_audit.rowFirst[layerIndex] = first < 0 ? 0 : first;
+  s_audit.rowEnd[layerIndex] = end < 0 ? 0 : end;
 }
 
 void WsShadowAuditEnable(bool on, int window) {
@@ -1110,8 +1127,9 @@ static int EstimateOccMassDy(const uint8_t *prev_occ, int prev_cols,
 
 void WsShadowFrame(const struct Ppu *ppu) {
   AuditInitFromEnv();
-  const bool audit_break = s_audit.resetsSinceFrame >= 2;
+  const bool audit_break = s_audit.resetsSinceFrame >= 2 || s_audit.breakPending;
   s_audit.resetsSinceFrame = 0;
+  s_audit.breakPending = false;
   s_audit.frame++;
   for (int i = 0; i < kLayers; i++) {
     WsShadowLayer *layer = &s_layers[i];
@@ -1597,6 +1615,10 @@ static void AuditTile(int layerIndex, int screenX, uint32_t wrappedY,
   const bool native = screenX < 256 && screenX + tile_pixels > 0;
   const bool deep_native = screenX >= 8 && screenX + tile_pixels <= 248;
   if (native ? !deep_native : s_tileSource == kAuditNone) return;
+  const int line = (int)((wrappedY - layer->scrollY) & 0x3ff);
+  if (native && s_audit.rowEnd[layerIndex] &&
+      (line < s_audit.rowFirst[layerIndex] || line >= s_audit.rowEnd[layerIndex]))
+    return;
   uint32_t tx, ty;
   if (!AuditWorldTile(layer, screenX, wrappedY, hScroll, &tx, &ty)) return;
   const uint32_t key = ((tx << 16) | ty) + 1u;
@@ -1626,12 +1648,15 @@ static void AuditTile(int layerIndex, int screenX, uint32_t wrappedY,
   st->mismatchesBySource[s->source]++;
   if (s_audit.logLeft > 0) {
     s_audit.logLeft--;
+    extern int snes_frame_counter;
     fprintf(stderr,
-            "[ws_audit] mismatch frame %u layer %d world tile (%u,%u): "
-            "margin %04x (%s, %u frames earlier), game %04x at screen x %d\n",
-            (unsigned)s_audit.frame, layerIndex, (unsigned)tx, (unsigned)ty,
-            (unsigned)s->entry, kAuditSourceNames[s->source],
-            (unsigned)(s_audit.frame - s->frame), (unsigned)realTile, screenX);
+            "[ws_audit] mismatch frame %u snes_frame %d layer %d world tile "
+            "(%u,%u): margin %04x (%s, %u frames earlier), game %04x at "
+            "screen x %d line %d\n",
+            (unsigned)s_audit.frame, snes_frame_counter, layerIndex,
+            (unsigned)tx, (unsigned)ty, (unsigned)s->entry,
+            kAuditSourceNames[s->source], (unsigned)(s_audit.frame - s->frame),
+            (unsigned)realTile, screenX, line);
   }
 }
 

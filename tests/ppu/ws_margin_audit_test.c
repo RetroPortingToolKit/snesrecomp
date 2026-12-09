@@ -15,7 +15,9 @@
  *   6. a pillarboxed frame (a reset without WsShadowFrame) ends the run;
  *   7. an observation older than the window, or on the same frame, is not
  *      judged; a prediction is judged only once;
- *   8. the audit never changes the returned entry, and off means no stats. */
+ *   8. the audit never changes the returned entry, and off means no stats;
+ *   9. WsShadowAuditBreak ends the run;
+ *  10. judged rows limit native observations, not margin logging. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -144,6 +146,36 @@ int main(void) {
   frame(0x440, -1);                      /* three frames later */
   (void)native(0x440, 192, line);
   assert(stats().checks == 0);
+
+  /* 9: WsShadowAuditBreak (a room change) ends the run, even with one
+   * reset per frame. */
+  fresh();
+  frame(0x400, -1);
+  (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
+  WsShadowAuditBreak();
+  frame(0x440, -1);
+  (void)native(0x440, 192, line);
+  assert(stats().predictions == 1 && stats().checks == 0);
+
+  /* 10: judged rows: native cells outside [first, end) are not judged,
+   * margins are still logged there; WsShadowReset keeps the limit. */
+  fresh(); offset = 1;
+  WsShadowAuditSetJudgedRows(0, 0, 16);
+  frame(0x400, -1);
+  (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);      /* line 16 */
+  (void)WsShadowTile(0, 256, 8, 0, 0x5400, 0xdead);         /* line 8 */
+  assert(stats().predictions == 2);
+  frame(0x440, -1);
+  (void)native(0x440, 192, line);                            /* skipped */
+  (void)native(0x440, 192, 8);                               /* judged */
+  s = stats();
+  assert(s.checks == 1 && s.mismatches == 1);
+  WsShadowAuditEnable(true, 120);                            /* clears it */
+  frame(0x400, -1);
+  (void)WsShadowTile(0, 256, line, 0, 0x5400, 0xdead);
+  frame(0x440, -1);
+  (void)native(0x440, 192, line);
+  assert(stats().checks == 1);
 
   WsShadowAuditEnable(false, 120);
   printf("ws_margin_audit_test: OK\n");

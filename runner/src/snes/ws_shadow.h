@@ -266,5 +266,15 @@ typedef struct WsShadowAuditStat {
  * window <= 0 keeps the current window. Clears the log and the stats. */
 void WsShadowAuditEnable(bool on, int window);
 void WsShadowGetAuditStats(int layer, WsShadowAuditStat *out);
+/* End the current run of every layer now: nothing seen later is judged
+ * against predictions made before. Call on a room or map change, where
+ * world keys are reused by a different place. */
+void WsShadowAuditBreak(void);
+/* Judge native cells only on screen lines [first, end) of the layer (line =
+ * the wrapped line through the frame's WsShadowSetScroll Y); end 0 = all.
+ * For rows the game leaves unstreamed under a HUD or window. Margin
+ * predictions are still logged on every line. Sticky; cleared by
+ * WsShadowAuditEnable, not by WsShadowReset. */
+void WsShadowAuditSetJudgedRows(int layer, int first, int end);
 
 #endif
