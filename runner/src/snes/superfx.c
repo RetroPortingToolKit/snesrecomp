@@ -27,6 +27,113 @@ uint64_t superfx_native_hook_entries(void) { return s_superfx_native_hooks; }
 
 enum { kSuperFxWsMaxExtra = 288, kSuperFxWsMaxWidth = 800 };
 
+#if SNESRECOMP_PRIVATE_REVIEW
+enum { kSfxHostNone, kSfxHostActive, kSfxHostOther, kSfxHostReplay };
+/* One authoritative cart; private presentation copies do not inherit timers.
+ * Keep this separate from SuperFx so source-level review flags cannot change
+ * the struct ABI seen by a title or a serialized architectural range. */
+static struct {
+  SuperFx *owner;
+  uint64_t (*clock_ns)(void);
+  uint64_t pair_ns, sequence, span_sequence, span_start;
+  uint32_t pc24, span_pc24;
+  unsigned sync_depth, kind;
+  bool valid, span_valid;
+  SuperFxHostFrameCosts frame;
+} s_host_cost;
+
+static int host_entry(uint32_t pc24) {
+  SuperFxHostFrameCosts *c = &s_host_cost.frame;
+  for (uint32_t i = 0; i < c->entry_count; ++i)
+    if (c->entries[i].pc24 == pc24) return (int)i;
+  if (c->entry_count == kSuperFxHostCostEntries) return -1;
+  c->entries[c->entry_count].pc24 = pc24;
+  return (int)c->entry_count++;
+}
+static uint64_t host_clock(void) {
+  ++s_host_cost.frame.clock_reads;
+  return s_host_cost.clock_ns();
+}
+static void host_span(unsigned kind) {
+  if (!s_host_cost.clock_ns) return;
+  SuperFxHostFrameCosts *c = &s_host_cost.frame;
+  if (s_host_cost.kind != kSfxHostNone) {
+    const uint64_t raw = host_clock() - s_host_cost.span_start;
+    const uint64_t ns = raw > s_host_cost.pair_ns ? raw - s_host_cost.pair_ns : 0;
+    ++c->timed_spans;
+    if (s_host_cost.kind == kSfxHostReplay) {
+      c->replay_raw_ns += raw; c->replay_ns += ns; ++c->replay_batches;
+    } else if (s_host_cost.kind == kSfxHostOther) {
+      c->other_raw_ns += raw; c->other_ns += ns; ++c->other_batches;
+    } else {
+      c->raw_ns += raw; c->ns += ns;
+      const bool matched = s_host_cost.span_valid && s_host_cost.valid &&
+          s_host_cost.span_sequence == s_host_cost.sequence;
+      if (!matched) {
+        c->unmatched_raw_ns += raw; c->unmatched_ns += ns; ++c->unmatched_batches;
+        if (s_host_cost.span_valid) ++c->identity_changes;
+      } else {
+        const int index = host_entry(s_host_cost.span_pc24);
+        if (index < 0) {
+          c->overflow_raw_ns += raw; c->overflow_ns += ns; ++c->overflow_batches;
+        } else {
+          SuperFxHostEntryCost *e = &c->entries[index];
+          e->raw_ns += raw; e->ns += ns; ++e->batches;
+        }
+      }
+    }
+  }
+  s_host_cost.kind = kind;
+  if (kind != kSfxHostNone) {
+    s_host_cost.span_sequence = s_host_cost.sequence;
+    s_host_cost.span_pc24 = s_host_cost.pc24;
+    s_host_cost.span_valid = s_host_cost.valid;
+    s_host_cost.span_start = host_clock();
+  }
+}
+void superfx_set_host_cost_clock(SuperFx *f, uint64_t (*clock_ns)(void),
+                                uint64_t minimum_clock_pair_ns) {
+  memset(&s_host_cost, 0, sizeof(s_host_cost));
+  s_host_cost.owner = f;
+  s_host_cost.clock_ns = f ? clock_ns : NULL;
+  s_host_cost.pair_ns = minimum_clock_pair_ns;
+}
+void superfx_take_host_frame_costs(SuperFx *f, SuperFxHostFrameCosts *out) {
+  memset(out, 0, sizeof(*out));
+  if (!f || s_host_cost.owner != f) return;
+  *out = s_host_cost.frame;
+  out->clock_pair_ns = s_host_cost.pair_ns;
+  memset(&s_host_cost.frame, 0, sizeof(s_host_cost.frame));
+}
+static void host_job_start(SuperFx *f, uint32_t pc24) {
+  if (s_host_cost.owner != f || !s_host_cost.clock_ns) return;
+  s_host_cost.valid = true;
+  s_host_cost.pc24 = pc24;
+  ++s_host_cost.sequence; ++s_host_cost.frame.starts;
+  const int index = host_entry(pc24);
+  if (index >= 0) ++s_host_cost.frame.entries[index].starts;
+}
+static void host_job_stop(SuperFx *f) {
+  if (s_host_cost.owner != f || !s_host_cost.clock_ns) return;
+  ++s_host_cost.frame.stops;
+  if (s_host_cost.valid) {
+    const int index = host_entry(s_host_cost.pc24);
+    if (index >= 0) ++s_host_cost.frame.entries[index].stops;
+  }
+}
+#endif
+
+void superfx_state_restored(SuperFx *f) {
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (f && s_host_cost.owner == f) {
+    s_host_cost.valid = false;
+    ++s_host_cost.frame.identity_invalidations;
+  }
+#else
+  (void)f;
+#endif
+}
+
 void superfx_saveload(SuperFx *fx, SaveLoadInfo *sli) {
   /* ROM/RAM pointers precede r; diagnostics and private presentation replay
    * follow irq_pending. Neither belongs to the emulated GSU state. */
@@ -602,6 +709,11 @@ bool superfx_replay_snapshot_with_hooks(const SuperFx *source,
           hooks[i].pc24 & 0xFFFFFFu, hooks[i].hook, hooks[i].context};
     }
   }
+#if SNESRECOMP_PRIVATE_REVIEW
+  const unsigned prior_span = s_host_cost.kind;
+  const bool time_replay = s_host_cost.clock_ns && prior_span != kSfxHostReplay;
+  if (time_replay) host_span(kSfxHostReplay);
+#endif
   *result = *source;
   result->ram = private_ram;
   result->presentation = NULL;
@@ -616,6 +728,9 @@ bool superfx_replay_snapshot_with_hooks(const SuperFx *source,
   free(result->pc_hooks);
   result->pc_hooks = NULL;
   result->pc_hook_count = result->pc_hook_cap = 0;
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (time_replay) host_span(prior_span);
+#endif
   return !(result->sfr & SFR_G);
 }
 
@@ -667,6 +782,9 @@ SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size, uint8_t *ram, uint32_t 
 }
 void superfx_destroy(SuperFx *f) {
   if (!f) return;
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (s_host_cost.owner == f) superfx_set_host_cost_clock(NULL, NULL, 0);
+#endif
   free(f->ws_pixels);
   free(f->ws_valid);
   free(f->ws_present_pixels);
@@ -681,6 +799,7 @@ void superfx_destroy(SuperFx *f) {
   free(f);
 }
 void superfx_reset(SuperFx *f) {
+  superfx_state_restored(f);
   /* PC hooks are host policy, not GSU state: they survive a reset. */
   struct SuperFxPcHookSlot *pc_hooks = f->pc_hooks;
   uint16_t pc_hook_count = f->pc_hook_count, pc_hook_cap = f->pc_hook_cap;
@@ -717,11 +836,17 @@ static void job_start(SuperFx *f) {
   j->start_master = f->master_clock;
   j->stop_master = 0;
   j->pc24 = ((uint32_t)f->pbr << 16) | rv(f, 15);
+#if SNESRECOMP_PRIVATE_REVIEW
+  host_job_start(f, j->pc24);
+#endif
 }
 static void job_stop(SuperFx *f) {
   /* Private presentation clones execute STOP too. Only the core that began
    * the recorded job may finish it; a replay must not truncate its timing. */
   if (!s_job_head || s_job_owner != f) return;
+#if SNESRECOMP_PRIVATE_REVIEW
+  host_job_stop(f);
+#endif
   SuperFxJob *j = &s_jobs[(s_job_head - 1) & (SUPERFX_JOB_CAP - 1)];
   if (!j->stop_master)
     j->stop_master = f->master_clock - (uint64_t)(f->clock_credit > 0 ? f->clock_credit : 0);
@@ -739,6 +864,18 @@ void superfx_sync(SuperFx *f, uint64_t master) {
   if(!f) return;
   if(master < f->master_clock){ f->master_clock=master; f->clock_credit=0; return; }
   f->clock_credit += (int64_t)(master-f->master_clock); f->master_clock=master;
+#if SNESRECOMP_PRIVATE_REVIEW
+  const bool observed = s_host_cost.owner == f && s_host_cost.clock_ns;
+  const bool outer = observed && s_host_cost.sync_depth++ == 0;
+  if (observed) {
+    if (outer) {
+      if (f->clock_credit >= 6) {
+        ++s_host_cost.frame.timed_batches;
+        host_span((f->sfr & SFR_G) ? kSfxHostActive : kSfxHostOther);
+      }
+    } else ++s_host_cost.frame.nested_batches;
+  }
+#endif
   /* Six clocks is the longest idle quantum and the normal uncached access. */
   unsigned guard=0; while(f->clock_credit>=6 && guard++<2000000) {
 #if SNESRECOMP_SUPERFX_IDLE_NATIVE
@@ -758,11 +895,28 @@ void superfx_sync(SuperFx *f, uint64_t master) {
     }
 #endif
     run_one(f);
+#if SNESRECOMP_PRIVATE_REVIEW
+    /* The STOP instruction and its post-instruction bookkeeping belong to
+     * the job; the stopped idle tail and private replays do not. */
+    if (outer && s_host_cost.kind == kSfxHostActive && !(f->sfr & SFR_G))
+      host_span(kSfxHostOther);
+    const bool pending_replay = (f->presentation && f->presentation->pending) ||
+                                f->ws_replay_pending;
+    if (outer && pending_replay) host_span(kSfxHostReplay);
+#endif
     if (f->presentation && f->presentation->pending)
       finish_presentation_replay(f);
     if (f->ws_replay_pending)
       finish_widescreen_replay(f);
+#if SNESRECOMP_PRIVATE_REVIEW
+    if (outer && pending_replay)
+      host_span((f->sfr & SFR_G) ? kSfxHostActive : kSfxHostOther);
+#endif
   }
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (outer) host_span(kSfxHostNone);
+  if (observed) --s_host_cost.sync_depth;
+#endif
 }
 
 uint8_t superfx_cpu_read_io(SuperFx *f, uint16_t a) {
@@ -823,7 +977,12 @@ void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) {
     }
   }return;}
   switch(a){
-    case 0x3030:{bool g=f->sfr&SFR_G;f->sfr=(f->sfr&0xff00)|v;if(g&&!(f->sfr&SFR_G)){f->cbr=0;flush_cache(f);}}break;
+    case 0x3030:{bool g=f->sfr&SFR_G;f->sfr=(f->sfr&0xff00)|v;if(g&&!(f->sfr&SFR_G)){f->cbr=0;flush_cache(f);}
+#if SNESRECOMP_PRIVATE_REVIEW
+      /* A CPU GO toggle without the R15 start does not prove a new entry. */
+      if (g != ((f->sfr & SFR_G) != 0)) superfx_state_restored(f);
+#endif
+    }break;
     case 0x3031:f->sfr=(f->sfr&0x00ff)|((uint16_t)v<<8);break;
     case 0x3033:f->bramr=v&1;break; case 0x3034:f->pbr=v&0x7f;flush_cache(f);break;
     case 0x3037:f->cfgr=v&0xa0;break; case 0x3038:f->scbr=v;break;

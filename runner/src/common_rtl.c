@@ -36,6 +36,7 @@
 #include "snapshot_identity.h"
 #include "snes/dma.h"
 #include "snes/cx4.h"
+#include "snes/superfx.h"
 #include "snes/dsp1.h"
 #include "snes/sa1.h"
 #include "snes/msu1.h"
@@ -1419,7 +1420,10 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
     rtl_reset_audio_delivery();
   RtlApuUnlock();
   if (memory.error) return false;
-  if (g_snes && g_snes->cart) cx4_state_restored(g_snes->cart->cx4);
+  if (g_snes && g_snes->cart) {
+    cx4_state_restored(g_snes->cart->cx4);
+    superfx_state_restored(g_snes->cart->superfx);
+  }
   snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   if (user_file && !s_rollback_load) {
     if (msu1_image) {
@@ -1701,8 +1705,10 @@ bool RtlGuestScopeRun(RtlGuestScopeCallback callback, void *context,
     *g_snes->dma = dma;
     *g_ppu = *ppu;
     rtl_rb_residue_apply(&residue);
-    if (!memory.error && g_snes && g_snes->cart)
+    if (!memory.error && g_snes && g_snes->cart) {
       cx4_state_restored(g_snes->cart->cx4);
+      superfx_state_restored(g_snes->cart->superfx);
+    }
     if (memory.error) ok = false;
   }
   snes_saveload_set_version(old_version);

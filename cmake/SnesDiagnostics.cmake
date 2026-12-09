@@ -48,5 +48,6 @@ set_property(SOURCE
     "${SNESRECOMP_RUNNER_ROOT}/src/desktop/host_main.c"
     "${SNESRECOMP_RUNNER_ROOT}/src/desktop/review_control.c"
     "${SNESRECOMP_RUNNER_ROOT}/src/snes/cx4.c"
+    "${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_PRIVATE_REVIEW=$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>)

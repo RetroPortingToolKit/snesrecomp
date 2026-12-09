@@ -131,6 +131,34 @@ struct SaveLoadInfo;
 /* RTLS v9+: architectural state only. Cartridge RAM is streamed by cart. */
 void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli);
 
+/* Host diagnostics are outside SuperFx's architectural/serialized ABI. */
+void superfx_state_restored(SuperFx *fx);
+#ifndef SNESRECOMP_PRIVATE_REVIEW
+#define SNESRECOMP_PRIVATE_REVIEW 0
+#endif
+#if SNESRECOMP_PRIVATE_REVIEW
+enum { kSuperFxHostCostEntries = 32 };
+typedef struct SuperFxHostEntryCost {
+  uint32_t pc24;
+  uint64_t raw_ns, ns, batches, starts, stops;
+} SuperFxHostEntryCost;
+typedef struct SuperFxHostFrameCosts {
+  SuperFxHostEntryCost entries[kSuperFxHostCostEntries];
+  uint32_t entry_count;
+  uint64_t raw_ns, ns;
+  uint64_t other_raw_ns, other_ns, other_batches;
+  uint64_t replay_raw_ns, replay_ns, replay_batches;
+  uint64_t unmatched_raw_ns, unmatched_ns, unmatched_batches;
+  uint64_t overflow_raw_ns, overflow_ns, overflow_batches;
+  uint64_t timed_batches, timed_spans, clock_reads, clock_pair_ns;
+  uint64_t starts, stops, nested_batches, identity_changes, identity_invalidations;
+} SuperFxHostFrameCosts;
+void superfx_set_host_cost_clock(SuperFx *fx, uint64_t (*clock_ns)(void),
+                                uint64_t minimum_clock_pair_ns);
+/* Drain field accumulators only; a real in-flight start identity survives. */
+void superfx_take_host_frame_costs(SuperFx *fx, SuperFxHostFrameCosts *out);
+#endif
+
 /* Synchronize to the S-CPU's monotonically increasing SNES master clock. */
 void superfx_sync(SuperFx *fx, uint64_t master_clock);
 /* True while the GSU is executing (SFR.G). A frame-model host whose CPU has

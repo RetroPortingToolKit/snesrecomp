@@ -61,6 +61,7 @@
 #include "snes/snes.h"
 #include "snes/cart.h"
 #include "snes/cx4.h"
+#include "snes/superfx.h"
 #include "snes/ws_shadow.h"
 #include "audio_trace.h"
 #include "audio_report.h"
@@ -409,6 +410,7 @@ typedef struct FrameTiming {
   uint64_t audio_producer_delay_calls;
   int picture_changed;
   Cx4HostFrameCosts cx4;
+  SuperFxHostFrameCosts superfx;
 #endif
 } FrameTiming;
 static FrameTiming *g_frame_timings;
@@ -475,6 +477,7 @@ static void RecordFrameTiming(bool aggregate) {
   t->aggregate = aggregate;
 #if SNESRECOMP_PRIVATE_REVIEW
   cx4_take_host_frame_costs(g_snes && g_snes->cart ? g_snes->cart->cx4 : NULL, &t->cx4);
+  superfx_take_host_frame_costs(g_snes && g_snes->cart ? g_snes->cart->superfx : NULL, &t->superfx);
   if (!t->replay && !aggregate && g_snes_width > 0 && g_snes_height > 0) {
     const void *picture = g_enhanced_field_valid ? (const void *)g_enhanced_field : (const void *)g_my_pixels;
     const size_t size = (size_t)g_snes_width * g_snes_height * sizeof(uint32_t);
@@ -5545,8 +5548,12 @@ error_reading:;
           host_report_breadcrumb("Cx4 graphics output shadow: original drives; native private output checked at completion");
       }
       const char *cx4_costs = HostGetenv("CX4_HOST_COSTS");
-      if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->cx4 &&
-          (!cx4_costs || strcmp(cx4_costs, "0") != 0)) {
+      const char *sfx_costs = HostGetenv("SUPERFX_HOST_COSTS");
+      const bool time_cx4 = g_frame_timings && g_snes && g_snes->cart &&
+          g_snes->cart->cx4 && (!cx4_costs || strcmp(cx4_costs, "0") != 0);
+      const bool time_sfx = g_frame_timings && g_snes && g_snes->cart &&
+          g_snes->cart->superfx && (!sfx_costs || strcmp(sfx_costs, "0") != 0);
+      if (time_cx4 || time_sfx) {
         g_service_clock_pair_ns = UINT64_MAX;
         /* One bounded calibration of this exact clock adapter, not another
          * workload. Report the minimum pair cost beside unadjusted time. */
@@ -5555,10 +5562,15 @@ error_reading:;
           const uint64_t cost = HostCostClockNs() - start;
           if (cost < g_service_clock_pair_ns) g_service_clock_pair_ns = cost;
         }
-        cx4_set_host_cost_clock(g_snes->cart->cx4, HostCostClockNs, g_service_clock_pair_ns);
-      } else if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->cx4) {
-        host_report_breadcrumb("Cx4 per-entry cost clocks disabled for matched stage measurement; field, picture and explicit producer waits retained");
+        if (time_cx4)
+          cx4_set_host_cost_clock(g_snes->cart->cx4, HostCostClockNs, g_service_clock_pair_ns);
+        if (time_sfx)
+          superfx_set_host_cost_clock(g_snes->cart->superfx, HostCostClockNs, g_service_clock_pair_ns);
       }
+      if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->cx4 && !time_cx4)
+        host_report_breadcrumb("Cx4 per-entry cost clocks disabled for matched stage measurement; field, picture and explicit producer waits retained");
+      if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->superfx && !time_sfx)
+        host_report_breadcrumb("Super FX per-entry cost clocks disabled; field, picture and explicit producer waits retained");
 #endif
     }
     if (g_state_generation != RtlStateGeneration()) {
@@ -6152,6 +6164,7 @@ error_reading:;
       fprintf(f, "frame,present_seconds,guest_periods,guest_ms,raster_ms,acquire_ms,compose_ms,present_ms,trace_ms,hook_ms,events_ms,wait_ms,field,replay,aggregate,field_seconds,period_ns,presentations");
 #if SNESRECOMP_PRIVATE_REVIEW
       fprintf(f, ",present_cpu_ms,present_non_cpu_ms,picture_changed,cx4_raw_ns,cx4_ns,cx4_timed_batches,cx4_timed_spans,cx4_clock_reads,cx4_clock_pair_ns,cx4_unmatched_raw_ns,cx4_unmatched_ns,cx4_unmatched_batches,cx4_overflow_raw_ns,cx4_overflow_ns,cx4_overflow_batches,cx4_entries,audio_producer_wait_ms,audio_producer_delay_calls,cx4_native_jobs,cx4_declined_jobs,cx4_shadow_jobs,cx4_shadow_equal,cx4_shadow_mismatch");
+      fprintf(f, ",superfx_raw_ns,superfx_ns,superfx_other_raw_ns,superfx_other_ns,superfx_other_batches,superfx_replay_raw_ns,superfx_replay_ns,superfx_replay_batches,superfx_unmatched_raw_ns,superfx_unmatched_ns,superfx_unmatched_batches,superfx_overflow_raw_ns,superfx_overflow_ns,superfx_overflow_batches,superfx_timed_batches,superfx_timed_spans,superfx_clock_reads,superfx_clock_pair_ns,superfx_starts,superfx_stops,superfx_nested_batches,superfx_identity_changes,superfx_identity_invalidations,superfx_entries");
 #endif
       fputc('\n', f);
       for (unsigned n = 0; n < g_frame_timing_count; ++n) {
@@ -6188,6 +6201,26 @@ error_reading:;
         fprintf(f, ",%llu,%llu,%llu,%llu,%llu", (unsigned long long)c->native_jobs,
             (unsigned long long)c->declined_jobs, (unsigned long long)c->shadow_jobs,
             (unsigned long long)c->shadow_equal, (unsigned long long)c->shadow_mismatch);
+        const SuperFxHostFrameCosts *gsu = &t->superfx;
+        const uint64_t gsu_columns[] = {
+          gsu->raw_ns, gsu->ns, gsu->other_raw_ns, gsu->other_ns, gsu->other_batches,
+          gsu->replay_raw_ns, gsu->replay_ns, gsu->replay_batches,
+          gsu->unmatched_raw_ns, gsu->unmatched_ns, gsu->unmatched_batches,
+          gsu->overflow_raw_ns, gsu->overflow_ns, gsu->overflow_batches,
+          gsu->timed_batches, gsu->timed_spans, gsu->clock_reads, gsu->clock_pair_ns,
+          gsu->starts, gsu->stops, gsu->nested_batches, gsu->identity_changes, gsu->identity_invalidations
+        };
+        for (unsigned i = 0; i < sizeof(gsu_columns) / sizeof(gsu_columns[0]); ++i)
+          fprintf(f, ",%llu", (unsigned long long)gsu_columns[i]);
+        fprintf(f, ",\"[");
+        for (uint32_t i = 0; i < gsu->entry_count; ++i) {
+          const SuperFxHostEntryCost *e = &gsu->entries[i];
+          fprintf(f, "%s{\"\"pc24\"\":%u,\"\"raw_ns\"\":%llu,\"\"ns\"\":%llu,\"\"batches\"\":%llu,\"\"starts\"\":%llu,\"\"stops\"\":%llu}",
+              i ? "," : "", e->pc24, (unsigned long long)e->raw_ns,
+              (unsigned long long)e->ns, (unsigned long long)e->batches,
+              (unsigned long long)e->starts, (unsigned long long)e->stops);
+        }
+        fprintf(f, "]\"");
 #endif
         fputc('\n', f);
       }
@@ -6205,6 +6238,7 @@ error_reading:;
     free(g_frame_timing_previous_picture);
     g_frame_timing_previous_picture = NULL;
     cx4_set_host_cost_clock(g_snes && g_snes->cart ? g_snes->cart->cx4 : NULL, NULL, 0);
+    superfx_set_host_cost_clock(g_snes && g_snes->cart ? g_snes->cart->superfx : NULL, NULL, 0);
 #endif
   }
   lua_bridge_shutdown();
