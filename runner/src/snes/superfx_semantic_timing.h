@@ -27,6 +27,10 @@ typedef struct SuperFxSemanticTiming {
     uint16_t offset;
     uint8_t mask;
   } pixel[2];
+  /* Any CACHE rebase discarded incoming valid bytes. If false, unchanged
+   * initially valid lines may contain CPU-edited code and must be preserved;
+   * only newly filled lines can be reconstructed from the current image. */
+  bool cache_discarded;
   bool valid;
 } SuperFxSemanticTiming;
 
@@ -278,5 +282,110 @@ bool superfx_semantic_timing_renderobjects(
     SuperFxSemanticTiming *timing, SuperFxRenderTimingInputs *inputs,
     SuperFxRenderSemanticCallee *callee, void *context,
     SuperFxSemanticStopTiming *stop);
+
+typedef enum SuperFxViewSemanticStage {
+  kSuperFxViewBeginRecord, /* input observation only; timing argument isNULL */
+  kSuperFxViewSkipRecord,
+  kSuperFxViewShape,
+  kSuperFxViewText,
+  kSuperFxViewScaledSprite,
+  kSuperFxViewParticleObject,
+  kSuperFxViewReadNext,    /* input observation only; timing argument isNULL */
+} SuperFxViewSemanticStage;
+
+typedef struct SuperFxViewRecordTimingInput {
+  uint16_t address, next;
+  uint8_t flags; /* original record+7, before presentation substitutions */
+  bool shadow;
+} SuperFxViewRecordTimingInput;
+
+/* BeginRecord reads original semantic input into flags; ReadNext observes
+ * the actual working next pointer AFTER the body's effects. These input
+ * callbacks receive timingNULL and represent no executed guest operation.
+ * The selected whole object callback MUST account for ALL original common
+ * input/setup/selection work fromACA6prefetched throughAF6Cprefetched, plus
+ * its complete object service. Skip is a real positive-cost whole path.
+ * Missing body returnsfalse; neither an empty model nor leaf-only timing is
+ * a whole object. No program-counter or instruction callback is provided. */
+typedef bool SuperFxViewSemanticCallee(
+    void *context, SuperFxSemanticTiming *timing,
+    SuperFxViewSemanticStage stage, SuperFxViewRecordTimingInput *record);
+
+/* Whole ordered source viewAC97..AF80. The actual head021E is read from the
+ * provider's current semantic working data; each visited original record is
+ * processed once in linked order. A cyclic list declines transactionally.
+ * shadow selects the actualAC5A orAC63 caller return, respectively. */
+bool superfx_semantic_timing_view(
+    SuperFxSemanticTiming *timing, uint16_t head, bool shadow,
+    SuperFxViewSemanticCallee *callee, void *context);
+
+/* Whole original per-record input/shadow prefixACA6..AD33. It includes
+ * particle-counter clear, record preservation, angle/flag/header reads and
+ * original normal/shadow translations. A source-ineligible record returns
+ * skipped=true withAF6Cprefetched; otherwiseAD34 is prefetched. Every chosen
+ * whole object callback starts by composing this common semantic phase. */
+bool superfx_semantic_timing_view_record_prefix(
+    SuperFxSemanticTiming *timing, uint8_t original_flags, bool shadow,
+    bool *skipped);
+
+/* Continue a non-skipped record fromAD34 through its original semantic
+ * kind choice. Particle endsAD40prefetched; textAD9B; shape/scaled-sprite
+ * share material/header preparation atADD5. Their later sprite test remains
+ * part of that whole material operation, not a zero-cost omitted branch. */
+bool superfx_semantic_timing_view_record_classification(
+    SuperFxSemanticTiming *timing, uint8_t original_flags, bool shadow,
+    SuperFxViewSemanticStage *stage);
+
+typedef struct SuperFxViewMaterialTimingInput {
+  uint8_t flags;
+  bool shadow;
+  uint16_t record_colour; /* original record colour override */
+  uint16_t header_colour; /* base/shadow header before LOD selection */
+  uint16_t default_colour;/* original RAM1A2A */
+  uint16_t depth;         /* original normal/shadow camera Z word, unsigned */
+} SuperFxViewMaterialTimingInput;
+
+/* Whole common shape/sprite material/header/LOD preparationADD5..AEBA.
+ * EntryADD5prefetched; endsAEBBprefetched before the original sprite test.
+ * Includes original colour selection, shift/base-header preservation,
+ * selected LOD pointers/bank, original-header restoration and animation
+ * fields. The caller owns semantic guest writes and the selected live data. */
+bool superfx_semantic_timing_view_material(
+    SuperFxSemanticTiming *timing, const SuperFxViewMaterialTimingInput *input);
+
+typedef struct SuperFxViewDrawTimingInput {
+  uint8_t flags;
+  bool shadow, points_nonzero, faces_nonzero;
+  int16_t camera_x, camera_y, camera_z;
+  uint16_t base_size; /* original base/shadow header+10, beforeLOD */
+} SuperFxViewDrawTimingInput;
+
+typedef enum SuperFxViewDrawOperation {
+  kSuperFxViewDrawObject8456, /* whole object service8456 -> AF6C */
+  kSuperFxViewDrawSpriteCCA8, /* whole scaled spriteCCA8 -> AEF1 */
+} SuperFxViewDrawOperation;
+
+typedef bool SuperFxViewDrawCallee(
+    void *context, SuperFxSemanticTiming *timing,
+    SuperFxViewDrawOperation operation);
+
+/* Complete original sprite-choice/shape-cull/draw dispatchAEBB..AF6B.
+ * EntersAEBBprefetched after material and endsAF6Cprefetched. All source
+ * fields/publications/culling paths are modeled; an actually called object
+ * or sprite MUST supply its complete exact semantic callee, not leaf costs. */
+bool superfx_semantic_timing_view_draw(
+    SuperFxSemanticTiming *timing, const SuperFxViewDrawTimingInput *input,
+    SuperFxViewDrawCallee *callee, void *context);
+
+struct SuperFxStarFoxMeterInputs;
+struct SuperFxStarFoxHudInputs;
+bool superfx_semantic_timing_boost_meter(
+    SuperFxSemanticTiming *timing, const struct SuperFxStarFoxMeterInputs *inputs);
+bool superfx_semantic_timing_damage_meter(
+    SuperFxSemanticTiming *timing, const struct SuperFxStarFoxMeterInputs *inputs);
+bool superfx_semantic_timing_boss_meter(
+    SuperFxSemanticTiming *timing, const struct SuperFxStarFoxMeterInputs *inputs);
+bool superfx_semantic_timing_hud(
+    SuperFxSemanticTiming *timing, const struct SuperFxStarFoxHudInputs *inputs);
 
 #endif

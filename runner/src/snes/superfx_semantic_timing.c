@@ -1,7 +1,296 @@
 #include "superfx_semantic_timing.h"
+#include "superfx_starfox_hud.h"
 
 #include <limits.h>
 #include <string.h>
+
+/* Shared logical composition used by the whole semantic summaries below. */
+static unsigned bus_cost(const SuperFxSemanticTiming *t);
+static unsigned cache_cost(const SuperFxSemanticTiming *t);
+static bool advance(SuperFxSemanticTiming *t, uint64_t clocks);
+static bool fetch_span(SuperFxSemanticTiming *t, uint16_t address, unsigned bytes);
+static void rebase_cache(SuperFxSemanticTiming *t, uint16_t address);
+static bool fetch_line_count(SuperFxSemanticTiming *t, uint16_t line, uint64_t count);
+static unsigned planes(const SuperFxSemanticTiming *t);
+static bool flush_pixel(SuperFxSemanticTiming *t, unsigned which);
+static bool plot_span(SuperFxSemanticTiming *t, unsigned x, uint8_t y, unsigned count);
+static bool publish_word(SuperFxSemanticTiming *t);
+
+static bool timing_hud_rotation(SuperFxSemanticTiming *t, uint16_t return_pc) {
+  const uint64_t d = bus_cost(t);
+  const uint64_t multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * cache_cost(t);
+  if (!fetch_span(t, 0x962b, 2) || !publish_word(t) ||
+      !fetch_span(t, 0x962d, 7)) return false;
+  t->rom_wait = (uint32_t)d;
+  if (!fetch_span(t, 0x9634, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0x9635, 7)) return false;
+  t->rom_wait = (uint32_t)d;
+  return fetch_span(t, 0x963c, 1) && advance(t, t->rom_wait) &&
+      fetch_span(t, 0x963d, 8) && advance(t, multiply) &&
+      fetch_span(t, 0x9645, 7) && advance(t, multiply) &&
+      fetch_span(t, 0x964c, 12) && advance(t, multiply) &&
+      fetch_span(t, 0x9658, 7) && advance(t, multiply) &&
+      fetch_span(t, 0x965f, 12) && advance(t, t->ram_wait) &&
+      fetch_span(t, return_pc, 1);
+}
+
+typedef struct HudLineTimingContext {
+  SuperFxSemanticTiming *timing;
+  bool x_major;
+  uint32_t index, count;
+} HudLineTimingContext;
+
+static bool timing_hud_line_point(void *opaque, uint8_t x, uint8_t y,
+                                  bool minor_step) {
+  HudLineTimingContext *c = opaque;
+  SuperFxSemanticTiming *t = c->timing;
+  const bool last = c->index + 1u == c->count;
+  if (c->x_major) {
+    if (!fetch_span(t, 0xd8dd, 2) ||
+        !fetch_span(t, minor_step ? 0xd8df : 0xd8e2, 1) ||
+        !plot_span(t, x, y, 1)) return false;
+    if (minor_step && !fetch_span(t, 0xd8e0, 3)) return false;
+    if (!fetch_span(t, 0xd8e3, 4) ||
+        !fetch_span(t, last ? 0xd8e7 : 0xd8dc, 1)) return false;
+  } else {
+    if (!fetch_span(t, 0xd8f5, 2) ||
+        !fetch_span(t, minor_step ? 0xd8f7 : 0xd8fa, 1) ||
+        !plot_span(t, x, y, 1)) return false;
+    if (minor_step && !fetch_span(t, 0xd8f8, 3)) return false;
+    if (!fetch_span(t, 0xd8fb, 4) ||
+        !fetch_span(t, last ? 0xd8ff : 0xd8f4, 1)) return false;
+  }
+  ++c->index;
+  return true;
+}
+
+static bool timing_hud_draw_line(SuperFxSemanticTiming *t,
+                                 const SuperFxStarFoxHudLine *line,
+                                 uint16_t return_pc) {
+  uint16_t dx = (uint16_t)(line->x1 - line->x0);
+  uint16_t dy = (uint16_t)(line->y1 - line->y0);
+  const bool negative_x = (dx & 0x8000u) != 0;
+  const bool negative_y = (dy & 0x8000u) != 0;
+  if (negative_x) dx = (uint16_t)(0u - dx);
+  if (negative_y) dy = (uint16_t)(0u - dy);
+  const bool x_major = !((uint16_t)(dx - dy) & 0x8000u);
+  const uint16_t encoded = (uint16_t)((x_major ? dx : dy) + 1u);
+  if (!fetch_span(t, 0xd8b4, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xd8b6, 2) || !fetch_span(t, 0xd8b8, 1)) return false;
+  rebase_cache(t, 0xd8b0);
+  if (!fetch_span(t, 0xd8b9, 6) ||
+      !fetch_span(t, negative_x ? 0xd8bf : 0xd8c4, 1)) return false;
+  if (negative_x && !fetch_span(t, 0xd8c0, 5)) return false;
+  if (!fetch_span(t, 0xd8c5, 6) ||
+      !fetch_span(t, negative_y ? 0xd8cb : 0xd8d0, 1)) return false;
+  if (negative_y && !fetch_span(t, 0xd8cc, 5)) return false;
+  if (!fetch_span(t, 0xd8d1, 4) ||
+      !fetch_span(t, x_major ? 0xd8d5 : 0xd8eb, 1) ||
+      !fetch_span(t, x_major ? 0xd8d6 : 0xd8ec, x_major ? 7 : 9)) return false;
+  HudLineTimingContext context = {t, x_major, 0, encoded ? encoded : 65536u};
+  if (!superfx_starfox_hud_line_points(line, timing_hud_line_point, &context) ||
+      context.index != context.count) return false;
+  if (x_major &&
+      (!fetch_span(t, 0xd8e8, 3) || !fetch_span(t, 0xd8ff, 1))) return false;
+  return fetch_span(t, 0xd900, 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, return_pc, 1);
+}
+
+static bool timing_hud_line_pair(SuperFxSemanticTiming *t,
+                                 const SuperFxStarFoxHudInputs *in,
+                                 unsigned pair, uint16_t return_pc) {
+  const SuperFxStarFoxHudLine *line = &in->lines[pair * 2u];
+  if (!fetch_span(t, 0xd829, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xd82b, 6) || !advance(t, t->ram_wait)) return false;
+  t->colr = line[0].colour;
+  if (!fetch_span(t, 0xd831, 17) || !fetch_span(t, 0x962a, 1) ||
+      !timing_hud_rotation(t, 0xd842) ||
+      !fetch_span(t, 0xd843, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xd846, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xd849, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xd84c, 13) || !fetch_span(t, 0x962a, 1) ||
+      !timing_hud_rotation(t, 0xd859) ||
+      !fetch_span(t, 0xd85a, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xd85d, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xd860, 30) || !fetch_span(t, 0xd8b3, 1) ||
+      !timing_hud_draw_line(t, &line[0], 0xd87e) ||
+      !fetch_span(t, 0xd87f, 4) || !advance(t, t->ram_wait)) return false;
+  t->colr = line[1].colour;
+  return fetch_span(t, 0xd883, 43) && fetch_span(t, 0xd8b3, 1) &&
+      timing_hud_draw_line(t, &line[1], 0xd8ae) &&
+      fetch_span(t, 0xd8af, 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, return_pc, 1);
+}
+
+/* Whole four endpoint-word publications and original LINK/delay call.
+ * Each fixed semantic parameter write has6contiguous code fetches. */
+static bool timing_hud_make_line(SuperFxSemanticTiming *t,
+                                 const SuperFxStarFoxHudInputs *in,
+                                 unsigned pair, uint16_t start) {
+  for (unsigned endpoint_word = 0; endpoint_word < 4; ++endpoint_word)
+    if (!fetch_span(t, (uint16_t)(start + 1u + endpoint_word * 6u), 6) ||
+        !publish_word(t)) return false;
+  return fetch_span(t, (uint16_t)(start + 25u), 4) &&
+      fetch_span(t, 0xd828, 1) &&
+      timing_hud_line_pair(t, in, pair, (uint16_t)(start + 29u));
+}
+
+bool superfx_semantic_timing_hud(SuperFxSemanticTiming *t,
+                                const SuperFxStarFoxHudInputs *in) {
+  if (!t || !t->valid || t->pbr != 1 || !in) return false;
+  if (!fetch_span(t, 0xd76c, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xd76e, 6) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xd774, 4) ||
+      !fetch_span(t, in->active ? 0xd77c : 0xd778, 1)) return false;
+  if (!in->active) {
+    if (!fetch_span(t, 0xd779, 3) || !fetch_span(t, 0xd823, 1)) return false;
+  } else {
+    if (!fetch_span(t, 0xd77d, 4) || !advance(t, t->rom_wait)) return false;
+    t->rombr = 0;
+    if (!fetch_span(t, 0xd781, 7) || !advance(t, t->ram_wait)) return false;
+    t->por = 0;
+    if (!fetch_span(t, 0xd788, 4) || !publish_word(t) ||
+        !fetch_span(t, 0xd78c, 4) || !publish_word(t) ||
+        !timing_hud_make_line(t, in, 0, 0xd78f) ||
+        !fetch_span(t, 0xd7ad, 4) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xd7b1, 5) ||
+        !fetch_span(t, (in->flags_word & 1u) ? 0xd7b6 : 0xd7bc, 1)) return false;
+    if ((in->flags_word & 1u) &&
+        (!fetch_span(t, 0xd7b7, 6) || !publish_word(t))) return false;
+    if (!fetch_span(t, 0xd7bd, 4) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xd7c1, 5) ||
+        !fetch_span(t, (in->flags_word & 2u) ? 0xd7c6 : 0xd7cc, 1)) return false;
+    if ((in->flags_word & 2u) &&
+        (!fetch_span(t, 0xd7c7, 6) || !publish_word(t))) return false;
+    if (!timing_hud_make_line(t, in, 1, 0xd7cc) ||
+        !timing_hud_make_line(t, in, 2, 0xd7e9) ||
+        !timing_hud_make_line(t, in, 3, 0xd806)) return false;
+  }
+  return fetch_span(t, 0xd824, 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0xac85, 1);
+}
+
+static bool timing_hud_solid(SuperFxSemanticTiming *t, uint16_t x, uint16_t y,
+                             uint16_t width, uint16_t height, uint8_t colour,
+                             uint16_t return_address) {
+  if (!fetch_span(t, 0xb054, 4) ||
+      !fetch_span(t, width ? 0xb058 : 0xb06a, 1)) return false;
+  t->colr = colour; /* COLOR is the width-branch delay, including width0 */
+  if (width) {
+    if (!fetch_span(t, 0xb059, 4) ||
+        !fetch_span(t, height ? 0xb05d : 0xb06a, 1)) return false;
+    if (height) {
+      if (!fetch_span(t, 0xb05e, 1)) return false;
+      rebase_cache(t, 0xb050);
+      for (unsigned row = 0; row < height; ++row) {
+        if (!fetch_span(t, 0xb05f, 4) ||
+            !fetch_line_count(t, 0xb060, 2u * width) ||
+            !plot_span(t, x, (uint8_t)(y + row), width) ||
+            !fetch_span(t, 0xb065, 5) ||
+            !fetch_span(t, row + 1u == height ? 0xb06a : 0xb05e, 1))
+          return false;
+      }
+    }
+  }
+  return fetch_span(t, 0xb06b, 1) && fetch_span(t, return_address, 1);
+}
+
+static bool timing_hud_border(SuperFxSemanticTiming *t, uint16_t x, uint16_t y,
+                              uint16_t width, uint16_t height, uint8_t colour,
+                              uint16_t return_address) {
+  /* All callers supply nonzero width and height>=6. The general zero-count
+   * hardware LOOP contract is not silently interpreted as an empty border. */
+  if (!width || height < 3 || x + width > 256u || y + height > 256u) return false;
+  if (!fetch_span(t, 0xb06d, 1)) return false;
+  rebase_cache(t, 0xb060);
+  t->colr = colour;
+  if (!fetch_span(t, 0xb06e, 5) ||
+      !fetch_line_count(t, 0xb070, 2u * width) ||
+      !plot_span(t, x, (uint8_t)y, width) ||
+      !fetch_span(t, 0xb075, 6)) return false;
+  for (unsigned row = 1; row + 1u < height; ++row) {
+    if (!fetch_span(t, 0xb07b, 4) ||
+        !plot_span(t, x, (uint8_t)(y + row), 1) ||
+        !fetch_span(t, 0xb07f, 5) ||
+        !fetch_span(t, row + 2u == height ? 0xb084 : 0xb07a, 1) ||
+        !plot_span(t, x + width - 1u, (uint8_t)(y + row), 1)) return false;
+  }
+  return fetch_span(t, 0xb085, 7) &&
+      fetch_line_count(t, 0xb080, 2u * width) &&
+      plot_span(t, x, (uint8_t)(y + height - 1u), width) &&
+      fetch_span(t, 0xb08e, 1) && fetch_span(t, return_address, 1);
+}
+
+bool superfx_semantic_timing_boost_meter(
+    SuperFxSemanticTiming *t, const SuperFxStarFoxMeterInputs *in) {
+  if (!t || !t->valid || t->pbr != 1 || !in) return false;
+  if (!fetch_span(t, 0xaf82, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xaf84, 18) || !fetch_span(t, 0xb06c, 1) ||
+      !timing_hud_border(t, 176, 176, 40, 8, 13, 0xaf96) ||
+      !fetch_span(t, 0xaf97, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaf9a, 8) ||
+      !fetch_span(t, in->boost > 36 ? 0xafa2 : 0xafa4, 1)) return false;
+  if (in->boost > 36 && !fetch_span(t, 0xafa3, 2)) return false;
+  const uint16_t width = in->boost > 36 ? 36 : in->boost;
+  return fetch_span(t, 0xafa5, 14) && fetch_span(t, 0xb053, 1) &&
+      timing_hud_solid(t, 178, 178, width, 4, 7, 0xafb3) &&
+      fetch_span(t, 0xafb4, 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0xac76, 1);
+}
+
+bool superfx_semantic_timing_damage_meter(
+    SuperFxSemanticTiming *t, const SuperFxStarFoxMeterInputs *in) {
+  if (!t || !t->valid || t->pbr != 1 || !in) return false;
+  if (!fetch_span(t, 0xafb9, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xafbb, 17) || !fetch_span(t, 0xb06c, 1) ||
+      !timing_hud_border(t, 8, 176, 40, 8, 13, 0xafcc) ||
+      !fetch_span(t, 0xafcd, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xafd0, 8) ||
+      !fetch_span(t, in->damage > 36 ? 0xafd8 : 0xafda, 1)) return false;
+  if (in->damage > 36 && !fetch_span(t, 0xafd9, 2)) return false;
+  const uint16_t width = in->damage > 36 ? 36 : in->damage;
+  return fetch_span(t, 0xafdb, 13) && fetch_span(t, 0xb053, 1) &&
+      timing_hud_solid(t, 10, 178, width, 4, 4, 0xafe8) &&
+      fetch_span(t, 0xafe9, 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0xac7b, 1);
+}
+
+bool superfx_semantic_timing_boss_meter(
+    SuperFxSemanticTiming *t, const SuperFxStarFoxMeterInputs *in) {
+  if (!t || !t->valid || t->pbr != 1 || !in) return false;
+  if (!fetch_span(t, 0xafee, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xaff0, 5) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaff5, 7) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaffc, 5) ||
+      !fetch_span(t, in->boss_clamped ? 0xb001 : 0xb006, 1)) return false;
+  if (in->boss_clamped &&
+      (!fetch_span(t, 0xb002, 5) || !publish_word(t))) return false;
+  if (!fetch_span(t, 0xb007, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xb00a, 4) ||
+      !fetch_span(t, in->boss_max ? 0xb00e : 0xb04a, 1)) return false;
+  if (in->boss_max) {
+    const bool half = in->boss_max >= 128;
+    if (!fetch_span(t, 0xb00f, 2) ||
+        !fetch_span(t, half ? 0xb011 : 0xb013, 1)) return false;
+    if (half && !fetch_span(t, 0xb012, 2)) return false;
+    const uint16_t width = (half ? in->boss_max >> 1 : in->boss_max) + 4u;
+    const uint16_t x = 222u - width;
+    if (!fetch_span(t, 0xb014, 23) || !fetch_span(t, 0xb06c, 1) ||
+        !timing_hud_border(t, x, 2, width, 6, 14, 0xb02b) ||
+        !fetch_span(t, 0xb02c, 11) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xb037, 5) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xb03c, 3) ||
+        !fetch_span(t, half ? 0xb03f : 0xb041, 1)) return false;
+    if (half && !fetch_span(t, 0xb040, 2)) return false;
+    const uint16_t value = in->boss_clamped ? 0 : in->boss_current;
+    if (!fetch_span(t, 0xb042, 8) || !fetch_span(t, 0xb053, 1) ||
+        !timing_hud_solid(t, x + 2u, 4, half ? value >> 1 : value,
+                          2, 2, 0xb04a)) return false;
+  }
+  return fetch_span(t, 0xb04b, 4) && publish_word(t) &&
+      fetch_span(t, 0xb04f, 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0xac80, 1);
+}
 
 static unsigned bus_cost(const SuperFxSemanticTiming *t) {
   return t->clsr ? 5u : 6u;
@@ -60,6 +349,7 @@ static void rebase_cache(SuperFxSemanticTiming *t, uint16_t address) {
   if (t->cbr != aligned) {
     t->cbr = aligned;
     t->cache_valid = 0;
+    t->cache_discarded = true;
   }
 }
 
@@ -1249,4 +1539,389 @@ bool superfx_semantic_timing_dust(
   }
   return fetch_span(t, 0xaad0, 3) && advance(t, t->ram_wait) &&
       fetch_span(t, 0xac44, 1);
+}
+
+bool superfx_semantic_timing_view(
+    SuperFxSemanticTiming *t, uint16_t head, bool shadow,
+    SuperFxViewSemanticCallee *callee, void *context) {
+  if (!t || !t->valid || t->pbr != 1 || !callee) return false;
+  const uint16_t return_address = shadow ? 0xac5a : 0xac63;
+  if (!fetch_span(t, 0xac98, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xac9c, 4) ||
+      !fetch_span(t, head ? 0xaca2 : 0xaca0, 1)) return false;
+  if (!head)
+    return fetch_span(t, 0xaca1, 1) && fetch_span(t, return_address, 1);
+
+  /* Preserve the whole-view caller, leaving the first complete object
+   * operation atACA6prefetched. Its pending stack high byte stays live. */
+  if (!fetch_span(t, 0xaca3, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xaca5, 2)) return false;
+  uint64_t visited[1024] = {0};
+  uint16_t address = head;
+  for (;;) {
+    const uint64_t bit = UINT64_C(1) << (address & 63u);
+    uint64_t *word = &visited[address >> 6];
+    if (*word & bit) return false; /* revisits need a separate mutable-list proof */
+    *word |= bit;
+    SuperFxViewRecordTimingInput record = {address, 0, 0, shadow};
+    if (!callee(context, NULL, kSuperFxViewBeginRecord, &record) ||
+        record.address != address || record.shadow != shadow) return false;
+
+    SuperFxViewSemanticStage stage;
+    if ((shadow && !(record.flags & 0x0cu)) ||
+        (!shadow && (record.flags & 0x04u))) stage = kSuperFxViewSkipRecord;
+    else if (record.flags & 0x10u) stage = kSuperFxViewParticleObject;
+    else if (record.flags & 0x40u) stage = kSuperFxViewText;
+    else if (!shadow && (record.flags & 0x20u)) stage = kSuperFxViewScaledSprite;
+    else stage = kSuperFxViewShape;
+    const uint64_t before = t->clocks;
+    if (!callee(context, t, stage, &record) || !t->valid ||
+        t->clocks <= before || t->pbr != 1) return false;
+
+    /* Restore the source record pointer, then observe its next link. Reads
+     * synchronize pending source stores at their actual phase boundaries. */
+    if (!fetch_span(t, 0xaf6d, 4) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xaf71, 2) || !advance(t, t->ram_wait) ||
+        !callee(context, NULL, kSuperFxViewReadNext, &record) ||
+        record.address != address || record.shadow != shadow ||
+        !fetch_span(t, 0xaf73, 4) ||
+        !fetch_span(t, record.next ? 0xaf77 : 0xaf7b, 1)) return false;
+    if (!record.next) break;
+    if (!fetch_span(t, 0xaf78, 3) || !fetch_span(t, 0xaca6, 1)) return false;
+    address = record.next;
+  }
+  return fetch_span(t, 0xaf7c, 5) && advance(t, t->ram_wait) &&
+      fetch_span(t, return_address, 1);
+}
+
+bool superfx_semantic_timing_view_record_prefix(
+    SuperFxSemanticTiming *t, uint8_t flags, bool shadow, bool *skipped) {
+  if (!t || !t->valid || t->pbr != 1 || !skipped) return false;
+  const uint32_t d = bus_cost(t);
+  /* Original ROM-bank selection, per-record particle counter clear and
+   * preservation of the linked-list pointer. Each source write remains
+   * buffered across the following source data reads. */
+  if (!fetch_span(t, 0xaca7, 3) || !advance(t, t->rom_wait)) return false;
+  t->rombr = 0;
+  if (!fetch_span(t, 0xacaa, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xacad, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xacaf, 8) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xacb7, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xacba, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xacbd, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xacc0, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xacc3, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xacc6, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xacca, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaccd, 5) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xacd2, 3) ||
+      !fetch_span(t, shadow ? 0xacd5 : 0xad13, 1)) return false;
+
+  if (!shadow) {
+    if (!fetch_span(t, 0xad14, 6) ||
+        !fetch_span(t, (flags & 4u) ? 0xad1a : 0xad1e, 1)) return false;
+    if (flags & 4u) {
+      if (!fetch_span(t, 0xad1b, 3) || !fetch_span(t, 0xaf6c, 1)) return false;
+      *skipped = true;
+      return true;
+    }
+    if (!fetch_span(t, 0xad1f, 7) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xad26, 3) || !publish_word(t) ||
+        !fetch_span(t, 0xad29, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xad2c, 3) || !publish_word(t) ||
+        !fetch_span(t, 0xad2f, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xad32, 3) || !publish_word(t)) return false;
+    *skipped = false;
+    return true;
+  }
+
+  /* True-colour shadow selects0054=1000, otherwise0; the actual word
+   * publication precedes the source shadow-eligibility test. */
+  if (!fetch_span(t, 0xacd6, 8) ||
+      !fetch_span(t, (flags & 4u) ? 0xacde : 0xace1, 1) ||
+      ((flags & 4u) && !fetch_span(t, 0xacdf, 3)) ||
+      !fetch_span(t, 0xace2, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xace5, 6) ||
+      !fetch_span(t, (flags & 0x0cu) ? 0xacef : 0xaceb, 1)) return false;
+  if (!(flags & 0x0cu)) {
+    if (!fetch_span(t, 0xacec, 3) || !fetch_span(t, 0xaf6c, 1)) return false;
+    *skipped = true;
+    return true;
+  }
+
+  /* Resolve the original shadow-header pointer as one semantic ROM word.
+   * Code fetches may share that ROM bus; retain the two real issue points. */
+  if (!fetch_span(t, 0xacf0, 5)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xacf5, 2) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xacf7, 1)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xacf8, 3) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xacfb, 1) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xacfc, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xacff, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xad02, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xad05, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xad08, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xad0b, 8) || !fetch_span(t, 0xad34, 1)) return false;
+  *skipped = false;
+  return true;
+}
+
+bool superfx_semantic_timing_view_record_classification(
+    SuperFxSemanticTiming *t, uint8_t flags, bool shadow,
+    SuperFxViewSemanticStage *stage) {
+  if (!t || !t->valid || t->pbr != 1 || !stage ||
+      (shadow && !(flags & 0x0cu)) || (!shadow && (flags & 4u))) return false;
+  if (!fetch_span(t, 0xad35, 11) ||
+      !fetch_span(t, (flags & 0x10u) ? 0xad40 : 0xad94, 1)) return false;
+  if (flags & 0x10u) {
+    *stage = kSuperFxViewParticleObject;
+    return true;
+  }
+  if (!fetch_span(t, 0xad95, 6) ||
+      !fetch_span(t, (flags & 0x40u) ? 0xad9b : 0xadd5, 1)) return false;
+  *stage = (flags & 0x40u) ? kSuperFxViewText :
+      (!shadow && (flags & 0x20u)) ? kSuperFxViewScaledSprite : kSuperFxViewShape;
+  return true;
+}
+
+static bool view_material_colour(SuperFxSemanticTiming *t,
+                                  const SuperFxViewMaterialTimingInput *in) {
+  const uint32_t d = bus_cost(t);
+  const bool flash = (in->flags & 2u) != 0, special = (in->flags & 1u) != 0;
+  const bool sprite = (in->flags & 0x20u) != 0;
+  if (!fetch_span(t, 0xadd6, 6) ||
+      !fetch_span(t, flash ? 0xadf5 : 0xaddc, 1)) return false;
+  uint16_t fixed_colour = 0;
+  if (flash) {
+    if (!fetch_span(t, 0xadf6, 6) ||
+        !fetch_span(t, sprite ? 0xae0c : 0xadfc, 1)) return false;
+    if (!sprite) {
+      if (!fetch_span(t, 0xadfd, 6) ||
+          !fetch_span(t, special ? 0xadec : 0xae03, 1)) return false;
+      fixed_colour = special ? 0xadec : 0xae03;
+    }
+  } else {
+    if (!fetch_span(t, 0xaddd, 6) ||
+        !fetch_span(t, special ? 0xade3 : 0xae0c, 1)) return false;
+    if (special) fixed_colour = 0xade3;
+  }
+  if (fixed_colour) {
+    return fetch_span(t, (uint16_t)(fixed_colour + 1u), 6) && publish_word(t) &&
+        fetch_span(t, (uint16_t)(fixed_colour + 7u), 2) && fetch_span(t, 0xae31, 1);
+  }
+
+  if (!fetch_span(t, 0xae0d, 1) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xae0e, 4) ||
+      !fetch_span(t, in->record_colour ? 0xae2e : 0xae12, 1)) return false;
+  if (!in->record_colour) {
+    if (!fetch_span(t, 0xae13, 5)) return false;
+    t->rom_wait = d;
+    if (!fetch_span(t, 0xae18, 1) || !advance(t, t->rom_wait) ||
+        !fetch_span(t, 0xae19, 1)) return false;
+    t->rom_wait = d;
+    if (!fetch_span(t, 0xae1a, 2) || !advance(t, t->rom_wait) ||
+        !fetch_span(t, 0xae1c, 7) ||
+        !fetch_span(t, in->header_colour == 0x8213u ? 0xae23 : 0xae2e, 1))
+      return false;
+    if (in->header_colour == 0x8213u) {
+      if (!fetch_span(t, 0xae24, 4) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xae28, 4) ||
+          !fetch_span(t, in->default_colour ? 0xae2c : 0xae2e, 1) ||
+          (in->default_colour && !fetch_span(t, 0xae2d, 2))) return false;
+    }
+  }
+  return fetch_span(t, 0xae2f, 3) && publish_word(t);
+}
+
+/* Whole semantic LOD-header-pointer read. The code footprint contains its
+ * low/high ROM consumers and returns the following opcode prefetched. */
+static bool view_lod_pointer(SuperFxSemanticTiming *t, uint16_t base) {
+  const uint32_t d = bus_cost(t);
+  if (!fetch_span(t, (uint16_t)(base + 1u), 5)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, (uint16_t)(base + 6u), 2) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, (uint16_t)(base + 8u), 1)) return false;
+  t->rom_wait = d;
+  return fetch_span(t, (uint16_t)(base + 9u), 3) && advance(t, t->rom_wait);
+}
+
+bool superfx_semantic_timing_view_material(
+    SuperFxSemanticTiming *t, const SuperFxViewMaterialTimingInput *in) {
+  if (!t || !t->valid || t->pbr != 1 || !in || (in->flags & 0x50u) ||
+      (in->shadow && !(in->flags & 0x0cu)) ||
+      (!in->shadow && (in->flags & 4u))) return false;
+  const uint32_t d = bus_cost(t);
+  if (!view_material_colour(t, in) || !fetch_span(t, 0xae32, 7)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xae39, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xae3a, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xae3d, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xae3f, 11) ||
+      !fetch_span(t, in->depth >= 3000u ? 0xae5d : 0xae4a, 1)) return false;
+  uint16_t lod = 0;
+  if (in->depth >= 3000u) lod = 0xae5d;
+  else {
+    if (!fetch_span(t, 0xae4b, 7) ||
+        !fetch_span(t, in->depth >= 2000u ? 0xae6b : 0xae52, 1)) return false;
+    if (in->depth >= 2000u) lod = 0xae6b;
+    else {
+      if (!fetch_span(t, 0xae53, 7) ||
+          !fetch_span(t, in->depth >= 1000u ? 0xae79 : 0xae5a, 1)) return false;
+      if (in->depth >= 1000u) lod = 0xae79;
+    }
+  }
+  if (lod) {
+    if (!view_lod_pointer(t, lod)) return false;
+    if (lod != 0xae79 &&
+        (!fetch_span(t, (uint16_t)(lod + 12u), 2) || !fetch_span(t, 0xae84, 1)))
+      return false;
+  } else if (!fetch_span(t, 0xae5b, 2) || !fetch_span(t, 0xae84, 1)) return false;
+
+  /* Selected header's point pointer, bank and face pointer. These remain
+   * separate logical ROM transactions even when the data is already cached
+   * by a native shape decoder; that host cache is not the original bus. */
+  if (!fetch_span(t, 0xae85, 5)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xae8a, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xae8b, 1)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xae8c, 2) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xae8e, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xae91, 5)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xae96, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xae97, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xae9a, 5)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xae9f, 1) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xaea0, 1)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xaea1, 2) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xaea3, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xaea6, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaeaa, 2) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaeac, 4) || !publish_word(t) ||
+      !fetch_span(t, 0xaeb0, 2) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaeb2, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xaeb5, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaeb8, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xaebb, 1)) return false;
+  return true;
+}
+
+static bool view_draw_callee(SuperFxSemanticTiming *t,
+                              SuperFxViewDrawCallee *callee, void *context,
+                              SuperFxViewDrawOperation operation) {
+  const uint64_t before = t->clocks;
+  return callee && callee(context, t, operation) && t->valid &&
+      t->pbr == 1 && t->clocks > before;
+}
+
+bool superfx_semantic_timing_view_draw(
+    SuperFxSemanticTiming *t, const SuperFxViewDrawTimingInput *in,
+    SuperFxViewDrawCallee *callee, void *context) {
+  if (!t || !t->valid || t->pbr != 1 || !in || (in->flags & 0x50u) ||
+      (in->shadow && !(in->flags & 0x0cu)) ||
+      (!in->shadow && (in->flags & 4u))) return false;
+  const uint32_t d = bus_cost(t);
+  if (!fetch_span(t, 0xaebc, 6) ||
+      !fetch_span(t, (in->flags & 0x20u) ? 0xaec2 : 0xaef5, 1)) return false;
+  if (in->flags & 0x20u) {
+    if (!fetch_span(t, 0xaec3, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xaec6, 3) ||
+        !fetch_span(t, in->shadow ? 0xaef5 : 0xaec9, 1)) return false;
+    if (!in->shadow) {
+      if (!fetch_span(t, 0xaeca, 3) || !advance(t, t->rom_wait)) return false;
+      t->rombr = 0;
+      if (!fetch_span(t, 0xaecd, 5)) return false;
+      t->rom_wait = d;
+      if (!fetch_span(t, 0xaed2, 1) || !advance(t, t->rom_wait) ||
+          !fetch_span(t, 0xaed3, 1)) return false;
+      t->rom_wait = d;
+      if (!fetch_span(t, 0xaed4, 2) || !advance(t, t->rom_wait) ||
+          !fetch_span(t, 0xaed6, 3) || !publish_word(t) ||
+          !fetch_span(t, 0xaed9, 2) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xaedb, 3) || !publish_word(t) ||
+          !fetch_span(t, 0xaede, 3) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xaee1, 4) || !publish_word(t) ||
+          !fetch_span(t, 0xaee5, 3) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xaee8, 4) ||
+          !fetch_span(t, in->points_nonzero ? 0xaeec : 0xaef1, 1)) return false;
+      if (in->points_nonzero &&
+          (!fetch_span(t, 0xaeed, 4) || !fetch_span(t, 0xcca8, 1) ||
+           !view_draw_callee(t, callee, context, kSuperFxViewDrawSpriteCCA8)))
+        return false;
+      return fetch_span(t, 0xaef2, 3) && fetch_span(t, 0xaf6c, 1);
+    }
+  }
+
+  /* Original normal/shadow shape attributes, even if its face stream is
+   * empty or its whole-object bounds later reject it. */
+  if (!fetch_span(t, 0xaef6, 2) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaef8, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xaefb, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaeff, 4) || !publish_word(t) ||
+      !fetch_span(t, 0xaf03, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaf06, 4) || !publish_word(t) ||
+      !fetch_span(t, 0xaf0a, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaf0e, 4) ||
+      !fetch_span(t, in->faces_nonzero ? 0xaf12 : 0xaf6c, 1)) return false;
+  if (!in->faces_nonzero) return true;
+
+  if (!fetch_span(t, 0xaf13, 3) || !advance(t, t->rom_wait)) return false;
+  t->rombr = 0;
+  if (!fetch_span(t, 0xaf16, 4)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xaf1a, 2) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xaf1c, 1)) return false;
+  t->rom_wait = d;
+  if (!fetch_span(t, 0xaf1d, 3) || !advance(t, t->rom_wait) ||
+      !fetch_span(t, 0xaf20, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xaf23, 4)) return false;
+  bool rejected = signed_word((uint16_t)in->camera_z + in->base_size) < 0;
+  if (!fetch_span(t, rejected ? 0xaf63 : 0xaf27, 1)) return false;
+  if (!rejected) {
+    const uint16_t radius = (uint16_t)(2u * in->base_size);
+    const int32_t z = in->camera_z;
+    const int32_t half_depth = z >= 0 ? z / 2 : -((-z + 1) / 2);
+    const bool x_negative = in->camera_x < 0;
+    const int32_t x_bound = x_negative
+        ? -(int32_t)radius - in->camera_x - half_depth
+        : (int32_t)in->camera_x - radius - half_depth;
+    rejected = signed_word((uint32_t)x_bound) >= 0;
+    if (!fetch_span(t, 0xaf28, 7) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0xaf2f, 4) ||
+        !fetch_span(t, x_negative ? 0xaf3d : 0xaf33, 1)) return false;
+    if (x_negative) {
+      if (!fetch_span(t, 0xaf3e, 7) ||
+          !fetch_span(t, rejected ? 0xaf63 : 0xaf45, 1)) return false;
+    } else {
+      if (!fetch_span(t, 0xaf34, 5) ||
+          !fetch_span(t, rejected ? 0xaf63 : 0xaf39, 1) ||
+          (!rejected && (!fetch_span(t, 0xaf3a, 3) ||
+                         !fetch_span(t, 0xaf45, 1)))) return false;
+    }
+    if (!rejected) {
+      const bool y_negative = in->camera_y < 0;
+      const int32_t y_bound = y_negative
+          ? -(int32_t)radius - in->camera_y - half_depth
+          : (int32_t)in->camera_y - radius - half_depth;
+      rejected = signed_word((uint32_t)y_bound) >= 0;
+      if (!fetch_span(t, 0xaf46, 3) || !advance(t, t->ram_wait) ||
+          !fetch_span(t, 0xaf49, 4) ||
+          !fetch_span(t, y_negative ? 0xaf57 : 0xaf4d, 1) ||
+          !fetch_span(t, y_negative ? 0xaf58 : 0xaf4e, y_negative ? 7u : 5u) ||
+          !fetch_span(t, rejected ? 0xaf63 : y_negative ? 0xaf5f : 0xaf53, 1))
+        return false;
+      if (!rejected &&
+          (!fetch_span(t, y_negative ? 0xaf60 : 0xaf54, 3) ||
+           !fetch_span(t, 0xaf67, 1))) return false;
+    }
+  }
+  if (rejected)
+    return fetch_span(t, 0xaf64, 3) && fetch_span(t, 0xaf6c, 1);
+  return fetch_span(t, 0xaf68, 4) && fetch_span(t, 0x8456, 1) &&
+      view_draw_callee(t, callee, context, kSuperFxViewDrawObject8456);
 }
