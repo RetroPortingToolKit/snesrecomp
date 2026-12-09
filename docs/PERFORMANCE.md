@@ -175,6 +175,27 @@ faster but one SMW run, and every title's WRAM trace was byte-identical every
 frame. LTO added 2-14 s to those ports' fresh builds (13-22 s without). GCC and
 MSVC are unmeasured; configure stops if the toolchain cannot link-time optimize.
 
+`SNESRECOMP_PGO` adds profile-guided optimization on top, opt-in and Clang
+only, for release packaging. Configure one build folder with
+`-DSNESRECOMP_PGO=GENERATE` and play or replay that instrumented build; every
+run adds counts to `<build>/pgo-raw/*.profraw`. Merge them with
+`llvm-profdata merge -o game.profdata <build>/pgo-raw/*.profraw` and configure
+the release folder with `-DSNESRECOMP_PGO=<path>/game.profdata`. A profile
+belongs to one game and one regen: regenerate and you train again (Clang warns
+about out-of-date functions). Measured on the source of PR #444 (its timing
+horizon, which is not in this tree, was on) with ThinLTO, Clang 22, MinGW and
+`ld.lld`, on six titles, each trained on input it was not timed on: Chrono Trigger, Kirby Super Star, Mega Man X, Super Mario Kart
+and Super Mario World on a seeded 6,000-frame random-button script, then timed
+on the 3,000-frame boot script; FFMQ on its point 10000 and 100000 runs, then
+timed on point 110000. Main-thread CPU, 12 interleaved runs each, medians: Kirby
+Super Star -22%, Super Mario Kart -16%, Chrono Trigger -16%, Super Mario World
+-16%, FFMQ -15% and Mega Man X -14%. PGO was faster in all 72 pairs, and WRAM
+and the end-of-run state matched the non-PGO build in every title. Trained on
+the timed input itself the results were similar (-10% to -20%), so the gain did
+not depend on the training matching the play. Code the training never ran is
+optimized as cold, so train on play that reaches the parts of the game that
+matter.
+
 For shared-host measurements, `STATE_TRACE_START_FRAME` (with the title's
 environment prefix, e.g. `SM_STATE_TRACE_START_FRAME`) can limit an existing
 state trace to the final frame. Default behavior still traces every frame.
