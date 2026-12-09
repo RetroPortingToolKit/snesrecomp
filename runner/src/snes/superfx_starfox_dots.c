@@ -32,7 +32,7 @@ static uint8_t dots_get_rom(SuperFx *f, uint16_t address) {
 static uint16_t dots_reciprocal(SuperFx *f, uint16_t depth) {
   const uint16_t address = (uint16_t)(0x896cu + (depth & 0xfffeu));
   const uint8_t low = dots_get_rom(f, address);
-  const uint8_t high = dots_get_rom(f, (uint16_t)(address - 1u));
+  const uint8_t high = dots_get_rom(f, (uint16_t)(address + 1u));
   return (uint16_t)(low | ((uint16_t)high << 8));
 }
 

@@ -29,11 +29,11 @@ static uint16_t geometry_product(uint16_t a, uint16_t b) {
 
 /* Object setup stores -low8(angle)<<8 before the original constructor.
  * Fractional interpolation is consequently zero. Read the actual live
- * sixteen-bit table using GETB/DEC14/GETBH's original byte order. */
+ * sixteen-bit table using GETB/INC14/GETBH's original byte order. */
 static uint16_t geometry_sine(const SuperFx *f, uint16_t angle) {
   const uint16_t at = (uint16_t)(0x99e5u + 2u * (angle >> 8));
   const uint8_t low = f->rom[(at & 0x7fffu) & f->rom_mask];
-  const uint8_t high = f->rom[((uint16_t)(at - 1u) & 0x7fffu) & f->rom_mask];
+  const uint8_t high = f->rom[((uint16_t)(at + 1u) & 0x7fffu) & f->rom_mask];
   return (uint16_t)(low | ((uint16_t)high << 8));
 }
 
@@ -56,7 +56,7 @@ bool superfx_starfox_init_material(SuperFxSemanticOutput *out,
   unsigned group = 3;
   for (unsigned threshold = 0; threshold < 3; ++threshold) {
     const uint16_t distance = (uint16_t)geometry_depth_byte(f, pointer) << 8;
-    pointer = (uint16_t)(pointer - 1u);
+    pointer = (uint16_t)(pointer + 1u);
     if ((uint16_t)(distance + z) & 0x8000u) {
       group = threshold;
       break;
@@ -64,7 +64,7 @@ bool superfx_starfox_init_material(SuperFxSemanticOutput *out,
   }
   geometry_store(out, 0x004c, (uint16_t)(0x8b2au + 0x18u * group));
   geometry_store(out, 0x0052, (uint16_t)(geometry_word(f, 0x004e) + 32u * group));
-  /* Each source DEC R14 requests the following threshold byte. Its buffer
+  /* Each source INC R14 requests the following threshold byte. Its buffer
    * finishes during the remaining selection/publication code, even on the
    * earliest branch; preserve the completed value and actual pointer. */
   f->r[14].data = pointer;
@@ -360,7 +360,7 @@ bool superfx_starfox_project_fast_batch(
     p->lookup_depth = z & 0xfffeu;
     const uint16_t reciprocal_at = (uint16_t)(0x896cu + p->lookup_depth);
     const uint16_t reciprocal = (uint16_t)(geometry_bus_byte(f, 0x14, reciprocal_at) |
-        ((uint16_t)geometry_bus_byte(f, 0x14, (uint16_t)(reciprocal_at - 1u)) << 8));
+        ((uint16_t)geometry_bus_byte(f, 0x14, (uint16_t)(reciprocal_at + 1u)) << 8));
     const uint16_t rx = geometry_product(x, reciprocal);
     const uint16_t screen_x = (uint16_t)(rx + geometry_word(f, 0x0034));
     geometry_store(out, write_at, screen_x);
