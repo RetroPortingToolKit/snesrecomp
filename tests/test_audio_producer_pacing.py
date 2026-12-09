@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def function(source, name):
-    match = re.search(r"(?m)^(?:static )?(?:void|bool) " + name + r"\([^;]*?\)\s*\{", source)
+    match = re.search(r"(?m)^(?:static )?(?:void|bool|uint64_t) " + name + r"\([^;]*?\)\s*\{", source)
     assert match, f"missing producer API: {name}"
     end, depth = match.end(), 1
     while depth:
@@ -151,6 +151,7 @@ def test_long_frame_streams_without_fifo_loss_and_keeps_guest_time(tmp_path):
 #include <stdlib.h>
 ''' + (ROOT / "runner/src/apu_frame_clock.h").read_text(encoding="utf-8") + r'''
 static struct { uint64_t master_cycles; } g_cpu;
+static const struct { bool owns_master_clock; } *g_rtl_game_info;
 static bool g_extended_frame_timing = true;
 static RtlApuFrameClock g_apu_frame_clock;
 static unsigned snes_frame_counter;
@@ -188,6 +189,8 @@ static bool apu_runToGuestCycle(struct Apu *a, uint64_t target, uint32_t budget)
   return a->portClock == target;
 }
 '''
+    source += function(rtl, "rtl_driver_owns_master_clock")
+    source += function(rtl, "rtl_finish_apu_frame_clock")
     source += function(rtl, "RtlAudioSetProducerWait")
     source += function(rtl, "RtlAudioWaitForConsumer")
     source += "\nstatic void HostWaitForAudioProducer(void);\n"
