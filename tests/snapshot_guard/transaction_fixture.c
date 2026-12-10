@@ -9,6 +9,8 @@
 #include "snes/spc.h"
 #include "snes/joypad.h"
 #include "snes/msu1.h"
+#include "snes/cx4.h"
+#include "snes/superfx.h"
 #include "snapshot_identity.h"
 
 static Snes machine;
@@ -42,6 +44,11 @@ void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) { memset(out, 0, MSU1_STATE_S
 bool msu1_state_valid(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
 bool msu1_load_state(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
 void msu1_state_absent(void) {}
+/* Nor does it map a Cx4 or Super FX: the loader still notifies both on
+ * every accepted guest restore, with the cart's absent coprocessors. */
+static unsigned coprocessor_restores;
+void cx4_state_restored(Cx4 *c) { assert(!c); ++coprocessor_restores; }
+void superfx_state_restored(SuperFx *f) { assert(!f); ++coprocessor_restores; }
 const RtlGameInfo *g_rtl_game_info;
 
 void RtlApuLock(void) { ++locks; }
