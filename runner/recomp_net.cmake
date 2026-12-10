@@ -20,6 +20,8 @@
 # TURN testing (require Coturn + relay-only candidates; both peers):
 #   cmake -DSNESRECOMP_NET_FORCE_TURN=ON -DSNESRECOMP_NET_ICE=ON ...
 
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildIdentity.cmake")
+
 if(NOT SNESRECOMP_RECOMP_NET_ROOT)
     get_filename_component(SNESRECOMP_RECOMP_NET_ROOT
         "${CMAKE_CURRENT_LIST_DIR}/../lib/recomp-net" ABSOLUTE)
@@ -200,12 +202,17 @@ function(snesrecomp_enable_recomp_net target)
     if(WIN32)
         target_link_libraries(${target} PRIVATE ws2_32)
     endif()
+    snesrecomp_register_build_identity(${target} NETPLAY)
 endfunction()
 
 # When SNESRECOMP_ENABLE_NET=ON at configure time, pull the library into the
 # shared runner link list so games that already link ${SNESRECOMP_RUNNER_LIBRARIES}
 # pick it up without a separate helper call.
 if(SNESRECOMP_ENABLE_NET)
+    if(CMAKE_VERSION VERSION_LESS "3.19")
+        message(FATAL_ERROR "SNES netplay build identity requires CMake 3.19 or newer")
+    endif()
+    cmake_language(DEFER CALL _snesrecomp_register_directory_netplay_identities)
     _snesrecomp_add_recomp_net()
     _snesrecomp_add_rbengine()
     list(APPEND SNESRECOMP_RUNNER_SOURCES

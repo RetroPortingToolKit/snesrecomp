@@ -36,6 +36,7 @@
 #include "snapshot_identity.h"
 #include "snes/dma.h"
 #include "snes/cx4.h"
+#include "snes/superfx.h"
 #include "snes/dsp1.h"
 #include "snes/sa1.h"
 #include "snes/msu1.h"
@@ -501,7 +502,10 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
 /* v14: native live-BRR sample index and queued miss record. */
 /* v15: per-voice previous effective pitch (hardware BRR fetch position). */
 /* v16: combined device timing and port state for this build. */
-#define RTL_SAV_VERSION 16u
+/* v17: semantic Cx4 graphics completion; execution states are build-specific. */
+/* v18: queued Cx4 program-start tuple and dispatch state. */
+/* v19: queued Super FX semantic output and logical completion progress. */
+#define RTL_SAV_VERSION 19u
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN RTL_SAV_VERSION
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
@@ -610,6 +614,16 @@ static void snapshot_check_func(SaveLoadInfo *sli, void *data, size_t n) {
   if (m->error || m->position > m->capacity || n > m->capacity - m->position) {
     m->error = true;
     return;
+  }
+  if (g_snes && g_snes->cart && g_snes->cart->superfx &&
+      data == &g_snes->cart->superfx->semantic_progress &&
+      n == sizeof(SuperFxSemanticProgress)) {
+    SuperFxSemanticProgress progress;
+    memcpy(&progress, m->data + m->position, sizeof(progress));
+    if (!superfx_semantic_progress_valid(&progress)) {
+      m->error = true;
+      return;
+    }
   }
   if (g_snes && g_snes->apu && g_snes->apu->dsp &&
       data == &g_snes->apu->dsp->clk && n == sizeof(DspClock)) {
@@ -1417,6 +1431,10 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
     rtl_reset_audio_delivery();
   RtlApuUnlock();
   if (memory.error) return false;
+  if (g_snes && g_snes->cart) {
+    cx4_state_restored(g_snes->cart->cx4);
+    superfx_state_restored(g_snes->cart->superfx);
+  }
   snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   if (user_file && !s_rollback_load) {
     if (msu1_image) {
@@ -1698,6 +1716,10 @@ bool RtlGuestScopeRun(RtlGuestScopeCallback callback, void *context,
     *g_snes->dma = dma;
     *g_ppu = *ppu;
     rtl_rb_residue_apply(&residue);
+    if (!memory.error && g_snes && g_snes->cart) {
+      cx4_state_restored(g_snes->cart->cx4);
+      superfx_state_restored(g_snes->cart->superfx);
+    }
     if (memory.error) ok = false;
   }
   snes_saveload_set_version(old_version);

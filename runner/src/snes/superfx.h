@@ -20,6 +20,15 @@ typedef struct SuperFxPixelCache {
   uint8_t data[8];
 } SuperFxPixelCache;
 
+/* Streamed separately from the unchanged hardware-core range. The final
+ * forward fetch belongs to STOP's atomic issue, after the >=6-credit check. */
+typedef struct SuperFxSemanticProgress {
+  uint64_t before_stop_clocks;
+  uint32_t stop_fetch_clocks;
+  uint32_t active;
+  uint32_t entry_pc24; /* queued real R15 start, consumed before first opcode */
+} SuperFxSemanticProgress;
+
 typedef struct SuperFxTraceEntry {
   uint64_t sequence;
   uint16_t r15;
@@ -37,6 +46,11 @@ typedef enum SuperFxEnhancementMode {
   kSuperFxEnhancement_WidescreenLinearProjection = 1,
   kSuperFxEnhancement_PresentationReplay = 2,
 } SuperFxEnhancementMode;
+
+struct SuperFx;
+/* Shared semantic dispatch is independent of presentation PC hooks. A
+ * provider queues a complete result or leaves the original core untouched. */
+typedef void SuperFxSemanticProvider(struct SuperFx *fx, void *context);
 
 /* Architectural state for the Nintendo GSU/Super FX coprocessor.  This is a
  * correctness-oriented LLE core: callers expose the real register and memory
@@ -103,7 +117,51 @@ typedef struct SuperFx {
   uint16_t ws_center_ram, ws_max_ram;
   uint8_t ws_task_pbr;
   struct SuperFxPresentationReplay *presentation;
+  SuperFxSemanticProgress semantic_progress;
+  struct SuperFxSemanticJob *semantic_job;
+  uint8_t *semantic_written; /* private semantic RAM sink only, never streamed */
+  SuperFxSemanticProvider *semantic_provider;
+  void *semantic_context;
+  uint32_t semantic_provider_pc24;
+  bool semantic_unpaced; /* private presentation copy, never authoritative */
 } SuperFx;
+
+/* Private result for one whole semantic job. No reference instructions run
+ * here. The allocation/handle is host ownership; progress/results are streamed
+ * explicitly. Use store8 even for unchanged semantic writes. */
+typedef struct SuperFxSemanticOutput {
+  SuperFx *core;
+  uint8_t *written;
+} SuperFxSemanticOutput;
+SuperFxSemanticOutput *superfx_semantic_begin(SuperFx *fx);
+/* Read the live GSU ROM/RAM/unmapped bus without advancing clocks or a data
+ * buffer. A semantic caller owns request-completion ordering around writes. */
+uint8_t superfx_semantic_read8(const SuperFx *fx, uint32_t address);
+void superfx_semantic_store8(SuperFxSemanticOutput *out, uint32_t address,
+                            uint8_t value);
+/* Materialize prior buffered accesses privately, without creating a second
+ * output write. A semantic caller must first prove its prologue retires them;
+ * its timing model still starts from the original latched residuals. */
+void superfx_semantic_retire_inputs(SuperFxSemanticOutput *out);
+/* Pack an already composited indexed rectangle into the current target's real
+ * planar format. Each supplied pixel is a semantic write, including index0. */
+bool superfx_semantic_pack_indices(SuperFxSemanticOutput *out,
+                                  const uint8_t *pixels, size_t pitch,
+                                  unsigned width, unsigned height,
+                                  unsigned origin_x, unsigned origin_y);
+void superfx_semantic_plot(SuperFxSemanticOutput *out, uint8_t colr,
+                          uint8_t x, uint8_t y);
+uint8_t superfx_semantic_rpix(SuperFxSemanticOutput *out, uint8_t x, uint8_t y);
+/* The prepared core is at STOP after its forward fetch (R15 names that
+ * fetched byte). Completion reuses STOP then its ordinary R15 retirement. */
+bool superfx_semantic_submit(SuperFx *fx, uint64_t before_stop_clocks,
+                            uint32_t stop_fetch_clocks);
+void superfx_semantic_decline(SuperFx *fx);
+bool superfx_semantic_pending(const SuperFx *fx);
+bool superfx_semantic_progress_valid(const SuperFxSemanticProgress *progress);
+void superfx_set_semantic_provider(SuperFx *fx, uint32_t pc24,
+                                   SuperFxSemanticProvider *provider,
+                                   void *context);
 
 /* A title may edit only the private RAM supplied to prepare. Returning false
  * declines this task. Complete receives a temporary, read-only replay result,
@@ -130,6 +188,34 @@ void superfx_reset(SuperFx *fx);
 struct SaveLoadInfo;
 /* RTLS v9+: architectural state only. Cartridge RAM is streamed by cart. */
 void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli);
+
+/* Host diagnostics are outside SuperFx's architectural/serialized ABI. */
+void superfx_state_restored(SuperFx *fx);
+#ifndef SNESRECOMP_PRIVATE_REVIEW
+#define SNESRECOMP_PRIVATE_REVIEW 0
+#endif
+#if SNESRECOMP_PRIVATE_REVIEW
+enum { kSuperFxHostCostEntries = 32 };
+typedef struct SuperFxHostEntryCost {
+  uint32_t pc24;
+  uint64_t raw_ns, ns, batches, starts, stops;
+} SuperFxHostEntryCost;
+typedef struct SuperFxHostFrameCosts {
+  SuperFxHostEntryCost entries[kSuperFxHostCostEntries];
+  uint32_t entry_count;
+  uint64_t raw_ns, ns;
+  uint64_t other_raw_ns, other_ns, other_batches;
+  uint64_t replay_raw_ns, replay_ns, replay_batches;
+  uint64_t unmatched_raw_ns, unmatched_ns, unmatched_batches;
+  uint64_t overflow_raw_ns, overflow_ns, overflow_batches;
+  uint64_t timed_batches, timed_spans, clock_reads, clock_pair_ns;
+  uint64_t starts, stops, nested_batches, identity_changes, identity_invalidations;
+} SuperFxHostFrameCosts;
+void superfx_set_host_cost_clock(SuperFx *fx, uint64_t (*clock_ns)(void),
+                                uint64_t minimum_clock_pair_ns);
+/* Drain field accumulators only; a real in-flight start identity survives. */
+void superfx_take_host_frame_costs(SuperFx *fx, SuperFxHostFrameCosts *out);
+#endif
 
 /* Synchronize to the S-CPU's monotonically increasing SNES master clock. */
 void superfx_sync(SuperFx *fx, uint64_t master_clock);

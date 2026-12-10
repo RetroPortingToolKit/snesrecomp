@@ -4336,7 +4336,7 @@ static void _file_sli_func(SaveLoadInfo *info, void *data, size_t size) {
 
 // 4-byte magic + 4-byte version lets us evolve the format.
 #define L3_SNAP_MAGIC 0x4c33534e  /* "L3SN" */
-#define L3_SNAP_VERSION 1
+#define L3_SNAP_VERSION 2
 
 static void cmd_save_state(const char *args) {
     char filename[512];
@@ -4517,6 +4517,10 @@ static void cmd_load_state(const char *args) {
     if (fs.error) {
         send_fmt("{\"error\":\"read failed after %zu bytes\"}", fs.total);
         return;
+    }
+    if (g_snes->cart) {
+      cx4_state_restored(g_snes->cart->cx4);
+      superfx_state_restored(g_snes->cart->superfx);
     }
     PpuResetWidescreenOamHistory(g_snes->ppu);
     send_fmt("{\"ok\":true,\"bytes\":%zu,\"file\":\"%s\"}", fs.total + 8, filename);

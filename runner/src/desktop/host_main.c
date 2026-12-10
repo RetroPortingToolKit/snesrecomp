@@ -60,6 +60,8 @@
 #include "snes/dsp.h"
 #include "snes/snes.h"
 #include "snes/cart.h"
+#include "snes/cx4.h"
+#include "snes/superfx.h"
 #include "snes/ws_shadow.h"
 #include "audio_trace.h"
 #include "audio_report.h"
@@ -232,6 +234,9 @@ struct SpcPlayer *g_spc_player;
  * runs guest code in the middle of it). Sized for the runner's maximum
  * side-space budget. */
 static uint8_t g_my_pixels[kPpuMaxFrameWidth * 4 * 240];
+static uint32_t g_enhanced_field[kSnesDesktopMaxFrameWidth * 240];
+static bool g_enhanced_field_valid;
+extern Snes *g_snes;
 static uint8_t g_hires_pixels[kPpuMaxFrameWidth * 4 * 240];
 static int g_present_horizontal_scale = 1;
 static uint8_t *g_hires_preview;
@@ -396,28 +401,130 @@ static struct { double total, maximum; unsigned count, maximum_frame; } g_timing
  * Per-frame file flushing would itself introduce the stalls this measures. */
 enum { kFrameTimingCapacity = 36000 };
 typedef struct FrameTiming {
-  unsigned frame;
-  double at, periods, stages[kProfileCount];
+  unsigned frame, field, replay, aggregate;
+  double at, present_at, periods, stages[kProfileCount];
+  unsigned presentations;
+#if SNESRECOMP_PRIVATE_REVIEW
+  double present_cpu;
+  double audio_producer_wait;
+  uint64_t audio_producer_delay_calls;
+  int picture_changed;
+  Cx4HostFrameCosts cx4;
+  SuperFxHostFrameCosts superfx;
+#endif
 } FrameTiming;
 static FrameTiming *g_frame_timings;
 static unsigned g_frame_timing_count;
-static double g_frame_timing_previous[kProfileCount];
+static unsigned g_frame_timing_fields, g_frame_timing_dropped;
+static FrameTiming *g_frame_timing_active, *g_frame_timing_picture;
+static FrameTiming *g_frame_timing_present_scope;
+static double g_frame_timing_pending[kProfileCount];
+static double g_frame_timing_unmatched_present[kProfileCount];
+static unsigned g_frame_timing_present_depth, g_frame_timing_unmatched_presents;
+#if SNESRECOMP_PRIVATE_REVIEW
+static uint32_t *g_frame_timing_previous_picture;
+static size_t g_frame_timing_picture_size;
+static int g_frame_timing_picture_width, g_frame_timing_picture_height;
+static uint64_t g_service_clock_pair_ns;
+/* Set and cleared on the simulation thread. An audio callback thread never
+ * owns a field, even when it runs concurrently with guest work. */
+static _Thread_local FrameTiming *g_frame_timing_thread_owner;
+static uint64_t HostCostClockNs(void) {
+  return (uint64_t)(MonotonicSeconds() * 1e9);
+}
+#endif
 
-static void RecordFrameTiming(unsigned frame) {
-  if (!g_profile || !g_frame_timings || g_frame_timing_count == kFrameTimingCapacity) return;
+static void BeginFrameTiming(unsigned frame, bool replay) {
+#if SNESRECOMP_PRIVATE_REVIEW
+  g_frame_timing_thread_owner = NULL;
+#endif
+  if (!g_profile || !g_frame_timings) return;
+  ++g_frame_timing_fields;
+  if (g_frame_timing_count == kFrameTimingCapacity) {
+    ++g_frame_timing_dropped;
+    return;
+  }
   FrameTiming *t = &g_frame_timings[g_frame_timing_count++];
   t->frame = frame;
+  t->field = g_frame_timing_fields;
+  t->replay = replay;
+#if SNESRECOMP_PRIVATE_REVIEW
+  g_frame_timing_thread_owner = t;
+  t->present_cpu = 0;
+#endif
+  for (unsigned i = 0; i < kProfileCount; ++i) {
+    t->stages[i] = g_frame_timing_pending[i];
+    g_frame_timing_pending[i] = 0;
+  }
+  g_frame_timing_active = t;
+#if SNESRECOMP_PRIVATE_REVIEW
+  t->picture_changed = -1;
+#endif
+}
+
+/* Exactly one completion per actual guest call. Presents update its existing
+ * row; a skipped present cannot lose a field, and interpolation cannot create
+ * a second field. A run-ahead wrapper is explicitly an aggregate, not divided
+ * into invented physical fields. */
+static void RecordFrameTiming(bool aggregate) {
+  FrameTiming *t = g_frame_timing_active;
+#if SNESRECOMP_PRIVATE_REVIEW
+  g_frame_timing_thread_owner = NULL;
+#endif
+  if (!t) return;
   t->at = MonotonicSeconds();
   t->periods = RtlLastFramePeriods();
-  for (unsigned i = 0; i < kProfileCount; ++i) {
-    t->stages[i] = g_timings[i].total - g_frame_timing_previous[i];
-    g_frame_timing_previous[i] = g_timings[i].total;
+  t->aggregate = aggregate;
+#if SNESRECOMP_PRIVATE_REVIEW
+  cx4_take_host_frame_costs(g_snes && g_snes->cart ? g_snes->cart->cx4 : NULL, &t->cx4);
+  superfx_take_host_frame_costs(g_snes && g_snes->cart ? g_snes->cart->superfx : NULL, &t->superfx);
+  if (!t->replay && !aggregate && g_snes_width > 0 && g_snes_height > 0) {
+    const void *picture = g_enhanced_field_valid ? (const void *)g_enhanced_field : (const void *)g_my_pixels;
+    const size_t size = (size_t)g_snes_width * g_snes_height * sizeof(uint32_t);
+    const bool shape_changed = g_frame_timing_picture_width != g_snes_width ||
+                               g_frame_timing_picture_height != g_snes_height;
+    if (size > g_frame_timing_picture_size) {
+      uint32_t *p = realloc(g_frame_timing_previous_picture, size);
+      if (p) { g_frame_timing_previous_picture = p; g_frame_timing_picture_size = size; }
+    }
+    if (g_frame_timing_previous_picture && size <= g_frame_timing_picture_size) {
+      t->picture_changed = shape_changed ||
+          memcmp(g_frame_timing_previous_picture, picture, size) != 0;
+      memcpy(g_frame_timing_previous_picture, picture, size);
+      g_frame_timing_picture_width = g_snes_width;
+      g_frame_timing_picture_height = g_snes_height;
+    }
   }
+#endif
+  if (!t->replay) g_frame_timing_picture = t;
+  g_frame_timing_active = NULL;
+}
+
+static FrameTiming *BeginFrameTimingPresent(unsigned frame) {
+  FrameTiming *prior = g_frame_timing_present_scope;
+  if (g_profile && g_frame_timings) ++g_frame_timing_present_depth;
+  g_frame_timing_present_scope = g_profile && g_frame_timing_picture &&
+      g_frame_timing_picture->frame == frame ? g_frame_timing_picture : NULL;
+  return prior;
+}
+
+static void EndFrameTimingPresent(FrameTiming *prior) {
+  if (g_frame_timing_present_scope) {
+    if (!g_frame_timing_present_scope->presentations)
+      g_frame_timing_present_scope->present_at = MonotonicSeconds();
+    ++g_frame_timing_present_scope->presentations;
+  } else if (g_frame_timing_present_depth) ++g_frame_timing_unmatched_presents;
+  if (g_frame_timing_present_depth) --g_frame_timing_present_depth;
+  g_frame_timing_present_scope = prior;
 }
 static HostProfileToken ProfileStart(void) {
   bool observe=HostObservationEnabled();
+  bool cpu = observe;
+#if SNESRECOMP_PRIVATE_REVIEW
+  cpu = cpu || g_frame_timing_present_scope;
+#endif
   return (HostProfileToken){(g_profile || observe)?MonotonicSeconds():0,
-                           observe?ThreadCpuSeconds():-1};
+                           cpu?ThreadCpuSeconds():-1};
 }
 static void ProfileEnd(unsigned stage, HostProfileToken start) {
   if (!g_profile && !HostObservationEnabled()) return;
@@ -429,6 +536,23 @@ static void ProfileEnd(unsigned stage, HostProfileToken start) {
   }
   if (!g_profile || stage>=kProfileCount) return;
   g_timings[stage].total += elapsed;
+  if (g_frame_timings) {
+    FrameTiming *t = g_frame_timing_present_scope ? g_frame_timing_present_scope : g_frame_timing_active;
+    if (t) {
+      t->stages[stage] += elapsed;
+#if SNESRECOMP_PRIVATE_REVIEW
+      if (stage == kProfilePresent) {
+        const double cpu = start.cpu >= 0 ? ThreadCpuSeconds() : -1;
+        if (cpu < 0 || t->present_cpu < 0) t->present_cpu = -1;
+        else t->present_cpu += cpu - start.cpu;
+      }
+#endif
+    } else if (g_frame_timing_present_depth) {
+      g_frame_timing_unmatched_present[stage] += elapsed;
+    } else {
+      g_frame_timing_pending[stage] += elapsed;
+    }
+  }
   if (elapsed > g_timings[stage].maximum) {
     g_timings[stage].maximum = elapsed;
     g_timings[stage].maximum_frame = g_profile_frame;
@@ -553,8 +677,6 @@ static int WindowBaseHeight(void) {
 
 static int g_last_drawable_width, g_last_drawable_height;
 static const char *g_active_config_file;
-static uint32_t g_enhanced_field[kSnesDesktopMaxFrameWidth * 240];
-static bool g_enhanced_field_valid;
 static uint64_t s_enhanced_fields_produced;
 static uint64_t s_enhanced_compositions, s_game_compositions, s_ppu_compositions;
 static uint64_t s_external_compositions, s_hires_compositions;
@@ -610,7 +732,6 @@ static GamepadInfo g_gamepad[kSnesHostPadSeats];
  * order the pads were plugged in. Same SDL session, so the ids agree. */
 static uint32 g_seat_instance[kSnesHostPadSeats];
 
-extern Snes *g_snes;
 
 void snesrecomp_desktop_set_widescreen(int enabled) {
   g_config.widescreen = enabled != 0;
@@ -1540,7 +1661,8 @@ static void CaptureSimulationFrame(unsigned number) {
 
 #if defined(SNESRECOMP_NET_ROLLBACK)
 static void NetplayReplayFrame(uint32_t inputs, uint32_t tick) {
-  (void)tick;
+  BeginFrameTiming(tick, true);
+  HostProfileToken timing_start = ProfileStart();
   bool was_replaying = g_host_replaying_frame;
   g_host_replaying_frame = true;
   bool was_drawing = PpuSetPixelsRequested(false);
@@ -1552,6 +1674,8 @@ static void NetplayReplayFrame(uint32_t inputs, uint32_t tick) {
     g_rtl_game_info->draw_ppu_frame();
   PpuSetPixelsRequested(was_drawing);
   g_host_replaying_frame = was_replaying;
+  ProfileEnd(kProfileGuest, timing_start);
+  RecordFrameTiming(false);
 }
 #endif
 
@@ -1792,6 +1916,7 @@ static void PrepareHdOsd(const SnesHdFrame *hd,int width,int height) {
 }
 
 static void DrawPpuFrameWithPerf(void) {
+  FrameTiming *timing_prior = BeginFrameTimingPresent(g_present_frame);
   HostProfileToken profile_start = ProfileStart();
   if (g_game->present_frame) {
     int drawable_width, drawable_height;
@@ -1834,7 +1959,7 @@ static void DrawPpuFrameWithPerf(void) {
           g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
         Die("Unable to present a player view");
       ProfileEnd(kProfilePresent, profile_start);
-      RecordFrameTiming(g_present_frame);
+      EndFrameTimingPresent(timing_prior);
       return;
     }
   }
@@ -1852,6 +1977,7 @@ static void DrawPpuFrameWithPerf(void) {
   ProfileEnd(kProfileAcquire, profile_start);
   if (!present_buffer) {
     g_renderer_funcs.EndDraw();
+    EndFrameTimingPresent(timing_prior);
     return;
   }
 
@@ -2061,10 +2187,10 @@ static void DrawPpuFrameWithPerf(void) {
   profile_start = ProfileStart();
   g_renderer_funcs.EndDraw();
   ProfileEnd(kProfilePresent, profile_start);
-  RecordFrameTiming(g_present_frame);
   if (!SnesSecondaryViewsPresent(g_window, g_my_pixels,
       g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
     Die("Unable to present a player view");
+  EndFrameTimingPresent(timing_prior);
 }
 
 /* Seat-0 input word the overlays navigate with — the same sources the guest
@@ -3037,7 +3163,17 @@ static void HostWaitForAudioProducer(void) {
       g_audio_stalled_read = read;
       return;
     }
+#if SNESRECOMP_PRIVATE_REVIEW
+    FrameTiming *timing = g_frame_timing_thread_owner;
+    const double wait_start = timing ? MonotonicSeconds() : 0;
+#endif
     SDL_Delay(1);
+#if SNESRECOMP_PRIVATE_REVIEW
+    if (timing) {
+      timing->audio_producer_wait += MonotonicSeconds() - wait_start;
+      ++timing->audio_producer_delay_calls;
+    }
+#endif
   }
 }
 
@@ -4710,7 +4846,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       /* A dummy video driver means CI or a screenshot harness: there is no
        * one to answer a GUI, and blocking on one would hang the job. */
       const char *vd = getenv("SDL_VIDEODRIVER");
-      int headless = start_paused || (script_file != NULL) || (framedump_dir != NULL) ||
+      /* An explicit launcher request keeps its ordinary Play path before a
+       * frame-boundary input script. Script-only launches retain their old
+       * unattended behavior; the other deliberate headless modes still win. */
+      int headless = start_paused || (script_file != NULL && !force_launcher) || (framedump_dir != NULL) ||
                      (vd && strcmp(vd, "dummy") == 0);
       const char *env_no_launcher = getenv("SNESRECOMP_NO_LAUNCHER");
       int want_launcher = !headless && !no_launcher && !(env_no_launcher && *env_no_launcher) &&
@@ -5401,6 +5540,38 @@ error_reading:;
     if (profile_requested && !g_profile && g_profile_frame >= profile_first) {
       g_profile = true;
       profile_window_start = MonotonicSeconds();
+#if SNESRECOMP_PRIVATE_REVIEW
+      if (g_snes && g_snes->cart && g_snes->cart->cx4) {
+        const char *shadow = HostGetenv("CX4_SHADOW");
+        cx4_set_graphics_shadow(g_snes->cart->cx4, shadow && strcmp(shadow, "1") == 0);
+        if (shadow && strcmp(shadow, "1") == 0)
+          host_report_breadcrumb("Cx4 graphics output shadow: original drives; native private output checked at completion");
+      }
+      const char *cx4_costs = HostGetenv("CX4_HOST_COSTS");
+      const char *sfx_costs = HostGetenv("SUPERFX_HOST_COSTS");
+      const bool time_cx4 = g_frame_timings && g_snes && g_snes->cart &&
+          g_snes->cart->cx4 && (!cx4_costs || strcmp(cx4_costs, "0") != 0);
+      const bool time_sfx = g_frame_timings && g_snes && g_snes->cart &&
+          g_snes->cart->superfx && (!sfx_costs || strcmp(sfx_costs, "0") != 0);
+      if (time_cx4 || time_sfx) {
+        g_service_clock_pair_ns = UINT64_MAX;
+        /* One bounded calibration of this exact clock adapter, not another
+         * workload. Report the minimum pair cost beside unadjusted time. */
+        for (unsigned i = 0; i < 64; ++i) {
+          const uint64_t start = HostCostClockNs();
+          const uint64_t cost = HostCostClockNs() - start;
+          if (cost < g_service_clock_pair_ns) g_service_clock_pair_ns = cost;
+        }
+        if (time_cx4)
+          cx4_set_host_cost_clock(g_snes->cart->cx4, HostCostClockNs, g_service_clock_pair_ns);
+        if (time_sfx)
+          superfx_set_host_cost_clock(g_snes->cart->superfx, HostCostClockNs, g_service_clock_pair_ns);
+      }
+      if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->cx4 && !time_cx4)
+        host_report_breadcrumb("Cx4 per-entry cost clocks disabled for matched stage measurement; field, picture and explicit producer waits retained");
+      if (g_frame_timings && g_snes && g_snes->cart && g_snes->cart->superfx && !time_sfx)
+        host_report_breadcrumb("Super FX per-entry cost clocks disabled; field, picture and explicit producer waits retained");
+#endif
     }
     if (g_state_generation != RtlStateGeneration()) {
       SnesHdCaptureReset(g_hd_capture);
@@ -5626,6 +5797,7 @@ error_reading:;
         for (;;) {
           uint32 inputs = snes_netplay_published_inputs() | snes_netplay_active_mask();
           g_profile_frame = frameCtr + 1;
+          BeginFrameTiming(frameCtr + 1, false);
           HostProfileToken profile_start = ProfileStart();
           if (game->before_run_frame) game->before_run_frame();
           RtlRunFrame(inputs);
@@ -5646,6 +5818,7 @@ error_reading:;
           CaptureSimulationFrame(frameCtr);
           NoteStateFrame();
           ProfileEnd(kProfileRaster, profile_start);
+          RecordFrameTiming(false);
           snes_netplay_finish_frame();
           if (run_frames && frameCtr >= run_frames) {
             running = false;
@@ -5862,6 +6035,7 @@ error_reading:;
     inputs = ModTransformInputs(inputs);
 #endif
     ProfileEnd(SNES_HOST_INPUT,input_profile_start);
+    BeginFrameTiming(frameCtr + 1, false);
     HostProfileToken profile_start = ProfileStart();
     double guest_start = MonotonicSeconds();
     PushExtraSeats(frameCtr + 1);
@@ -5952,6 +6126,7 @@ error_reading:;
               frameCtr, crc32_compute(g_ram, 0x20000), g_cpu.A, g_cpu.X, g_cpu.Y,
               g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB, g_cpu.P);
     ProfileEnd(kProfileTrace, profile_start);
+    RecordFrameTiming(runahead_captured);
     if (paced_realtime) {
       bool keep_debt = game->keep_pacing_debt && game->keep_pacing_debt();
       snes_host_clock_simulation_done_from_start(&video_clock, guest_start,
@@ -5986,11 +6161,67 @@ error_reading:;
   if (g_frame_timings) {
     FILE *f = fopen(frame_timing_path, "w");
     if (f) {
-      fprintf(f, "frame,present_seconds,guest_periods,guest_ms,raster_ms,acquire_ms,compose_ms,present_ms,trace_ms,hook_ms,events_ms,wait_ms\n");
+      fprintf(f, "frame,present_seconds,guest_periods,guest_ms,raster_ms,acquire_ms,compose_ms,present_ms,trace_ms,hook_ms,events_ms,wait_ms,field,replay,aggregate,field_seconds,period_ns,presentations");
+#if SNESRECOMP_PRIVATE_REVIEW
+      fprintf(f, ",present_cpu_ms,present_non_cpu_ms,picture_changed,cx4_raw_ns,cx4_ns,cx4_timed_batches,cx4_timed_spans,cx4_clock_reads,cx4_clock_pair_ns,cx4_unmatched_raw_ns,cx4_unmatched_ns,cx4_unmatched_batches,cx4_overflow_raw_ns,cx4_overflow_ns,cx4_overflow_batches,cx4_entries,audio_producer_wait_ms,audio_producer_delay_calls,cx4_native_jobs,cx4_declined_jobs,cx4_shadow_jobs,cx4_shadow_equal,cx4_shadow_mismatch");
+      fprintf(f, ",superfx_raw_ns,superfx_ns,superfx_other_raw_ns,superfx_other_ns,superfx_other_batches,superfx_replay_raw_ns,superfx_replay_ns,superfx_replay_batches,superfx_unmatched_raw_ns,superfx_unmatched_ns,superfx_unmatched_batches,superfx_overflow_raw_ns,superfx_overflow_ns,superfx_overflow_batches,superfx_timed_batches,superfx_timed_spans,superfx_clock_reads,superfx_clock_pair_ns,superfx_starts,superfx_stops,superfx_nested_batches,superfx_identity_changes,superfx_identity_invalidations,superfx_entries");
+#endif
+      fputc('\n', f);
       for (unsigned n = 0; n < g_frame_timing_count; ++n) {
         const FrameTiming *t = &g_frame_timings[n];
-        fprintf(f, "%u,%.9f,%.6f", t->frame, t->at - profile_window_start, t->periods);
+        fprintf(f, "%u,%.9f,%.6f", t->frame,
+            t->presentations ? t->present_at - profile_window_start : -1, t->periods);
         for (unsigned i = 0; i < kProfileCount; ++i) fprintf(f, ",%.6f", t->stages[i] * 1000);
+        fprintf(f, ",%u,%u,%u,%.9f,%.0f,%u", t->field, t->replay, t->aggregate,
+            t->at - profile_window_start, t->periods * 1e9 / g_simulation_hz,
+            t->presentations);
+#if SNESRECOMP_PRIVATE_REVIEW
+        fprintf(f, ",%.6f,%.6f", t->present_cpu >= 0 ? t->present_cpu * 1000 : -1,
+            t->present_cpu >= 0 ? fmax(0, t->stages[kProfilePresent] - t->present_cpu) * 1000 : -1);
+        const Cx4HostFrameCosts *c = &t->cx4;
+        fprintf(f, ",%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,\"[",
+            t->picture_changed, (unsigned long long)c->raw_ns, (unsigned long long)c->ns,
+            (unsigned long long)c->timed_batches, (unsigned long long)c->timed_spans,
+            (unsigned long long)c->clock_reads, (unsigned long long)c->clock_pair_ns,
+            (unsigned long long)c->unmatched_raw_ns, (unsigned long long)c->unmatched_ns,
+            (unsigned long long)c->unmatched_batches, (unsigned long long)c->overflow_raw_ns,
+            (unsigned long long)c->overflow_ns, (unsigned long long)c->overflow_batches);
+        for (uint32_t i = 0; i < c->entry_count; ++i) {
+          const Cx4HostEntryCost *e = &c->entries[i];
+          fprintf(f, "%s{\"\"base\"\":%u,\"\"pb\"\":%u,\"\"pc\"\":%u,\"\"raw_ns\"\":%llu,\"\"ns\"\":%llu,\"\"batches\"\":%llu}",
+              i ? "," : "", e->base, e->pb, e->pc, (unsigned long long)e->raw_ns,
+              (unsigned long long)e->ns, (unsigned long long)e->batches);
+        }
+        fprintf(f, "]\"");
+        /* This explicit pacing delay is already inside raw guest/raster
+         * spans. Export separately so work accounting subtracts it once;
+         * it is not another additive stage or the deadline-wait column. */
+        fprintf(f, ",%.6f,%llu", t->audio_producer_wait * 1000,
+            (unsigned long long)t->audio_producer_delay_calls);
+        fprintf(f, ",%llu,%llu,%llu,%llu,%llu", (unsigned long long)c->native_jobs,
+            (unsigned long long)c->declined_jobs, (unsigned long long)c->shadow_jobs,
+            (unsigned long long)c->shadow_equal, (unsigned long long)c->shadow_mismatch);
+        const SuperFxHostFrameCosts *gsu = &t->superfx;
+        const uint64_t gsu_columns[] = {
+          gsu->raw_ns, gsu->ns, gsu->other_raw_ns, gsu->other_ns, gsu->other_batches,
+          gsu->replay_raw_ns, gsu->replay_ns, gsu->replay_batches,
+          gsu->unmatched_raw_ns, gsu->unmatched_ns, gsu->unmatched_batches,
+          gsu->overflow_raw_ns, gsu->overflow_ns, gsu->overflow_batches,
+          gsu->timed_batches, gsu->timed_spans, gsu->clock_reads, gsu->clock_pair_ns,
+          gsu->starts, gsu->stops, gsu->nested_batches, gsu->identity_changes, gsu->identity_invalidations
+        };
+        for (unsigned i = 0; i < sizeof(gsu_columns) / sizeof(gsu_columns[0]); ++i)
+          fprintf(f, ",%llu", (unsigned long long)gsu_columns[i]);
+        fprintf(f, ",\"[");
+        for (uint32_t i = 0; i < gsu->entry_count; ++i) {
+          const SuperFxHostEntryCost *e = &gsu->entries[i];
+          fprintf(f, "%s{\"\"pc24\"\":%u,\"\"raw_ns\"\":%llu,\"\"ns\"\":%llu,\"\"batches\"\":%llu,\"\"starts\"\":%llu,\"\"stops\"\":%llu}",
+              i ? "," : "", e->pc24, (unsigned long long)e->raw_ns,
+              (unsigned long long)e->ns, (unsigned long long)e->batches,
+              (unsigned long long)e->starts, (unsigned long long)e->stops);
+        }
+        fprintf(f, "]\"");
+#endif
         fputc('\n', f);
       }
       fclose(f);
@@ -5999,6 +6230,16 @@ error_reading:;
     }
     free(g_frame_timings);
     g_frame_timings = NULL;
+    host_report_breadcrumb("frame timing: %u samples, %u dropped; field is a unique sample ordinal (aggregate marks run-ahead); present_non_cpu is a wall-minus-thread-CPU estimate with OS granularity/preemption, not proven VSync wait", g_frame_timing_count, g_frame_timing_dropped);
+    host_report_breadcrumb("frame timing: %u unowned presents, %.6f ms raw presentation plus %.6f ms acquire/compose retained as an aggregate, not divided among fields",
+        g_frame_timing_unmatched_presents, g_frame_timing_unmatched_present[kProfilePresent] * 1000,
+        (g_frame_timing_unmatched_present[kProfileAcquire] + g_frame_timing_unmatched_present[kProfileCompose]) * 1000);
+#if SNESRECOMP_PRIVATE_REVIEW
+    free(g_frame_timing_previous_picture);
+    g_frame_timing_previous_picture = NULL;
+    cx4_set_host_cost_clock(g_snes && g_snes->cart ? g_snes->cart->cx4 : NULL, NULL, 0);
+    superfx_set_host_cost_clock(g_snes && g_snes->cart ? g_snes->cart->superfx : NULL, NULL, 0);
+#endif
   }
   lua_bridge_shutdown();
   HeadlessCapture_Finish();

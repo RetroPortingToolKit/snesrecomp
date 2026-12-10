@@ -36,9 +36,52 @@
 
 #include "saveload.h"
 
+#ifndef SNESRECOMP_CX4_GRAPHICS_HLE
+#define SNESRECOMP_CX4_GRAPHICS_HLE 1
+#endif
+
 /* Physical execution totals, excluded from guest snapshots. */
 static uint64_t s_cx4_instructions;
 uint64_t cx4_interpreted_instructions(void) { return s_cx4_instructions; }
+
+enum { kCx4DeclineIdentity, kCx4DeclineProgram, kCx4DeclineState,
+       kCx4DeclineInput, kCx4DeclineMemory, kCx4DeclineCount };
+enum { kCx4ShadowReset, kCx4ShadowRestore, kCx4ShadowCpuStop,
+       kCx4ShadowDestroy, kCx4ShadowReplaced, kCx4ShadowCancelCount };
+static struct {
+  uint64_t offered, native_jobs, segments, pixels;
+  uint64_t declined[kCx4DeclineCount];
+  uint64_t shadow_jobs, shadow_equal, shadow_mismatch, shadow_pending, shadow_cancelled;
+  uint64_t shadow_cancel_reasons[kCx4ShadowCancelCount];
+} s_graphics;
+static const char *const kCx4DeclineNames[kCx4DeclineCount] = {
+  "program-entry", "program-content", "device-state", "semantic-input-bound", "allocation"
+};
+static const char *const kCx4ShadowCancelNames[kCx4ShadowCancelCount] = {
+  "reset", "restore", "cpu-stop", "destroy", "replaced-stopped-job"
+};
+
+void cx4_report_services(FILE *stream) {
+  fprintf(stream, "{\"snesrecomp_cx4_services\":{\"provider\":\"%s\","
+      "\"offered_jobs\":%llu,\"native_jobs\":%llu,\"segments\":%llu,\"pixels\":%llu,"
+      "\"shadow_jobs\":%llu,\"shadow_equal\":%llu,\"shadow_mismatch\":%llu,"
+      "\"shadow_pending\":%llu,\"shadow_cancelled\":%llu,\"cancelled_by_reason\":{",
+      SNESRECOMP_CX4_GRAPHICS_HLE ? "native-wireframe" : "instruction-reference",
+      (unsigned long long)s_graphics.offered, (unsigned long long)s_graphics.native_jobs,
+      (unsigned long long)s_graphics.segments, (unsigned long long)s_graphics.pixels,
+      (unsigned long long)s_graphics.shadow_jobs, (unsigned long long)s_graphics.shadow_equal,
+      (unsigned long long)s_graphics.shadow_mismatch,
+      (unsigned long long)s_graphics.shadow_pending,
+      (unsigned long long)s_graphics.shadow_cancelled);
+  for (unsigned i = 0; i < kCx4ShadowCancelCount; ++i)
+    fprintf(stream, "%s\"%s\":%llu", i ? "," : "", kCx4ShadowCancelNames[i],
+        (unsigned long long)s_graphics.shadow_cancel_reasons[i]);
+  fprintf(stream, "},\"declined\":{");
+  for (unsigned i = 0; i < kCx4DeclineCount; ++i)
+    fprintf(stream, "%s\"%s\":%llu", i ? "," : "", kCx4DeclineNames[i],
+        (unsigned long long)s_graphics.declined[i]);
+  fprintf(stream, "},\"unit\":\"whole semantic graphics jobs; never native ISA instructions\"}}\n");
+}
 
 /* Explicit width masks — see the porting note above. */
 #define M1  0x1u
@@ -119,6 +162,18 @@ struct Cx4 {
   void *ram_observer_context;
   uint32_t observer_instruction;
 
+  /* One attempt per real program start, never a changing-PC selector. The
+   * start tuple/entry latch are serialized continuation state; the trial and
+   * shadow/cost caches below are host-only. */
+  uint32_t graphics_start_base;
+  uint16_t graphics_start_pb;
+  uint8_t graphics_start_pc, graphics_entry;
+  Cx4 *graphics_trial;
+  uint64_t graphics_segments, graphics_pixels;
+#if SNESRECOMP_PRIVATE_REVIEW
+  int graphics_shadow, graphics_shadow_pending;
+#endif
+
   /* ── observability ────────────────────────────────────────────────── */
   Cx4RunEvent run_ring[kCx4RunRingEntries];
   uint32_t run_seq;
@@ -132,11 +187,99 @@ struct Cx4 {
   uint32_t rdrom_block_hits[4];
   uint32_t rdrom_lo, rdrom_hi;
   uint32_t rdrom_any;
+#if SNESRECOMP_PRIVATE_REVIEW
+  uint64_t (*host_clock_ns)(void);
+  uint64_t host_clock_pair_ns;
+  Cx4HostFrameCosts host_costs;
+  uint32_t host_job_base;
+  uint16_t host_job_pb;
+  uint8_t host_job_pc, host_job_valid;
+  int host_cost_entry; /* -2: look up this frame; -1: unmatched; -3: overflow */
+  uint64_t host_span_start;
+  int host_span_entry, host_span_active;
+#endif
 };
+
+static int cx4_try_graphics(Cx4 *c);
+static void cx4_compare_graphics(Cx4 *c);
+static void cx4_cancel_graphics_shadow(Cx4 *c, unsigned reason);
+
+#if SNESRECOMP_PRIVATE_REVIEW
+void cx4_set_host_cost_clock(Cx4 *c, uint64_t (*clock_ns)(void),
+                             uint64_t minimum_clock_pair_ns) {
+  if (!c) return;
+  c->host_clock_ns = clock_ns;
+  c->host_clock_pair_ns = minimum_clock_pair_ns;
+  memset(&c->host_costs, 0, sizeof(c->host_costs));
+  c->host_cost_entry = -2;
+}
+
+void cx4_take_host_frame_costs(Cx4 *c, Cx4HostFrameCosts *out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  if (!c) return;
+  *out = c->host_costs;
+  out->clock_pair_ns = c->host_clock_pair_ns;
+  memset(&c->host_costs, 0, sizeof(c->host_costs));
+  c->host_cost_entry = -2;
+}
+
+static int cx4_host_cost_entry(Cx4 *c) {
+  if (!c->host_job_valid || c->io.halt || c->io.lock || c->io.suspend.enable) return -1;
+  if (c->host_cost_entry != -2) return c->host_cost_entry;
+  for (uint32_t i = 0; i < c->host_costs.entry_count; ++i) {
+    Cx4HostEntryCost *e = &c->host_costs.entries[i];
+    if (e->base == c->host_job_base && e->pb == c->host_job_pb && e->pc == c->host_job_pc)
+      return c->host_cost_entry = (int)i;
+  }
+  if (c->host_costs.entry_count == kCx4HostCostEntries)
+    return c->host_cost_entry = -3;
+  const uint32_t i = c->host_costs.entry_count++;
+  Cx4HostEntryCost *e = &c->host_costs.entries[i];
+  e->base = c->host_job_base;
+  e->pb = c->host_job_pb;
+  e->pc = c->host_job_pc;
+  return c->host_cost_entry = (int)i;
+}
+
+static void cx4_host_cost_record(Cx4 *c, int index, uint64_t raw_ns) {
+  Cx4HostFrameCosts *f = &c->host_costs;
+  const uint64_t ns = raw_ns > c->host_clock_pair_ns ? raw_ns - c->host_clock_pair_ns : 0;
+  f->raw_ns += raw_ns;
+  f->ns += ns;
+  ++f->timed_spans;
+  if (index >= 0) {
+    Cx4HostEntryCost *e = &f->entries[index];
+    e->raw_ns += raw_ns; e->ns += ns; ++e->batches;
+  } else if (index == -3) {
+    f->overflow_raw_ns += raw_ns; f->overflow_ns += ns; ++f->overflow_batches;
+  } else {
+    f->unmatched_raw_ns += raw_ns; f->unmatched_ns += ns; ++f->unmatched_batches;
+  }
+}
+
+static uint64_t cx4_host_clock(Cx4 *c) {
+  const uint64_t now = c->host_clock_ns();
+  ++c->host_costs.clock_reads;
+  return now;
+}
+
+static void cx4_host_end_job_span(Cx4 *c) {
+  if (c->host_span_active && c->host_span_entry != -1) {
+    const uint64_t now = cx4_host_clock(c);
+    cx4_host_cost_record(c, c->host_span_entry, now - c->host_span_start);
+    c->host_span_start = now;
+    c->host_span_entry = -1; /* terminal idle/lock tail is not program work */
+  }
+  c->host_job_valid = 0;
+  c->host_cost_entry = -2;
+}
+#endif
 
 /* Forward declarations for the SNES-side bus the core reads/writes through. */
 static uint8_t cx4_bus_read(Cx4 *c, uint32_t addr24);
 static void cx4_bus_write(Cx4 *c, uint32_t addr24, uint8_t data);
+static int addr_io(const Cx4 *c, uint32_t address, uint32_t *out);
 static int cx4_is_rom(const Cx4 *c, uint32_t addr24);
 static int cx4_is_ram(const Cx4 *c, uint32_t addr24);
 static void cx4_step(Cx4 *c, uint32_t clocks);
@@ -348,7 +491,12 @@ static uint32_t cx4_wait(const Cx4 *c, uint32_t addr24) {
   return 1;
 }
 
-static void cx4_lock(Cx4 *c) { c->io.lock = 1; }
+static void cx4_lock(Cx4 *c) {
+  c->io.lock = 1;
+#if SNESRECOMP_PRIVATE_REVIEW
+  cx4_host_end_job_span(c);
+#endif
+}
 
 static void cx4_halt(Cx4 *c) {
   c->io.halt = 1;
@@ -357,6 +505,10 @@ static void cx4_halt(Cx4 *c) {
     c->r.i = 1;
     c->irq_line = 1;
   }
+  cx4_compare_graphics(c);
+#if SNESRECOMP_PRIVATE_REVIEW
+  cx4_host_end_job_span(c);
+#endif
 }
 
 static void cx4_step(Cx4 *c, uint32_t clocks) {
@@ -456,6 +608,10 @@ static void cx4_execute_opcode(Cx4 *c, uint16_t opcode);
 
 static void cx4_execute(Cx4 *c) {
   if (!cx4_cache(c)) { cx4_halt(c); return; }
+  if (c->graphics_entry) {
+    c->graphics_entry = 0;
+    if (cx4_try_graphics(c)) return;
+  }
   const uint16_t opcode = c->programRAM[c->io.cache.page][c->r.pc];
   if (c->ram_observer)
     c->observer_instruction = c->io.cache.address[c->io.cache.page] + c->r.pc * 2u;
@@ -535,6 +691,362 @@ static void insn_rdrom(Cx4 *c, uint32_t index) {
   }
   c->r.rom = c->dataROM[index & M10] & M24;
 }
+
+/* Semantic wireframe service derived from the two program pages observed in
+ * the ares-backed core. Its units are vertices, segments and pixels; it never
+ * fetches, translates or retires a guest instruction. The original core stays
+ * available for other programs and unsupported device/input contracts. */
+#if SNESRECOMP_CX4_GRAPHICS_HLE
+typedef struct Cx4GraphicsWrite {
+  uint32_t instruction, value;
+  uint16_t address;
+  uint8_t byte;
+} Cx4GraphicsWrite;
+typedef struct Cx4GraphicsWrites {
+  Cx4GraphicsWrite *entries;
+  size_t count, capacity;
+  int failed;
+} Cx4GraphicsWrites;
+
+/* Keep observer effects private until the entire semantic attempt succeeds.
+ * The renderer's segment bound also bounds this ordered store journal. */
+static void graphics_collect_write(void *context, uint32_t instruction,
+                                   uint16_t address, unsigned byte,
+                                   uint32_t value) {
+  Cx4GraphicsWrites *writes = context;
+  if (writes->failed) return;
+  if (writes->count == writes->capacity) {
+    const size_t capacity = writes->capacity ? writes->capacity * 2 : 256;
+    if (capacity < writes->capacity ||
+        capacity > SIZE_MAX / sizeof(*writes->entries)) {
+      writes->failed = 1;
+      return;
+    }
+    Cx4GraphicsWrite *entries = realloc(writes->entries,
+                                      capacity * sizeof(*entries));
+    if (!entries) {
+      writes->failed = 1;
+      return;
+    }
+    writes->entries = entries;
+    writes->capacity = capacity;
+  }
+  writes->entries[writes->count++] =
+      (Cx4GraphicsWrite){instruction, value, address, (uint8_t)byte};
+}
+
+static int32_t graphics_signed24(uint32_t v) {
+  return (int32_t)(v & M23) - ((v & 0x800000u) ? 0x800000 : 0);
+}
+static uint64_t graphics_mul(uint32_t a, uint32_t b) {
+  return (uint64_t)((int64_t)graphics_signed24(a) * graphics_signed24(b)) & M48;
+}
+static uint32_t graphics_q16(uint32_t a, uint32_t b) {
+  return (uint32_t)(graphics_mul(a, b) >> 16) & M24;
+}
+static uint32_t graphics_table(Cx4 *c, unsigned index) {
+  return c->r.rom = c->dataROM[index & M10] & M24;
+}
+static void graphics_trig(Cx4 *c, unsigned angle, uint32_t *sinv, uint32_t *cosv) {
+  const unsigned u = (angle & M8) << 2;
+  unsigned t = u & 0x7f;
+  if (u & 0x80) t = 0x80 - t;
+  if (t == 0x80) { *sinv = 0xffff; *cosv = 0; }
+  else {
+    *sinv = graphics_table(c, 0x200 | t) >> 8;
+    *cosv = graphics_table(c, 0x380 | t) >> 8;
+  }
+  if (u & 0x100) *sinv = (0u - *sinv) & M24;
+  if ((((u >> 7) + 1) & 3) >= 2) *cosv = (0u - *cosv) & M24;
+}
+
+static void graphics_store(Cx4 *c, uint32_t address, unsigned byte, uint32_t site) {
+  c->observer_instruction = site;
+  insn_wrram(c, byte, address); /* shared mirror and full-width observer contract */
+}
+static int graphics_byte(Cx4 *c, uint32_t *cursor, uint8_t *value) {
+  uint32_t ignored;
+  /* A self-referential IO stream observes executor temporaries, rather than
+   * the segment/vertex ABI. Decline transactionally, not by prohibiting mods. */
+  if (addr_io(c, *cursor, &ignored)) return 0;
+  *value = cx4_bus_read(c, *cursor);
+  c->r.mdr = *value;
+  *cursor = (*cursor + 1) & M24;
+  return 1;
+}
+static int graphics_word(Cx4 *c, uint32_t *cursor, uint16_t *value) {
+  uint8_t hi, lo;
+  if (!graphics_byte(c, cursor, &hi) || !graphics_byte(c, cursor, &lo)) return 0;
+  *value = (uint16_t)((unsigned)hi << 8 | lo);
+  return 1;
+}
+static int graphics_project(Cx4 *c, uint16_t offset, uint32_t *px, uint32_t *py) {
+  uint32_t cursor = 0x280000u | offset;
+  uint16_t vx, vy, vz;
+  if (!graphics_word(c, &cursor, &vx) || !graphics_word(c, &cursor, &vy) ||
+      !graphics_word(c, &cursor, &vz)) return 0;
+  const uint32_t x = (uint32_t)vx << 8, y = (uint32_t)vy << 8;
+  const uint32_t z = (((uint32_t)vz << 8) - c->r.gpr[12]) & M24;
+  const uint32_t y1 = (graphics_q16(y, c->r.gpr[7]) + graphics_q16(z, c->r.gpr[6])) & M24;
+  const uint32_t z1 = (graphics_q16(z, c->r.gpr[7]) - graphics_q16(y, c->r.gpr[6])) & M24;
+  const uint32_t x2 = (graphics_q16(x, c->r.gpr[9]) - graphics_q16(z1, c->r.gpr[8])) & M24;
+  const uint32_t y2 = y1;
+  const uint32_t x3 = (graphics_q16(x2, c->r.gpr[11]) + graphics_q16(y2, c->r.gpr[10])) & M24;
+  const uint32_t y3 = (graphics_q16(y2, c->r.gpr[11]) - graphics_q16(x2, c->r.gpr[10])) & M24;
+  *px = (48 + (uint32_t)(graphics_mul(x3, c->r.gpr[5]) >> 24)) & M24;
+  *py = (48 + (uint32_t)(graphics_mul(y3, c->r.gpr[5]) >> 24)) & M24;
+  return 1;
+}
+
+static void graphics_line(Cx4 *c) {
+  for (unsigned i = 0; i < 3; ++i) {
+    c->r.ram = c->r.gpr[6 + i];
+    for (unsigned byte = 0; byte < 3; ++byte)
+      graphics_store(c, 0x28c + i * 3 + byte, byte, 0x029404 + i * 10 + byte * 2);
+  }
+  const unsigned x0 = c->dataRAM[0x280], y0 = c->dataRAM[0x283];
+  const unsigned x1 = c->dataRAM[0x286], y1 = c->dataRAM[0x289];
+  const unsigned dx = x1 > x0 ? x1 - x0 : x0 - x1;
+  const unsigned dy = y1 > y0 ? y1 - y0 : y0 - y1;
+  const unsigned major = dx > dy ? dx : dy, minor = dx > dy ? dy : dx;
+  uint32_t minor_step = minor ? minor * (graphics_table(c, major) >> 15) : 0;
+  uint32_t sx = dx > dy ? 0x100 : minor_step;
+  uint32_t sy = dx > dy ? minor_step : 0x100; /* ties are Y-major */
+  if (x1 <= x0) sx = (0u - sx) & M24;
+  if (y1 <= y0) sy = (0u - sy) & M24;
+  c->r.gpr[2] = sx; c->r.gpr[3] = sy;
+  uint32_t px = x0 << 8, py = y0 << 8;
+  uint32_t tile_key = M24, tile_base = 0;
+  for (unsigned n = 0; n <= major; ++n) {
+    const uint32_t key = (((px >> 11) << 8) + (py >> 11)) & M24;
+    if (key != tile_key) {
+      tile_key = key;
+      c->r.mul = graphics_mul(py >> 11, 192);
+      tile_base = (0x300 + ((px >> 8) & 0xf8) * 2 + (uint32_t)c->r.mul) & M24;
+    }
+    c->r.gpr[0] = tile_key;
+    c->r.dpr = (tile_base + ((py >> 7) & 0x0e)) & M24;
+    insn_rdram(c, 0, c->r.dpr);
+    insn_rdram(c, 1, c->r.dpr + 1);
+    c->r.ram |= c->r.gpr[1] >> ((px >> 8) & 7);
+    graphics_store(c, c->r.dpr, 0, 0x0294f2);
+    graphics_store(c, c->r.dpr + 1, 1, 0x0294f4);
+    px = (px + sx) & M24; py = (py + sy) & M24;
+    ++c->graphics_pixels;
+  }
+  c->r.gpr[13] = M24;
+  c->r.gpr[14] = px; c->r.gpr[15] = py;
+  for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned byte = 0; byte < 3; ++byte)
+      insn_rdram(c, byte, 0x28c + i * 3 + byte);
+    c->r.gpr[6 + i] = c->r.ram;
+  }
+}
+
+static int graphics_render(Cx4 *c, int clear) {
+  /* This cap bounds a speculative semantic attempt, not the accepted game
+   * program. Alias-modified nontermination declines before publishing any
+   * real write; the original implementation remains responsible for it. */
+  enum { kMaxSemanticSegments = 4096 };
+  uint32_t cursor = c->r.gpr[0];
+  const uint32_t angles = c->r.gpr[2];
+  c->graphics_segments = c->graphics_pixels = 0;
+  if (clear) {
+    c->r.ram = 0;
+    for (unsigned a = 0x300; a < 0xc00; ++a)
+      graphics_store(c, a, 0, 0x029012 + ((a - 0x300) & 3) * 2);
+  }
+  for (unsigned i = 0; i < 3; ++i)
+    graphics_trig(c, angles >> (i * 8), &c->r.gpr[6 + i * 2], &c->r.gpr[7 + i * 2]);
+  do {
+    if (++c->graphics_segments > kMaxSemanticSegments) return 0;
+    uint16_t first, second;
+    if (!graphics_word(c, &cursor, &first)) return 0;
+    if (first == 0xffff) {
+      insn_rdram(c, 0, 0x286); graphics_store(c, 0x280, 0, 0x02906e);
+      insn_rdram(c, 0, 0x289); graphics_store(c, 0x283, 0, 0x029072);
+    } else {
+      uint32_t x, y;
+      if (!graphics_project(c, first, &x, &y)) return 0;
+      c->r.ram = y; graphics_store(c, 0x283, 0, 0x029080);
+      c->r.ram = x; graphics_store(c, 0x280, 0, 0x029086);
+    }
+    if (!graphics_word(c, &cursor, &second)) return 0;
+    uint32_t x, y;
+    if (!graphics_project(c, second, &x, &y)) return 0;
+    c->r.ram = y; graphics_store(c, 0x289, 0, 0x02908e);
+    c->r.ram = x; graphics_store(c, 0x286, 0, 0x029094);
+    uint8_t flags;
+    if (!graphics_byte(c, &cursor, &flags)) return 0;
+    c->r.gpr[4] = cursor;
+    c->r.gpr[1] = ((flags & 1u) << 7) | ((flags & 2u) << 14);
+    graphics_line(c);
+    insn_rdram(c, 0, 0x295);
+    c->r.ram = (c->r.ram & 0xffff00u) | ((c->r.ram - 1) & M8);
+    graphics_store(c, 0x295, 0, 0x0290b8);
+  } while (c->dataRAM[0x295] != 0);
+  c->r.a = 0; c->r.dpr = 0x280; c->r.mar = cursor;
+  c->r.pb = 8; c->r.pc = 0x61; c->r.p = 0x0a;
+  c->r.n = 0; c->r.z = 1; c->r.c = 1; c->r.v = 0;
+  c->stack[6] = c->stack[7] = 0;
+  memset(&c->io.bus, 0, sizeof(c->io.bus));
+  return 1;
+}
+
+static uint64_t graphics_program_hash(const uint16_t *words, unsigned bytes) {
+  uint64_t hash = UINT64_C(0xcbf29ce484222325);
+  for (unsigned i = 0; i < bytes; ++i)
+    hash = (hash ^ ((words[i >> 1] >> ((i & 1) * 8)) & 0xff)) * UINT64_C(0x100000001b3);
+  return hash;
+}
+static int graphics_decline(Cx4 *c, unsigned reason) {
+  if (!s_graphics.declined[reason]++)
+    fprintf(stderr, "[cx4] native graphics declined: %s (base=%06x PB=%04x PC=%02x); instruction fallback counted\n",
+        kCx4DeclineNames[reason], c->graphics_start_base, c->graphics_start_pb, c->graphics_start_pc);
+#if SNESRECOMP_PRIVATE_REVIEW
+  ++c->host_costs.declined_jobs;
+#endif
+  return 0;
+}
+#endif
+
+static int cx4_try_graphics(Cx4 *c) {
+  ++s_graphics.offered;
+#if SNESRECOMP_CX4_GRAPHICS_HLE
+  if (c->graphics_start_base != 0x028000 || c->graphics_start_pb != 8 || c->graphics_start_pc > 1)
+    return graphics_decline(c, kCx4DeclineIdentity);
+  const unsigned page = c->io.cache.page, other = page ^ 1;
+  if (!c->firmware_ok || c->io.lock || c->io.suspend.enable || c->io.dma.enable || c->io.bus.enable ||
+      c->io.bus.pending || c->io.bus.reading || c->io.bus.writing ||
+      c->io.cache.lock[0] || c->io.cache.lock[1] || c->r.pb != 8 ||
+      c->r.pc != c->graphics_start_pc || c->io.cache.base != 0x028000 ||
+      c->io.cache.address[page] != 0x029000)
+    return graphics_decline(c, kCx4DeclineState);
+  uint16_t line_program[256];
+  if (c->io.cache.address[other] == 0x029400)
+    memcpy(line_program, c->programRAM[other], sizeof(line_program));
+  else for (unsigned i = 0; i < 256; ++i)
+    line_program[i] = (uint16_t)(cx4_bus_read(c, 0x029400 + i * 2) |
+                                  ((uint16_t)cx4_bus_read(c, 0x029401 + i * 2) << 8));
+  /* Bounded dynamic program identity is necessary because loaded images and
+   * hardware cache contents are writable. Geometry/angle/table data is not hashed. */
+  if (graphics_program_hash(c->programRAM[page], 502) != UINT64_C(0x45772159d815a76e) ||
+      graphics_program_hash(line_program, 508) != UINT64_C(0x2e5ecd45da5e2030))
+    return graphics_decline(c, kCx4DeclineProgram);
+  if (!c->graphics_trial) c->graphics_trial = malloc(sizeof(*c));
+  if (!c->graphics_trial) return graphics_decline(c, kCx4DeclineMemory);
+  Cx4 *trial = c->graphics_trial;
+  Cx4GraphicsWrites writes = {0};
+  int collect_writes = c->ram_observer != NULL;
+#if SNESRECOMP_PRIVATE_REVIEW
+  collect_writes = collect_writes && !c->graphics_shadow;
+#endif
+  *trial = *c;
+  trial->graphics_trial = NULL;
+  trial->ram_observer = collect_writes ? graphics_collect_write : NULL;
+  trial->ram_observer_context = collect_writes ? &writes : NULL;
+#if SNESRECOMP_PRIVATE_REVIEW
+  trial->graphics_shadow_pending = 0;
+  trial->host_clock_ns = NULL; trial->host_span_active = 0;
+#endif
+  memcpy(trial->programRAM[other], line_program, sizeof(line_program));
+  trial->io.cache.address[other] = 0x029400;
+  const int rendered = graphics_render(trial, c->graphics_start_pc == 1);
+  trial->ram_observer = NULL;
+  trial->ram_observer_context = NULL;
+  /* No real RAM, register or observer metadata has changed on either miss. */
+  if (!rendered || writes.failed) {
+    free(writes.entries);
+    return graphics_decline(c, writes.failed ? kCx4DeclineMemory : kCx4DeclineInput);
+  }
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (c->graphics_shadow) {
+    c->graphics_shadow_pending = 1;
+    ++s_graphics.shadow_pending;
+    ++s_graphics.shadow_jobs; ++c->host_costs.shadow_jobs;
+    return 0; /* the real, unchanged instruction path owns this validation run */
+  }
+#endif
+  if (c->ram_observer) {
+    /* Observer callbacks must see every semantic store, including unchanged
+     * bytes and wrapped addresses. Replay the successful private attempt in
+     * order instead of running another fallible render on the real device. */
+    for (size_t i = 0; i < writes.count; ++i) {
+      const Cx4GraphicsWrite *write = &writes.entries[i];
+      c->observer_instruction = write->instruction;
+      c->r.ram = write->value;
+      insn_wrram(c, write->byte, write->address);
+    }
+  }
+  free(writes.entries);
+  memcpy(c->dataRAM, trial->dataRAM, sizeof(c->dataRAM));
+  c->r = trial->r;
+  memcpy(c->stack, trial->stack, sizeof(c->stack));
+  memcpy(c->programRAM[other], line_program, sizeof(line_program));
+  c->io.cache.address[other] = 0x029400;
+  c->io.bus = trial->io.bus;
+  c->graphics_segments = trial->graphics_segments;
+  c->graphics_pixels = trial->graphics_pixels;
+  ++s_graphics.native_jobs;
+  s_graphics.segments += c->graphics_segments; s_graphics.pixels += c->graphics_pixels;
+#if SNESRECOMP_PRIVATE_REVIEW
+  ++c->host_costs.native_jobs;
+#endif
+  cx4_halt(c);
+  c->budget = 0; /* idle is not emulated after a completed semantic job */
+  return 1;
+#else
+  (void)c;
+  return 0;
+#endif
+}
+
+static void cx4_compare_graphics(Cx4 *c) {
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (!c->graphics_shadow_pending || !c->graphics_trial) return;
+  c->graphics_shadow_pending = 0;
+  --s_graphics.shadow_pending;
+  const Cx4 *expected = c->graphics_trial;
+  const int bitmap_equal = memcmp(c->dataRAM + 0x300, expected->dataRAM + 0x300, 0x900) == 0;
+  const int endpoints_equal = c->dataRAM[0x286] == expected->dataRAM[0x286] &&
+                              c->dataRAM[0x289] == expected->dataRAM[0x289];
+  const int registers_equal = memcmp(c->r.gpr, expected->r.gpr, sizeof(c->r.gpr)) == 0;
+  if (bitmap_equal && endpoints_equal && registers_equal) {
+    ++s_graphics.shadow_equal; ++c->host_costs.shadow_equal;
+  } else {
+    if (s_graphics.shadow_mismatch < 8) {
+      unsigned ram = 0x300, reg = 0;
+      while (ram < 0xc00 && c->dataRAM[ram] == expected->dataRAM[ram]) ++ram;
+      while (reg < 16 && c->r.gpr[reg] == expected->r.gpr[reg]) ++reg;
+      fprintf(stderr, "[cx4] graphics output shadow mismatch: PC=%02x bitmap=%d endpoint=%d GPR=%d firstRAM=%03x firstR=%u\n",
+          c->graphics_start_pc, bitmap_equal, endpoints_equal, registers_equal, ram, reg);
+    }
+    ++s_graphics.shadow_mismatch; ++c->host_costs.shadow_mismatch;
+  }
+#else
+  (void)c;
+#endif
+}
+
+static void cx4_cancel_graphics_shadow(Cx4 *c, unsigned reason) {
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (c->graphics_shadow_pending) {
+    c->graphics_shadow_pending = 0;
+    --s_graphics.shadow_pending;
+    ++s_graphics.shadow_cancelled;
+    ++s_graphics.shadow_cancel_reasons[reason];
+  }
+#else
+  (void)c;
+  (void)reason;
+#endif
+}
+
+#if SNESRECOMP_PRIVATE_REVIEW
+void cx4_set_graphics_shadow(Cx4 *c, int enabled) {
+  if (c) c->graphics_shadow = enabled != 0;
+}
+#endif
 
 static void cx4_execute_opcode(Cx4 *c, uint16_t opcode) {
   s_cx4_instructions++;
@@ -907,9 +1419,21 @@ static void cx4_io_write(Cx4 *c, uint32_t address, uint8_t data) {
        * model treated these values as opcodes; they are really addresses. */
       c->io.cache.pc = data;
       if (c->io.halt) {
+        cx4_cancel_graphics_shadow(c, kCx4ShadowReplaced);
         c->io.halt = 0;
         c->r.pb = c->io.cache.pb;
         c->r.pc = c->io.cache.pc;
+        c->graphics_start_base = c->io.cache.base;
+        c->graphics_start_pb = c->r.pb;
+        c->graphics_start_pc = c->r.pc;
+        c->graphics_entry = 1;
+#if SNESRECOMP_PRIVATE_REVIEW
+        c->host_job_base = c->io.cache.base;
+        c->host_job_pb = c->r.pb;
+        c->host_job_pc = c->r.pc;
+        c->host_job_valid = 1;
+        c->host_cost_entry = -2;
+#endif
         Cx4RunEvent *e = &c->run_ring[c->run_seq % kCx4RunRingEntries];
         e->seq = c->run_seq;
         e->pb = c->r.pb;
@@ -931,7 +1455,10 @@ static void cx4_io_write(Cx4 *c, uint32_t address, uint8_t data) {
 
     case 0x7f52: c->io.rom = data & M1; return;
 
-    case 0x7f53: c->io.lock = 0; c->io.halt = 1; return;
+    case 0x7f53:
+      cx4_cancel_graphics_shadow(c, kCx4ShadowCpuStop);
+      c->io.lock = 0; c->io.halt = 1;
+      return;
 
     case 0x7f55: c->io.suspend.enable = 1; c->io.suspend.duration =   0; return;
     case 0x7f56: c->io.suspend.enable = 1; c->io.suspend.duration =  32; return;
@@ -975,7 +1502,13 @@ Cx4 *cx4_create(const uint8_t *rom, uint32_t rom_size,
   return c;
 }
 
-void cx4_destroy(Cx4 *c) { free(c); }
+void cx4_destroy(Cx4 *c) {
+  if (c) {
+    cx4_cancel_graphics_shadow(c, kCx4ShadowDestroy);
+    free(c->graphics_trial);
+  }
+  free(c);
+}
 
 void cx4_set_ram_write_observer(Cx4 *c, Cx4RamWriteObserver observer,
                                 void *context) {
@@ -986,6 +1519,12 @@ void cx4_set_ram_write_observer(Cx4 *c, Cx4RamWriteObserver observer,
 
 void cx4_reset(Cx4 *c) {
   if (!c) return;
+  cx4_cancel_graphics_shadow(c, kCx4ShadowReset);
+  c->graphics_entry = 0;
+#if SNESRECOMP_PRIVATE_REVIEW
+  c->host_job_valid = 0;
+  c->host_cost_entry = -2;
+#endif
   memset(&c->r, 0, sizeof(c->r));
   memset(&c->io, 0, sizeof(c->io));
   memset(c->stack, 0, sizeof(c->stack));
@@ -1026,6 +1565,16 @@ void cx4_sync(Cx4 *c, uint64_t master_clock) {
     return;
   }
 
+#if SNESRECOMP_PRIVATE_REVIEW
+  uint64_t (*host_clock)(void) = c->host_clock_ns;
+  const int host_entry = host_clock ? cx4_host_cost_entry(c) : -1;
+  if (host_clock) {
+    ++c->host_costs.timed_batches;
+    c->host_span_entry = host_entry;
+    c->host_span_start = cx4_host_clock(c);
+    c->host_span_active = 1;
+  }
+#endif
   c->in_dsp = 1;
   /* Every cx4_main() path either consumes at least one cycle or clears the
    * flag that selected it, so the budget loop terminates on its own. The guard
@@ -1041,6 +1590,17 @@ void cx4_sync(Cx4 *c, uint64_t master_clock) {
     c->budget = 0;
   }
   c->in_dsp = 0;
+#if SNESRECOMP_PRIVATE_REVIEW
+  if (host_clock) {
+    const uint64_t now = cx4_host_clock(c);
+    cx4_host_cost_record(c, c->host_span_entry, now - c->host_span_start);
+    c->host_span_active = 0;
+  }
+  if (!cx4_running(c)) {
+    c->host_job_valid = 0;
+    c->host_cost_entry = -2;
+  }
+#endif
 }
 
 uint8_t cx4_read(Cx4 *c, uint16_t addr) {
@@ -1229,8 +1789,9 @@ void cx4_saveload_clock(Cx4 *c, struct SaveLoadInfo *sli) {
 
 void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) {
   if (!c || !sli) return;
-  /* Guest-visible device state only. The data ROM is static; the rings are host
-   * observability and are deliberately not snapshotted. */
+  /* Stream only: saves and layout walks must not cancel a queued start or a
+   * pending output comparison. The queued IO start is real continuation
+   * state; host pointers, expected outputs and cost observations are not. */
   sli->func(sli, c->programRAM, sizeof(c->programRAM));
   sli->func(sli, c->dataRAM, sizeof(c->dataRAM));
   sli->func(sli, &c->r, sizeof(c->r));
@@ -1239,6 +1800,20 @@ void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) {
   sli->func(sli, &c->irq_line, sizeof(c->irq_line));
   sli->func(sli, &c->budget, sizeof(c->budget));
   sli->func(sli, &c->frac, sizeof(c->frac));
+  sli->func(sli, &c->graphics_start_base, sizeof(c->graphics_start_base));
+  sli->func(sli, &c->graphics_start_pb, sizeof(c->graphics_start_pb));
+  sli->func(sli, &c->graphics_start_pc, sizeof(c->graphics_start_pc));
+  sli->func(sli, &c->graphics_entry, sizeof(c->graphics_entry));
+}
+
+void cx4_state_restored(Cx4 *c) {
+  if (!c) return;
+  cx4_cancel_graphics_shadow(c, kCx4ShadowRestore);
+#if SNESRECOMP_PRIVATE_REVIEW
+  c->host_job_valid = 0;
+  c->host_cost_entry = -2;
+  c->host_span_active = 0;
+#endif
 }
 
 uint32_t cx4_run_ring_count(const Cx4 *c) { return c ? c->run_seq : 0; }

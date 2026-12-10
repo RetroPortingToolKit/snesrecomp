@@ -9,22 +9,34 @@
 #include "snes/superfx.h"
 #include "snes/saveload.h"
 
+enum { kRomSize = 65536, kRamSize = 65536 };
+
+/* A sequential stream like the production save/load walkers: each chunk is
+ * appended on save and consumed in the same order on load. */
+enum { kStateChunks = 8 };
 typedef struct StateSink {
   SaveLoadInfo base;
-  uint8_t bytes[1024];
-  size_t size;
+  uint8_t bytes[2 * kRamSize + 4096];
+  size_t position;
+  size_t chunk_size[kStateChunks];
+  size_t chunks;
   int load;
 } StateSink;
 
 static void transfer_state(SaveLoadInfo *sli, void *data, size_t size) {
   StateSink *sink = (StateSink *)sli;
-  if (size > sizeof(sink->bytes)) abort();
-  if (sink->load) memcpy(data, sink->bytes, size);
-  else memcpy(sink->bytes, data, size);
-  sink->size = size;
+  if (size > sizeof(sink->bytes) - sink->position) abort();
+  if (sink->load) {
+    if (sink->chunks >= kStateChunks || sink->chunk_size[sink->chunks] != size) abort();
+    memcpy(data, sink->bytes + sink->position, size);
+  } else {
+    if (sink->chunks >= kStateChunks) abort();
+    memcpy(sink->bytes + sink->position, data, size);
+    sink->chunk_size[sink->chunks] = size;
+  }
+  sink->chunks++;
+  sink->position += size;
 }
-
-enum { kRomSize = 65536, kRamSize = 65536 };
 
 static int failures;
 
@@ -284,18 +296,29 @@ int main(void) {
   check(!superfx_get_widescreen_frame(optin, NULL, NULL, NULL, NULL),
         "faithful mode never exposes an enhanced frame");
 
-  StateSink state = {{transfer_state, NULL}, {0}, 0, 0};
+  static StateSink state = {{transfer_state, NULL}, {0}, 0, {0}, 0, 0};
   native->master_clock = 123456;
   native->clock_credit = -7;
   native->irq_pending = true;
   native->cache_valid[3] = true;
   native->cache[48] = 0xa5;
   superfx_saveload(native, &state.base);
-  check(state.size == 696, "versioned GSU state has the expected size");
+  /* v19: GSU core, then the fixed-size semantic progress, queued core result,
+   * private RAM image and written mask (idle or pending alike). */
+  check(state.chunks == 5 && state.chunk_size[0] == 696 &&
+            state.chunk_size[1] == sizeof(SuperFxSemanticProgress) &&
+            state.chunk_size[2] == 696 && state.chunk_size[3] == kRamSize &&
+            state.chunk_size[4] == kRamSize,
+        "versioned GSU state has the expected layout");
+  const size_t saved = state.position;
   state.load = 1;
+  state.position = 0;
+  state.chunks = 0;
   superfx_saveload(optin, &state.base);
-  check(memcmp(&native->r, &optin->r, state.size) == 0,
+  check(state.position == saved, "restore consumes the whole saved stream");
+  check(memcmp(&native->r, &optin->r, 696) == 0,
         "registers, pipeline, pixel/cache state, IRQ and clocks restore");
+  check(!superfx_semantic_pending(optin), "an idle semantic job restores idle");
   check(optin->rom == optin_rom && optin->ram == optin_ram,
         "restore preserves the destination machine's memory pointers");
 
