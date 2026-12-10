@@ -697,6 +697,44 @@ static void insn_rdrom(Cx4 *c, uint32_t index) {
  * fetches, translates or retires a guest instruction. The original core stays
  * available for other programs and unsupported device/input contracts. */
 #if SNESRECOMP_CX4_GRAPHICS_HLE
+typedef struct Cx4GraphicsWrite {
+  uint32_t instruction, value;
+  uint16_t address;
+  uint8_t byte;
+} Cx4GraphicsWrite;
+typedef struct Cx4GraphicsWrites {
+  Cx4GraphicsWrite *entries;
+  size_t count, capacity;
+  int failed;
+} Cx4GraphicsWrites;
+
+/* Keep observer effects private until the entire semantic attempt succeeds.
+ * The renderer's segment bound also bounds this ordered store journal. */
+static void graphics_collect_write(void *context, uint32_t instruction,
+                                   uint16_t address, unsigned byte,
+                                   uint32_t value) {
+  Cx4GraphicsWrites *writes = context;
+  if (writes->failed) return;
+  if (writes->count == writes->capacity) {
+    const size_t capacity = writes->capacity ? writes->capacity * 2 : 256;
+    if (capacity < writes->capacity ||
+        capacity > SIZE_MAX / sizeof(*writes->entries)) {
+      writes->failed = 1;
+      return;
+    }
+    Cx4GraphicsWrite *entries = realloc(writes->entries,
+                                      capacity * sizeof(*entries));
+    if (!entries) {
+      writes->failed = 1;
+      return;
+    }
+    writes->entries = entries;
+    writes->capacity = capacity;
+  }
+  writes->entries[writes->count++] =
+      (Cx4GraphicsWrite){instruction, value, address, (uint8_t)byte};
+}
+
 static int32_t graphics_signed24(uint32_t v) {
   return (int32_t)(v & M23) - ((v & 0x800000u) ? 0x800000 : 0);
 }
@@ -898,17 +936,29 @@ static int cx4_try_graphics(Cx4 *c) {
   if (!c->graphics_trial) c->graphics_trial = malloc(sizeof(*c));
   if (!c->graphics_trial) return graphics_decline(c, kCx4DeclineMemory);
   Cx4 *trial = c->graphics_trial;
+  Cx4GraphicsWrites writes = {0};
+  int collect_writes = c->ram_observer != NULL;
+#if SNESRECOMP_PRIVATE_REVIEW
+  collect_writes = collect_writes && !c->graphics_shadow;
+#endif
   *trial = *c;
   trial->graphics_trial = NULL;
-  trial->ram_observer = NULL; trial->ram_observer_context = NULL;
+  trial->ram_observer = collect_writes ? graphics_collect_write : NULL;
+  trial->ram_observer_context = collect_writes ? &writes : NULL;
 #if SNESRECOMP_PRIVATE_REVIEW
   trial->graphics_shadow_pending = 0;
   trial->host_clock_ns = NULL; trial->host_span_active = 0;
 #endif
   memcpy(trial->programRAM[other], line_program, sizeof(line_program));
   trial->io.cache.address[other] = 0x029400;
-  if (!graphics_render(trial, c->graphics_start_pc == 1))
-    return graphics_decline(c, kCx4DeclineInput);
+  const int rendered = graphics_render(trial, c->graphics_start_pc == 1);
+  trial->ram_observer = NULL;
+  trial->ram_observer_context = NULL;
+  /* No real RAM, register or observer metadata has changed on either miss. */
+  if (!rendered || writes.failed) {
+    free(writes.entries);
+    return graphics_decline(c, writes.failed ? kCx4DeclineMemory : kCx4DeclineInput);
+  }
 #if SNESRECOMP_PRIVATE_REVIEW
   if (c->graphics_shadow) {
     c->graphics_shadow_pending = 1;
@@ -919,24 +969,24 @@ static int cx4_try_graphics(Cx4 *c) {
 #endif
   if (c->ram_observer) {
     /* Observer callbacks must see every semantic store, including unchanged
-     * bytes and wrapped addresses. The preflight proved this read-only ABI
-     * terminates before any real RAM or metadata is touched. */
-    if (!graphics_render(c, c->graphics_start_pc == 1)) {
-      fprintf(stderr, "[cx4] semantic graphics input changed during observer commit\n");
-      abort();
+     * bytes and wrapped addresses. Replay the successful private attempt in
+     * order instead of running another fallible render on the real device. */
+    for (size_t i = 0; i < writes.count; ++i) {
+      const Cx4GraphicsWrite *write = &writes.entries[i];
+      c->observer_instruction = write->instruction;
+      c->r.ram = write->value;
+      insn_wrram(c, write->byte, write->address);
     }
-    memcpy(c->programRAM[other], line_program, sizeof(line_program));
-    c->io.cache.address[other] = 0x029400;
-  } else {
-    memcpy(c->dataRAM, trial->dataRAM, sizeof(c->dataRAM));
-    c->r = trial->r;
-    memcpy(c->stack, trial->stack, sizeof(c->stack));
-    memcpy(c->programRAM[other], line_program, sizeof(line_program));
-    c->io.cache.address[other] = 0x029400;
-    c->io.bus = trial->io.bus;
-    c->graphics_segments = trial->graphics_segments;
-    c->graphics_pixels = trial->graphics_pixels;
   }
+  free(writes.entries);
+  memcpy(c->dataRAM, trial->dataRAM, sizeof(c->dataRAM));
+  c->r = trial->r;
+  memcpy(c->stack, trial->stack, sizeof(c->stack));
+  memcpy(c->programRAM[other], line_program, sizeof(line_program));
+  c->io.cache.address[other] = 0x029400;
+  c->io.bus = trial->io.bus;
+  c->graphics_segments = trial->graphics_segments;
+  c->graphics_pixels = trial->graphics_pixels;
   ++s_graphics.native_jobs;
   s_graphics.segments += c->graphics_segments; s_graphics.pixels += c->graphics_pixels;
 #if SNESRECOMP_PRIVATE_REVIEW
