@@ -63,7 +63,7 @@ static inline int32_t cpu_wram_offset(uint8 bank, uint16 addr) {
  * unusual. A false reject would refuse a legitimate resume, which is worse
  * than the miss it is trying to catch.
  */
-static inline int cpu_pc24_resumable(uint32_t pc24) {
+static inline int cpu_pc24_resumable_with_vector_mirror(uint32_t pc24, bool mirror) {
     uint8 bank = (uint8)((pc24 >> 16) & 0xFF);
     uint16 addr = (uint16)(pc24 & 0xFFFF);
     if (pc24 == 0)
@@ -75,9 +75,13 @@ static inline int cpu_pc24_resumable(uint32_t pc24) {
         (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)))
         return 0;
     /* The vector table itself is data; resuming there means executing it. */
-    if ((bank == 0x00 || bank == 0x80) && addr >= 0xFFE0)
+    if ((bank == 0x00 || (mirror && bank == 0x80)) && addr >= 0xFFE0)
         return 0;
     return 1;                           /* ROM window, SRAM window, HiROM */
+}
+
+static inline int cpu_pc24_resumable(uint32_t pc24) {
+    return cpu_pc24_resumable_with_vector_mirror(pc24, true);
 }
 
 /* ── Register / flag state ─────────────────────────────────────────────── */

@@ -294,9 +294,7 @@ static int cpu_sram_offset(uint8 bank, uint16 addr) {
         return (int)((addr & 0x1FFF) & (g_sram_size - 1));
     }
     /* HiROM SRAM: banks $00-$3F + $80-$BF, addr $6000-$7FFF. */
-    if (cart_type == CART_HIROM &&
-        (bank < 0x40 || (bank >= 0x80 && bank < 0xC0))
-        && addr >= 0x6000 && addr < 0x8000) {
+    if (cart_is_hirom_sram_window(cart_type, bank, addr)) {
         return (int)((((bank & 0x3F) << 13) | (addr & 0x1FFF))
                      & (g_sram_size - 1));
     }
@@ -430,7 +428,7 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
      * banks, LoROM mirrors) unless SRAM claims the address. In the system
      * banks WRAM, MMIO and SRAM take precedence; coprocessors can own even
      * vectors. Always resolve the live mapping: no retained pointer state. */
-    if (!cart || (cart->type != CART_LOROM && cart->type != CART_HIROM) ||
+    if (!cart || (cart->type != CART_LOROM && cart->type != CART_HIROM && cart->type != CART_EXHIROM) ||
         bank == 0x7E || bank == 0x7F) return false;
     if (addr < 0x8000 && ((bank & 0x7F) < 0x40 || cpu_sram_offset(bank, addr) >= 0))
         return false;
@@ -445,7 +443,7 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
  * drives the bus there unless cart RAM is mapped (callers test SRAM first). */
 static bool cpu_cart_open_bus_window(uint8 bank, uint16 addr) {
     const Cart *cart = g_snes ? g_snes->cart : NULL;
-    return cart && (cart->type == CART_LOROM || cart->type == CART_HIROM) &&
+    return cart && (cart->type == CART_LOROM || cart->type == CART_HIROM || cart->type == CART_EXHIROM) &&
            (bank & 0x7f) < 0x40 && addr >= 0x6000 && addr < 0x8000;
 }
 
@@ -565,6 +563,13 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
         uint8 lo = cpu_read8(cpu, bank, addr);
         uint8 hi = cpu_read8(cpu, bank, (uint16)(addr + 1));
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
+    }
+    /* A bank-end word wraps to the same bank, potentially onto WRAM or a
+     * different physical ROM chip. A contiguous host pointer cannot do so. */
+    if (addr == 0xffff) {
+        uint8 lo = cpu_read8(cpu, bank, addr);
+        uint8 hi = cpu_read8(cpu, bank, 0);
+        return (uint16)lo | ((uint16)hi << 8);
     }
     /* ROM word read. */
     const uint8 *p = RomPtr(((uint32)bank << 16) | addr);

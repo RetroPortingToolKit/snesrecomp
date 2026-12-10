@@ -157,7 +157,54 @@ static void exercise(uint8 type, const char *name, uint32_t ram_size) {
     }
 }
 
+static void exercise_exhirom(int prefix) {
+    const int size = 0x600000;
+    uint8 *file = calloc(1, prefix + size);
+    if (!file) abort();
+    uint8 *image = file + prefix;
+    image[0x408000] = 0x78;
+    image[0x008000] = 0x21;
+    image[0x400000] = 0x42;
+    image[0x400000 + 0xffff] = 0x77;
+    image[0x40ffd5] = 0x35;
+    image[0x40ffd6] = 2;
+    image[0x40ffd8] = 3;
+    image[0x40fffd] = 0x80;
+    /* Plausible but different first-chip header. */
+    image[0xffd5] = 0x31;
+    image[0xfffd] = 0x90;
+
+    Cart cart = {0};
+    Snes snes = {0};
+    CpuState cpu = {0};
+    cpu.ram = g_ram;
+    snes.cart = &cart;
+    g_snes = &snes;
+    check_int("load ExHiROM", snes_loadRom(&snes, file, size + prefix), 1);
+    check_int("cart type", cart.type, CART_EXHIROM);
+    check_int("image size", cart.romImageSize, size);
+    g_sram = cart.ram;
+    g_sram_size = cart.ramSize;
+    check_int("SRAM size", cart.ramSize, 8192);
+    check_int("low bank second chip", cpu_read8(&cpu, 0, 0x8000), 0x78);
+    check_int("high bank first chip", cpu_read8(&cpu, 0x80, 0x8000), 0x21);
+    check_int("physical tail mirror", cart_getRomPtr(&cart, 0x60, 0) == cart.rom + 0x400000, 1);
+    check_int("full bank wraps word", cpu_read16(&cpu, 0x40, 0xffff), 0x4277);
+    check_int("preserve WRAM window", cart_getRomPtr(&cart, 0x7e, 0x8000) == NULL, 1);
+    check_int("distinct dispatch banks", cpu_dispatch_pc_matches(0x008000, 0x808000), 0);
+    cpu_write8(&cpu, 0x20, 0x6000, 0x47);
+    check_int("SRAM CPU mirror", cpu_read8(&cpu, 0xa0, 0x6000), 0x47);
+    check_int("SRAM cart mirror", cart_read(&cart, 0x20, 0x6000), 0x47);
+    cpu.open_bus = 0x33;
+    check_int("system open bus", cpu_read8(&cpu, 0x00, 0x6000), 0x33);
+    free(cart.rom);
+    free(cart.ram);
+    free(file);
+}
+
 int main(void) {
+    exercise_exhirom(0);
+    exercise_exhirom(512);
     exercise(CART_HIROM, "HiROM", 0);
     exercise(CART_LOROM, "LoROM", 0);
     exercise(CART_HIROM, "HiROM+RAM", 0x2000);

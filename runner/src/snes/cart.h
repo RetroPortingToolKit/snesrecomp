@@ -43,6 +43,15 @@ struct Cart {
 #define CART_DSP1_HIROM   6
 #define CART_SA1          7
 #define CART_SDD1 8
+#define CART_EXHIROM 9
+
+/* Plain HiROM boards supported historically include SRAM in all low banks.
+ * ExHiROM decodes SRAM only in the upper 32 banks of each system window. */
+static inline bool cart_is_hirom_sram_window(int type, uint8_t bank, uint16_t adr) {
+  uint8_t canonical = bank & 0x7f;
+  return adr >= 0x6000 && adr < 0x8000 && canonical < 0x40 &&
+      (type == CART_HIROM || (type == CART_EXHIROM && canonical >= 0x20));
+}
 
 static inline bool cart_has_sa1(const Cart *cart) {
   return cart && cart->type == CART_SA1 && cart->sa1;

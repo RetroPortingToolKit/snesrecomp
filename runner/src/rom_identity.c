@@ -5,6 +5,7 @@
 #include "rom_identity.h"
 
 #include "crc32.h"
+#include "snes/exhirom.h"
 #include "sha1.h"
 #include "sha256.h"
 
@@ -135,7 +136,8 @@ static int describe_header(const uint8_t *img, size_t len, int compact,
     int s = header_score(img, len, kBases[i]);
     if (s > best_score) { best_score = s; best = kBases[i]; }
   }
-  if (best_score < 6) return 0;
+  if (plain_exhirom_header(img, len)) best = 0x40ffc0;
+  else if (best_score < 6) return 0;
   const uint8_t *h = img + best;
   char title[22];
   int t = 0;

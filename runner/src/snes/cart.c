@@ -179,10 +179,21 @@ uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
       off = ((uint32_t)(canonical & 0x3f) << 16) | adr;
       break;
     }
+    case CART_EXHIROM:
     case CART_HIROM: {
       uint8_t canonical = bank & 0x7f;
       if (adr < 0x8000 && canonical < 0x40) return NULL;
       off = ((uint32_t)(canonical & 0x3f) << 16) | adr;
+      if (cart->type == CART_EXHIROM && bank < 0x80) {
+        off += 0x400000;
+        /* Return the actual source pointer for provenance and ROM edits,
+         * even when snes_loadRom padded a partial chip to a power of two. */
+        const uint32_t size = cart->romImageSize;
+        if (size && off >= size) {
+          for (uint32_t bit = 0x400000; off >= size; bit >>= 1)
+            if ((off & bit) && !((size - 1) & bit)) off ^= bit;
+        }
+      }
       break;
     }
 case CART_CX4: {
@@ -253,6 +264,7 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
       assert(0);
       return 0;
     case CART_LOROM: return cart_readLorom(cart, bank, adr);
+    case CART_EXHIROM:
     case CART_HIROM: return cart_readHirom(cart, bank, adr);
     case CART_DSP1:
     case CART_DSP1_HIROM:
@@ -337,6 +349,7 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
   switch(cart->type) {
     case 0: break;
     case CART_LOROM: cart_writeLorom(cart, bank, adr, val); break;
+    case CART_EXHIROM:
     case CART_HIROM: cart_writeHirom(cart, bank, adr, val); break;
     case CART_DSP1:
     case CART_DSP1_HIROM:
@@ -408,7 +421,7 @@ static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val)
 
 static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr) {
   uint8_t canonical = bank & 0x7f;
-  if(canonical < 0x40 && adr >= 0x6000 && adr < 0x8000 && cart->ramSize > 0) {
+  if(cart_is_hirom_sram_window(cart->type, bank, adr) && cart->ramSize > 0) {
     // banks 00-3f and 80-bf, adr 6000-7fff
     return cart->ram[(((canonical & 0x3f) << 13) | (adr & 0x1fff)) & (cart->ramSize - 1)];
   }
@@ -424,7 +437,7 @@ static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr) {
 
 static void cart_writeHirom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
   bank &= 0x7f;
-  if(bank < 0x40 && adr >= 0x6000 && adr < 0x8000 && cart->ramSize > 0) {
+  if(cart_is_hirom_sram_window(cart->type, bank, adr) && cart->ramSize > 0) {
     // banks 00-3f and 80-bf, adr 6000-7fff
     cart->ram[(((bank & 0x3f) << 13) | (adr & 0x1fff)) & (cart->ramSize - 1)] = val;
   }
