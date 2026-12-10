@@ -85,6 +85,7 @@ int SnesReviewConsumeControl(void) { int v = s_control; s_control = 0; return v;
 int SnesReviewConsumeLoad(void) { int v = s_load; s_load = -1; return v; }
 int SnesReviewConsumeSave(void) { int v = s_save; s_save = -1; return v; }
 uint32_t SnesReviewInputs(void) { return s_inputs; }
+void SnesReviewReleaseInput(void) { s_inputs = 0; s_injected = 0; s_until = 0; }
 uint32_t SnesReviewActiveMask(void) { return s_injected ? UINT32_C(1) << 30 : 0; }
 const char *SnesReviewTakePicture(void) {
   if (!s_picture) return NULL;

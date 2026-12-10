@@ -9673,6 +9673,10 @@ int debug_server_consume_savestate(void) {
 uint32_t debug_server_get_controller_inputs(void) {
     return s_controller_inputs;
 }
+void debug_server_release_controller_inputs(void) {
+    s_controller_inputs = s_controller_active = 0;
+    SnesReviewReleaseInput();
+}
 
 uint32_t debug_server_get_controller_active_mask(void) {
     return (s_controller_active & 0x3u) << 30;

@@ -35,8 +35,14 @@ follow the actual configuration: on in Debug/development and qa-stop, off
 in player Release builds. Functional counters, mods and input recording
 remain available independently. Do not set engine profiles in a title.
 
-For an optimized native QA selector, add
-`--define=-DSNESRECOMP_GAMEPLAY_CONTROL=ON` to the Release build. This retains
+For an optimized native QA selector, use `--profile release --purpose developer`.
+Developer builds provide the shared review endpoint described in
+[STANDARD_REVIEW.md](STANDARD_REVIEW.md). Player builds exclude it and diagnostic
+listeners regardless of optimization level. Developer artifacts cannot be
+packaged as player releases.
+
+For the older gameplay TCP client, additionally use
+`--define=-DSNESRECOMP_GAMEPLAY_CONTROL=ON`. This retains
 the existing TCP input, RAM, current-build state, screenshot and runtime
 pause/resume/quit commands. Forensic histories and their hot-path callbacks
 remain disabled. The option does not bypass the normal launcher's Play action.

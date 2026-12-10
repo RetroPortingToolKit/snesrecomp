@@ -86,6 +86,10 @@
 #include "host_paths.h"
 #include "host_args.h"
 #include "headless_capture.h"
+#if SNESRECOMP_STANDARD_REVIEW
+#include "recomp_diagnostics/review_server.h"
+static void StandardReviewPresented(void);
+#endif
 #include "coverage_bundle.h"
 #include "secondary_views.h"
 #include "presentation_history.h"
@@ -188,6 +192,7 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len);
 #endif
 static void SwitchDirectory(void);
 static void EnsureConfigIniNextToExe(const char *exe_path);
+static const char *DefaultConfigIni(void);
 static void OpenOneGamepad(int i);
 static void OpenOneJoystick(int i);
 static bool SeatHeldForOtherPad(int seat, uint32 joystick_id);
@@ -1960,6 +1965,9 @@ static void DrawPpuFrameWithPerf(void) {
         Die("Unable to present a player view");
       ProfileEnd(kProfilePresent, profile_start);
       EndFrameTimingPresent(timing_prior);
+#if SNESRECOMP_STANDARD_REVIEW
+      StandardReviewPresented();
+#endif
       return;
     }
   }
@@ -2191,6 +2199,9 @@ static void DrawPpuFrameWithPerf(void) {
       g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
     Die("Unable to present a player view");
   EndFrameTimingPresent(timing_prior);
+#if SNESRECOMP_STANDARD_REVIEW
+  StandardReviewPresented();
+#endif
 }
 
 /* Seat-0 input word the overlays navigate with — the same sources the guest
@@ -3433,6 +3444,106 @@ static void CaptureSdlFrame(uint32 frame) {
   HeadlessCapture_Present(NULL, 0, 0, 0, 0, 0, 0, 0, frame);
 }
 
+#if SNESRECOMP_STANDARD_REVIEW
+static RecompReviewServer *g_standard_review;
+static unsigned *g_review_frame;
+static bool *g_review_running;
+static int g_review_pending, g_review_presented, g_review_ready;
+static const char *g_review_scene="none", *g_review_completion="cold_start";
+static void StandardReviewPresented(void) {
+  g_review_presented=1;
+  if(g_review_pending){g_review_pending=0;g_review_scene=g_review_completion;g_review_ready=strcmp(g_review_scene,"failed")!=0;}
+}
+static bool StandardReviewPrepare(void *unused,const char *key,const char *mode,
+    const char *args,char *error,size_t size) {
+  (void)unused;(void)key;(void)mode;
+  if(g_netplay_session){snprintf(error,size,"Scene preparation is unavailable in netplay");return false;}
+  char state[32768];int found=recomp_review_json_string(args,"state",state,sizeof state);
+  if(found<0||(found&&!state[0])){snprintf(error,size,"Invalid state path");return false;}
+  g_paused=true;g_review_pending=1;g_review_ready=0;g_review_presented=0;g_review_scene="pending";
+  g_review_completion="cold_start";
+  if(found){
+    if(RtlLoadSnapshot(state)){GameReset();g_review_completion="restored";}
+    else{g_review_completion="failed";fprintf(stderr,"[review] Native snapshot restore refused\n");}
+  }
+  return true;
+}
+static void StandardReviewStatus(void *unused,RecompReviewStatus *status) {
+  (void)unused;status->frame=*g_review_frame;status->paused=g_paused;
+  status->phase=g_review_pending?"preparing":g_paused?(g_review_ready?"ready":"paused"):"running";
+  status->scene=g_review_scene;
+  status->scripted_input=(g_script_entries&&g_script_index<g_script_count)||g_script_force_poke_count||
+      HeadlessCapture_HasInput()||debug_server_get_controller_active_mask();
+}
+static bool StandardReviewPause(void *unused,char *error,size_t size) {
+  (void)unused;
+  if(g_netplay_session){snprintf(error,size,"Local pause is unavailable in netplay");return false;}
+  g_paused=true;g_review_ready=0;return true;
+}
+static bool StandardReviewResume(void *unused,char *error,size_t size) {
+  (void)unused;
+  if(g_netplay_session||g_review_pending){snprintf(error,size,"Local resume is unavailable during preparation or netplay");return false;}
+  g_script_index=g_script_count;g_script_force_poke_count=0;g_script_controllers=0;
+  g_script_quit=0;HeadlessCapture_ReleaseInput();debug_server_release_controller_inputs();
+  SnesReviewReleaseInput();g_input_state=g_pad_buttons=g_mouse_buttons=0;
+  memset(g_seat_keys,0,sizeof g_seat_keys);memset(g_seat_keymap,0,sizeof g_seat_keymap);memset(g_seat_pad,0,sizeof g_seat_pad);
+  for(int seat=0;seat<kSnesHostPadSeats;++seat){g_gamepad[seat].axis_buttons=0;RtlSetPadState(seat,0);}
+  g_review_ready=0;g_paused=false;return true;
+}
+static bool StandardReviewCapture(void *unused,const char *path,const char *view,char *error,size_t size) {
+  (void)unused;(void)view;
+  if(!g_review_presented){snprintf(error,size,"No complete presented picture yet");return false;}
+  unsigned w=0,h=0;unsigned char *rgba=NULL;
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+  if(g_config.output_method==kOutputMethod_OpenGL)rgba=OpenGLRenderer_ReadPresented(&w,&h);
+  else
+#endif
+  if(g_renderer&&g_texture){
+    /* The retained texture and original rectangles re-present the same frame;
+     * this never asks the game renderer or guest to execute. */
+    SDL_RenderClear(g_renderer);
+    snesrecomp_sdl_render_texture(g_renderer,g_texture,&g_sdl_renderer_rect,&g_sdl_present_rect);
+#if SNESRECOMP_SDL3
+    SDL_Surface *native=SDL_RenderReadPixels(g_renderer,NULL);
+    SDL_Surface *surface=native?SDL_ConvertSurface(native,SDL_PIXELFORMAT_RGBA32):NULL;
+    if(native)SDL_DestroySurface(native);
+    if(surface){
+      if(surface->w>0&&surface->h>0&&(uint64_t)surface->w*surface->h<=16000000u){
+        w=(unsigned)surface->w;h=(unsigned)surface->h;rgba=malloc((size_t)w*h*4);
+        if(rgba)for(unsigned y=0;y<h;++y)memcpy(rgba+(size_t)y*w*4,(unsigned char *)surface->pixels+(size_t)y*surface->pitch,(size_t)w*4);
+      }
+      SDL_DestroySurface(surface);
+    }
+#else
+    int width=0,height=0;SdlRenderer_GetOutputSize(&width,&height);
+    if(width>0&&height>0&&(uint64_t)width*height<=16000000u){
+      w=(unsigned)width;h=(unsigned)height;rgba=malloc((size_t)w*h*4);
+      if(rgba&&SDL_RenderReadPixels(g_renderer,NULL,SDL_PIXELFORMAT_RGBA32,rgba,(int)w*4)!=0){free(rgba);rgba=NULL;}
+    }
+#endif
+    SDL_RenderPresent(g_renderer);
+  }
+  if(!rgba){snprintf(error,size,"Presented client readback is unavailable");return false;}
+  bool ok=recomp_review_write_png_rgba(path,w,h,rgba,(size_t)w*4,error,size);free(rgba);return ok;
+}
+static void StandardReviewQuit(void *unused){(void)unused;*g_review_running=false;}
+static bool StandardReviewBegin(unsigned *frame,bool *running) {
+  g_review_frame=frame;g_review_running=running;
+  RecompReviewConfig config={0};config.engine="snesrecomp";
+  config.build_json="{\"purpose\":\"developer\",\"source\":\"" SNESRECOMP_REVIEW_SOURCE "\"}";
+  config.prepare="in_process";config.restart="relaunch_owner_play";
+  config.status=StandardReviewStatus;config.prepare_case=StandardReviewPrepare;
+  config.pause=StandardReviewPause;config.resume=StandardReviewResume;
+  /* A title with secondary player views must not receive a partial picture
+   * advertised as the complete presented composition. Keep capture manual. */
+  config.capture_png=g_game->secondary_view?NULL:StandardReviewCapture;
+  config.request_quit=StandardReviewQuit;
+  char error[1024];g_standard_review=recomp_review_create_from_env(&config,error,sizeof error);
+  if(!g_standard_review&&error[0]){fprintf(stderr,"[review] %s\n",error);return false;}
+  if(g_standard_review){g_paused=true;g_review_pending=1;g_review_scene="pending";}
+  return true;
+}
+#endif
 static void SdlRenderer_EndDraw(void) {
   HostProfileToken phase=ProfileStart();
   SDL_UnlockTexture(g_texture);
@@ -4646,6 +4757,26 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   const char *script_file = args.script_file;
   const char *framedump_dir = args.framedump_dir;
   const char *config_file = args.config_file;
+#if SNESRECOMP_STANDARD_REVIEW
+  char review_profile[RTL_SAVE_PATH_MAX]={0}, review_config[RTL_SAVE_PATH_MAX];
+  char review_endpoint[32768];
+  int review_env=recomp_review_environment("RECOMP_REVIEW_ENDPOINT_FILE",review_endpoint,sizeof review_endpoint);
+  if(review_env<0)Die("Invalid review endpoint environment");
+  if(review_env){
+    if(recomp_review_environment("RECOMP_REVIEW_PROFILE_DIR",review_profile,sizeof review_profile)!=1)
+      Die("An isolated review profile directory is required");
+    if(snprintf(review_config,sizeof review_config,"%s/config.ini",review_profile)>=(int)sizeof review_config)
+      Die("Review config path is too long");
+    config_file=review_config;
+    FILE *config=fopen(config_file,"rb");
+    if(config)fclose(config);
+    else{
+      config=fopen(config_file,"wb");if(!config)Die("Cannot create isolated review config");
+      int written=fputs(DefaultConfigIni(),config);int closed=fclose(config);
+      if(written<0||closed)Die("Cannot write isolated review config");
+    }
+  }
+#endif
   if (!config_file) {
     /* Anchor cwd to the binary's own directory FIRST. This is what makes an
      * AppImage work: host_paths.c prefers $APPIMAGE over /proc/self/exe, so
@@ -4698,6 +4829,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       app_save_root[last-game->sram_path]=0;
     }
   }
+#if SNESRECOMP_STANDARD_REVIEW
+  if(review_profile[0]&&snprintf(app_save_root,sizeof app_save_root,"%s/saves",review_profile)>=(int)sizeof app_save_root)
+    Die("Review save path is too long");
+#endif
   if(!RtlSetSaveBaseRoot(app_save_root))Die("Invalid application save folder");
   if (SnesReplaySessionPlaying()) {
     /* The host writes SRAM on exit even without autosave. Playback must
@@ -5518,6 +5653,9 @@ error_reading:;
 
   SnesReviewBegin();
   if (SnesReviewStartPaused()) g_paused = true;
+#if SNESRECOMP_STANDARD_REVIEW
+  if(!StandardReviewBegin(&frameCtr,&running))return 3;
+#endif
   int review_refresh = 0;
   HostObserve(SNES_HOST_SESSION,0,MonotonicSeconds(),0,-1,-1,NULL);
   double observation_iteration=0, observation_cpu=-1;
@@ -5529,6 +5667,10 @@ error_reading:;
       observation_iteration=now;observation_cpu=cpu;
     }
     SnesReviewPoll(MonotonicSeconds(), frameCtr, g_netplay_session != 0);
+#if SNESRECOMP_STANDARD_REVIEW
+    recomp_review_poll(g_standard_review);
+    if(!running){exit_reason="standard review quit";break;}
+#endif
     if (!g_netplay_session) {
       int control = debug_server_consume_runtime_control();
       if (control == 3) { SnesReviewPublish(frameCtr, g_paused); exit_reason = "runtime quit request"; break; }
@@ -6152,6 +6294,9 @@ error_reading:;
     }
   }
 
+#if SNESRECOMP_STANDARD_REVIEW
+  recomp_review_destroy(g_standard_review);g_standard_review=NULL;
+#endif
   HostObserve(SNES_HOST_END,0,MonotonicSeconds(),0,-1,-1,NULL);
   g_observation_clock=NULL;g_observation_presentations=NULL;
   const double run_end = MonotonicSeconds();

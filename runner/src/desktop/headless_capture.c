@@ -409,6 +409,10 @@ static void hc_advance(uint32_t frame) {
 }
 
 bool HeadlessCapture_HasInput(void) { return g_hc.step_count > 0; }
+void HeadlessCapture_ReleaseInput(void) {
+  g_hc.step_count = g_hc.next_step = 0;
+  memset(g_hc.held, 0, sizeof(g_hc.held));
+}
 
 uint16_t HeadlessCapture_Pad(unsigned seat, uint32_t frame) {
   hc_advance(frame);

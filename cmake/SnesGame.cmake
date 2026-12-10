@@ -243,5 +243,5 @@ function(snesrecomp_add_game target)
         snesrecomp_register_build_identity(${target} SOURCES ${GAME_IDENTITY_SOURCES})
     endif()
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${target}-package-$<CONFIG>.json"
-        CONTENT "{\n  \"executable\": \"$<TARGET_FILE_NAME:${target}>\",\n  \"version\": \"${_version}\",\n  \"profile\": \"${SNESRECOMP_BUILD_PROFILE}\",\n  \"engine_path\": \"${SNESRECOMP_ENGINE_PATH}\",\n  \"debug_rings\": $<IF:${SNESRECOMP_DEBUG_RINGS},true,false>,\n  \"private_review\": $<IF:$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>,true,false>\n}\n")
+        CONTENT "{\n  \"executable\": \"$<TARGET_FILE_NAME:${target}>\",\n  \"version\": \"${_version}\",\n  \"profile\": \"${SNESRECOMP_BUILD_PROFILE}\",\n  \"build_purpose\": \"${SNESRECOMP_BUILD_PURPOSE}\",\n  \"standard_review\": $<IF:$<BOOL:${SNESRECOMP_STANDARD_REVIEW}>,true,false>,\n  \"engine_path\": \"${SNESRECOMP_ENGINE_PATH}\",\n  \"debug_rings\": $<IF:${SNESRECOMP_DEBUG_RINGS},true,false>,\n  \"private_review\": $<IF:$<BOOL:${SNESRECOMP_PRIVATE_REVIEW}>,true,false>\n}\n")
 endfunction()
