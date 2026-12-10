@@ -30,8 +30,9 @@ static void set_colour(SuperFx *f,uint8_t source) {
       (f->por&8u)?(uint8_t)((f->colr&0xf0u)|(source&15u)):source;
 }
 
-bool superfx_starfox_material(SuperFxSemanticOutput *out,
-    uint16_t colour_address,SuperFxStarFoxMaterialRecord *record,
+static bool material_select(SuperFxSemanticOutput *out,
+    uint16_t colour_address,bool direct_colour,uint16_t colour_number,
+    SuperFxStarFoxMaterialRecord *record,
     void *context,SuperFxStarFoxMaterial *material) {
   if (!out || !out->core || !material || !out->core->rom_size ||
       !out->core->ram_size) return false;
@@ -40,15 +41,16 @@ bool superfx_starfox_material(SuperFxSemanticOutput *out,
   const uint16_t flags=word(f,0x0054);
   const uint8_t shape_bank=(uint8_t)(word(f,0x001c)&0x7fu);
   material->source_flags=flags;material->shape_bank=shape_bank;
+  material->direct_colour=direct_colour;
   if (shape_bank>=0x40u) return false; // This source shape protocol is LoROM.
-  f->r[2].data=colour_address;
-  if ((flags&0x2000u) && !(flags&0x1000u)) {
+  if (!direct_colour) f->r[2].data=colour_address;
+  if (!direct_colour && (flags&0x2000u) && !(flags&0x1000u)) {
     material->kind=kSuperFxMaterialShadow;
     f->por=2;set_colour(f,9);
     store(out,0x0058,0);store(out,0x0042,0);
   } else {
     uint16_t pointer=(uint16_t)(word(f,0x004a)+
-        2u*image_byte(f,shape_bank,colour_address));
+        2u*(direct_colour?colour_number:image_byte(f,shape_bank,colour_address)));
     /* A repeated physical descriptor with the same fixed frame inputs is
      * an actual animated-data cycle. Keep preparation transactional rather
      * than imposing a time limit or allowing an infinite host loop. */
@@ -87,7 +89,7 @@ bool superfx_starfox_material(SuperFxSemanticOutput *out,
         if (material->high_texture_nibble) store(out,0x0058,0x0400);
         const uint16_t table=(uint16_t)(0x8918u+3u*(descriptor&0x7fu));
         store(out,0x0096,image_word(f,3,table));
-        store(out,0x0098,image_byte(f,3,(uint16_t)(table+2u)));
+        store(out,0x0094,image_byte(f,3,(uint16_t)(table+2u)));
         const uint16_t coordinates=image_word(f,3,
             (uint16_t)(0x8a3eu+2u*((descriptor>>8)&0x3fu)));
         store(out,0x00c2,image_word(f,3,coordinates));
@@ -127,4 +129,18 @@ bool superfx_starfox_material(SuperFxSemanticOutput *out,
   f->rombr=shape_bank;f->r[14].data=colour_address;
   f->romdr=image_byte(f,shape_bank,colour_address);f->romcl=0;
   return true;
+}
+
+bool superfx_starfox_material(SuperFxSemanticOutput *out,
+    uint16_t colour_address,SuperFxStarFoxMaterialRecord *record,
+    void *context,SuperFxStarFoxMaterial *material) {
+  return material_select(out,colour_address,false,0,record,context,material);
+}
+
+bool superfx_starfox_material_colour(SuperFxSemanticOutput *out,
+    uint16_t colour_number,SuperFxStarFoxMaterialRecord *record,
+    void *context,SuperFxStarFoxMaterial *material) {
+  if (!out || !out->core) return false;
+  return material_select(out,out->core->r[2].data,true,colour_number,
+                         record,context,material);
 }

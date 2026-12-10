@@ -23,6 +23,7 @@ typedef struct SuperFxStarFoxMaterial {
   uint16_t source_flags;
   uint8_t shape_bank, colr, por;
   bool light_enabled, high_texture_nibble;
+  bool direct_colour; /*9076 takes R0 directly, bypassing904F shadow/GETB. */
   /* Original signed wrapped dot>>10: -1lowclamp,0kept,1highclamp. */
   int8_t light_clamp;
 } SuperFxStarFoxMaterial;
@@ -35,6 +36,13 @@ typedef struct SuperFxStarFoxMaterial {
  * descriptor selections needed by the independent logical timing model. */
 bool superfx_starfox_material(SuperFxSemanticOutput *out,
     uint16_t colour_address, SuperFxStarFoxMaterialRecord *record,
+    void *context, SuperFxStarFoxMaterial *material);
+
+/* Shared9076 entry used by scaled sprites. colour_number is the live R0
+ * word; the caller's R2 remains the source pointer restored by the common
+ * footer. This entry has no face-colour read or shadow-prefix selection. */
+bool superfx_starfox_material_colour(SuperFxSemanticOutput *out,
+    uint16_t colour_number, SuperFxStarFoxMaterialRecord *record,
     void *context, SuperFxStarFoxMaterial *material);
 
 #endif

@@ -341,12 +341,7 @@ bool superfx_starfox_project_point(
 }
 
 static uint8_t geometry_bus_byte(const SuperFx *f, uint8_t bank, uint16_t at) {
-  const uint32_t address = ((uint32_t)bank << 16) | at;
-  if (!(address & 0xc00000u))
-    return f->rom[(((address & 0x3f0000u) >> 1) | (address & 0x7fffu)) & f->rom_mask];
-  if ((address & 0xe00000u) == 0x400000u) return f->rom[address & f->rom_mask];
-  if ((address & 0xfe0000u) == 0x700000u) return f->ram[address & f->ram_mask];
-  return 0;
+  return superfx_semantic_read8(f, ((uint32_t)bank << 16) | at);
 }
 
 static uint8_t geometry_near_axis(uint16_t *coordinate) {

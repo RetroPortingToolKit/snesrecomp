@@ -455,10 +455,12 @@ incomplete:
 bool superfx_semantic_timing_material(
     SuperFxSemanticTiming *t, const SuperFxStarFoxMaterialStep *steps,
     uint32_t count, const SuperFxStarFoxMaterial *m, uint16_t return_pc) {
-  if (!t || !t->valid || t->pbr != 1 || !m || return_pc != 0x8d59 ||
+  if (!t || !t->valid || t->pbr != 1 || !m ||
+      (return_pc != 0x8d59 && return_pc != 0x8f42 && return_pc != 0xcd06) ||
+      (m->direct_colour != (return_pc == 0xcd06)) ||
       m->shape_bank >= 0x40u ||
       !matrix_code_uncached(t, 0x904f, 0x9199)) return false;
-  const bool shadow = (m->source_flags & 0x2000u) &&
+  const bool shadow = !m->direct_colour && (m->source_flags & 0x2000u) &&
                       !(m->source_flags & 0x1000u);
   uint64_t bytes, requests, stores, products = 0;
   if (shadow) {
@@ -476,8 +478,12 @@ bool superfx_semantic_timing_material(
      * The final descriptor contributes one highbyte request; initial colour
      * table selection and final shape-pointer restoration contribute oneeach.
      * Actual frame values do not change this complete animation phase. */
-    bytes = (m->source_flags & 0x2000u) ? 20u : 13u;
-    bytes += 12u + 11u + 9u;
+    /* Direct9076 starts at ADD0 and has exactly11 source bytes through
+     * the table-address ADD14 at9080. It omits904F's complete shadow test
+     * AND9075's colour GETB. The shared descriptor/footer work is unchanged. */
+    bytes = m->direct_colour ? 11u
+        : ((m->source_flags & 0x2000u) ? 20u : 13u) + 12u;
+    bytes += 11u + 9u;
     requests = 3; stores = 2;
     for (uint32_t i = 0; i + 1u < count; ++i) {
       if ((steps[i].descriptor & 0xc000u) != 0x8000u) return false;
@@ -3404,8 +3410,19 @@ bool superfx_semantic_timing_face_body(
    * Its older fast-copy body8D73..8DD6 is not selected by this job path. */
   if (!fetch_span(t, 0x8d69, 3) || !advance(t, t->ram_wait) ||
       !fetch_span(t, 0x8d6c, 7) || !fetch_span(t, 0x8dd7, 1) ||
-      !face_copy_projected(t, in) ||
-      !fetch_span(t, 0x8e39, 3) || !publish_word(t) ||
+      !face_copy_projected(t, in)) goto incomplete;
+  return superfx_semantic_timing_face_finish(t, in, callee, context);
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+bool superfx_semantic_timing_face_finish(
+    SuperFxSemanticTiming *t, SuperFxFaceBodyTimingInput *in,
+    SuperFxFaceBodySemanticCallee *callee, void *context) {
+  if (!t || !t->valid || !in || !callee || t->pbr != 1) return false;
+  const uint32_t d = bus_cost(t);
+  if (!fetch_span(t, 0x8e39, 3) || !publish_word(t) ||
       !fetch_span(t, 0x8e3c, 4) ||
       !fetch_span(t, (in->aggregate_outcode & 0xffu) ? 0x8e47 : 0x8e40, 1))
     goto incomplete;
@@ -3551,7 +3568,7 @@ static bool solid_edge(SuperFxSemanticTiming *t, bool left,
 bool superfx_semantic_timing_raster_solid_polygon(
     SuperFxSemanticTiming *t, const SuperFxRasterPointTiming *points,
     uint32_t count, const SuperFxSolidRowTiming *rows, uint32_t row_count) {
-  if (!t || !t->valid || t->pbr != 1 || t->rombr != 0 || !points || count < 3u ||
+  if (!t || !t->valid || t->pbr != 1 || t->rombr != 0 || !points || !count || count==2u ||
       count > (0x10000u - 0x0982u) / 8u || (row_count && !rows)) return false;
   uint32_t minimum = 0, minimum_changes = 0, maximum_changes = 0;
   uint16_t minimum_y = 1023, maximum_y = 0;
@@ -3657,7 +3674,7 @@ static bool solid_line_point(void *context, uint8_t x, uint8_t y,
 }
 
 bool superfx_semantic_timing_raster_solid_line(
-    SuperFxSemanticTiming *t, const SuperFxRasterPointTiming points[2]) {
+    SuperFxSemanticTiming *t, const SuperFxRasterPointTiming points[2], bool attributes) {
   if (!t || !t->valid || t->pbr != 1 || !points) return false;
   uint16_t dx = (uint16_t)((uint16_t)points[1].x - (uint16_t)points[0].x);
   uint16_t dy = (uint16_t)((uint16_t)points[1].y - (uint16_t)points[0].y);
@@ -3669,10 +3686,14 @@ bool superfx_semantic_timing_raster_solid_line(
   if (!fetch_span(t, 0xa66c, 1)) goto incomplete;
   rebase_cache(t, 0xa660);
   if (!fetch_span(t, 0xa66d, 3) || !advance(t, t->ram_wait) ||
-      !fetch_span(t, 0xa670, 4) || !fetch_span(t, 0xa678, 1) ||
+      !fetch_span(t, 0xa670, 4)) goto incomplete;
+  if (attributes) {
+    if (!fetch_span(t, 0xa674, 4) || !fetch_span(t, 0xa3b2, 1) ||
+        !fetch_span(t, 0xa3b3, 5) || !fetch_span(t, 0xa3b8, 3)) goto incomplete;
+  } else if (!fetch_span(t, 0xa678, 1) ||
       !fetch_span(t, 0xa679, 4) || !fetch_span(t, 0xa67d, 1) ||
-      !fetch_span(t, 0xa67e, 3) || !fetch_span(t, 0xa355, 1) ||
-      !fetch_span(t, 0xa356, 1)) goto incomplete;
+      !fetch_span(t, 0xa67e, 3)) goto incomplete;
+  if (!fetch_span(t, 0xa355, 1) || !fetch_span(t, 0xa356, 1)) goto incomplete;
   rebase_cache(t, 0xa350);
   /* Load original0982word endpoints. The first read follows five fetches,
    * enough to retire any legal incoming RAM request even with a hot cache. */
@@ -3918,3 +3939,68 @@ incomplete:
   t->valid = false;
   return false;
 }
+
+bool superfx_semantic_timing_expand_prepare(
+    SuperFxSemanticTiming *t, bool back, bool init_y_negative,
+    const SuperFxStarFoxMaterialStep *steps, uint32_t step_count,
+    const SuperFxStarFoxMaterial *material) {
+  if (!t || !t->valid || t->pbr != 1 ||
+      !matrix_code_uncached(t, 0x8ece, 0x904e)) return false;
+  if (back) {
+    if (!fetch_span(t, 0x8f3b, 7) || !fetch_span(t, 0x904f, 1) ||
+        !superfx_semantic_timing_material(t, steps, step_count, material, 0x8f42) ||
+        !fetch_span(t, 0x8f43, 7) || !fetch_span(t, 0x8fbd, 1)) return false;
+  } else if (!fetch_span(t, 0x8ecf, 4) || !fetch_span(t, 0x8fbd, 1)) {
+    return false;
+  }
+  const uint64_t d = bus_cost(t), h = cache_cost(t);
+  const uint64_t long_product = ((t->cfgr & 0x20u) ? 3u : 7u) * h;
+  const uint64_t byte_product = (t->cfgr & 0x20u) ? 0u : h;
+  /* Whole8FBD..904E:146 encoded bytes; incoming8FBD already prefetched.
+   * The negative normal-Y branch skips NOT/INC (two bytes). Nine rounded
+   * long products form the normal's transformed direction; three signed8
+   * expansion products follow. Four R14 requests read the three normals,
+   * and six word publications cover mode, XYZ, outcodes and point count.
+   * Every request is followed by an uncached code fetch, fully serializing
+   * ROM data; each word store adds one low/high bus serialization. */
+  const uint64_t bytes = 145u - (init_y_negative ? 2u : 0u);
+  if (!advance(t, t->rom_wait) ||
+      !advance(t, (bytes + 4u + 6u) * d +
+                      9u * long_product + 3u * byte_product)) return false;
+  t->rom_wait = t->ram_wait = 0;
+  if (!fetch_span(t, back ? 0x8f4a : 0x8ed3, 1)) return false;
+  /* Reverse traversal begins at the last index; both R14 writes retire in
+   * the following uncached fetch before the first GETB observation. */
+  return !back || (fetch_span(t, 0x8f4b, 6) && advance(t, 2u * d));
+}
+
+bool superfx_semantic_timing_expand_point(
+    SuperFxSemanticTiming *t, bool back,
+    const SuperFxProjectPointTimingInput *point, bool last) {
+  if (!t || !t->valid || !point || t->pbr != 1 ||
+      point->return_address != (back ? 0x8f76 : 0x8ef9) ||
+      !matrix_code_uncached(t, 0x8ece, 0x904e)) return false;
+  const uint64_t d = bus_cost(t);
+  const uint64_t byte_product = (t->cfgr & 0x20u) ? 0u : cache_cost(t);
+  /* Whole selected vertex prelude is37 uncached fetches after the GETB
+   * entry, one R14 index advance and unsigned8 index*6. Projection itself
+   * remains the shared whole9263 semantic service and may change CBR. */
+  if (!advance(t, t->rom_wait) ||
+      !advance(t, 38u * d + byte_product) ||
+      !fetch_span(t, 0x9263, 1) ||
+      !superfx_semantic_timing_project_point(t, point) ||
+      !matrix_code_uncached(t, 0x8ece, 0x904e)) return false;
+  /* Projected X/Y, ORed outcodes and remaining-count are four real word
+   * publications. Expansion initialization always clears attribute mode,
+   * so its selected post-projection path is27 source fetches including the
+   * next-iteration/footer prefetch, never the dead texture branch. */
+  if (!advance(t, 31u * d)) return false;
+  t->rom_wait = t->ram_wait = 0;
+  if (!last) return true;
+  /* Back traversal restores the forward stream cursor with two R14 writes.
+   * Both paths end at the same8E38 prefetched clip/raster continuation. */
+  return advance(t, (back ? 15u : 7u) * d);
+}
+
+#include "superfx_starfox_texture.inc"
+#include "superfx_starfox_aux_timing.inc"

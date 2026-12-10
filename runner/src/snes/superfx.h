@@ -134,6 +134,9 @@ typedef struct SuperFxSemanticOutput {
   uint8_t *written;
 } SuperFxSemanticOutput;
 SuperFxSemanticOutput *superfx_semantic_begin(SuperFx *fx);
+/* Read the live GSU ROM/RAM/unmapped bus without advancing clocks or a data
+ * buffer. A semantic caller owns request-completion ordering around writes. */
+uint8_t superfx_semantic_read8(const SuperFx *fx, uint32_t address);
 void superfx_semantic_store8(SuperFxSemanticOutput *out, uint32_t address,
                             uint8_t value);
 /* Materialize prior buffered accesses privately, without creating a second

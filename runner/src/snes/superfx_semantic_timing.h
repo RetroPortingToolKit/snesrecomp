@@ -175,7 +175,7 @@ typedef struct SuperFxRasterPointTiming {
   int16_t x, y; /* actual original post-clip word boundary */
 } SuperFxRasterPointTiming;
 
-/* Whole original solid polygon rasterA66B ->8EADprefetched, count>=3 and
+/* Whole original solid polygon rasterA66B ->8EADprefetched, count1 or>=3 and
  * actual material RAM0042==0. Uses raw boundary Y bytes to count original
  * min/max and ordered edge transitions, and EVERY original row from the
  * existing source span producer (including zero ink). This does not raster
@@ -186,11 +186,21 @@ bool superfx_semantic_timing_raster_solid_polygon(
     SuperFxSemanticTiming *timing, const SuperFxRasterPointTiming *points,
     uint32_t count, const SuperFxSolidRowTiming *rows, uint32_t row_count);
 
-/* Whole solid two-point rasterA66B ->A355 ->8EADprefetched with original
- * RAM0042==0. Reuses the existing original integer line-point semantic
+/* Whole two-point rasterA66B ->A355 ->8EADprefetched. attributes selects
+ * the real A3B2 detour when0042!=0; both then use the same four XY words.
+ * Reuses the existing original integer line-point semantic
  * producer; source branch/fetch and PLOT-cache work are composed separately. */
 bool superfx_semantic_timing_raster_solid_line(
-    SuperFxSemanticTiming *timing, const SuperFxRasterPointTiming points[2]);
+    SuperFxSemanticTiming *timing, const SuperFxRasterPointTiming points[2],
+    bool attributes);
+
+/* Whole original A66B attribute dispatch and A3B2..A66A scan converter.
+ * XYUV packets, duplicate bytes, edge scratch, live texture fetches and PLOTs
+ * are produced once from private RAM while their semantic phases compose
+ * logical time. This preserves zero-texel and reversed-span device behavior.
+ * The two-point line branch is handled separately by the common line path. */
+bool superfx_semantic_raster_attributes(
+    SuperFxSemanticOutput *out, SuperFxSemanticTiming *timing, uint16_t count);
 
 /* Whole retail approximate unsigned projection/clip division 9493..94B9.
  * Uses the semantic numerator/divisor, not a replay of its16 subtract steps.
@@ -576,6 +586,26 @@ typedef bool SuperFxFaceBodySemanticCallee(
 bool superfx_semantic_timing_face_body(
     SuperFxSemanticTiming *timing, bool line, SuperFxFaceBodyTimingInput *input,
     SuperFxFaceBodySemanticCallee *callee, void *context);
+
+struct SuperFxStarFoxMaterialStep;
+struct SuperFxStarFoxMaterial;
+
+/* Shared original8E38 outcode/clip/raster/return continuation, reached by
+ * both ordinary projected-copy and face expansion producers. */
+bool superfx_semantic_timing_face_finish(
+    SuperFxSemanticTiming *timing, SuperFxFaceBodyTimingInput *input,
+    SuperFxFaceBodySemanticCallee *callee, void *context);
+
+/* Whole original face-expansion setup and per-vertex projection operations.
+ * Back-facing expansion owns its separate material call. init_y_negative is
+ * the actual wrapped Q15 normal dot before the original downward-Y choice. */
+bool superfx_semantic_timing_expand_prepare(
+    SuperFxSemanticTiming *timing, bool back, bool init_y_negative,
+    const struct SuperFxStarFoxMaterialStep *steps, uint32_t step_count,
+    const struct SuperFxStarFoxMaterial *material);
+bool superfx_semantic_timing_expand_point(
+    SuperFxSemanticTiming *timing, bool back,
+    const SuperFxProjectPointTimingInput *point, bool last);
 
 typedef struct SuperFxClipSolidMemory {
   bool (*read_word)(void *context, uint16_t address, uint16_t *value);

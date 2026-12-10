@@ -4,6 +4,7 @@ extern "C" {
 #include "superfx_starfox_material.h"
 #include "superfx_starfox_clip3d.h"
 #include "superfx_starfox_clip_attr.h"
+#include "superfx_starfox_aux.h"
 }
 
 #include "starfox/assets/rom.hpp"
@@ -235,21 +236,24 @@ static bool draw_projected(ObjectJob& j,const SuperFxFaceBodyTimingInput& input)
   auto *f=j.out->core;
   j.raster_material={};
   const auto& source=j.source_material;
-  if (source.kind==kSuperFxMaterialSmooth) {
+  const bool line=input.result_count==2u;
+  if (!line && source.kind==kSuperFxMaterialSmooth) {
     j.failure=kSuperFxRasterFaceOutput;return false;
   }
-  if (source.kind==kSuperFxMaterialTexture) {
+  if (!line && source.kind==kSuperFxMaterialTexture) {
     const auto found=std::find_if(j.shape->textures.begin(),j.shape->textures.end(),
         [&](const auto& texture){return texture.descriptor==source.descriptor;});
     if (found==j.shape->textures.end()) {j.failure=kSuperFxRasterFaceOutput;return false;}
     j.raster_material.texture=&*found;j.raster_material.colour={15,15,false};
   } else {
-    const uint8_t even=source.colr&15u,odd=(source.por&2u)?source.colr>>4:even;
+    const uint8_t even=f->colr&15u,odd=(f->por&2u)?f->colr>>4:even;
     j.raster_material.colour={even,odd,even!=odd};
   }
   std::vector<r::ProjectedRasterVertex> vertices;
   vertices.reserve(input.result_count);j.raster_points.clear();j.rows.clear();
-  const unsigned stride=input.attributes?8u:4u;
+  /* A3B2's two-point branch jumps to the shared line drawer, which reads
+   * its four original words consecutively even when mode0042 is nonzero. */
+  const unsigned stride=input.attributes && !line?8u:4u;
   for (unsigned i=0;i<input.result_count;++i) {
     const uint16_t at=uint16_t(0x0982u+i*stride);
     const int16_t x=signed_word(word(f,at)),y=signed_word(word(f,uint16_t(at+2)));
@@ -261,6 +265,7 @@ static bool draw_projected(ObjectJob& j,const SuperFxFaceBodyTimingInput& input)
         input.attributes?word(f,uint16_t(at+6)):uint16_t(0)});
     j.raster_points.push_back({x,y});
   }
+  if (input.result_count==1u) return true; // original flat min/max exit, no ink.
   if (!input.attributes && input.result_count>=3u) {
     // ActualA66B min/max duplicates LOW bytes only. Preserve high bytes and
     // source ordering: this can change later BSP list reads at0B02.
@@ -329,6 +334,102 @@ static bool record_attr(void *context,const SuperFxStarFoxAttrClipEdge *edge) {
   static_cast<ObjectJob*>(context)->attr_edges.push_back(*edge);return true;
 }
 static bool face_body_operation(void *context,SuperFxSemanticTiming *timing,
+    SuperFxFaceBodySemanticStage stage,SuperFxFaceBodyTimingInput *input);
+
+static int16_t byte_signed(uint16_t value) {
+  const uint8_t b=uint8_t(value);
+  return b<128u?int16_t(b):int16_t(int(b)-256);
+}
+
+static bool expanded_face(ObjectJob& j,SuperFxSemanticTiming *timing,
+                          SuperFxFaceBodyTimingInput& input,bool back) {
+  auto *f=j.out->core;
+  if (!j.active_face || !input.count || input.count>63u ||
+      j.active_face->vertex_indices.size()!=input.count) return false;
+  if (back) {
+    j.material_steps.clear();
+    if (!superfx_starfox_material(j.out,uint16_t(j.active_face->command_address+2u),
+          record_material,&j,&j.source_material)) return false;
+  }
+  /* Original8FBD projects each face along its transformed signed normal.
+   * Each FMULT/ROL rounds its term to Q15 BEFORE the wrapped sum; the final
+   * expansion MULT uses the signed LOW bytes, followed by two source ASRs.
+   * Y is forced downward before that product. Geometry is read live so a
+   * prior face's writes remain visible; no presentation interpolation. */
+  const uint16_t colour=uint16_t(j.active_face->command_address+2u);
+  int16_t normal[3];
+  for (unsigned axis=0;axis<3;++axis)
+    normal[axis]=byte_signed(image_byte(j,uint8_t(word(f,0x001c)),
+                                        uint16_t(colour+1u+axis)));
+  normal[0]=signed_word(uint16_t(0u-uint16_t(normal[0])));
+  normal[2]=signed_word(uint16_t(0u-uint16_t(normal[2])));
+  int16_t dots[3];
+  for (unsigned axis=0;axis<3;++axis) {
+    uint16_t sum=0;
+    for (unsigned term=0;term<3;++term) {
+      const int32_t product=int32_t(normal[term])*
+          signed_word(word(f,uint16_t(0x0120u+6u*term+2u*axis)));
+      sum=uint16_t(sum+uint16_t(uint32_t(product)>>15));
+    }
+    dots[axis]=signed_word(sum);
+  }
+  const bool y_negative=dots[1]<0;
+  if (!y_negative) dots[1]=signed_word(uint16_t(0u-uint16_t(dots[1])));
+  const int16_t expansion=byte_signed(word(f,0x0048));
+  int16_t translation[3];
+  for (unsigned axis=0;axis<3;++axis) {
+    const int32_t product=byte_signed(uint16_t(dots[axis]))*expansion;
+    const int32_t quarter=product>=0?product/4:-((-product+3)/4);
+    translation[axis]=signed_word(uint16_t(word(f,uint16_t(0x0026u+2u*axis))+quarter));
+  }
+  if (!superfx_semantic_timing_expand_prepare(timing,back,y_negative,
+        j.material_steps.data(),uint32_t(j.material_steps.size()),&j.source_material))
+    return false;
+  store(j.out,0x0042,0);
+  store(j.out,0x0062,uint16_t(translation[0]));
+  store(j.out,0x002c,uint16_t(translation[1]));
+  store(j.out,0x002e,uint16_t(translation[2]));
+  store(j.out,0x0138,0);store(j.out,0x0040,input.count);
+  j.source_material.kind=kSuperFxMaterialFlat;
+  j.source_material.colr=f->colr;j.source_material.por=f->por;
+  input.attributes=0;input.result_count=input.count;input.aggregate_outcode=0;
+  const uint16_t first=uint16_t(j.active_face->command_address+6u);
+  uint16_t destination=0x0982;
+  for (unsigned i=0;i<input.count;++i) {
+    const unsigned selected=back?input.count-1u-i:i;
+    const uint8_t index=image_byte(j,uint8_t(word(f,0x001c)),uint16_t(first+selected));
+    if (index!=j.active_face->vertex_indices[selected]) return false;
+    const uint16_t source=uint16_t(0x05c2u+6u*index);
+    SuperFxProjectPointTimingInput point{};
+    point.x=signed_word(uint16_t(word(f,source)+translation[0]));
+    point.y=signed_word(uint16_t(word(f,uint16_t(source+2u))+translation[1]));
+    point.z=signed_word(uint16_t(word(f,uint16_t(source+4u))+translation[2]));
+    point.vanish_x=signed_word(word(f,0x0034));point.vanish_y=signed_word(word(f,0x0036));
+    point.left=signed_word(word(f,0x0038));point.right=signed_word(word(f,0x003a));
+    point.top=signed_word(word(f,0x003c));point.bottom=signed_word(word(f,0x003e));
+    point.return_address=back?0x8f76:0x8ef9;
+    SuperFxStarFoxProjectedPoint projected;
+    const SuperFxStarFoxProjectionBounds bounds={point.left,point.right,point.top,point.bottom};
+    if (!superfx_starfox_project_point({point.x,point.y,point.z},point.vanish_x,
+          point.vanish_y,&bounds,&projected) ||
+        !superfx_semantic_timing_expand_point(timing,back,&point,i+1u==input.count))
+      return false;
+    /* The original projection pushes and pops its link at this exact live
+     * stack address; keeping that observable write does not retain ISA. */
+    store(j.out,f->r[10].data,point.return_address);
+    f->r[11].data=point.return_address;
+    store(j.out,destination,uint16_t(projected.x));
+    store(j.out,uint16_t(destination+2u),uint16_t(projected.y));
+    destination=uint16_t(destination+4u);
+    input.aggregate_outcode=uint16_t(word(f,0x0138)|projected.packed_outcode);
+    store(j.out,0x0138,input.aggregate_outcode);
+    store(j.out,0x0040,uint16_t(input.count-i-1u));
+  }
+  f->r[14].data=uint16_t(first+input.count);
+  store(j.out,0x001a,f->r[14].data);
+  return superfx_semantic_timing_face_finish(timing,&input,face_body_operation,&j);
+}
+static bool face_body_operation(void *context,SuperFxSemanticTiming *timing,
     SuperFxFaceBodySemanticStage stage,SuperFxFaceBodyTimingInput *input) {
   auto& j=*static_cast<ObjectJob*>(context);
   if (stage==kSuperFxFaceMaterial904F) {
@@ -341,21 +442,30 @@ static bool face_body_operation(void *context,SuperFxSemanticTiming *timing,
         uint32_t(j.material_steps.size()),&j.source_material,0x8d59);
   }
   if (stage==kSuperFxFaceRasterA66B) {
-    if (input->attributes) {
-      j.failure=input->attributes==0xffffu?kSuperFxRasterTexture:kSuperFxRasterSmooth;
-      return false; // whole invocation; never publish a partial native frame.
-    }
     store(j.out,0x008e,j.out->core->r[10].data);j.out->core->rombr=0;
-    if (!draw_projected(j,*input)) return false;
     bool ok=false;
-    if (!input->attributes && input->result_count>=3u)
+    if (input->attributes && input->result_count!=2u) {
+      ok=superfx_semantic_raster_attributes(j.out,timing,input->result_count);
+    } else if (!draw_projected(j,*input)) return false;
+    else if (input->result_count!=2u)
       ok=superfx_semantic_timing_raster_solid_polygon(timing,j.raster_points.data(),
           uint32_t(j.raster_points.size()),j.rows.data(),uint32_t(j.rows.size()));
-    else if (!input->attributes && input->result_count==2u)
-      ok=superfx_semantic_timing_raster_solid_line(timing,j.raster_points.data());
+    else if (input->result_count==2u)
+      ok=superfx_semantic_timing_raster_solid_line(timing,j.raster_points.data(),input->attributes!=0);
     // Attribute kernels are separate whole operations, never assigned
     // the polygon cost or inferred from final visible-pixel counts.
-    if (!ok) {j.failure=kSuperFxRasterFaceTiming;return false;}
+    if (!ok) {
+      static bool reported=false;
+      if (!reported) {
+        std::fprintf(stderr,"[superfx-native] face raster incomplete: shape=%04x "
+            "face=%06x count=%u attributes=%04x points=%u rows=%u\n",
+            unsigned(j.object->selected_shape),unsigned(j.active_face->command_address),
+            unsigned(input->result_count),unsigned(input->attributes),
+            unsigned(j.raster_points.size()),unsigned(j.rows.size()));
+        reported=true;
+      }
+      j.failure=kSuperFxRasterFaceTiming;return false;
+    }
     j.out->core->rombr=input->shape_bank;
     j.out->core->r[10].data=word(j.out->core,0x008e);
     j.out->core->r[14].data=word(j.out->core,0x001a);
@@ -383,9 +493,8 @@ static bool face_body_operation(void *context,SuperFxSemanticTiming *timing,
                                            uint32_t(j.attr_edges.size()))) return false;
     input->result_count=j.attr_summary.returned_count;return true;
   }
-  // Each selected expanded body is mandatory. Missing algebra is not priced
-  // from host rendering events or treated as zero.
-  j.failure=stage==kSuperFxFaceExpanded8ECE?kSuperFxRasterExpanded:kSuperFxRasterFaceTiming;
+  if (stage==kSuperFxFaceExpanded8ECE) return expanded_face(j,timing,*input,false);
+  j.failure=kSuperFxRasterFaceTiming;
   return false;
 }
 struct FaceGroup {
@@ -396,7 +505,6 @@ static bool face_operation(void *context,SuperFxSemanticTiming *timing,
     SuperFxFaceSemanticStage stage,uint32_t index,SuperFxFaceTimingInput *input) {
   auto& group=*static_cast<FaceGroup*>(context);auto& j=*group.job;
   if (index>=group.faces.size()) return false;
-  if (stage==kSuperFxFaceBackExpansion) {j.failure=kSuperFxRasterExpanded;return false;}
   j.active_face=group.faces[index];
   auto *f=j.out->core;
   if (stage==kSuperFxFaceBegin) {
@@ -410,6 +518,7 @@ static bool face_operation(void *context,SuperFxSemanticTiming *timing,
   SuperFxFaceBodyTimingInput body{};
   body.count=input->count&63u;body.expansion=input->expansion;
   body.shape_bank=uint8_t(word(f,0x001c));
+  if (stage==kSuperFxFaceBackExpansion) return expanded_face(j,timing,body,true);
   return superfx_semantic_timing_face_body(timing,stage==kSuperFxFaceLine,
       &body,face_body_operation,&j);
 }
@@ -553,6 +662,13 @@ static bool point_face_streams(void *context,SuperFxSemanticTiming *timing,
       if (!superfx_semantic_timing_shape_return(timing,0x8ebc)) return false;
       return pop_stream_marker(j); // plain pop, deliberately no RPIX.
     }
+    static bool reported_command=false;
+    if (!reported_command) {
+      std::fprintf(stderr,"[superfx-native] selected face command incomplete: "
+          "shape=%04x address=%06x opcode=%02x\n",
+          unsigned(j.object->selected_shape),unsigned(command.address),unsigned(command.opcode));
+      reported_command=true;
+    }
     j.failure=kSuperFxRasterFaceTiming;return false;
   }
   return false;
@@ -563,9 +679,23 @@ extern "C" bool superfx_starfox_raster_object(void *raster_data,
     SuperFxSemanticOutput *out,SuperFxSemanticTiming *timing,
     SuperFxViewSemanticStage stage,const SuperFxStarFoxObject *object) {
   auto *raster=static_cast<SuperFxStarFoxRaster*>(raster_data);
-  if (!raster || !raster->lookup || !out || !out->core || !timing || !object ||
-      stage!=kSuperFxViewShape || object->service_pc!=0x8456)
+  if (!raster || !raster->lookup || !out || !out->core || !timing || !object)
     return decline(raster,kSuperFxRasterUnsupportedService);
+  if (stage!=kSuperFxViewShape || object->service_pc!=0x8456) {
+    raster->last_decline=kSuperFxRasterUnsupportedService;
+    if (superfx_starfox_aux_object(raster,out,timing,stage,object)) {
+      raster->last_decline=kSuperFxRasterReady;return true;
+    }
+    static bool reported_service=false;
+    if (!reported_service) {
+      std::fprintf(stderr,"[superfx-native] selected service stage=%u pc=%04x "
+          "record=%04x shape=%04x flags=%02x\n",unsigned(stage),
+          unsigned(object->service_pc),unsigned(object->address),
+          unsigned(object->shape),unsigned(object->flags));
+      reported_service=true;
+    }
+    return decline(raster,raster->last_decline);
+  }
   auto *f=out->core;
   /* This supported output contract is the original4bpp224x192 column bitmap
    * at2C00, with inclusive clip maxima223/191 rather than dimensions224/192.

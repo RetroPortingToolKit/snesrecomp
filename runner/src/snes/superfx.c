@@ -335,7 +335,7 @@ static void reset_prefix(SuperFx *f) {
 static void step_clocks(SuperFx *f, unsigned clocks);
 static void job_start(SuperFx *f);
 static void job_stop(SuperFx *f);
-static uint8_t gsu_read(SuperFx *f, uint32_t address);
+static uint8_t gsu_read(const SuperFx *f, uint32_t address);
 static void gsu_write(SuperFx *f, uint32_t address, uint8_t data);
 
 static void step_clocks(SuperFx *f, unsigned clocks) {
@@ -357,7 +357,7 @@ static void step_clocks(SuperFx *f, unsigned clocks) {
   f->clock_credit -= clocks;
 }
 
-static uint8_t gsu_read(SuperFx *f, uint32_t a) {
+static uint8_t gsu_read(const SuperFx *f, uint32_t a) {
   if ((a & 0xc00000u) == 0) {
     uint32_t p = (((a & 0x3f0000u) >> 1) | (a & 0x7fffu)) & f->rom_mask;
     return f->rom[p];
@@ -367,6 +367,10 @@ static uint8_t gsu_read(SuperFx *f, uint32_t a) {
   if ((a & 0xfe0000u) == 0x700000u)
     return f->ram[a & f->ram_mask];
   return 0;
+}
+
+uint8_t superfx_semantic_read8(const SuperFx *f, uint32_t address) {
+  return f ? gsu_read(f, address) : 0;
 }
 
 static void gsu_write(SuperFx *f, uint32_t a, uint8_t v) {

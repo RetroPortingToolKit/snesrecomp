@@ -399,6 +399,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_semantic_timing.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_render.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_aux.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_dots.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_hud.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_geometry.c
