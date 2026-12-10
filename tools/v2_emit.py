@@ -314,7 +314,7 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
         from image_overlay import verified_overlay_image
         rom, overlay_fingerprints = verified_overlay_image(
             rom, zip(args.image_overlay, args.image_overlay_sha256))
-        set_rom_mapping(detect_rom_mapping(rom))
+        set_rom_mapping(detect_rom_mapping(rom), len(rom))
     else:
         if args.image_overlay_sha256 or args.image_original_sha256:
             raise ValueError('image identity guards require an overlay')

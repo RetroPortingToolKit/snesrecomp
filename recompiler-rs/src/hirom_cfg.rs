@@ -1,10 +1,15 @@
 //! Authored contracts shared by physical HiROM aliases; every execution bank
 //! remains a separate analysis context. Mirrors v2/hirom_cfg.py.
 use crate::cfg::BankCfg;
-use crate::rom::hirom_bank_aliases;
+use crate::rom::{physical_bank_aliases, RomMapping};
 use std::collections::HashSet;
 
 pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
+    expand_for_mapping(cfgs, RomMapping::HiRom)
+}
+
+pub fn expand_for_mapping(cfgs: Vec<BankCfg>, mapping: RomMapping) -> Vec<BankCfg> {
+    let hirom_bank_aliases = |bank, addr| physical_bank_aliases(mapping, bank, addr);
     let explicit_exits: HashSet<_> = cfgs
         .iter()
         .flat_map(|c| c.exit_mx_at.iter().map(|&(b, pc, _, _)| (b, pc)))
@@ -198,6 +203,7 @@ pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
 mod tests {
     use super::*;
     use crate::cfg::parse_bank_cfg;
+    use crate::rom::hirom_bank_aliases;
     use crate::rom::{execution_mirror_bank, RomMapping};
 
     #[test]

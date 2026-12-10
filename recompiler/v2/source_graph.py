@@ -20,8 +20,8 @@ def program_facts(image, image_size, native):
     from snes65816 import detect_rom_mapping
     mapping = native.get('program_facts', {}).get('mapping') or detect_rom_mapping(image)
     tag = str(mapping).lower().replace('_', '')
-    mapping_id = {'lorom': 0, 'hirom': 1, 'sdd1exlorom': 2, 'sa1': 3}[tag]
-    base = 0xffe0 if mapping_id == 1 else 0x7fe0
+    mapping_id = {'lorom': 0, 'hirom': 1, 'sdd1exlorom': 2, 'sa1': 3, 'exhirom': 4}[tag]
+    base = {1: 0xffe0, 4: 0x40ffe0}.get(mapping_id, 0x7fe0)
     vectors = []
     for relative in (0x1c, 0x0a, 0x0e, 0x1a, 0x1e):
         at = base + relative

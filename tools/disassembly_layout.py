@@ -51,9 +51,9 @@ def materialize(rom, layout):
     if type(layout.get("probe_entry_modes")) is not bool:
         raise ValueError("disassembly layout requires boolean probe_entry_modes")
     mapping = detect_rom_mapping(rom)
-    if mapping not in ("lorom", "hirom"):
-        raise ValueError("disassembly layout requires a standard LoROM or HiROM image")
-    set_rom_mapping(mapping)
+    if mapping not in ("lorom", "hirom", "exhirom"):
+        raise ValueError("disassembly layout requires a plain LoROM, HiROM or ExHiROM image")
+    set_rom_mapping(mapping, len(rom))
     instructions = []
     for address, length in layout["instructions"]:
         address = int(address, 0) if isinstance(address, str) else address
