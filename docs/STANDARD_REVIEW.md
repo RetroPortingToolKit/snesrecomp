@@ -23,9 +23,13 @@ schedule, legacy controller overrides and latched local buttons before live
 input resumes. It preserves normal recording and mod choices. Local preparation,
 pause and resume are refused during netplay.
 
+The supplied review profile owns config.ini and native save roots. Ordinary
+player settings and saves are not used.
+
 Presented PNG capture reads the complete main client. OpenGL observes its
 swapped front buffer; SDL re-presents the retained texture with the same
 rectangles and reads before swap. Neither capture executes a guest frame or
-captures the desktop. Secondary player windows are outside this single-session
-capture capability. PNG encoding, protocol parsing, transport and endpoint
+captures the desktop. Titles declaring secondary player windows advertise no
+automatic capture; those pictures remain manual, so a partial main-window image
+is never presented as a complete capture. PNG encoding, protocol parsing, transport and endpoint
 publication stay in the shared component.

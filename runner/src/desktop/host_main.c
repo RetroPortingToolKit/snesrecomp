@@ -3534,7 +3534,10 @@ static bool StandardReviewBegin(unsigned *frame,bool *running) {
   config.prepare="in_process";config.restart="relaunch_owner_play";
   config.status=StandardReviewStatus;config.prepare_case=StandardReviewPrepare;
   config.pause=StandardReviewPause;config.resume=StandardReviewResume;
-  config.capture_png=StandardReviewCapture;config.request_quit=StandardReviewQuit;
+  /* A title with secondary player views must not receive a partial picture
+   * advertised as the complete presented composition. Keep capture manual. */
+  config.capture_png=g_game->secondary_view?NULL:StandardReviewCapture;
+  config.request_quit=StandardReviewQuit;
   char error[1024];g_standard_review=recomp_review_create_from_env(&config,error,sizeof error);
   if(!g_standard_review&&error[0]){fprintf(stderr,"[review] %s\n",error);return false;}
   if(g_standard_review){g_paused=true;g_review_pending=1;g_review_scene="pending";}
