@@ -569,9 +569,10 @@ extern "C" bool superfx_starfox_raster_object(void *raster_data,
   auto *f=out->core;
   /* This supported output contract is the original4bpp224x192 column bitmap
    * at2C00, with inclusive clip maxima223/191 rather than dimensions224/192.
+   * Its SCMR uses MD1 (4bpp) and HT2 (192-line column layout).
    * A different format/layout is a specific unimplemented observer
    * contract; ordinary RAM and loaded-image data modifications remain valid. */
-  if (f->rambr!=0 || f->scbr!=11 || (f->scmr&0x27u)!=0x22u ||
+  if (f->rambr!=0 || f->scbr!=11 || (f->scmr&0x27u)!=0x21u ||
       word(f,0x0038)!=0 || word(f,0x003a)!=223 || word(f,0x003c)!=0 ||
       word(f,0x003e)!=191) return decline(raster,kSuperFxRasterTargetLayout,f);
   try {
