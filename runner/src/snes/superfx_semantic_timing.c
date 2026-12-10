@@ -2,6 +2,8 @@
 #include "superfx_starfox_hud.h"
 #include "superfx_starfox_geometry.h"
 #include "superfx_starfox_material.h"
+#include "superfx_starfox_clip3d.h"
+#include "superfx_starfox_clip_attr.h"
 
 #include <limits.h>
 #include <string.h>
@@ -26,7 +28,7 @@ static bool matrix_code_uncached(const SuperFxSemanticTiming *t,
                                  uint16_t first, uint16_t last) {
   const uint16_t a = (uint16_t)(first - t->cbr);
   const uint16_t b = (uint16_t)(last - t->cbr);
-  /* Each bounded footprint is shorter than512bytes and does not wrapPC.
+  /* Each bounded footprint does not wrapPC.
    * a>b means this span crossed the start of the current cache window. */
   return a >= 512u && b >= 512u && a <= b;
 }
@@ -545,6 +547,312 @@ bool superfx_semantic_timing_material(
   t->colr = m->colr;
   t->por = m->por;
   if (!fetch_span(t, return_pc, 1)) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+/* Include superfx_starfox_clip3d.h. Whole original9728 geometry controller;
+ * selected source copies/edges/projections are chronological whole semantic
+ * operations. No ISA or asset stream is interpreted by this timing model.
+ * UNBUILT source proposal; outputs are generated separately on live RAM. */
+static bool clip3d_load(SuperFxSemanticTiming *t, uint16_t base, bool increment) {
+  return fetch_span(t, (uint16_t)(base + 1u), 2) &&
+      advance(t, t->ram_wait) &&
+      (!increment || fetch_span(t, (uint16_t)(base + 3u), 2));
+}
+
+static bool clip3d_store_point(SuperFxSemanticTiming *t, uint16_t base) {
+  /* Three source FROM/STW/INC/INC words, with real pending serialization. */
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    const uint16_t at = (uint16_t)(base + 4u * axis);
+    if (!fetch_span(t, (uint16_t)(at + 1u), 2) || !publish_word(t) ||
+        !fetch_span(t, (uint16_t)(at + 3u), 2)) return false;
+  }
+  return true;
+}
+
+static bool clip3d_count(SuperFxSemanticTiming *t, uint16_t base) {
+  return fetch_span(t, (uint16_t)(base + 1u), 3) &&
+      advance(t, t->ram_wait) &&
+      fetch_span(t, (uint16_t)(base + 4u), 2) && publish_word(t);
+}
+
+static bool clip3d_jump(SuperFxSemanticTiming *t, uint16_t base, uint16_t target) {
+  return fetch_span(t, (uint16_t)(base + 1u), 3) && fetch_span(t, target, 1);
+}
+
+static bool clip3d_line_call(SuperFxSemanticTiming *t, uint16_t link,
+                             const SuperFxStarFoxLineClip3d *line) {
+  SuperFxCameraWordPoint points[2] = {
+    {line->before[0].x, line->before[0].y, line->before[0].z},
+    {line->before[1].x, line->before[1].y, line->before[1].z}
+  };
+  int status;
+  return fetch_span(t, (uint16_t)(link + 1u), 4) &&
+      fetch_span(t, 0x966b, 1) &&
+      superfx_semantic_timing_clip_line3d(t, points,
+                                         (uint16_t)(link + 5u), &status) &&
+      status == line->status;
+}
+
+static bool clip3d_return(SuperFxSemanticTiming *t, bool zero) {
+  if (zero) return fetch_span(t, 0x9886, 5) && advance(t, t->ram_wait) &&
+                   fetch_span(t, 0x8e6b, 1);
+  return fetch_span(t, 0x987d, 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0x9881, 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0x8e6b, 1);
+}
+
+bool superfx_semantic_timing_clip3d(SuperFxSemanticTiming *t,
+                                   const SuperFxStarFoxClip3d *c) {
+  if (!t || !t->valid || t->pbr != 1 || !c || c->source_count < 2u ||
+      c->source_count > kSuperFxClip3dMaxSourcePoints ||
+      c->clipped_count > kSuperFxClip3dMaxOutputPoints ||
+      c->line != (c->source_count == 2u) ||
+      c->edge_count != (c->line ? 1u : c->source_count) ||
+      c->project_count > c->clipped_count) return false;
+  if (!fetch_span(t, 0x9729, 2) || !publish_word(t) ||
+      !fetch_span(t, 0x972b, 7) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x9732, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x9735, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x9738, 7)) goto incomplete;
+  const uint64_t multiply = (t->cfgr & 0x20u) ? 0u : cache_cost(t);
+  for (uint16_t i = 0; i < c->source_count; ++i) {
+    if (!fetch_span(t, 0x973f, 1) || !advance(t, t->rom_wait) ||
+        !fetch_span(t, 0x9740, 1)) goto incomplete;
+    t->rom_wait = bus_cost(t);
+    if (!fetch_span(t, 0x9741, 2) || !advance(t, multiply) ||
+        !fetch_span(t, 0x9743, 6) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x9749, 4) || !publish_word(t) ||
+        !fetch_span(t, 0x974d, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x9750, 4) || !publish_word(t) ||
+        !fetch_span(t, 0x9754, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x9757, 2) || !publish_word(t) ||
+        !fetch_span(t, 0x9759, 2) ||
+        !fetch_span(t, i + 1u == c->source_count ? 0x975b : 0x973e, 1))
+      goto incomplete;
+  }
+  if (!fetch_span(t, 0x975c, 6) || !publish_word(t) ||
+      !fetch_span(t, 0x9762, 11) ||
+      !fetch_span(t, c->line ? 0x976d : 0x97a9, 1)) goto incomplete;
+  if (c->line) {
+    const SuperFxStarFoxClip3dEdge *e = &c->edges[0];
+    if (!e->called || c->clipped_count != 2u || c->project_count != 2u)
+      goto incomplete;
+    for (unsigned word = 0; word < 6; ++word)
+      if (!clip3d_load(t, (uint16_t)(0x976du + 4u * word), word != 5u))
+        goto incomplete;
+    if (!clip3d_line_call(t, 0x9783, &e->line)) goto incomplete;
+    for (unsigned word = 0; word < 6; ++word) {
+      const uint16_t at = (uint16_t)(0x9788u + 4u * word);
+      if (!fetch_span(t, (uint16_t)(at + 1u), 2) || !publish_word(t) ||
+          !fetch_span(t, (uint16_t)(at + 3u), 2)) goto incomplete;
+    }
+    if (!fetch_span(t, 0x97a1, 4) || !publish_word(t) ||
+        !clip3d_jump(t, 0x97a5, 0x983b)) goto incomplete;
+  } else {
+    for (uint16_t i = 0; i < c->edge_count; ++i) {
+      const SuperFxStarFoxClip3dEdge *e = &c->edges[i];
+      const bool first = e->line.before[0].z < 0;
+      const bool second = e->line.before[1].z < 0;
+      if (e->wrapped != (i + 1u == c->edge_count) ||
+          e->called != (first != second)) goto incomplete;
+      for (unsigned axis = 0; axis < 3; ++axis)
+        if (!clip3d_load(t, (uint16_t)(0x97a9u + 4u * axis), true)) goto incomplete;
+      if (!fetch_span(t, 0x97b6, 5) ||
+          !fetch_span(t, e->wrapped ? 0x97bb : 0x97be, 1) ||
+          (e->wrapped && !fetch_span(t, 0x97bc, 3))) goto incomplete;
+      for (unsigned axis = 0; axis < 3; ++axis)
+        if (!clip3d_load(t, (uint16_t)(0x97beu + 4u * axis), axis != 2u))
+          goto incomplete;
+      if (!fetch_span(t, 0x97c9, 7) ||
+          !fetch_span(t, first && second ? 0x97d0 : 0x97d4, 1)) goto incomplete;
+      if (first && second) {
+        if (!clip3d_jump(t, 0x97d0, 0x9827)) goto incomplete;
+      } else {
+        if (!fetch_span(t, 0x97d5, 4) ||
+            !fetch_span(t, first ? 0x97d9 : 0x97dd, 1)) goto incomplete;
+        if (first) {
+          if (!clip3d_jump(t, 0x97d9, 0x9811) ||
+              !clip3d_line_call(t, 0x9811, &e->line) ||
+              !clip3d_store_point(t, 0x9816) || !clip3d_count(t, 0x9822))
+            goto incomplete;
+        } else {
+          if (!clip3d_store_point(t, 0x97dd) || !clip3d_count(t, 0x97e9) ||
+              !fetch_span(t, 0x97ef, 4) ||
+              !fetch_span(t, second ? 0x97f7 : 0x97f3, 1)) goto incomplete;
+          if (second) {
+            if (!clip3d_line_call(t, 0x97f7, &e->line) ||
+                !clip3d_store_point(t, 0x97fc) || !clip3d_count(t, 0x9808) ||
+                !clip3d_jump(t, 0x980d, 0x9827)) goto incomplete;
+          } else if (!clip3d_jump(t, 0x97f3, 0x9827)) goto incomplete;
+        }
+      }
+      const bool last = i + 1u == c->edge_count;
+      if (!fetch_span(t, 0x9828, 3) ||
+          !fetch_span(t, last ? 0x982f : 0x982b, 1) ||
+          (!last && !clip3d_jump(t, 0x982b, 0x97a9))) goto incomplete;
+    }
+    if (!fetch_span(t, 0x9830, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x9833, 4) ||
+        !fetch_span(t, c->clipped_count >= 3u ? 0x983b : 0x9837, 1))
+      goto incomplete;
+    if (c->clipped_count < 3u) {
+      if (c->project_count || c->returned_count ||
+          !clip3d_jump(t, 0x9837, 0x9885) || !clip3d_return(t, true))
+        goto incomplete;
+      return true;
+    }
+  }
+  if (c->project_count != c->clipped_count ||
+      !fetch_span(t, 0x983c, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x983f, 6) || !publish_word(t) ||
+      !fetch_span(t, 0x9845, 6)) goto incomplete;
+  for (uint16_t i = 0; i < c->project_count; ++i) {
+    const SuperFxStarFoxClip3dProjection *p = &c->projections[i];
+    for (unsigned axis = 0; axis < 3; ++axis)
+      if (!clip3d_load(t, (uint16_t)(0x984au + 4u * axis), true)) goto incomplete;
+    const SuperFxProjectPointTimingInput input = {
+      p->camera.x, p->camera.y, p->camera.z, p->vanish_x, p->vanish_y,
+      p->bounds.left, p->bounds.right, p->bounds.top, p->bounds.bottom, 0x985b
+    };
+    if (!fetch_span(t, 0x9857, 4) || !fetch_span(t, 0x9263, 1) ||
+        !superfx_semantic_timing_project_point(t, &input)) goto incomplete;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+      const uint16_t at = (uint16_t)(0x985bu + 4u * axis);
+      if (!fetch_span(t, (uint16_t)(at + 1u), 2) || !publish_word(t) ||
+          !fetch_span(t, (uint16_t)(at + 3u), 2)) goto incomplete;
+    }
+    if (!fetch_span(t, 0x9864, 3) || !advance(t, t->ram_wait) ||
+        !fetch_span(t, 0x9867, 2) || !publish_word(t) ||
+        !fetch_span(t, 0x9869, 3) ||
+        !fetch_span(t, i + 1u == c->project_count ? 0x986c : 0x984a, 1))
+      goto incomplete;
+  }
+  const bool accepted = (c->aggregate_outcode & 0x0f00u) == 0x0f00u;
+  if (c->returned_count != (accepted ? c->clipped_count : 0) ||
+      !fetch_span(t, 0x986d, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0x9870, 8) ||
+      !fetch_span(t, accepted ? 0x987c : 0x9878, 1) ||
+      (!accepted && !clip3d_jump(t, 0x9878, 0x9885)) ||
+      !clip3d_return(t, !accepted)) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+/* Include superfx_starfox_clip_attr.h. Whole original XYUV clip operation.
+ * All four retail planes are enabled. Declared reference conditional source
+ * is insufficient here; actual988B..9D39 bytes supply these closed forms.
+ * UNBUILT source model, no ISA/data parser and no per-instruction walk. */
+bool superfx_semantic_timing_clip_attr(
+    SuperFxSemanticTiming *t, const SuperFxStarFoxAttrClipSummary *c,
+    const SuperFxStarFoxAttrClipEdge *edges, uint32_t edge_count) {
+  if (!t || !t->valid || t->pbr != 1 || !c || c->source_count > 63u ||
+      c->phase_count > 4u || (edge_count && !edges) ||
+      !matrix_code_uncached(t, 0x988b, 0x9d39)) return false;
+  uint64_t bytes, stores, byte_products = 0, long_products = 0, divisions = 0;
+  if (c->source_count < 3u) {
+    if (c->phase_count || edge_count || c->returned_count) return false;
+    /* Source push4, count test7, zero-branch4 and SUB0/POP/NOP6. */
+    bytes = 21; stores = 1;
+  } else {
+    if (!c->phase_count) return false;
+    /* Source push/count test11, then total-count publication3. */
+    bytes = 14; stores = 2;
+    uint32_t next_edge = 0;
+    uint16_t input_count = c->source_count;
+    for (unsigned plane = 0; plane < c->phase_count; ++plane) {
+      const SuperFxStarFoxAttrClipPhase *p = &c->phases[plane];
+      if (p->input_count != input_count || p->first_edge != next_edge ||
+          p->edge_count != input_count || p->first_edge > edge_count ||
+          p->edge_count > edge_count - p->first_edge) return false;
+      /* First plane setup46; later setup48 includes restoration ADD#3.
+       * SMS remaining +four-word closing-first-record copy =5stores.
+       * Tail offset uses signed8(countlow)*8; its ONE original product runs
+       * regardless of whether this data address aliases previous records. */
+      bytes += plane ? 48u : 46u;
+      stores += 5u;
+      ++byte_products;
+      for (uint32_t i = 0; i < p->edge_count; ++i) {
+        const SuperFxStarFoxAttrClipEdge *e = &edges[p->first_edge + i];
+        if (e->plane != plane || e->emits_first != e->first_inside ||
+            e->intersects != (e->first_inside != e->second_inside)) return false;
+        /* Whole pair load20, low-plane two8-byte comparisons or high-plane
+         * two10-byte comparisons (each adds original SUB#1). Each inside
+         * endpoint takes a source four-byte long branch. Equality therefore
+         * stays inside the high plane, exactly as its actual output trace. */
+        bytes += (plane & 1u) ? 40u : 36u;
+        bytes += 4u * ((unsigned)e->first_inside + (unsigned)e->second_inside);
+        if (!e->first_inside && !e->second_inside) {
+          bytes += 9u; ++stores; /*decrementtotal5 +longbranch4*/
+        } else if (e->first_inside && e->second_inside) {
+          bytes += 23u; stores += 4u; /*whole original XYUV copy*/
+        } else {
+          if (e->first_inside) { bytes += 28u; stores += 5u; }
+          /* Whole vertical intersection98, horizontal105. Both perform
+           * three LMULT/divide operations. STW resets source prefixes, so
+           * X clipping publishes boundX then default R0=calculated Y.
+           * Horizontal also preserves divisor scratch0084 (one wordstore).
+           * Later U/V operands come from live reads AFTER XY publication. */
+          bytes += plane < 2u ? 98u : 105u;
+          stores += plane < 2u ? 4u : 5u;
+          long_products += 3u;
+          divisions += 3u;
+        }
+        bytes += 8u + (i + 1u == p->edge_count ? 0u : 4u);
+        ++stores; /*whole remaining-count decrement/branch tail*/
+      }
+      next_edge += p->edge_count;
+      bytes += 8u; /*whole final total-count SUB#3/BPL test*/
+      const bool last = plane + 1u == c->phase_count;
+      if (p->output_count < 3u) {
+        if (!last || c->returned_count) return false;
+        bytes += 10u; /*longbranch4 +SUB0/POP/NOP6*/
+      } else if (last) {
+        if (c->phase_count != 4u || c->returned_count != p->output_count)
+          return false;
+        bytes += 7u; /*restore ADD#3 two +POP/NOPfive*/
+      }
+      input_count = p->output_count;
+    }
+    if (next_edge != edge_count) return false;
+  }
+  const uint64_t d = bus_cost(t), h = cache_cost(t);
+  const uint64_t byte_multiply = (t->cfgr & 0x20u) ? 0u : h;
+  const uint64_t long_multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * h;
+  /* No outer CACHE, R14 write, PLOT or ROMB exists in this bounded routine.
+   * The whole outer footprint is uncached under the admitted entry CBR, and
+   * every called814D CACHE leaves8140, also disjoint from this footprint.
+   * Hence its work can be folded independently of the division sequence:
+   * each source wordstore addsd low->high serialization; the following
+   * uncached fetch retires its highbyte, before a read or another store.
+   * All stores retire before the next call/return. No RAM/ROM residual is
+   * hidden by this fold. Callee cache-line fills remain chronological below.
+   * Entry988B and each division's caller-return byte are already fetched
+   * outside the outer fold: subtract1+divisions, then price outer return. */
+  if (!advance(t, t->rom_wait) ||
+      !advance(t, (bytes - 1u - divisions + stores) * d +
+                   byte_products * byte_multiply + long_products * long_multiply))
+    goto incomplete;
+  t->rom_wait = t->ram_wait = 0;
+  static const uint16_t returns[4][3] = {
+    {0x993a, 0x9962, 0x9981}, {0x9a5e, 0x9a86, 0x9aa5},
+    {0x9b85, 0x9bac, 0x9bca}, {0x9cb0, 0x9cd7, 0x9cf5}
+  };
+  for (uint32_t i = 0; i < edge_count; ++i) {
+    const SuperFxStarFoxAttrClipEdge *e = &edges[i];
+    if (!e->intersects) continue;
+    for (unsigned component = 0; component < 3; ++component)
+      if (!fetch_span(t, 0x814d, 1) ||
+          !superfx_semantic_timing_divide_signed(t, e->numerator[component],
+                e->divisor[component], returns[e->plane][component]))
+        goto incomplete;
+  }
+  if (!fetch_span(t, 0x8e9c, 1)) goto incomplete;
   return true;
 incomplete:
   t->valid = false;
@@ -1790,19 +2098,18 @@ bool superfx_semantic_timing_grid(
   return true;
 }
 
-static int16_t midpoint_word(int16_t a, int16_t b) {
-  const int32_t sum = signed_word((uint16_t)a + (uint16_t)b);
-  /* Original ALT1/DIV2 is arithmetic halving, except -1 becomes0. */
-  if (sum == -1) return 0;
-  return (int16_t)(sum >= 0 ? sum / 2 : -((-sum + 1) / 2));
-}
-
 bool superfx_semantic_timing_clip_line3d(
     SuperFxSemanticTiming *t, SuperFxCameraWordPoint endpoints[2],
     uint16_t return_address, int *status) {
   if (!t || !t->valid || t->pbr != 1 || !endpoints || !status) return false;
-  const bool first_behind = endpoints[0].z < 0;
-  const bool second_behind = endpoints[1].z < 0;
+  SuperFxStarFoxPoint working[2] = {
+    {endpoints[0].x, endpoints[0].y, endpoints[0].z},
+    {endpoints[1].x, endpoints[1].y, endpoints[1].z},
+  };
+  SuperFxStarFoxLineClip3d line;
+  if (!superfx_starfox_clip_line3d(working, &line)) return false;
+  const bool first_behind = line.first_behind;
+  const bool second_behind = line.second_behind;
   if (!fetch_span(t, 0x966c, 1)) return false;
   rebase_cache(t, 0x9660);
   if (!fetch_span(t, 0x966d, 4) ||
@@ -1837,26 +2144,10 @@ bool superfx_semantic_timing_clip_line3d(
       !advance(t, t->ram_wait) || !advance(t, 3u * d + 2u * overlap)) return false;
   t->ram_wait = first_behind ? (uint32_t)d : 0;
 
-  SuperFxCameraWordPoint low = endpoints[first_behind ? 0 : 1];
-  SuperFxCameraWordPoint high = endpoints[first_behind ? 1 : 0];
-  SuperFxCameraWordPoint intersection;
-  uint64_t positive = 0, negative = 0;
-  /* This is the whole semantic geometric bisection, not original register
-   * execution. Opposite-sign Z keeps its sum representable; each nonzero
-   * midpoint strictly shrinks the interval, so signed16 input terminates. */
-  for (;;) {
-    intersection.x = midpoint_word(low.x, high.x);
-    intersection.y = midpoint_word(low.y, high.y);
-    intersection.z = midpoint_word(low.z, high.z);
-    if (!intersection.z) break;
-    if (intersection.z > 0) {
-      high = intersection;
-      ++positive;
-    } else {
-      low = intersection;
-      ++negative;
-    }
-  }
+  /* Shared whole geometric bisection supplies these semantic categories;
+   * output and timing cannot choose different original midpoint branches. */
+  const uint64_t positive = line.positive_midpoints;
+  const uint64_t negative = line.negative_midpoints;
 
   /* Closed-form line multiplicities:25fetches per nonterminal midpoint,
    * then the whole zero-midpoint/restore phase. No data buffer is issued
@@ -1876,8 +2167,10 @@ bool superfx_semantic_timing_clip_line3d(
         !fetch_line_count(t, 0x96d0, 14)) return false;
   }
   if (!advance(t, t->ram_wait) || !fetch_span(t, return_address, 1)) return false;
-  endpoints[first_behind ? 0 : 1] = intersection;
-  *status = 1;
+  for (unsigned i = 0; i < 2; ++i)
+    endpoints[i] = (SuperFxCameraWordPoint){line.after[i].x, line.after[i].y,
+                                           line.after[i].z};
+  *status = line.status;
   return true;
 }
 
@@ -2747,6 +3040,12 @@ bool superfx_semantic_timing_shape_command(SuperFxSemanticTiming *t,
   return true;
 }
 
+bool superfx_semantic_timing_shape_return(SuperFxSemanticTiming *t,
+                                          uint16_t return_pc) {
+  return t && t->valid && t->pbr == 1 && fetch_span(t, 0x86e8, 4) &&
+      advance(t, t->ram_wait) && fetch_span(t, return_pc, 1);
+}
+
 bool superfx_semantic_timing_visibilities(SuperFxSemanticTiming *t,
                                           bool onscreen, uint32_t count) {
   if (!t || !t->valid || t->pbr != 1 || !count || count > 65536u) return false;
@@ -2954,7 +3253,7 @@ static bool face_header(SuperFxSemanticTiming *t, bool terminal) {
 static bool face_callee(SuperFxSemanticTiming *t,
                          SuperFxFaceSemanticCallee *callee, void *context,
                          SuperFxFaceSemanticStage stage, uint32_t index,
-                         const SuperFxFaceTimingInput *face) {
+                         SuperFxFaceTimingInput *face) {
   const uint64_t before = t->clocks;
   return callee && callee(context, t, stage, index, face) && t->valid &&
       t->pbr == 1 && t->clocks > before;
@@ -2968,7 +3267,10 @@ bool superfx_semantic_timing_face_group(
       !(terminal & 0x80u)) return false;
   memset(end, 0, sizeof(*end));
   for (uint32_t i = 0; i < count; ++i) {
-    const SuperFxFaceTimingInput *face = &faces[i];
+    SuperFxFaceTimingInput current = faces[i];
+    SuperFxFaceTimingInput *face = &current;
+    if (!callee || !callee(context, NULL, kSuperFxFaceBegin, i, face))
+      goto incomplete;
     if ((face->count & 0x80u) || !face_header(t, false) ||
         !fetch_span(t, 0x8d21, 7) || !publish_word(t) ||
         !fetch_span(t, 0x8d28, 4)) goto incomplete;
@@ -3326,6 +3628,291 @@ bool superfx_semantic_timing_raster_solid_polygon(
   }
 complete_edges:
   if (used != row_count || !solid_exit(t)) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+typedef struct SolidLineTimingContext {
+  SuperFxSemanticTiming *timing;
+  bool x_major;
+  uint32_t index, count;
+} SolidLineTimingContext;
+
+static bool solid_line_point(void *context, uint8_t x, uint8_t y,
+                              bool minor_step) {
+  SolidLineTimingContext *c = context;
+  SuperFxSemanticTiming *t = c->timing;
+  const uint16_t start = c->x_major ? 0xa38b : 0xa3a3;
+  if (!fetch_span(t, (uint16_t)(start + 1u), 2) ||
+      !fetch_span(t, (uint16_t)(start + (minor_step ? 3u : 6u)), 1) ||
+      !plot_span(t, x, y, 1)) return false;
+  if (minor_step && !fetch_span(t, (uint16_t)(start + 4u), 3)) return false;
+  if (!fetch_span(t, (uint16_t)(start + 7u), 4) ||
+      !fetch_span(t, c->index + 1u == c->count
+                        ? (uint16_t)(start + 11u) : start, 1)) return false;
+  ++c->index;
+  return true;
+}
+
+bool superfx_semantic_timing_raster_solid_line(
+    SuperFxSemanticTiming *t, const SuperFxRasterPointTiming points[2]) {
+  if (!t || !t->valid || t->pbr != 1 || !points) return false;
+  uint16_t dx = (uint16_t)((uint16_t)points[1].x - (uint16_t)points[0].x);
+  uint16_t dy = (uint16_t)((uint16_t)points[1].y - (uint16_t)points[0].y);
+  const bool negative_x = (dx & 0x8000u) != 0, negative_y = (dy & 0x8000u) != 0;
+  if (negative_x) dx = (uint16_t)(0u - dx);
+  if (negative_y) dy = (uint16_t)(0u - dy);
+  const bool x_major = !((uint16_t)(dx - dy) & 0x8000u);
+  const uint16_t encoded_count = (uint16_t)((x_major ? dx : dy) + 1u);
+  if (!fetch_span(t, 0xa66c, 1)) goto incomplete;
+  rebase_cache(t, 0xa660);
+  if (!fetch_span(t, 0xa66d, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xa670, 4) || !fetch_span(t, 0xa678, 1) ||
+      !fetch_span(t, 0xa679, 4) || !fetch_span(t, 0xa67d, 1) ||
+      !fetch_span(t, 0xa67e, 3) || !fetch_span(t, 0xa355, 1) ||
+      !fetch_span(t, 0xa356, 1)) goto incomplete;
+  rebase_cache(t, 0xa350);
+  /* Load original0982word endpoints. The first read follows five fetches,
+   * enough to retire any legal incoming RAM request even with a hot cache. */
+  if (!fetch_span(t, 0xa357, 17) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xa368, 6) ||
+      !fetch_span(t, negative_x ? 0xa36e : 0xa373, 1) ||
+      (negative_x && !fetch_span(t, 0xa36f, 5)) ||
+      !fetch_span(t, 0xa374, 6) ||
+      !fetch_span(t, negative_y ? 0xa37a : 0xa37f, 1) ||
+      (negative_y && !fetch_span(t, 0xa37b, 5)) ||
+      !fetch_span(t, 0xa380, 4) ||
+      !fetch_span(t, x_major ? 0xa384 : 0xa39a, 1) ||
+      !fetch_span(t, x_major ? 0xa385 : 0xa39b, x_major ? 7u : 9u))
+    goto incomplete;
+  const SuperFxStarFoxHudLine line = {(uint16_t)points[0].x, (uint16_t)points[0].y,
+                                     (uint16_t)points[1].x, (uint16_t)points[1].y};
+  SolidLineTimingContext c = {t, x_major, 0, encoded_count ? encoded_count : 65536u};
+  if (!superfx_starfox_hud_line_points(&line, solid_line_point, &c) ||
+      c.index != c.count || !fetch_span(t, x_major ? 0xa397 : 0xa3af, 3) ||
+      !fetch_span(t, 0x8ead, 1)) goto incomplete;
+  return true;
+incomplete:
+  t->valid = false;
+  return false;
+}
+
+/* The solid clip caller has no CACHE. Its admitted source callers leave its
+ * entire code outside the cache window;814D changes CBR to8140, also outside
+ * both clip bodies. Code fetches there are d; the A350zero-exit pop tail is
+ * composed separately because a preceding line raster can cache it. Word stores
+ * add one d for low/high serialization; their following code fetch retires
+ * the high-byte request before a read/publication. Phase boundaries below
+ * are complete geometry operations, not an opcode timing stream. */
+static bool clip_solid_code(SuperFxSemanticTiming *t, uint32_t bytes,
+                             uint32_t stores, uint64_t products,
+                             bool pending_high) {
+  const uint32_t d = bus_cost(t);
+  if (!advance(t, t->rom_wait) ||
+      !advance(t, ((uint64_t)bytes + stores) * d + products)) return false;
+  t->rom_wait = 0;
+  t->ram_wait = pending_high ? d : 0;
+  return true;
+}
+
+typedef struct ClipSolidPlane {
+  uint16_t normal_return, reversed_return;
+} ClipSolidPlane;
+
+static bool clip_solid_read(const SuperFxClipSolidMemory *m, void *context,
+                             uint32_t address, uint16_t *value) {
+  return address <= 0xffffu && m->read_word(context, (uint16_t)address, value);
+}
+
+static bool clip_solid_store(const SuperFxClipSolidMemory *m, void *context,
+                              uint32_t address, uint16_t value) {
+  return address <= 0xffffu && m->store_word(context, (uint16_t)address, value);
+}
+
+static bool clip_solid_point(const SuperFxClipSolidMemory *m, void *context,
+                              uint32_t *address, uint16_t x, uint16_t y) {
+  if (*address > 0xfffcu || !clip_solid_store(m, context, *address, x) ||
+      !clip_solid_store(m, context, *address + 2u, y)) return false;
+  *address += 4u;
+  return true;
+}
+
+static bool clip_solid_count(const SuperFxClipSolidMemory *m, void *context,
+                              bool increment) {
+  uint16_t count;
+  return clip_solid_read(m, context, 0x0086, &count) &&
+      clip_solid_store(m, context, 0x0086,
+                       (uint16_t)(increment ? count + 1u : count - 1u));
+}
+
+static bool clip_solid_inside(uint16_t value, uint16_t boundary, bool high) {
+  /* Left/top use one signed comparison. Right/bottom execute SUBboundary,
+   * then SUB1 and BLT. That second flags update tests the SIGNED WRAPPED
+   * first difference <=0; equality is inside in the actual retail program. */
+  return high ? signed_word((uint16_t)(value - boundary)) <= 0
+              : signed_word(value) >= signed_word(boundary);
+}
+
+static bool clip_solid_quotient(int32_t numerator, int16_t divisor,
+                                uint16_t *result) {
+  const uint32_t n = numerator < 0 ? 0u - (uint32_t)numerator : (uint32_t)numerator;
+  const uint16_t d = magnitude_word(divisor);
+  if (d && (n >> 16) >= d) return false;
+  uint16_t q = d ? (uint16_t)(n / d) : 0xffffu;
+  if ((numerator < 0) != (divisor < 0)) q = (uint16_t)(0u - q);
+  *result = q;
+  return true;
+}
+
+static bool clip_solid_intersection(
+    SuperFxSemanticTiming *t, const SuperFxClipSolidMemory *m, void *context,
+    const ClipSolidPlane *phase, uint16_t bounds_address, bool vertical,
+    bool reverse, uint16_t ax, uint16_t ay, uint16_t bx, uint16_t by,
+    uint32_t *output) {
+  if (reverse) {
+    const uint16_t x = ax, y = ay;
+    ax = bx; ay = by; bx = x; by = y;
+  }
+  uint16_t boundary;
+  if (!clip_solid_read(m, context, bounds_address, &boundary)) return false;
+  const int16_t delta_axis = (int16_t)signed_word(vertical ?
+      (uint16_t)(bx - ax) : (uint16_t)(by - ay));
+  const int16_t delta_value = (int16_t)signed_word(vertical ?
+      (uint16_t)(by - ay) : (uint16_t)(bx - ax));
+  const int16_t distance = (int16_t)signed_word((uint16_t)(boundary -
+                                                   (vertical ? ax : ay)));
+  const int32_t numerator = (int32_t)distance * delta_value;
+  uint16_t quotient;
+  if (!clip_solid_quotient(numerator, delta_axis, &quotient)) return false;
+  const uint64_t multiply = ((t->cfgr & 0x20u) ? 3u : 7u) * cache_cost(t);
+  const uint16_t return_pc = reverse ? phase->reversed_return : phase->normal_return;
+  /* Vertical prefix18bytes; horizontal24 (delta exchange); an original
+   * outside->inside X edge adds12swapbytes. Final814D entry fetch is priced
+   * separately because the previous divide may have left it hot in cache. */
+  const uint32_t bytes = (vertical ? 18u : 24u) + (reverse ? 12u : 0u);
+  if (!clip_solid_code(t, bytes - 1u, 0, multiply, false) ||
+      !fetch_span(t, 0x814d, 1) ||
+      !superfx_semantic_timing_divide_signed(t, numerator, delta_axis, return_pc) ||
+      !clip_solid_read(m, context, bounds_address, &boundary)) return false;
+  const uint16_t value = (uint16_t)((vertical ? ay : ax) + quotient);
+  return clip_solid_point(m, context, output,
+                          vertical ? boundary : value, vertical ? value : boundary) &&
+      clip_solid_code(t, 16, 2, 0, false);
+}
+
+static bool clip_solid_return(SuperFxSemanticTiming *t,
+                               const SuperFxClipSolidMemory *m, void *context,
+                               uint16_t *stack, uint16_t expected, bool zero) {
+  uint16_t actual;
+  /* Zero exitA34F adds SUB0. A preceding source line raster can leaveCBR
+   * A350, so its five pop fetches are priced through the actual cache rather
+   * than incorrectly treating that tail as part of the uncached clip body. */
+  if (!(zero ? fetch_span(t, 0xa350, 5)
+             : clip_solid_code(t, 4, 0, 0, false)) ||
+      !advance(t, t->ram_wait)) return false;
+  *stack = (uint16_t)(*stack - 2u);
+  return clip_solid_read(m, context, *stack, &actual) && actual == expected &&
+      fetch_span(t, actual, 1);
+}
+
+bool superfx_semantic_timing_clip_solid(
+    SuperFxSemanticTiming *t, uint16_t count, uint16_t return_pc, uint16_t *stack,
+    const SuperFxClipSolidMemory *m, void *context, uint16_t *result) {
+  if (!t || !t->valid || t->pbr != 1 || t->rambr != 0 || count < 2u ||
+      !stack || !m || !m->read_word || !m->store_word || !result ||
+      return_pc != 0x8e8b || !matrix_code_uncached(t, 0xa010, 0xa34f)) return false;
+  *result = 0;
+  const bool line = signed_word((uint16_t)(count - 3u)) < 0;
+  if (line && !matrix_code_uncached(t, 0x9d3a, 0xa00f)) return false;
+  /* Complete source interpolation call/return phases. The only difference
+   * between the line hack and polygon X clipping is the latter's explicit
+   * outside->inside endpoint reversal. Y edges retain their first endpoint. */
+  static const ClipSolidPlane planes_by_kind[2][4] = {
+    {{0xa0cb,0xa087},{0xa1ac,0xa166},{0xa25f,0xa25f},{0xa318,0xa318}},
+    {{0x9db8,0x9db8},{0x9e6b,0x9e6b},{0x9f1e,0x9f1e},{0x9fd7,0x9fd7}},
+  };
+  const uint64_t byte_multiply = (t->cfgr & 0x20u) ? 0 : cache_cost(t);
+  if (!clip_solid_store(m, context, *stack, return_pc) ||
+      !clip_solid_code(t, 11, 1, 0, false)) goto incomplete;
+  *stack = (uint16_t)(*stack + 2u);
+  if (line && !clip_solid_code(t, 4, 0, 0, false)) goto incomplete;
+  if (!clip_solid_store(m, context, 0x0086, count) ||
+      !clip_solid_code(t, 3, 1, 0, true)) goto incomplete;
+  for (unsigned plane = 0; plane < 4; ++plane) {
+    const uint16_t input_base = (plane & 1u) ? 0x0a02 : 0x0982;
+    const uint16_t output_base = (plane & 1u) ? 0x0982 : 0x0a02;
+    if ((uint32_t)input_base + 4u * count + 2u > 0xfffeu) goto incomplete;
+    uint16_t first_x, first_y, closure_count;
+    if (!clip_solid_store(m, context, 0x0040, count) ||
+        !clip_solid_read(m, context, input_base, &first_x) ||
+        !clip_solid_read(m, context, input_base + 2u, &first_y) ||
+        !clip_solid_read(m, context, 0x0040, &closure_count)) goto incomplete;
+    /* Actual MULT#4 is signed8, including its source low-byte conversion. */
+    const int32_t signed_count = (uint8_t)closure_count < 128u
+        ? (uint8_t)closure_count : (int32_t)(uint8_t)closure_count - 256;
+    const uint16_t closure = (uint16_t)(input_base + signed_count * 4);
+    if (!clip_solid_store(m, context, closure, first_x) ||
+        !clip_solid_store(m, context, (uint16_t)(closure + 2u), first_y) ||
+        !clip_solid_code(t, 30, 3, byte_multiply, true)) goto incomplete;
+    const bool vertical = plane < 2u, high = (plane & 1u) != 0;
+    const uint16_t bounds_address = (uint16_t)(0x0038u + 2u * plane);
+    uint32_t output = output_base;
+    for (uint32_t i = 0; i < count; ++i) {
+      uint16_t ax, ay, bx, by, boundary;
+      const uint32_t input = input_base + 4u * i;
+      if (!clip_solid_read(m, context, input, &ax) ||
+          !clip_solid_read(m, context, input + 2u, &ay) ||
+          !clip_solid_read(m, context, input + 4u, &bx) ||
+          !clip_solid_read(m, context, input + 6u, &by) ||
+          !clip_solid_read(m, context, bounds_address, &boundary) ||
+          !clip_solid_code(t, high ? 27u : 25u, 0, 0, false)) goto incomplete;
+      const bool a_inside = clip_solid_inside(vertical ? ax : ay, boundary, high);
+      if (a_inside && !clip_solid_code(t, 4, 0, 0, false)) goto incomplete;
+      if (!clip_solid_read(m, context, bounds_address, &boundary) ||
+          !clip_solid_code(t, high ? 10u : 8u, 0, 0, false)) goto incomplete;
+      const bool b_inside = clip_solid_inside(vertical ? bx : by, boundary, high);
+      const bool reverse = !line && vertical && !a_inside && b_inside;
+      if (a_inside && b_inside) {
+        if (!clip_solid_code(t, 4, 0, 0, false) ||
+            !clip_solid_point(m, context, &output, ax, ay) ||
+            !clip_solid_code(t, 8, 2, 0, false)) goto incomplete;
+      } else if (!a_inside && !b_inside) {
+        if ((!line && vertical && !clip_solid_code(t, 4, 0, 0, false)) ||
+            !clip_solid_count(m, context, false) ||
+            !clip_solid_code(t, 9, 1, 0, false)) goto incomplete;
+      } else {
+        if (a_inside) {
+          if (!clip_solid_count(m, context, true) ||
+              !clip_solid_point(m, context, &output, ax, ay) ||
+              !clip_solid_code(t, 13, 3, 0, false)) goto incomplete;
+        } else if (!reverse && !clip_solid_code(t, 4, 0, 0, false)) goto incomplete;
+        if (!clip_solid_intersection(t, m, context, &planes_by_kind[line][plane],
+              bounds_address, vertical, reverse, ax, ay, bx, by, &output))
+          goto incomplete;
+      }
+      uint16_t remaining;
+      if (!clip_solid_read(m, context, 0x0040, &remaining)) goto incomplete;
+      remaining = (uint16_t)(remaining - 1u);
+      if (!clip_solid_store(m, context, 0x0040, remaining) ||
+          !clip_solid_code(t, 8, 1, 0, false) ||
+          (remaining && !clip_solid_code(t, 4, 0, 0, false)) ||
+          (remaining == 0) != (i + 1u == count)) goto incomplete;
+    }
+    if (!clip_solid_read(m, context, 0x0086, &count) ||
+        !clip_solid_code(t, 8, 0, 0, false)) goto incomplete;
+    const uint16_t minimum = line ? 2u : 3u;
+    if (signed_word((uint16_t)(count - minimum)) < 0) {
+      if (!clip_solid_code(t, 4, 0, 0, false) ||
+          !clip_solid_return(t, m, context, stack, return_pc, true)) goto incomplete;
+      return true;
+    }
+    if (!clip_solid_code(t, 2, 0, 0, false)) goto incomplete;
+  }
+  if ((line && !clip_solid_code(t, 2, 0, 0, false)) ||
+      !clip_solid_return(t, m, context, stack, return_pc, false)) goto incomplete;
+  *result = line ? 2u : count;
   return true;
 incomplete:
   t->valid = false;

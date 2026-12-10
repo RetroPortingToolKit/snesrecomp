@@ -186,6 +186,12 @@ bool superfx_semantic_timing_raster_solid_polygon(
     SuperFxSemanticTiming *timing, const SuperFxRasterPointTiming *points,
     uint32_t count, const SuperFxSolidRowTiming *rows, uint32_t row_count);
 
+/* Whole solid two-point rasterA66B ->A355 ->8EADprefetched with original
+ * RAM0042==0. Reuses the existing original integer line-point semantic
+ * producer; source branch/fetch and PLOT-cache work are composed separately. */
+bool superfx_semantic_timing_raster_solid_line(
+    SuperFxSemanticTiming *timing, const SuperFxRasterPointTiming points[2]);
+
 /* Whole retail approximate unsigned projection/clip division 9493..94B9.
  * Uses the semantic numerator/divisor, not a replay of its16 subtract steps.
  * The source halves both operands when either has its top bit set. For a
@@ -491,6 +497,12 @@ bool superfx_semantic_timing_finish_object(
 bool superfx_semantic_timing_shape_command(
     SuperFxSemanticTiming *timing, uint16_t consume_address, uint8_t command);
 
+/* Whole plain POP_PC86E7..86EB used by the actual data Quit commands.
+ * Entry86E7prefetched; actual callerprefetched. Output owns the real stack
+ * word/pop; this operation has no RPIX or other framebuffer flush. */
+bool superfx_semantic_timing_shape_return(
+    SuperFxSemanticTiming *timing, uint16_t return_address);
+
 /* Whole visibility-cache command30 at919A. onscreen is original0054 bit4000
  * at this phase; count is its actual LOOP count1..65536. Fullword body ends
  * 9208TO15prefetched; onscreenbyte body9253TO15prefetched. Caller then prices
@@ -506,6 +518,7 @@ typedef struct SuperFxFaceTimingInput {
 } SuperFxFaceTimingInput;
 
 typedef enum SuperFxFaceSemanticStage {
+  kSuperFxFaceBegin, /* input observation only; timing isNULL */
   kSuperFxFacePolygon, /* visible polygon8D51prefetched ->8D14prefetched */
   kSuperFxFaceLine,    /* line8D54prefetched ->8D14prefetched */
   kSuperFxFaceBackExpansion, /*8F3Aprefetched ->8D14prefetched */
@@ -513,7 +526,7 @@ typedef enum SuperFxFaceSemanticStage {
 
 typedef bool SuperFxFaceSemanticCallee(
     void *context, SuperFxSemanticTiming *timing, SuperFxFaceSemanticStage stage,
-    uint32_t index, const SuperFxFaceTimingInput *face);
+    uint32_t index, SuperFxFaceTimingInput *face);
 
 typedef struct SuperFxFaceGroupTimingEnd {
   bool returned; /* terminalFF popped original caller; otherwise next command */
@@ -525,7 +538,9 @@ typedef struct SuperFxFaceGroupTimingEnd {
  * negative header ends8D0C TO15prefetched for the next asset command.
  * Each selected face callback MUST cover its complete material, geometry,
  * clipping and draw operation through8D14prefetched. Backface skip/face
- * header/terminal costs are owned centrally; no host visibility estimate. */
+ * header/terminal costs are owned centrally; no host visibility estimate.
+ * Begin receives timingNULL and a mutable copy of this face's metadata to
+ * refresh actual cached visibility/0048 after prior faces' guest effects. */
 bool superfx_semantic_timing_face_group(
     SuperFxSemanticTiming *timing, const SuperFxFaceTimingInput *faces,
     uint32_t count, uint8_t terminal, uint16_t return_address,
@@ -561,6 +576,24 @@ typedef bool SuperFxFaceBodySemanticCallee(
 bool superfx_semantic_timing_face_body(
     SuperFxSemanticTiming *timing, bool line, SuperFxFaceBodyTimingInput *input,
     SuperFxFaceBodySemanticCallee *callee, void *context);
+
+typedef struct SuperFxClipSolidMemory {
+  bool (*read_word)(void *context, uint16_t address, uint16_t *value);
+  bool (*store_word)(void *context, uint16_t address, uint16_t value);
+} SuperFxClipSolidMemory;
+
+/* Whole original solid 2D clipA010..A354, including its two-point line
+ * branch9D3A..A00F, through actual8E8Bcaller prefetched. This is the one
+ * semantic word-geometry algorithm shared with publication, not only counts.
+ * Memory hooks operate on actual private RAM using low/address^1 word order.
+ * It reads/writes0982/0A02 and original40/86/stack in source order, preserving
+ * overlapping input/output/closure buffers. Final geometry is at0982; count
+ * is the source result (line branch returns2). No immutable point snapshot.
+ * Unsupported 16-bit buffer-pointer wrap declines the entire private job. */
+bool superfx_semantic_timing_clip_solid(
+    SuperFxSemanticTiming *timing, uint16_t count, uint16_t return_address,
+    uint16_t *stack_pointer, const SuperFxClipSolidMemory *memory, void *context,
+    uint16_t *result_count);
 
 bool superfx_semantic_timing_create_object_matrix(SuperFxSemanticTiming *timing);
 bool superfx_semantic_timing_transpose_object_matrix(SuperFxSemanticTiming *timing);
@@ -619,5 +652,24 @@ bool superfx_semantic_timing_material(
     SuperFxSemanticTiming *timing,
     const struct SuperFxStarFoxMaterialStep *steps, uint32_t count,
     const struct SuperFxStarFoxMaterial *material, uint16_t return_address);
+
+struct SuperFxStarFoxClip3d;
+
+/* Whole9728..988A copied/near-clipped/projected geometry through8E6B.
+ * Trace is the actual ordered live-RAM semantic output, not host renderer
+ * visibility or a fresh read of source buffers after they have been changed. */
+bool superfx_semantic_timing_clip3d(
+    SuperFxSemanticTiming *timing, const struct SuperFxStarFoxClip3d *trace);
+
+struct SuperFxStarFoxAttrClipSummary;
+struct SuperFxStarFoxAttrClipEdge;
+
+/* Whole four-plane XYUV clipping988B..9D39, caller8E9Cprefetched. The
+ * source renderer's actual ordered edge/division trace is authoritative;
+ * an immutable host polygon or generic clipping result is not substituted. */
+bool superfx_semantic_timing_clip_attr(
+    SuperFxSemanticTiming *timing,
+    const struct SuperFxStarFoxAttrClipSummary *summary,
+    const struct SuperFxStarFoxAttrClipEdge *edges, uint32_t edge_count);
 
 #endif
