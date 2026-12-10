@@ -52,7 +52,7 @@ def plan(insn, lines, cpu_cycles):
     if len(matches) != 1:
         return None
     text = text.replace(*matches[0])
-    if re.search(r"\bcpu_(?:read|write)(?:8|16)\(", text):
+    if re.search(r"\bcpu_(?:read|write)(?:8|16)(?:_linear)?\(", text):
         return None
 
     offset = insn.operand & 0xFF

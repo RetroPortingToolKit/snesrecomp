@@ -15,7 +15,7 @@ _X = {"LDX", "LDY", "STX", "STY", "CPX", "CPY"}
 _RMW = {"ASL", "LSR", "ROL", "ROR", "INC", "DEC", "TSB", "TRB"}
 _DIRECT = {d.DP, d.DP_X, d.DP_Y, d.ABS, d.ABS_X, d.ABS_Y, d.LONG, d.LONG_X, d.STK}
 _SPECIAL = {"COP", "BRK", "RTI", "MVN", "MVP", "WAI", "STP", "PEI", "XCE"}
-_BUS_CALL = re.compile(r"\bcpu_(?:read|write)(8|16)\(")
+_BUS_CALL = re.compile(r"\bcpu_(?:read|write)(8|16)(?:_linear)?\(")
 
 
 def data_bytes(insn):
@@ -70,7 +70,7 @@ def plan(insn, lines, cpu_cycles, *, live_operand=False):
              for n in range(insn.length)]
     if internal:
         costs.append(str(internal * 6))
-    paced = re.sub(r"\bcpu_(read|write)(8|16)\(", r"cpu_\1\2_paced(", text)
+    paced = re.sub(r"\bcpu_(read|write)(8|16)(?:_linear)?\(", r"cpu_\1\2_paced(", text)
     # Dynamic DP/page/branch additions are native instruction time too. Credit
     # at its origin, never infer elapsed time around nested mixed-tier calls.
     paced = re.sub(r"cpu->master_cycles\s*\+=\s*([^;]+);",

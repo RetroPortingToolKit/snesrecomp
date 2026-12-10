@@ -428,6 +428,25 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr);
 void   cpu_write8 (CpuState *cpu, uint8 bank, uint16 addr, uint8  v);
 void   cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v);
 
+/* Data operands with a 24-bit effective address advance into the next
+ * bank for their high byte. Pointer and bank-local words retain read16 /
+ * write16 semantics. Keep device-specific word handling within a bank. */
+static inline uint16 cpu_read16_linear(CpuState *cpu, uint8 bank, uint16 addr) {
+    if (addr != 0xffff) return cpu_read16(cpu, bank, addr);
+    uint8 lo = cpu_read8(cpu, bank, addr);
+    uint8 hi = cpu_read8(cpu, (uint8)(bank + 1), 0);
+    return (uint16)lo | ((uint16)hi << 8);
+}
+
+static inline void cpu_write16_linear(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    if (addr != 0xffff) {
+        cpu_write16(cpu, bank, addr, v);
+        return;
+    }
+    cpu_write8(cpu, bank, addr, (uint8)v);
+    cpu_write8(cpu, (uint8)(bank + 1), 0, (uint8)(v >> 8));
+}
+
 /* Region-paced AOT bus: opt-in region-paced emission accounts for fetch and
  * internal clocks separately, and uses these helpers for supported data/stack
  * accesses. Unsupported instructions retain interpreter ownership. Default
