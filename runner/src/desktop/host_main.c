@@ -192,6 +192,7 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len);
 #endif
 static void SwitchDirectory(void);
 static void EnsureConfigIniNextToExe(const char *exe_path);
+static const char *DefaultConfigIni(void);
 static void OpenOneGamepad(int i);
 static void OpenOneJoystick(int i);
 static bool SeatHeldForOtherPad(int seat, uint32 joystick_id);
@@ -3447,11 +3448,11 @@ static void CaptureSdlFrame(uint32 frame) {
 static RecompReviewServer *g_standard_review;
 static unsigned *g_review_frame;
 static bool *g_review_running;
-static int g_review_pending, g_review_presented;
+static int g_review_pending, g_review_presented, g_review_ready;
 static const char *g_review_scene="none", *g_review_completion="cold_start";
 static void StandardReviewPresented(void) {
   g_review_presented=1;
-  if(g_review_pending){g_review_pending=0;g_review_scene=g_review_completion;}
+  if(g_review_pending){g_review_pending=0;g_review_scene=g_review_completion;g_review_ready=strcmp(g_review_scene,"failed")!=0;}
 }
 static bool StandardReviewPrepare(void *unused,const char *key,const char *mode,
     const char *args,char *error,size_t size) {
@@ -3459,7 +3460,7 @@ static bool StandardReviewPrepare(void *unused,const char *key,const char *mode,
   if(g_netplay_session){snprintf(error,size,"Scene preparation is unavailable in netplay");return false;}
   char state[32768];int found=recomp_review_json_string(args,"state",state,sizeof state);
   if(found<0||(found&&!state[0])){snprintf(error,size,"Invalid state path");return false;}
-  g_paused=true;g_review_pending=1;g_review_presented=0;g_review_scene="pending";
+  g_paused=true;g_review_pending=1;g_review_ready=0;g_review_presented=0;g_review_scene="pending";
   g_review_completion="cold_start";
   if(found){
     if(RtlLoadSnapshot(state)){GameReset();g_review_completion="restored";}
@@ -3469,7 +3470,7 @@ static bool StandardReviewPrepare(void *unused,const char *key,const char *mode,
 }
 static void StandardReviewStatus(void *unused,RecompReviewStatus *status) {
   (void)unused;status->frame=*g_review_frame;status->paused=g_paused;
-  status->phase=g_review_pending?"preparing":g_paused?(strcmp(g_review_scene,"failed")?"ready":"paused"):"running";
+  status->phase=g_review_pending?"preparing":g_paused?(g_review_ready?"ready":"paused"):"running";
   status->scene=g_review_scene;
   status->scripted_input=(g_script_entries&&g_script_index<g_script_count)||g_script_force_poke_count||
       HeadlessCapture_HasInput()||debug_server_get_controller_active_mask();
@@ -3477,7 +3478,7 @@ static void StandardReviewStatus(void *unused,RecompReviewStatus *status) {
 static bool StandardReviewPause(void *unused,char *error,size_t size) {
   (void)unused;
   if(g_netplay_session){snprintf(error,size,"Local pause is unavailable in netplay");return false;}
-  g_paused=true;return true;
+  g_paused=true;g_review_ready=0;return true;
 }
 static bool StandardReviewResume(void *unused,char *error,size_t size) {
   (void)unused;
@@ -3487,7 +3488,7 @@ static bool StandardReviewResume(void *unused,char *error,size_t size) {
   SnesReviewReleaseInput();g_input_state=g_pad_buttons=g_mouse_buttons=0;
   memset(g_seat_keys,0,sizeof g_seat_keys);memset(g_seat_keymap,0,sizeof g_seat_keymap);memset(g_seat_pad,0,sizeof g_seat_pad);
   for(int seat=0;seat<kSnesHostPadSeats;++seat){g_gamepad[seat].axis_buttons=0;RtlSetPadState(seat,0);}
-  g_paused=false;return true;
+  g_review_ready=0;g_paused=false;return true;
 }
 static bool StandardReviewCapture(void *unused,const char *path,const char *view,char *error,size_t size) {
   (void)unused;(void)view;
@@ -4753,6 +4754,26 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   const char *script_file = args.script_file;
   const char *framedump_dir = args.framedump_dir;
   const char *config_file = args.config_file;
+#if SNESRECOMP_STANDARD_REVIEW
+  char review_profile[RTL_SAVE_PATH_MAX]={0}, review_config[RTL_SAVE_PATH_MAX];
+  char review_endpoint[32768];
+  int review_env=recomp_review_environment("RECOMP_REVIEW_ENDPOINT_FILE",review_endpoint,sizeof review_endpoint);
+  if(review_env<0)Die("Invalid review endpoint environment");
+  if(review_env){
+    if(recomp_review_environment("RECOMP_REVIEW_PROFILE_DIR",review_profile,sizeof review_profile)!=1)
+      Die("An isolated review profile directory is required");
+    if(snprintf(review_config,sizeof review_config,"%s/config.ini",review_profile)>=(int)sizeof review_config)
+      Die("Review config path is too long");
+    config_file=review_config;
+    FILE *config=fopen(config_file,"rb");
+    if(config)fclose(config);
+    else{
+      config=fopen(config_file,"wb");if(!config)Die("Cannot create isolated review config");
+      int written=fputs(DefaultConfigIni(),config);int closed=fclose(config);
+      if(written<0||closed)Die("Cannot write isolated review config");
+    }
+  }
+#endif
   if (!config_file) {
     /* Anchor cwd to the binary's own directory FIRST. This is what makes an
      * AppImage work: host_paths.c prefers $APPIMAGE over /proc/self/exe, so
@@ -4805,6 +4826,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       app_save_root[last-game->sram_path]=0;
     }
   }
+#if SNESRECOMP_STANDARD_REVIEW
+  if(review_profile[0]&&snprintf(app_save_root,sizeof app_save_root,"%s/saves",review_profile)>=(int)sizeof app_save_root)
+    Die("Review save path is too long");
+#endif
   if(!RtlSetSaveBaseRoot(app_save_root))Die("Invalid application save folder");
   if (SnesReplaySessionPlaying()) {
     /* The host writes SRAM on exit even without autosave. Playback must
