@@ -1964,6 +1964,9 @@ static void DrawPpuFrameWithPerf(void) {
         Die("Unable to present a player view");
       ProfileEnd(kProfilePresent, profile_start);
       EndFrameTimingPresent(timing_prior);
+#if SNESRECOMP_STANDARD_REVIEW
+      StandardReviewPresented();
+#endif
       return;
     }
   }
