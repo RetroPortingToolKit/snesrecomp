@@ -71,7 +71,8 @@ struct ObjectJob {
   SuperFxStarFoxRasterDecline failure{kSuperFxRasterObjectTiming};
 };
 
-static bool decline(SuperFxStarFoxRaster *raster,SuperFxStarFoxRasterDecline reason) {
+static bool decline(SuperFxStarFoxRaster *raster,SuperFxStarFoxRasterDecline reason,
+                    const SuperFx *core=nullptr) {
   if (!raster) return false;
   static const char* reasons[]={"ready","selected whole service unsupported",
     "unsupported bitmap/clip layout","decoded live-image data unavailable",
@@ -81,8 +82,16 @@ static bool decline(SuperFxStarFoxRaster *raster,SuperFxStarFoxRasterDecline rea
     "selected expanded face unsupported","whole object timing incomplete","private allocation failed"};
   raster->last_decline=reason;
   if (reason>kSuperFxRasterReady && reason<kSuperFxRasterDeclineCount &&
-      ++raster->declined[reason]==1)
-    std::fprintf(stderr,"[superfx-native] whole object declined: %s\n",reasons[reason]);
+      ++raster->declined[reason]==1) {
+    if (reason==kSuperFxRasterTargetLayout && core)
+      std::fprintf(stderr,"[superfx-native] whole object declined: %s "
+          "rambr=%u scbr=%02x scmr=%02x bounds=%u,%u,%u,%u\n",
+          reasons[reason],unsigned(core->rambr),unsigned(core->scbr),unsigned(core->scmr),
+          unsigned(word(core,0x0038)),unsigned(word(core,0x003a)),
+          unsigned(word(core,0x003c)),unsigned(word(core,0x003e)));
+    else
+      std::fprintf(stderr,"[superfx-native] whole object declined: %s\n",reasons[reason]);
+  }
   return false;
 }
 
@@ -559,11 +568,12 @@ extern "C" bool superfx_starfox_raster_object(void *raster_data,
     return decline(raster,kSuperFxRasterUnsupportedService);
   auto *f=out->core;
   /* This supported output contract is the original4bpp224x192 column bitmap
-   * at2C00. A different format/layout is a specific unimplemented observer
+   * at2C00, with inclusive clip maxima223/191 rather than dimensions224/192.
+   * A different format/layout is a specific unimplemented observer
    * contract; ordinary RAM and loaded-image data modifications remain valid. */
   if (f->rambr!=0 || f->scbr!=11 || (f->scmr&0x27u)!=0x22u ||
-      word(f,0x0038)!=0 || word(f,0x003a)!=224 || word(f,0x003c)!=0 ||
-      word(f,0x003e)!=192) return decline(raster,kSuperFxRasterTargetLayout);
+      word(f,0x0038)!=0 || word(f,0x003a)!=223 || word(f,0x003c)!=0 ||
+      word(f,0x003e)!=191) return decline(raster,kSuperFxRasterTargetLayout,f);
   try {
     SuperFxStarFoxRasterAssets assets{};
     if (!raster->lookup(raster->context,f,object,&assets) ||
