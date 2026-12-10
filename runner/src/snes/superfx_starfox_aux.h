@@ -91,6 +91,28 @@ bool superfx_starfox_aux_timing_text_glyph(SuperFxSemanticTiming *timing,
 bool superfx_starfox_aux_timing_text_next_row(SuperFxSemanticTiming *timing,
     bool enlarged, bool fractional_borrow, bool last);
 
+typedef struct SuperFxStarFoxParticleSpawn {
+  bool occupied, count_done, odd_slot;
+  bool x_negative, z_negative, colour_zero;
+} SuperFxStarFoxParticleSpawn;
+bool superfx_starfox_aux_timing_particle_create(SuperFxSemanticTiming *timing,
+    uint8_t kind, const SuperFxStarFoxParticleSpawn *slots, uint16_t count);
+typedef struct SuperFxStarFoxParticleProjection {
+  uint16_t x, y;
+  uint8_t exit; /*0near,1X clip,2Y clip,3projected*/
+  bool far_clamped, depth_equal;
+} SuperFxStarFoxParticleProjection;
+typedef struct SuperFxStarFoxParticleDraw {
+  bool match, gravity, behind, line, old_nonnegative;
+  uint8_t colour;
+  SuperFxStarFoxParticleProjection first, second;
+} SuperFxStarFoxParticleDraw;
+bool superfx_starfox_aux_timing_particle_wrapper(SuperFxSemanticTiming *timing,
+    bool enabled, uint8_t kind);
+bool superfx_starfox_aux_timing_particle_show(SuperFxSemanticTiming *timing);
+bool superfx_starfox_aux_timing_particle_slot(SuperFxSemanticTiming *timing,
+    const SuperFxStarFoxParticleDraw *source, bool last);
+
 #ifdef __cplusplus
 }
 #endif

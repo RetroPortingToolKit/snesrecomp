@@ -1,6 +1,7 @@
 #include "superfx_starfox_aux.h"
 #include "superfx_starfox_material.h"
 #include "superfx_starfox_geometry.h"
+#include "superfx_starfox_hud.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -523,13 +524,219 @@ static bool text_scaled(SuperFxSemanticOutput *out,
   return text_rows(out, timing, large, scale);
 }
 
+static uint8_t particle_byte(const SuperFx *f, uint16_t at) {
+  return superfx_semantic_read8(f, 0x700000u | ((uint32_t)f->rambr << 16) | at);
+}
+static void particle_store(SuperFxSemanticOutput *out, uint16_t at, uint8_t value) {
+  superfx_semantic_store8(out, ((uint32_t)out->core->rambr << 16) | at, value);
+}
+static int16_t particle_signed_byte(uint8_t value) {
+  return value < 128u ? value : (int16_t)((int16_t)value - 256);
+}
+static uint16_t particle_random(uint16_t state) {
+  /* Source mparticlerand, expressed as one16-bit generator recurrence.
+   * Every call follows an in-pool address ADD (or an abs-sum<=16), proving
+   * incoming carry0. ROR(SWAP(state)) therefore has a zero high bit. The
+   * first addition's carry is included in the final state addition. */
+  const uint32_t folded = (uint16_t)((state << 8) | (state >> 8)) >> 1;
+  const uint32_t intermediate = state + folded;
+  return (uint16_t)(intermediate + state + (intermediate >> 16));
+}
+static bool particle_pop(SuperFxSemanticOutput *out, uint16_t expected) {
+  SuperFx *f = out->core;
+  f->r[10].data = (uint16_t)(f->r[10].data - 2u);
+  return sprite_word(f, f->r[10].data) == expected;
+}
+
+static bool particle_create(SuperFxSemanticOutput *out,
+    SuperFxSemanticTiming *timing, const SuperFxStarFoxObject *object) {
+  SuperFx *f = out->core;
+  const uint8_t kind = object->particle_kind;
+  if (!kind || kind > 7u) return false;
+  sprite_store(out, f->r[10].data, 0xad88);
+  f->r[10].data = (uint16_t)(f->r[10].data + 2u);
+  f->rombr = 0x14;
+  uint16_t random = sprite_word(f, 0x01fe);
+  uint16_t amount = object->particle_amount;
+  SuperFxStarFoxParticleSpawn slots[300] = {{0}};
+  uint16_t scanned = 0;
+  for (unsigned i = 0; i < 300; ++i) {
+    const uint16_t at = (uint16_t)(0x1aacu + i * 14u);
+    SuperFxStarFoxParticleSpawn *event = &slots[scanned++];
+    event->occupied = particle_byte(f, at) != 0;
+    event->odd_slot = ((300u - i) & 1u) != 0;
+    if (event->occupied) continue;
+    sprite_store(out, (uint16_t)(at + 6u), 0);
+    sprite_store(out, (uint16_t)(at + 8u), 0);
+    sprite_store(out, (uint16_t)(at + 10u), 0);
+    sprite_store(out, (uint16_t)(at + 12u), object->particle_unique);
+    particle_store(out, at, object->particle_life);
+    if (kind == 2u || kind == 3u) {
+      particle_store(out, (uint16_t)(at + 1u), kind == 2u ? 2u : 0u);
+      random = particle_random(random);
+      const int16_t vx = (int16_t)((int32_t)(random & 15u) - 7);
+      event->x_negative = vx < 0;
+      particle_store(out, (uint16_t)(at + 3u), (uint8_t)vx);
+      random = particle_random(random);
+      const int16_t vy = (int16_t)((int32_t)(random & 7u) + (kind == 2u ? -40 : 50));
+      particle_store(out, (uint16_t)(at + 4u), (uint8_t)vy);
+      random = particle_random(random);
+      const int16_t vz = (int16_t)((int32_t)(random & 15u) - 7);
+      event->z_negative = vz < 0;
+      particle_store(out, (uint16_t)(at + 5u), (uint8_t)vz);
+      random = particle_random(random);
+      uint8_t colour = random & 3u;
+      event->colour_zero = colour == 0;
+      if (!colour) colour = 1;
+      particle_store(out, (uint16_t)(at + 2u), (uint8_t)(colour + 1u));
+    } else if (kind == 4u || kind == 6u || kind == 7u) {
+      particle_store(out, at, (uint8_t)(object->particle_life + (amount & 15u) - 7u));
+      particle_store(out, (uint16_t)(at + 1u), 16);
+      const uint16_t circle = (uint16_t)(0xbcdcu + 2u * (uint16_t)(amount - 1u));
+      int16_t vx = particle_signed_byte(sprite_request(f, circle));
+      int16_t vy = particle_signed_byte(sprite_request(f, (uint16_t)(circle + 1u)));
+      if (kind == 6u) {
+        vx = vx == -1 ? 0 : (int16_t)(vx >= 0 ? vx / 2 : -((-vx + 1) / 2));
+        vy = vy == -1 ? 0 : (int16_t)(vy >= 0 ? vy / 2 : -((-vy + 1) / 2));
+      }
+      particle_store(out, (uint16_t)(at + 3u), (uint8_t)vx);
+      sprite_store(out, (uint16_t)(at + 6u), (uint16_t)vx);
+      particle_store(out, (uint16_t)(at + 4u), (uint8_t)vy);
+      sprite_store(out, (uint16_t)(at + 8u), (uint16_t)vy);
+      random = particle_random(random);
+      const int16_t vz = (int16_t)((int32_t)(random & (kind == 6u ? 31u : 63u)) -
+                                                          (kind == 6u ? 15 : 31));
+      particle_store(out, (uint16_t)(at + 5u), (uint8_t)vz);
+      sprite_store(out, (uint16_t)(at + 10u), (uint16_t)vz);
+      particle_store(out, (uint16_t)(at + 2u), event->odd_slot ? 14u : 4u);
+    }
+    /* Retail type1/5 have compiled-out generator bodies; their existing
+     * flags/colour/velocity bytes survive the common reset, exactly. */
+    amount = (uint16_t)(amount - 1u);
+    event->count_done = amount == 0;
+    if (event->count_done) break;
+  }
+  sprite_store(out, 0x01fe, random);
+  return superfx_starfox_aux_timing_particle_create(timing, kind, slots, scanned) &&
+      particle_pop(out, 0xad88);
+}
+
+static bool particle_project(SuperFx *f, uint16_t x, uint16_t y, uint16_t z,
+    SuperFxStarFoxParticleProjection *result) {
+  memset(result, 0, sizeof(*result));
+  result->far_clamped = sprite_signed((uint16_t)(0x3000u - z)) < 0;
+  if (result->far_clamped) z = 0x2fff;
+  result->depth_equal = z == 256u;
+  if (sprite_signed((uint16_t)(256u - z)) > 0) return true;
+  const uint16_t reciprocal = sprite_table(f, (uint16_t)(0x896cu + (z & 0xfffeu)));
+  result->x = (uint16_t)(sprite_product(x, reciprocal) + 112u);
+  result->exit = 1;
+  if (result->x >= 222u) return true;
+  result->y = (uint16_t)(sprite_product(y, reciprocal) + 96u);
+  result->exit = 2;
+  if (result->y >= 190u) return true;
+  result->exit = 3;
+  return true;
+}
+typedef struct ParticleLinePlot {
+  SuperFxSemanticOutput *out;
+  uint8_t colour;
+} ParticleLinePlot;
+static bool particle_line_plot(void *context, uint8_t x, uint8_t y, bool minor) {
+  ParticleLinePlot *p = context;
+  (void)minor;
+  superfx_semantic_plot(p->out, p->colour, x, y);
+  return true;
+}
+
+static bool particle_show(SuperFxSemanticOutput *out,
+    SuperFxSemanticTiming *timing, uint16_t unique) {
+  SuperFx *f = out->core;
+  sprite_store(out, f->r[10].data, 0xad90);
+  f->r[10].data = (uint16_t)(f->r[10].data + 2u);
+  f->por = 0; f->rombr = 0x14;
+  if (!superfx_starfox_aux_timing_particle_show(timing)) return false;
+  for (unsigned i = 0; i < 300; ++i) {
+    const uint16_t at = (uint16_t)(0x1aacu + 14u * i);
+    SuperFxStarFoxParticleDraw draw = {0};
+    draw.match = sprite_word(f, (uint16_t)(at + 12u)) == unique;
+    if (draw.match) {
+      uint16_t old[3], camera[3];
+      for (unsigned axis = 0; axis < 3; ++axis) {
+        const uint16_t offset = (uint16_t)(at + 6u + axis * 2u);
+        const int16_t velocity = particle_signed_byte(particle_byte(f,
+                                                (uint16_t)(at + 3u + axis)));
+        old[axis] = sprite_word(f, offset);
+        const uint16_t position = (uint16_t)(old[axis] + velocity);
+        sprite_store(out, offset, position);
+        camera[axis] = (uint16_t)(position + sprite_word(f,
+                                                (uint16_t)(0x0026u + axis * 2u)));
+      }
+      const uint8_t flags = particle_byte(f, (uint16_t)(at + 1u));
+      particle_store(out, (uint16_t)(at + 1u), flags | 1u);
+      draw.gravity = (flags & 2u) != 0;
+      if (draw.gravity) particle_store(out, (uint16_t)(at + 4u),
+                          (uint8_t)(particle_byte(f, (uint16_t)(at + 4u)) + 2u));
+      draw.behind = sprite_signed(camera[2]) < 0;
+      if (!draw.behind) {
+        particle_project(f, camera[0], camera[1], camera[2], &draw.first);
+        if (draw.first.exit == 3u) {
+          draw.colour = sprite_colour(f, particle_byte(f, (uint16_t)(at + 2u)));
+          draw.line = (particle_byte(f, (uint16_t)(at + 1u)) & 4u) != 0;
+          if (!draw.line) {
+            sprite_plots(out, draw.first.x, draw.first.y, 2, draw.colour);
+            sprite_plots(out, draw.first.x, (uint16_t)(draw.first.y + 1u), 2, draw.colour);
+          } else {
+            for (unsigned axis = 0; axis < 3; ++axis)
+              old[axis] = (uint16_t)(old[axis] + sprite_word(f,
+                                              (uint16_t)(0x0026u + axis * 2u)));
+            /* Original BPL skips a nonnegative OLD endpoint; its negative
+             * path still uses wrapped far/near tests in the projection macro. */
+            draw.old_nonnegative = sprite_signed(old[2]) >= 0;
+            if (!draw.old_nonnegative) {
+              particle_project(f, old[0], old[1], old[2], &draw.second);
+              if (draw.second.exit == 3u) {
+                sprite_store(out, 0x0040, (uint16_t)(300u - i));
+                const SuperFxStarFoxHudLine line = {draw.first.x, draw.first.y,
+                    draw.second.x, draw.second.y, draw.colour};
+                ParticleLinePlot plot = {out, draw.colour};
+                if (!superfx_starfox_hud_line_points(&line, particle_line_plot, &plot))
+                  return false;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (!superfx_starfox_aux_timing_particle_slot(timing, &draw, i == 299u)) return false;
+  }
+  return particle_pop(out, 0xad90);
+}
+
+static bool particle_object(SuperFxSemanticOutput *out,
+    SuperFxSemanticTiming *timing, const SuperFxStarFoxObject *object) {
+  SuperFx *f = out->core;
+  sprite_store(out, 0x0136, object->particle_unique);
+  sprite_store(out, 0x013c, object->particle_amount);
+  sprite_store(out, 0x013e, object->particle_life);
+  sprite_store(out, 0x0132, object->particle_kind ? object->particle_kind : 0xffffu);
+  const bool enabled = sprite_word(f, 0x1a28) != 0;
+  if (!superfx_starfox_aux_timing_particle_wrapper(timing, enabled,
+                                                      object->particle_kind))
+    return false;
+  if (!enabled) return true;
+  if (object->particle_kind && !particle_create(out, timing, object)) return false;
+  return particle_show(out, timing, object->particle_unique);
+}
+
 bool superfx_starfox_aux_object(SuperFxStarFoxRaster *raster,
     SuperFxSemanticOutput *out, SuperFxSemanticTiming *timing,
     SuperFxViewSemanticStage stage, const SuperFxStarFoxObject *object) {
   if (!raster || !out || !out->core || !timing || !object) return false;
   raster->last_decline = kSuperFxRasterUnsupportedService;
   const bool text = stage == kSuperFxViewText && object->service_pc == 0xad9bu;
-  if (!text && (stage != kSuperFxViewScaledSprite || object->service_pc != 0xcca8u))
+  const bool particle = stage == kSuperFxViewParticleObject && object->service_pc == 0xad40u;
+  if (!text && !particle && (stage != kSuperFxViewScaledSprite || object->service_pc != 0xcca8u))
     return false; /* Other whole auxiliary services remain unavailable. */
   SuperFx *f = out->core;
   if (!f->rom_size || !f->ram || f->ram_size < 0x8000u || f->rambr != 0 ||
@@ -539,7 +746,8 @@ bool superfx_starfox_aux_object(SuperFxStarFoxRaster *raster,
     raster->last_decline = kSuperFxRasterTargetLayout; return false;
   }
   raster->last_decline = kSuperFxRasterObjectTiming;
-  if (!(text ? text_scaled(out, timing, object) : sprite_scaled(out, timing))) return false;
+  if (!(text ? text_scaled(out, timing, object) : particle ? particle_object(out, timing, object)
+                                                        : sprite_scaled(out, timing))) return false;
   raster->last_decline = kSuperFxRasterReady;
   return true;
 }

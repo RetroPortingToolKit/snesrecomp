@@ -513,3 +513,172 @@ bool superfx_starfox_aux_timing_text_next_row(SuperFxSemanticTiming *t,
   return last ? fetch_span(t, 0xd039, 1) && text_pop(t, 0xd039)
               : fetch_span(t, 0xd035, 3) && fetch_span(t, 0xcfa7, 1);
 }
+
+#include "superfx_starfox_hud.h"
+
+static bool particle_end(SuperFxSemanticTiming *t) {
+  return fetch_span(t, 0xad91, 3) && fetch_span(t, 0xaf6c, 1);
+}
+static bool particle_byte_publish(SuperFxSemanticTiming *t) {
+  if (!advance(t, t->ram_wait)) return false;
+  t->ram_wait = bus_cost(t);
+  return true;
+}
+
+bool superfx_starfox_aux_timing_particle_wrapper(SuperFxSemanticTiming *t,
+    bool enabled, uint8_t kind) {
+  if (!t || !t->valid || t->pbr != 1 || kind > 7u ||
+      !fetch_span(t, 0xad41, 5) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xad46, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xad49, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xad4d, 4) || !publish_word(t) ||
+      !fetch_span(t, 0xad51, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xad54, 4) || !publish_word(t) ||
+      !fetch_span(t, 0xad58, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xad5b, 6) || (!kind && !fetch_span(t, 0xad61, 2)) ||
+      !fetch_span(t, 0xad63, 4) || !publish_word(t) ||
+      !fetch_span(t, 0xad67, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xad6b, 4)) return false;
+  if (!enabled) return fetch_span(t, 0xad90, 1) && particle_end(t);
+  /* kind0 is encoded FFFF (draw existing group only), so the second zero
+   * test cannot take its skip branch. Kinds1..7 create, then show. */
+  if (!fetch_span(t, 0xad6f, 11)) return false;
+  return kind ? fetch_span(t, 0xad7a, 14) && fetch_span(t, 0xd198, 1)
+              : fetch_span(t, 0xad88, 1);
+}
+
+bool superfx_starfox_aux_timing_particle_show(SuperFxSemanticTiming *t) {
+  if (!t || !t->valid || !fetch_span(t, 0xad89, 7) ||
+      !fetch_span(t, 0xd471, 1) || !fetch_span(t, 0xd472, 2) ||
+      !publish_word(t) || !fetch_span(t, 0xd474, 5)) return false;
+  t->por = 0;
+  if (!fetch_span(t, 0xd479, 6) || !sprite_rom_read(t)) return false;
+  t->rombr = 0x14;
+  if (!fetch_span(t, 0xd47f, 7)) return false;
+  rebase_cache(t, 0xd480);
+  return true;
+}
+
+/* Whole original particle macro: first502..54F or second582..5CF. The
+ * equality256 path executes its second branch and DOES project; a smaller
+ * positive signed difference skips. The second call intentionally retains
+ * the source's wrapped far/near decisions even for its negative old Z. */
+static bool particle_projection(SuperFxSemanticTiming *t, uint16_t base,
+    const SuperFxStarFoxParticleProjection *p) {
+  if (p->exit > 3u || !fetch_span(t, (uint16_t)(base + 1u), 6) ||
+      (p->far_clamped && !fetch_span(t, (uint16_t)(base + 7u), 3)) ||
+      !fetch_span(t, (uint16_t)(base + 10u), 7)) return false;
+  if ((p->depth_equal || !p->exit) &&
+      !fetch_span(t, (uint16_t)(base + 17u), 3)) return false;
+  if (!p->exit) return fetch_span(t, (uint16_t)(base + 20u), 4) &&
+                             fetch_span(t, 0xd567, 1);
+  if (!fetch_span(t, (uint16_t)(base + 24u), 9)) return false;
+  t->rom_wait = bus_cost(t);
+  if (!fetch_span(t, (uint16_t)(base + 33u), 2) || !sprite_rom_read(t) ||
+      !fetch_span(t, (uint16_t)(base + 35u), 1)) return false;
+  t->rom_wait = bus_cost(t);
+  if (!fetch_span(t, (uint16_t)(base + 36u), 3) || !sprite_rom_read(t) ||
+      !fetch_span(t, (uint16_t)(base + 39u), 2) || !sprite_long_product(t) ||
+      !fetch_span(t, (uint16_t)(base + 41u), 12)) return false;
+  if (p->exit == 1u) return fetch_span(t, (uint16_t)(base + 53u), 4) &&
+                                 fetch_span(t, 0xd567, 1);
+  if (!fetch_span(t, (uint16_t)(base + 57u), 4) || !sprite_long_product(t) ||
+      !fetch_span(t, (uint16_t)(base + 61u), 12)) return false;
+  return p->exit == 2u ? fetch_span(t, (uint16_t)(base + 73u), 4) &&
+                            fetch_span(t, 0xd567, 1)
+                       : fetch_span(t, (uint16_t)(base + 77u), 1);
+}
+
+typedef struct ParticleLineTiming {
+  SuperFxSemanticTiming *t;
+  uint32_t index, count;
+  bool x_major;
+} ParticleLineTiming;
+static bool particle_line_time(void *context, uint8_t x, uint8_t y, bool minor) {
+  ParticleLineTiming *line = context;
+  SuperFxSemanticTiming *t = line->t;
+  const bool last = ++line->index == line->count;
+  const uint16_t branch = line->x_major ? 0xd5f7 : 0xd612;
+  if (!fetch_span(t, (uint16_t)(branch + 1u), 2) ||
+      !fetch_span(t, (uint16_t)(branch + (minor ? 3u : 6u)), 1) ||
+      !plot_span(t, x, y, 1) ||
+      (minor && !fetch_span(t, (uint16_t)(branch + 4u), 3)) ||
+      !fetch_span(t, (uint16_t)(branch + 7u), 4)) return false;
+  return fetch_span(t, last ? (line->x_major ? 0xd602 : 0xd61d) : branch, 1);
+}
+static bool particle_line(SuperFxSemanticTiming *t,
+    const SuperFxStarFoxParticleDraw *p) {
+  const SuperFxStarFoxHudLine source = {p->first.x, p->first.y,
+      p->second.x, p->second.y, p->colour};
+  const bool nx = source.x1 < source.x0, ny = source.y1 < source.y0;
+  const uint16_t dx = nx ? source.x0 - source.x1 : source.x1 - source.x0;
+  const uint16_t dy = ny ? source.y0 - source.y1 : source.y1 - source.y0;
+  ParticleLineTiming line = {t, 0, (uint32_t)(dx >= dy ? dx : dy) + 1u, dx >= dy};
+  if (!fetch_span(t, 0xd5d4, 6) ||
+      (nx && !fetch_span(t, 0xd5da, 5)) || !fetch_span(t, 0xd5df, 7) ||
+      (ny && !fetch_span(t, 0xd5e6, 5)) || !fetch_span(t, 0xd5eb, 5) ||
+      !fetch_span(t, line.x_major ? 0xd5f0 : 0xd609, 1) ||
+      !fetch_span(t, line.x_major ? 0xd5f1 : 0xd60a, line.x_major ? 7 : 9) ||
+      !superfx_starfox_hud_line_points(&source, particle_line_time, &line)) return false;
+  return fetch_span(t, line.x_major ? 0xd603 : 0xd61e, 3) &&
+      advance(t, t->ram_wait) &&
+      fetch_span(t, line.x_major ? 0xd606 : 0xd621, 3) && fetch_span(t, 0xd567, 1);
+}
+
+bool superfx_starfox_aux_timing_particle_slot(SuperFxSemanticTiming *t,
+    const SuperFxStarFoxParticleDraw *p, bool last) {
+  if (!t || !t->valid || !p || !fetch_span(t, 0xd486, 1) ||
+      !advance(t, t->ram_wait) || !fetch_span(t, 0xd487, 3) ||
+      !fetch_span(t, p->match ? 0xd496 : 0xd48a, 1)) return false;
+  if (p->match) {
+    if (!fetch_span(t, 0xd497, 15) || !fetch_span(t, 0xd4a6, 4) ||
+        !publish_word(t) || !fetch_span(t, 0xd4aa, 3) ||
+        !advance(t, t->ram_wait) || !fetch_span(t, 0xd4ad, 2) ||
+        !fetch_span(t, 0xd4af, 12) || !fetch_span(t, 0xd4bb, 4) ||
+        !publish_word(t) || !fetch_span(t, 0xd4bf, 3) ||
+        !advance(t, t->ram_wait) || !fetch_span(t, 0xd4c2, 2) ||
+        !fetch_span(t, 0xd4c4, 12) || !fetch_span(t, 0xd4d0, 4) ||
+        !publish_word(t) || !fetch_span(t, 0xd4d4, 3) ||
+        !advance(t, t->ram_wait) || !fetch_span(t, 0xd4d7, 9) ||
+        !fetch_span(t, 0xd4e0, 10) || !particle_byte_publish(t) ||
+        !fetch_span(t, 0xd4ea, 5)) return false;
+    if (p->gravity) {
+      if (!fetch_span(t, 0xd4ef, 15) || !particle_byte_publish(t)) return false;
+    } else if (!fetch_span(t, 0xd4fd, 1)) return false;
+    if (!fetch_span(t, 0xd4fe, 4) ||
+        !fetch_span(t, p->behind ? 0xd567 : 0xd502, 1)) return false;
+    if (!p->behind) {
+      if (!particle_projection(t, 0xd502, &p->first)) return false;
+      if (p->first.exit == 3u) {
+        if (!fetch_span(t, 0xd550, 16) ||
+            !fetch_span(t, p->line ? 0xd56e : 0xd560, 1)) return false;
+        t->colr = p->colour;
+        if (!p->line) {
+          if (!fetch_span(t, 0xd561, 1) || !plot_span(t, p->first.x, p->first.y, 1) ||
+              !fetch_span(t, 0xd562, 1) || !plot_span(t, p->first.x + 1u, p->first.y, 1) ||
+              !fetch_span(t, 0xd563, 3) || !fetch_span(t, 0xd566, 1) ||
+              !plot_span(t, p->first.x, (uint8_t)(p->first.y + 1u), 1) ||
+              !fetch_span(t, 0xd567, 1) ||
+              !plot_span(t, p->first.x + 1u, (uint8_t)(p->first.y + 1u), 1)) return false;
+        } else {
+          if (!fetch_span(t, 0xd56f, 17) ||
+              !fetch_span(t, p->old_nonnegative ? 0xd567 : 0xd580, 1)) return false;
+          if (!p->old_nonnegative) {
+            if (!fetch_span(t, 0xd581, 2) ||
+                !particle_projection(t, 0xd582, &p->second)) return false;
+            if (p->second.exit == 3u &&
+                (!fetch_span(t, 0xd5d0, 4) || !publish_word(t) ||
+                 !particle_line(t, p))) return false;
+          }
+        }
+      }
+    }
+    if (!fetch_span(t, 0xd568, 6) || !fetch_span(t, 0xd48a, 1)) return false;
+  }
+  if (!fetch_span(t, 0xd48b, 6) || !fetch_span(t, last ? 0xd491 : 0xd485, 1))
+    return false;
+  return !last || (fetch_span(t, 0xd492, 4) && advance(t, t->ram_wait) &&
+                   fetch_span(t, 0xad90, 1) && particle_end(t));
+}
+
+#include "superfx_starfox_particle_create_timing.inc"
