@@ -56,6 +56,41 @@ bool superfx_starfox_aux_timing_sprite_up_row(SuperFxSemanticTiming *timing,
     int16_t y, uint16_t x, const SuperFxStarFoxSpritePixelRun *pixels,
     uint16_t count, bool clipped_last, bool advance_source, bool last);
 
+/* AD9B/CEF0 scaled text. Glyphs retain all16 original source bits and their
+ * integer fraction decisions. A blank source bit advances geometry without
+ * erasing a pixel. Original left/right clipping modes remain distinct. */
+typedef enum SuperFxStarFoxTextGlyphKind {
+  kSuperFxTextEnd, kSuperFxTextAbsoluteLeft, kSuperFxTextRightExit,
+  kSuperFxTextDownGlyph, kSuperFxTextUpLeft, kSuperFxTextUpNormal,
+  kSuperFxTextUpRight
+} SuperFxStarFoxTextGlyphKind;
+typedef struct SuperFxStarFoxTextBit {
+  uint16_t x;
+  uint32_t repetitions;
+  uint8_t mode; /*0left,1normal,2right*/
+  bool set, emitted, switch_normal, edge;
+} SuperFxStarFoxTextBit;
+typedef struct SuperFxStarFoxTextGlyph {
+  SuperFxStarFoxTextGlyphKind kind;
+  uint8_t bit_count;
+  bool absolute_extra, edge;
+  SuperFxStarFoxTextBit bits[16];
+} SuperFxStarFoxTextGlyph;
+bool superfx_starfox_aux_timing_text_wrapper(SuperFxSemanticTiming *timing,
+    bool depth_colour, bool depth_clamped);
+bool superfx_starfox_aux_timing_text_start(SuperFxSemanticTiming *timing,
+    bool rejected);
+bool superfx_starfox_aux_timing_text_count(SuperFxSemanticTiming *timing,
+    uint32_t characters);
+bool superfx_starfox_aux_timing_text_layout(SuperFxSemanticTiming *timing,
+    bool enlarged, bool equal, bool normalized, uint16_t quotient);
+bool superfx_starfox_aux_timing_text_row(SuperFxSemanticTiming *timing,
+    bool enlarged, int16_t y);
+bool superfx_starfox_aux_timing_text_glyph(SuperFxSemanticTiming *timing,
+    bool enlarged, uint8_t y, const SuperFxStarFoxTextGlyph *glyph);
+bool superfx_starfox_aux_timing_text_next_row(SuperFxSemanticTiming *timing,
+    bool enlarged, bool fractional_borrow, bool last);
+
 #ifdef __cplusplus
 }
 #endif

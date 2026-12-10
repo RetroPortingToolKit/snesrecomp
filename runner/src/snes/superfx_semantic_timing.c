@@ -456,7 +456,8 @@ bool superfx_semantic_timing_material(
     SuperFxSemanticTiming *t, const SuperFxStarFoxMaterialStep *steps,
     uint32_t count, const SuperFxStarFoxMaterial *m, uint16_t return_pc) {
   if (!t || !t->valid || t->pbr != 1 || !m ||
-      (return_pc != 0x8d59 && return_pc != 0x8f42 && return_pc != 0xcd06) ||
+      (return_pc != 0x8d59 && return_pc != 0x8f42 && return_pc != 0xcd06 &&
+       return_pc != 0x8cd3) ||
       (m->direct_colour != (return_pc == 0xcd06)) ||
       m->shape_bank >= 0x40u ||
       !matrix_code_uncached(t, 0x904f, 0x9199)) return false;
@@ -4000,6 +4001,68 @@ bool superfx_semantic_timing_expand_point(
   /* Back traversal restores the forward stream cursor with two R14 writes.
    * Both paths end at the same8E38 prefetched clip/raster continuation. */
   return advance(t, (back ? 15u : 7u) * d);
+}
+
+bool superfx_semantic_timing_face_sprite_begin(
+    SuperFxSemanticTiming *t, bool rejected) {
+  if (!t || !t->valid || t->pbr != 1) return false;
+  const uint32_t d=bus_cost(t);
+  /* Actual unsigned point-index*6, then the live projected X/Y and rotated
+   * Z+objectZ observations. Three word publications precede the depth test.
+   * The first GETB and every following R14 write preserve the shared ROM
+   * buffer; memory phases preserve pending word serialization too. */
+  if (!fetch_span(t,0x8ca3,1) || !advance(t,t->rom_wait) ||
+      !fetch_span(t,0x8ca4,1)) return false;
+  t->rom_wait=d;
+  if (!fetch_span(t,0x8ca5,3) ||
+      !advance(t,(t->cfgr&0x20u)?0u:cache_cost(t)) ||
+      !fetch_span(t,0x8ca8,7) || !advance(t,t->ram_wait) ||
+      !fetch_span(t,0x8caf,5) || !publish_word(t) ||
+      !fetch_span(t,0x8cb4,1) || !advance(t,t->ram_wait) ||
+      !fetch_span(t,0x8cb5,3) || !publish_word(t) ||
+      !fetch_span(t,0x8cb8,9) || !advance(t,t->ram_wait) ||
+      !fetch_span(t,0x8cc1,3) || !advance(t,t->ram_wait) ||
+      !fetch_span(t,0x8cc4,4) || !publish_word(t) ||
+      !fetch_span(t,0x8cc8,6) ||
+      !fetch_span(t,rejected?0x8d02:0x8cce,1)) return false;
+  if (rejected) {
+    if (!fetch_span(t,0x8d03,1)) return false;
+    t->rom_wait=d;
+    if (!fetch_span(t,0x8d04,1) || !advance(t,t->rom_wait)) return false;
+    t->rom_wait=d;
+    return true;
+  }
+  return fetch_span(t,0x8ccf,4) && fetch_span(t,0x904f,1);
+}
+
+bool superfx_semantic_timing_face_sprite_end(
+    SuperFxSemanticTiming *t, bool halve, uint8_t shape_bank) {
+  if (!t || !t->valid || t->pbr != 1 || shape_bank>=0x40u) return false;
+  const uint32_t d=bus_cost(t);
+  /* The authored size byte is read and discarded by retail: the following
+   * LMS mask controls B6 and the sign-dependent128/256 metadata at BC. */
+  if (!fetch_span(t,0x8cd4,1)) return false;
+  t->rom_wait=d;
+  if (!fetch_span(t,0x8cd5,1) || !advance(t,t->rom_wait) ||
+      !fetch_span(t,0x8cd6,1)) return false;
+  t->rom_wait=d;
+  if (!fetch_span(t,0x8cd7,3) || !advance(t,t->ram_wait) ||
+      !fetch_span(t,0x8cda,5) || !publish_word(t) ||
+      !fetch_span(t,0x8cdf,7) ||
+      !fetch_span(t,halve?0x8ce6:0x8ce8,1) ||
+      (halve && !fetch_span(t,0x8ce7,2)) ||
+      !fetch_span(t,0x8ce9,3) || !publish_word(t) ||
+      !fetch_span(t,0x8cec,3) || !publish_word(t) ||
+      !fetch_span(t,0x8cef,4) || !publish_word(t) ||
+      !fetch_span(t,0x8cf3,4) || !fetch_span(t,0xa787,1) ||
+      !fetch_span(t,0xa788,1) || !fetch_span(t,0x8cf7,1) ||
+      !fetch_span(t,0x8cf8,3) || !advance(t,t->ram_wait) ||
+      !fetch_span(t,0x8cfb,2) || !advance(t,t->rom_wait)) return false;
+  t->rombr=shape_bank;
+  if (!fetch_span(t,0x8cfd,3) || !advance(t,t->ram_wait) ||
+      !advance(t,t->rom_wait)) return false;
+  t->rom_wait=d;
+  return true;
 }
 
 #include "superfx_starfox_texture.inc"

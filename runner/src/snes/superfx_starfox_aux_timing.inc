@@ -252,3 +252,264 @@ bool superfx_starfox_aux_timing_sprite_up_row(SuperFxSemanticTiming *t,
   if (last && !advance_source) return false;
   return !last || sprite_pop(t, 0xceeb);
 }
+
+static bool text_pop(SuperFxSemanticTiming *t, uint16_t at) {
+  return fetch_span(t, (uint16_t)(at + 1u), 4) && advance(t, t->ram_wait) &&
+      fetch_span(t, 0xadd1, 4) && fetch_span(t, 0xaf6c, 1);
+}
+static bool text_byte_product(SuperFxSemanticTiming *t) {
+  return advance(t, (t->cfgr & 0x20u) ? 0 : cache_cost(t));
+}
+
+bool superfx_starfox_aux_timing_text_wrapper(SuperFxSemanticTiming *t,
+    bool depth_colour, bool depth_clamped) {
+  if (!t || !t->valid || t->pbr != 1 ||
+      !fetch_span(t, 0xad9c, 1) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xad9d, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xada0, 5) || !publish_word(t) ||
+      !fetch_span(t, 0xada5, 7) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xadac, 4) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xadb0, 5) || !publish_word(t) ||
+      !fetch_span(t, 0xadb5, 6)) return false;
+  if (depth_colour &&
+      (!fetch_span(t, 0xadbb, 11) ||
+       (depth_clamped && !fetch_span(t, 0xadc6, 2)) ||
+       !fetch_span(t, 0xadc8, 4))) return false;
+  return fetch_span(t, 0xadcc, 5) && fetch_span(t, 0xcef0, 1);
+}
+
+bool superfx_starfox_aux_timing_text_start(SuperFxSemanticTiming *t,
+    bool rejected) {
+  if (!t || !t->valid || !fetch_span(t, 0xcef1, 2) || !publish_word(t) ||
+      !fetch_span(t, 0xcef3, 6) || !advance(t, t->ram_wait)) return false;
+  t->rambr = 0; t->por = 0;
+  if (!fetch_span(t, 0xcef9, 18)) return false;
+  if (rejected) return fetch_span(t, 0xcf0b, 1) && text_pop(t, 0xcf0b);
+  return fetch_span(t, 0xcf10, 5) && fetch_span(t, 0x9263, 1);
+}
+
+bool superfx_starfox_aux_timing_text_count(SuperFxSemanticTiming *t,
+    uint32_t characters) {
+  if (!t || !t->valid || characters > 65535u ||
+      !fetch_span(t, 0xcf16, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xcf19, 3) || !publish_word(t) ||
+      !fetch_span(t, 0xcf1c, 3) || !advance(t, t->ram_wait) ||
+      !fetch_span(t, 0xcf1f, 2) || !sprite_rom_read(t)) return false;
+  t->rombr = 0x14;
+  if (!fetch_span(t, 0xcf21, 1)) return false;
+  rebase_cache(t, 0xcf20);
+  if (!fetch_span(t, 0xcf22, 3) || !advance(t, t->ram_wait)) return false;
+  t->rom_wait = bus_cost(t);
+  if (!fetch_span(t, 0xcf25, 2)) return false;
+  for (uint32_t i = 0; i <= characters; ++i) {
+    if (!fetch_span(t, 0xcf27, 1) || !sprite_rom_read(t) ||
+        !fetch_span(t, 0xcf28, 1)) return false;
+    t->rom_wait = bus_cost(t);
+    if (!fetch_span(t, 0xcf29, 3) ||
+        !fetch_span(t, i == characters ? 0xcf2c : 0xcf26, 1)) return false;
+  }
+  return fetch_span(t, 0xcf2d, 4) && text_byte_product(t) &&
+      fetch_span(t, 0xcf31, 1) && publish_word(t) &&
+      fetch_span(t, 0xcf32, 13) && text_byte_product(t) &&
+      fetch_span(t, 0xcf3f, 7) && fetch_span(t, 0x9263, 1);
+}
+
+bool superfx_starfox_aux_timing_text_layout(SuperFxSemanticTiming *t,
+    bool enlarged, bool equal, bool normalized, uint16_t quotient) {
+  /* The second9263 call rebases CBR93F0. This complete layout prefix has
+   *66 remaining uncached bytes and five serialized word publications. */
+  if (!t || !t->valid || !matrix_code_uncached(t, 0xcf46, 0xcf9f) ||
+      !matrix_code_uncached(t, 0x8183, 0x81a9) ||
+      !advance(t, t->rom_wait) || !advance(t, 71u * bus_cost(t))) return false;
+  if (enlarged) {
+    if (!fetch_span(t, 0xcf89, 4) || !fetch_span(t, 0xd03e, 1) ||
+        !fetch_span(t, 0xd03f, 8) ||
+        !fetch_span(t, equal ? 0xd047 : 0xd04d, 1)) return false;
+    if (equal) {
+      if (!fetch_span(t, 0xd048, 5) || !fetch_span(t, 0xd054, 1)) return false;
+    } else if (!fetch_span(t, 0xd04e, 6) || !fetch_span(t, 0x8183, 1) ||
+        !advance(t, t->rom_wait) ||
+        !advance(t, (162u - popcount32(quotient) + (normalized ? 5u : 0u)) *
+                                                         bus_cost(t)) ||
+        !fetch_span(t, 0xd054, 1)) return false;
+    if (!fetch_span(t, 0xd055, 5)) return false;
+    rebase_cache(t, 0xd050);
+    return fetch_span(t, 0xd05a, 7);
+  }
+  if (!fetch_span(t, 0xcf8d, 9) || !fetch_span(t, 0x8183, 1) ||
+      !advance(t, t->rom_wait) ||
+      !advance(t, (162u - popcount32(quotient) + (normalized ? 5u : 0u)) *
+                                                         bus_cost(t)) ||
+      !fetch_span(t, 0xcf96, 1) || !fetch_span(t, 0xcf97, 9) ||
+      !publish_word(t) || !fetch_span(t, 0xcfa0, 1)) return false;
+  rebase_cache(t, 0xcfa0);
+  return fetch_span(t, 0xcfa1, 7);
+}
+
+bool superfx_starfox_aux_timing_text_row(SuperFxSemanticTiming *t,
+    bool large, int16_t y) {
+  const uint16_t low = large ? 0xd061 : 0xcfa8;
+  const uint16_t outside = large ? 0xd13f : 0xd01b;
+  if (!t || !t->valid || !fetch_span(t, low, 4)) return false;
+  if (y < 0) return fetch_span(t, (uint16_t)(low + 4u), 4) &&
+                          fetch_span(t, outside, 1);
+  const uint16_t test = large ? 0xd069 : 0xcfb0;
+  if (!fetch_span(t, test, 8)) return false;
+  if (y > 191) return fetch_span(t, (uint16_t)(test + 8u), 4) &&
+                            fetch_span(t, outside, 1);
+  return fetch_span(t, large ? 0xd075 : 0xcfbc, 9);
+}
+
+static bool text_glyph_prefix(SuperFxSemanticTiming *t, bool large, bool end) {
+  const uint16_t at = large ? 0xd07d : 0xcfc4;
+  if (!fetch_span(t, (uint16_t)(at + 1u), 5) || !sprite_rom_read(t)) return false;
+  t->rombr = 0x14;
+  if (!fetch_span(t, (uint16_t)(at + 6u), 2)) return false;
+  t->rom_wait = bus_cost(t);
+  if (!fetch_span(t, (uint16_t)(at + 8u), 1) || !sprite_rom_read(t) ||
+      !fetch_span(t, (uint16_t)(at + 9u), 4)) return false;
+  if (end) return large ? fetch_span(t, 0xd08a, 4) && fetch_span(t, 0xd13f, 1)
+                       : fetch_span(t, 0xd01b, 1);
+  const uint16_t body = large ? 0xd08e : 0xcfd1;
+  if (!fetch_span(t, body, 6) || !sprite_rom_read(t) ||
+      !fetch_span(t, (uint16_t)(body + 6u), 4) || !text_byte_product(t) ||
+      !fetch_span(t, (uint16_t)(body + 10u), 7)) return false;
+  t->rom_wait = bus_cost(t);
+  return fetch_span(t, (uint16_t)(body + 17u), 7);
+}
+
+bool superfx_starfox_aux_timing_text_glyph(SuperFxSemanticTiming *t,
+    bool large, uint8_t y, const SuperFxStarFoxTextGlyph *g) {
+  if (!t || !t->valid || !g || g->bit_count > 16u ||
+      !text_glyph_prefix(t, large, g->kind == kSuperFxTextEnd)) return false;
+  if (g->kind == kSuperFxTextEnd) return true;
+  if (g->kind == kSuperFxTextAbsoluteLeft) {
+    if (!large) return fetch_span(t, 0xcfe9, 8) && fetch_span(t, 0xcfc4, 1);
+    return fetch_span(t, 0xd0a6, 4) && fetch_span(t, 0xd12f, 10) &&
+        (g->absolute_extra ? fetch_span(t, 0xd139, 1) : true) &&
+        fetch_span(t, 0xd13a, 4) && fetch_span(t, 0xd07d, 1);
+  }
+  if (!large) {
+    if (!fetch_span(t, 0xcff1, 11)) return false;
+    if (g->kind == kSuperFxTextRightExit) return fetch_span(t, 0xd01b, 1);
+    if (!fetch_span(t, 0xcffc, 2) || !sprite_rom_read(t) ||
+        !fetch_span(t, 0xcffe, 1)) return false;
+    t->rom_wait = bus_cost(t);
+    if (!fetch_span(t, 0xcfff, 2) || !sprite_rom_read(t) ||
+        !fetch_span(t, 0xd001, 4)) return false;
+    for (unsigned i = 0; i < g->bit_count; ++i) {
+      const SuperFxStarFoxTextBit *b = &g->bits[i];
+      const bool last = i + 1u == g->bit_count;
+      if (!fetch_span(t, 0xd005, 4) ||
+          !fetch_span(t, b->emitted ? 0xd00e : 0xd009, 1)) return false;
+      if (b->emitted &&
+          (!fetch_span(t, 0xd00f, 2) ||
+           !fetch_span(t, b->set ? 0xd016 : 0xd011, 1))) return false;
+      const uint16_t delay = !b->emitted ? 0xd00a : b->set ? 0xd017 : 0xd012;
+      const uint16_t tail = !b->emitted ? 0xd00b : b->set ? 0xd018 : 0xd013;
+      if (!fetch_span(t, delay, 1) ||
+          !fetch_span(t, last ? tail : 0xd004, 1) ||
+          (b->emitted && b->set && !plot_span(t, (uint8_t)b->x, y, 1))) return false;
+      if (last && (!fetch_span(t, (uint16_t)(tail + 1u), 2) ||
+                   !fetch_span(t, 0xcfc4, 1))) return false;
+    }
+    return g->bit_count == 16u;
+  }
+  const bool left = g->kind == kSuperFxTextUpLeft;
+  if (!fetch_span(t, 0xd0aa, 5) ||
+      !fetch_span(t, left ? 0xd0af : 0xd0d9, 1) || !sprite_rom_read(t) ||
+      !fetch_span(t, left ? 0xd0b0 : 0xd0da, 1)) return false;
+  t->rom_wait = bus_cost(t);
+  if (left) {
+    if (!fetch_span(t, 0xd0b1, 2) || !sprite_rom_read(t) ||
+        !fetch_span(t, 0xd0b3, 4)) return false;
+  } else {
+    if (!fetch_span(t, 0xd0db, 9) ||
+        !fetch_span(t, g->kind == kSuperFxTextUpRight ? 0xd103 : 0xd0e4, 1) ||
+        !fetch_span(t, g->kind == kSuperFxTextUpRight ? 0xd104 : 0xd0e5, 2) ||
+        !sprite_rom_read(t) ||
+        !fetch_span(t, g->kind == kSuperFxTextUpRight ? 0xd106 : 0xd0e7,
+                                         g->kind == kSuperFxTextUpRight ? 7 : 4))
+      return false;
+  }
+  for (unsigned i = 0; i < g->bit_count; ++i) {
+    const SuperFxStarFoxTextBit *b = &g->bits[i];
+    const bool last = i + 1u == g->bit_count;
+    if (b->mode == 0) {
+      if (!fetch_span(t, 0xd0b7, 3) ||
+          !fetch_span(t, b->set ? 0xd0c4 : 0xd0ba, 1) ||
+          !fetch_line_count(t, b->set ? 0xd0c0 : 0xd0b0,
+                                                       5u * b->repetitions)) return false;
+      if (b->set) {
+        if (!fetch_span(t, 0xd0ca, 2) ||
+            !fetch_span(t, b->switch_normal ? 0xd0cc : 0xd0d4, 1) ||
+            (b->switch_normal && !fetch_span(t, 0xd0cd, 3))) return false;
+      }
+      const uint16_t delay = !b->set ? 0xd0c0 : b->switch_normal ? 0xd0d0 : 0xd0d5;
+      const uint16_t tail = !b->set ? 0xd0c1 : b->switch_normal ? 0xd0d1 : 0xd0d6;
+      if (!fetch_span(t, delay, 1) || !fetch_span(t, last ? tail :
+          b->switch_normal ? 0xd0ea : 0xd0b6, 1)) return false;
+      if (last && (!fetch_span(t, (uint16_t)(tail + 1u), 2) ||
+                   !fetch_span(t, 0xd07d, 1))) return false;
+    } else if (b->mode == 1) {
+      if (!fetch_span(t, 0xd0eb, 3) ||
+          !fetch_span(t, b->set ? 0xd0f8 : 0xd0ee, 1)) return false;
+      if (b->set) {
+        if (!fetch_line_count(t, 0xd0f0, 5u * b->repetitions)) return false;
+        for (uint32_t p = 0; p < b->repetitions; ++p)
+          if (!plot_span(t, (uint8_t)(b->x + p), y, 1)) return false;
+      } else if (!fetch_line_count(t, 0xd0e0, 2u * b->repetitions - 1u) ||
+                 !fetch_line_count(t, 0xd0f0, 3u * b->repetitions + 1u)) return false;
+      const uint16_t delay = b->set ? 0xd0fe : 0xd0f4;
+      const uint16_t tail = b->set ? 0xd0ff : 0xd0f5;
+      if (!fetch_span(t, delay, 1) || !fetch_span(t, last ? tail : 0xd0ea, 1)) return false;
+      if (last && (!fetch_span(t, (uint16_t)(tail + 1u), b->set ? 3 : 2) ||
+                   !fetch_span(t, 0xd07d, 1))) return false;
+    } else {
+      if (!fetch_span(t, 0xd10d, 3) ||
+          !fetch_span(t, b->set ? 0xd120 : 0xd110, 1)) return false;
+      if (b->set) {
+        if (!fetch_line_count(t, 0xd120, 10u * b->repetitions + (b->edge ? 5u : 0u)) ||
+            (b->edge && !fetch_span(t, 0xd13f, 1)))
+          return false;
+        for (uint32_t p = 0; p < b->repetitions; ++p)
+          if (!plot_span(t, (uint8_t)(b->x + p), y, 1)) return false;
+      } else if (!fetch_line_count(t, 0xd110, 5u * b->repetitions) ||
+                 !fetch_span(t, 0xd116, 5) ||
+                 !fetch_span(t, b->edge ? 0xd13f : 0xd11b, 1)) return false;
+      if (b->edge) return true;
+      const uint16_t delay = b->set ? 0xd12b : 0xd11c;
+      const uint16_t tail = b->set ? 0xd12c : 0xd11d;
+      if (!fetch_span(t, delay, 1) || !fetch_span(t, last ? tail : 0xd10c, 1)) return false;
+      if (last && (!fetch_span(t, (uint16_t)(tail + 1u), 2) ||
+                   !fetch_span(t, 0xd13f, 1))) return false;
+    }
+  }
+  return g->bit_count == 16u;
+}
+
+bool superfx_starfox_aux_timing_text_next_row(SuperFxSemanticTiming *t,
+    bool large, bool borrow, bool last) {
+  if (!t || !t->valid) return false;
+  if (large) {
+    if (!fetch_span(t, 0xd140, 6) ||
+        !fetch_span(t, borrow ? 0xd14a : 0xd146, 1)) return false;
+    if (!borrow) return !last && fetch_span(t, 0xd147, 3) && fetch_span(t, 0xd060, 1);
+    if (!fetch_span(t, 0xd14b, 7) ||
+        !fetch_span(t, last ? 0xd156 : 0xd152, 1)) return false;
+    return last ? text_pop(t, 0xd156)
+                : fetch_span(t, 0xd153, 3) && fetch_span(t, 0xd060, 1);
+  }
+  if (!fetch_span(t, 0xd01c, 4) ||
+      !fetch_span(t, borrow ? 0xd02b : 0xd020, 1)) return false;
+  if (!borrow) {
+    if (!fetch_span(t, 0xd021, 7) ||
+        !fetch_span(t, last ? 0xd028 : 0xd01b, 1)) return false;
+    return !last || (fetch_span(t, 0xd029, 2) && fetch_span(t, 0xd039, 1) &&
+                     text_pop(t, 0xd039));
+  }
+  if (!fetch_span(t, 0xd02c, 8) ||
+      !fetch_span(t, last ? 0xd038 : 0xd034, 1)) return false;
+  return last ? fetch_span(t, 0xd039, 1) && text_pop(t, 0xd039)
+              : fetch_span(t, 0xd035, 3) && fetch_span(t, 0xcfa7, 1);
+}

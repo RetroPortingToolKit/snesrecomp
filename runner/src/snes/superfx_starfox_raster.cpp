@@ -291,6 +291,49 @@ static uint8_t image_byte(ObjectJob& j,uint8_t bank,uint16_t at) {
 static bool record_material(void *context,const SuperFxStarFoxMaterialStep *step) {
   static_cast<ObjectJob*>(context)->material_steps.push_back(*step);return true;
 }
+
+static bool face_sprite(ObjectJob& j,SuperFxSemanticTiming *timing,
+                        const a::FaceCommand& command,uint16_t& consume) {
+  auto *f=j.out->core;
+  const uint8_t bank=uint8_t(word(f,0x001c)&0x7fu);
+  if (command.opcode!=0x50 || (command.address>>16)!=bank) return false;
+  uint16_t cursor=uint16_t(command.address+1u);
+  const uint8_t index=superfx_semantic_read8(f,uint32_t(bank)<<16|cursor++);
+  const uint16_t projected=uint16_t(0x07a2u+6u*index);
+  store(j.out,0x00a8,word(f,projected));
+  store(j.out,0x00aa,word(f,uint16_t(projected+2u)));
+  const uint16_t depth=uint16_t(word(f,uint16_t(0x05c6u+6u*index))+word(f,0x002a));
+  store(j.out,0x00ac,depth);
+  const bool rejected=signed_word(uint16_t(depth-0x20u))<0;
+  if (!superfx_semantic_timing_face_sprite_begin(timing,rejected)) return false;
+  if (rejected) {
+    /* Original skip advances over colour and the authored size byte. */
+    f->r[14].data=uint16_t(cursor+2u);
+    consume=0x8d04;
+    return true;
+  }
+  j.material_steps.clear();
+  if (!superfx_starfox_material(j.out,cursor,record_material,&j,&j.source_material) ||
+      !superfx_semantic_timing_material(timing,j.material_steps.data(),
+          uint32_t(j.material_steps.size()),&j.source_material,0x8cd3)) return false;
+  cursor=uint16_t(cursor+2u);
+  /* Retail reads but never uses the asset's size byte. It derives these
+   * scratch values from the live texture mask, then calls the A787 stub.
+   * That actual JMP11/NOP performs no pixel work; adding a host sprite
+   * drawer here would add behavior absent from the guarded original. */
+  const uint16_t source_size=uint16_t((word(f,0x00c2)&255u)+1u);
+  store(j.out,0x00b6,source_size);
+  /* IWT R1,#0100 selects the metadata value; ADD R0 doubles R0 itself
+   * before SWAP tests its low-byte sign, independently of R1. */
+  const uint16_t test=uint16_t(source_size+source_size);
+  const bool halve=(test&0x80u)!=0;
+  store(j.out,0x00bc,halve?0x80u:0x100u);
+  store(j.out,0x001a,cursor);store(j.out,0x00c0,0);
+  if (!superfx_semantic_timing_face_sprite_end(timing,halve,bank)) return false;
+  f->r[11].data=0x8cf7;f->rombr=bank;f->r[14].data=cursor;
+  consume=0x8cff;
+  return true;
+}
 static bool copy_face_vertices(ObjectJob& j,SuperFxFaceBodyTimingInput& input) {
   if (!j.active_face || j.active_face->vertex_indices.size()!=input.count) return false;
   auto *f=j.out->core;
@@ -637,6 +680,10 @@ static bool point_face_streams(void *context,SuperFxSemanticTiming *timing,
       const SuperFxBspTimingCallbacks callbacks={bsp_command,bsp_read,bsp_store,bsp_pixels,bsp_face_batch};
       return superfx_semantic_timing_bsp(timing,uint16_t(j.shape->bsp_root_address),
           &j.out->core->r[10].data,65536,&callbacks,&j);
+    }
+    if (command.opcode==0x50) {
+      if (!face_sprite(j,timing,command,consume)) return false;
+      continue;
     }
     if (command.opcode==0x14) {
       std::vector<const a::Face*> faces;

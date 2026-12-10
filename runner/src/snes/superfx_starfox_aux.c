@@ -1,5 +1,6 @@
 #include "superfx_starfox_aux.h"
 #include "superfx_starfox_material.h"
+#include "superfx_starfox_geometry.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -309,12 +310,226 @@ static bool sprite_scaled(SuperFxSemanticOutput *out,
   return sprite_up_rows(out, timing, base, increment, fraction, x, y, columns);
 }
 
+static bool text_pop(SuperFxSemanticOutput *out) {
+  SuperFx *f = out->core;
+  f->r[10].data = (uint16_t)(f->r[10].data - 2u);
+  return sprite_word(f, f->r[10].data) == 0xadd1u;
+}
+
+static bool text_project(SuperFxSemanticOutput *out,
+    SuperFxSemanticTiming *timing, uint16_t x, uint16_t y, uint16_t z,
+    uint16_t caller, uint16_t *px, uint16_t *py) {
+  SuperFx *f = out->core;
+  const SuperFxStarFoxProjectionBounds bounds = {
+    (int16_t)sprite_signed(sprite_word(f, 0x0038)),
+    (int16_t)sprite_signed(sprite_word(f, 0x003a)),
+    (int16_t)sprite_signed(sprite_word(f, 0x003c)),
+    (int16_t)sprite_signed(sprite_word(f, 0x003e)),
+  };
+  const SuperFxProjectPointTimingInput input = {
+    (int16_t)sprite_signed(x), (int16_t)sprite_signed(y), (int16_t)sprite_signed(z),
+    (int16_t)sprite_signed(sprite_word(f, 0x0034)),
+    (int16_t)sprite_signed(sprite_word(f, 0x0036)),
+    bounds.left, bounds.right, bounds.top, bounds.bottom, caller
+  };
+  sprite_store(out, f->r[10].data, caller);
+  f->r[10].data = (uint16_t)(f->r[10].data + 2u);
+  SuperFxStarFoxProjectedPoint p;
+  if (!superfx_starfox_project_point((SuperFxStarFoxPoint){input.x,input.y,input.z},
+        input.vanish_x, input.vanish_y, &bounds, &p) ||
+      !superfx_semantic_timing_project_point(timing, &input)) return false;
+  f->r[10].data = (uint16_t)(f->r[10].data - 2u);
+  if (sprite_word(f, f->r[10].data) != caller) return false;
+  *px = (uint16_t)p.x; *py = (uint16_t)p.y;
+  return true;
+}
+
+static bool text_glyph(SuperFxSemanticOutput *out, SuperFxSemanticTiming *timing,
+    bool large, uint16_t y, uint16_t row, uint16_t character,
+    uint16_t *x, uint16_t *fraction, uint16_t scale, bool *end_row) {
+  SuperFx *f = out->core;
+  SuperFxStarFoxTextGlyph trace = {0};
+  *end_row = false;
+  if (!character) {
+    trace.kind = kSuperFxTextEnd; *end_row = true;
+    return superfx_starfox_aux_timing_text_glyph(timing, large, (uint8_t)y, &trace);
+  }
+  /* ADD R0 then unsigned8 MULT16 deliberately aliases characters modulo128.
+   * Font bytes remain live image data, with no compiled glyph table. */
+  const uint16_t glyph = (uint16_t)(0xbebau +
+                                  32u * (character & 127u) + 2u * row);
+  f->rombr = 0x14;
+  sprite_request(f, glyph);
+  if (sprite_signed((uint16_t)(sprite_word(f, 0x00a0) - *x)) >= 0) {
+    trace.kind = kSuperFxTextAbsoluteLeft;
+    *x = (uint16_t)(*x + sprite_word(f, 0x00b6));
+    if (large) {
+      trace.absolute_extra = *fraction >= scale;
+      *fraction = (uint16_t)(*fraction - scale);
+      if (trace.absolute_extra) ++*x;
+    }
+    return superfx_starfox_aux_timing_text_glyph(timing, large, (uint8_t)y, &trace);
+  }
+  if (!large && sprite_signed((uint16_t)(sprite_word(f, 0x00a2) - 2u - *x)) < 0) {
+    trace.kind = kSuperFxTextRightExit; *end_row = true;
+    return superfx_starfox_aux_timing_text_glyph(timing, false, (uint8_t)y, &trace);
+  }
+  uint16_t word = sprite_table(f, glyph);
+  uint8_t mode = !large ? 1 : sprite_signed(*x) < 0 ? 0 :
+      sprite_signed((uint16_t)(sprite_word(f, 0x00a2) - 1u - *x)) < 0 ? 2 : 1;
+  trace.kind = !large ? kSuperFxTextDownGlyph : mode == 0 ? kSuperFxTextUpLeft :
+      mode == 2 ? kSuperFxTextUpRight : kSuperFxTextUpNormal;
+  for (unsigned bit = 0; bit < 16; ++bit) {
+    SuperFxStarFoxTextBit *b = &trace.bits[trace.bit_count++];
+    b->x = *x; b->set = (word & 0x8000u) != 0; b->mode = mode;
+    word = (uint16_t)(word << 1);
+    if (!large) {
+      b->emitted = *fraction < scale;
+      *fraction = (uint16_t)(*fraction - scale);
+      if (b->emitted) {
+        if (b->set) sprite_plots(out, *x, y, 1, f->colr);
+        ++*x;
+      }
+      continue;
+    }
+    if (!scale) return false; /* Original enlargement would never borrow. */
+    b->repetitions = (uint32_t)*fraction / scale + 1u;
+    if (mode == 2 && b->set) {
+      const uint32_t available = sprite_signed((uint16_t)(*x - 223u)) >= 0
+          ? 0 : (uint16_t)(223u - *x);
+      if (b->repetitions > available) {
+        b->repetitions = available; b->edge = true;
+      }
+    }
+    *fraction = (uint16_t)(*fraction - b->repetitions * scale);
+    if (b->set && mode != 0)
+      for (uint32_t n = 0; n < b->repetitions; ++n)
+        sprite_plots(out, (uint16_t)(*x + n), y, 1, f->colr);
+    *x = (uint16_t)(*x + b->repetitions);
+    if (mode == 0 && b->set && sprite_signed(*x) >= 0) {
+      b->switch_normal = true; mode = 1;
+    }
+    if (b->mode == 2 && !b->set)
+      b->edge = sprite_signed((uint16_t)(*x - 223u)) >= 0;
+    if (b->edge) { trace.edge = true; *end_row = true; break; }
+  }
+  if (trace.kind == kSuperFxTextUpRight) *end_row = true;
+  return superfx_starfox_aux_timing_text_glyph(timing, large, (uint8_t)y, &trace);
+}
+
+static bool text_rows(SuperFxSemanticOutput *out, SuperFxSemanticTiming *timing,
+    bool large, uint16_t scale) {
+  SuperFx *f = out->core;
+  uint16_t source_y = 0, y = sprite_word(f, 0x0028), fy = 0;
+  for (;;) {
+    const int16_t signed_y = (int16_t)sprite_signed(y);
+    if (!superfx_starfox_aux_timing_text_row(timing, large, signed_y)) return false;
+    if (signed_y >= 0 && signed_y <= 191) {
+      uint16_t x = sprite_word(f, 0x0026), fx = 0;
+      uint16_t pointer = sprite_word(f, 0x001a);
+      bool end_row = false;
+      do {
+        f->rombr = 0x14;
+        const uint8_t character = sprite_request(f, pointer++);
+        if (!text_glyph(out, timing, large, y, source_y, character,
+                                                       &x, &fx, scale, &end_row))
+          return false;
+      } while (!end_row);
+    }
+    for (;;) {
+      const bool borrow = fy < scale;
+      fy = (uint16_t)(fy - scale);
+      if (large || borrow) ++y;
+      if (!large || borrow) ++source_y;
+      const bool last = source_y == 16u;
+      if (!superfx_starfox_aux_timing_text_next_row(timing, large, borrow, last))
+        return false;
+      if (last) return text_pop(out);
+      if (large || borrow) break;
+    }
+  }
+}
+
+static bool text_scaled(SuperFxSemanticOutput *out,
+    SuperFxSemanticTiming *timing, const SuperFxStarFoxObject *object) {
+  SuperFx *f = out->core;
+  sprite_store(out, 0x001a, object->colour_pointer);
+  sprite_store(out, 0x001c, 0x14);
+  sprite_store(out, 0x00b6, (uint16_t)(int16_t)object->texture_x);
+  uint16_t colour = object->depth_offset;
+  const bool depth_colour = colour == 15u;
+  const uint16_t depth = (uint16_t)object->z;
+  const uint16_t cue = depth >> 10;
+  if (depth_colour) colour = (uint16_t)(14u - (cue < 5u ? cue : 5u));
+  if (!superfx_starfox_aux_timing_text_wrapper(timing, depth_colour,
+                                                   depth_colour && cue >= 5u))
+    return false;
+  sprite_store(out, f->r[10].data, 0xadd1);
+  f->r[10].data = (uint16_t)(f->r[10].data + 2u);
+  sprite_colour(f, (uint8_t)colour);
+  timing->colr = f->colr;
+  f->rambr = 0; f->por = 0;
+  const bool rejected = sprite_signed((uint16_t)(128u - depth)) >= 0;
+  if (!superfx_starfox_aux_timing_text_start(timing, rejected)) return false;
+  if (rejected) return text_pop(out);
+  uint16_t x, y;
+  if (!text_project(out, timing, sprite_word(f, 0x0026), sprite_word(f, 0x0028),
+                    depth, 0xcf15, &x, &y)) return false;
+  sprite_store(out, 0x0026, x); sprite_store(out, 0x0028, y);
+  f->rombr = 0x14;
+  uint16_t pointer = sprite_word(f, 0x001a);
+  uint32_t characters = 0;
+  uint8_t character = sprite_request(f, pointer);
+  for (;;) {
+    ++pointer;
+    const uint8_t next = sprite_request(f, pointer);
+    if (!character) break;
+    if (++characters == 65536u) return false; /* Actual address/data cycle. */
+    character = next;
+  }
+  /* The source MULT uses signed8(length). Larger wrapped string lengths are
+   * an unimplemented data contract, never treated as a short host string. */
+  if (characters > 127u) return false;
+  const uint16_t unscaled = (uint16_t)(characters * 16u);
+  sprite_store(out, f->r[10].data, unscaled);
+  f->r[10].data = (uint16_t)(f->r[10].data + 2u);
+  const uint16_t char_input = (uint16_t)(127u + sprite_word(f, 0x00b6));
+  const uint16_t length_input = (uint16_t)((uint8_t)char_input * (uint8_t)characters);
+  if (!superfx_starfox_aux_timing_text_count(timing, characters) ||
+      !text_project(out, timing, char_input, length_input, depth, 0xcf46, &x, &y))
+    return false;
+  const uint16_t char_size = (uint16_t)((x - 112u) & 0xffu);
+  const uint16_t length = (uint16_t)(y - 96u);
+  sprite_store(out, 0x00b6, char_size);
+  sprite_store(out, 0x0026, (uint16_t)(sprite_word(f, 0x0026) -
+                                            ((length >> 1) + (length & 1u))));
+  sprite_store(out, 0x0028, (uint16_t)(sprite_word(f, 0x0028) -
+                                      ((char_size >> 1) + (char_size & 1u))));
+  sprite_store(out, 0x00a0, (uint16_t)(0u - char_size));
+  sprite_store(out, 0x00a2, (uint16_t)(224u - char_size));
+  f->r[10].data = (uint16_t)(f->r[10].data - 2u);
+  if (sprite_word(f, f->r[10].data) != unscaled) return false;
+  const bool large = length >= unscaled, equal = length == unscaled;
+  uint32_t numerator = (uint32_t)(large ? unscaled : length) << 16;
+  uint16_t divisor = large ? length : unscaled;
+  const bool normalized = (divisor & 0x8000u) != 0;
+  if (normalized) { numerator >>= 1; divisor >>= 1; }
+  if (!equal && (!divisor || (numerator >> 16) >= divisor)) return false;
+  const uint16_t scale = equal ? 0xffffu : (uint16_t)(numerator / divisor);
+  if (large && !scale) return false; /* Original repeating subtraction cycle. */
+  if (!large) sprite_store(out, 0x00a0, 0);
+  if (!superfx_starfox_aux_timing_text_layout(timing, large, equal, normalized, scale))
+    return false;
+  return text_rows(out, timing, large, scale);
+}
+
 bool superfx_starfox_aux_object(SuperFxStarFoxRaster *raster,
     SuperFxSemanticOutput *out, SuperFxSemanticTiming *timing,
     SuperFxViewSemanticStage stage, const SuperFxStarFoxObject *object) {
   if (!raster || !out || !out->core || !timing || !object) return false;
   raster->last_decline = kSuperFxRasterUnsupportedService;
-  if (stage != kSuperFxViewScaledSprite || object->service_pc != 0xcca8u)
+  const bool text = stage == kSuperFxViewText && object->service_pc == 0xad9bu;
+  if (!text && (stage != kSuperFxViewScaledSprite || object->service_pc != 0xcca8u))
     return false; /* Other whole auxiliary services remain unavailable. */
   SuperFx *f = out->core;
   if (!f->rom_size || !f->ram || f->ram_size < 0x8000u || f->rambr != 0 ||
@@ -324,7 +539,7 @@ bool superfx_starfox_aux_object(SuperFxStarFoxRaster *raster,
     raster->last_decline = kSuperFxRasterTargetLayout; return false;
   }
   raster->last_decline = kSuperFxRasterObjectTiming;
-  if (!sprite_scaled(out, timing)) return false;
+  if (!(text ? text_scaled(out, timing, object) : sprite_scaled(out, timing))) return false;
   raster->last_decline = kSuperFxRasterReady;
   return true;
 }

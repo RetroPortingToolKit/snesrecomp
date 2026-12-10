@@ -513,6 +513,15 @@ bool superfx_semantic_timing_shape_command(
 bool superfx_semantic_timing_shape_return(
     SuperFxSemanticTiming *timing, uint16_t return_address);
 
+/* Whole observed face-stream command50 at8CA2. Retail calls the A787
+ * JMP11/NOP stub after material/metadata setup; it does not invoke a sprite
+ * raster. Begin ends904Fprefetched or early8D04next-command-prefetched;
+ * material returns8CD3, and end reaches8CFFnext-command-prefetched. */
+bool superfx_semantic_timing_face_sprite_begin(
+    SuperFxSemanticTiming *timing, bool depth_rejected);
+bool superfx_semantic_timing_face_sprite_end(
+    SuperFxSemanticTiming *timing, bool halve_size, uint8_t shape_bank);
+
 /* Whole visibility-cache command30 at919A. onscreen is original0054 bit4000
  * at this phase; count is its actual LOOP count1..65536. Fullword body ends
  * 9208TO15prefetched; onscreenbyte body9253TO15prefetched. Caller then prices
