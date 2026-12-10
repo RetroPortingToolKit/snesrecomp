@@ -30,7 +30,7 @@ def ingest(rom_path, authority_path, cfg_dir, out_dir):
     if authority.get("rom_sha256") != hashlib.sha256(rom).hexdigest():
         raise ValueError("disassembly ROM identity mismatch")
     mapping = detect_rom_mapping(rom)
-    set_rom_mapping(mapping)
+    set_rom_mapping(mapping, len(rom))
     cfg_dir, out_dir = Path(cfg_dir).resolve(), Path(out_dir).resolve()
     if out_dir == cfg_dir or cfg_dir in out_dir.parents or out_dir.exists():
         raise ValueError("output must be a new directory outside the source cfg directory")
@@ -78,7 +78,7 @@ def ingest(rom_path, authority_path, cfg_dir, out_dir):
         # HiROM entry widths describe an execution context, even when its
         # instruction bytes are shared. Preserve a local override instead of
         # overwriting another alias's mode through the physical evidence owner.
-        entry_bank = address >> 16 if mapping == "hirom" else owner_bank(address)
+        entry_bank = address >> 16 if mapping in ("hirom", "exhirom") else owner_bank(address)
         entries = lines.setdefault(entry_bank, [])
         if address & 0xFFFF not in known.get(entry_bank, set()):
             entries.append(f"func authority_{address:06X} {address & 0xFFFF:04X} entry_mx:{m},{x}")

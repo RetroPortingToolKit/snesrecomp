@@ -95,6 +95,8 @@ def header_base(raw: bytes, mapping: str) -> int:
     SA-1 and S-DD1 ExLoROM map $00:FFC0 to offset $7FC0, as
     snes65816.vector_table_offset does for the vector table.
     """
+    if mapping == "exhirom":
+        return 0x40FFC0
     return 0xFFC0 if mapping == "hirom" else 0x7FC0
 
 

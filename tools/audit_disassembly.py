@@ -26,7 +26,7 @@ class Authority:
             raise ValueError("unsupported authority schema")
         if value["rom_sha256"] != hashlib.sha256(rom).hexdigest():
             raise ValueError("authority ROM identity mismatch")
-        set_rom_mapping(detect_rom_mapping(rom))
+        set_rom_mapping(detect_rom_mapping(rom), len(rom))
         self.rom = rom
         self.starts = {}
         self.owners = {}

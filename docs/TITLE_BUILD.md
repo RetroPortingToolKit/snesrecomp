@@ -251,3 +251,26 @@ declares `run_ahead_unsupported` or `frame_blend_unsupported`; the host hides
 those controls and applies the capability without overwriting saved choices.
 Foreign-controller trace storage follows `SNESRECOMP_DEBUG_RINGS` and is absent
 from release player builds.
+
+### Plain ExHiROM cartridges
+
+Use a linear image in cartridge order. For modes $25 and $35 the extended
+header and the reset vector are in the second ROM chip at file offsets
+$40FFC0 and $40FFFC, respectively, after removing any copier prefix.
+System banks $00–$3F and full banks $40–$7D select this chip. System
+banks $80–$BF and full banks $C0–$FF select the first chip. System
+banks expose ROM from $8000 and banks $7E–$7F remain WRAM.
+
+The mode byte identifies the ROM layout. Two boards with that layout
+decode different SRAM windows. When SRAM is populated, the default board
+maps $6000–$7FFF in banks $20–$3F and $A0–$BF. A title adapter for a
+verified SHVC-LJ3M-01 PCB can set the following field in its existing
+initialize callback, after cartridge loading and before reset.
+
+```c
+g_snes->cart->exhiromBoard = EXHIROM_BOARD_LJ3M_01;
+```
+
+This PCB decodes $6000–$7FFF in banks $80–$BF. Loading another cartridge
+restores the default. Cartridge types $00–$02 are covered by this plain
+mapper. Boards with a Sharp RTC need an additional peripheral.

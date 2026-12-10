@@ -1,6 +1,8 @@
 #include "beam_frame_driver.h"
 #include "cpu_state.h"
 #include "common_rtl.h"
+#include "common_cpu_infra.h"
+#include "snes/cart.h"
 #include "snes/saveload.h"
 #include "snes/ppu.h"
 #include <string.h>
@@ -18,7 +20,8 @@ static bool beam_state_valid(const BeamFrameState *s) {
       s->wai_halted <= 1 && s->resume_pc <= 0xffffffu &&
       (!s->wai_done || s->wai_done >= 12u) &&
       (s->wai_halted || (!s->wai_done && !s->wai_rise)) &&
-      (!s->resume_pc || cpu_pc24_resumable(s->resume_pc));
+      (!s->resume_pc || cpu_pc24_resumable_with_vector_mirror(s->resume_pc,
+          !g_snes || !g_snes->cart || g_snes->cart->type != CART_EXHIROM));
 }
 
 const char *snes_beam_frame_driver_state_identity(void) {
@@ -27,13 +30,13 @@ const char *snes_beam_frame_driver_state_identity(void) {
 
 bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) {
   if (!data || size < 8) return false;
-  uint32_t expected_version, version;
-  size_t guest = RtlSnapshotGuestSize(&expected_version);
+  uint32_t version;
+  memcpy(&version, (const uint8_t *)data + 4, sizeof version);
+  size_t guest = RtlSnapshotGuestSizeForVersion(version);
   size_t execution = RtlExecutionStateSize();
   size_t raster = ppu_rasterStateSize();
   size_t extra = sizeof(BeamFrameState) + execution + raster;
-  memcpy(&version, (const uint8_t *)data + 4, sizeof version);
-  if (!guest || guest > SIZE_MAX - extra || version != expected_version ||
+  if (!guest || guest > SIZE_MAX - extra ||
       size != guest + extra) return false;
   BeamFrameState state;
   const uint8_t *chunk = (const uint8_t *)data + guest;

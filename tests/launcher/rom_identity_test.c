@@ -52,9 +52,33 @@ static void write_file(const char *path, const void *data, size_t n) {
     fclose(f);
 }
 
+/* A 6.5 MiB image fills 8 MiB as 4 MiB + 2 MiB + four 512 KiB copies. */
+static void check_partial_chip_checksum(void) {
+    const size_t size = 0x680000;
+    uint8_t *image = calloc(size, 1);
+    if (!image) fail("allocate ExHiROM fixture", NULL);
+    uint8_t *h = image + 0x40ffc0;
+    h[0x15] = 0x35;
+    h[0x3d] = 0x80;
+    image[0x600000] = 0x71;
+    unsigned checksum = 0x35 + 0x80 + 510 + 4 * 0x71;
+    h[0x1e] = checksum;
+    h[0x1f] = checksum >> 8;
+    h[0x1c] = ~h[0x1e];
+    h[0x1d] = ~h[0x1f];
+    char description[512];
+    if (!snes_rom_describe_header(image, size, description, sizeof description) ||
+        strstr(description, "checksum no longer matches")) fail("partial-chip checksum", description);
+    image[0x600000]++;
+    snes_rom_describe_header(image, size, description, sizeof description);
+    require_has(description, "checksum no longer matches", "modified partial chip");
+    free(image);
+}
+
 enum { kLen = 0x10000 };
 
 int main(void) {
+    check_partial_chip_checksum();
     static uint8_t good[kLen], old[kLen], other[kLen], hacked[kLen];
     static uint8_t headered[kLen + 512];
     make_rom(good, kLen, "TEST QUEST", 1, 1, 0x11);

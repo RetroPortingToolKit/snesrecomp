@@ -505,9 +505,10 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
 /* v17: semantic Cx4 graphics completion; execution states are build-specific. */
 /* v18: queued Cx4 program-start tuple and dispatch state. */
 /* v19: queued Super FX semantic output and logical completion progress. */
-#define RTL_SAV_VERSION 19u
+/* v20: MDMAEN request awaiting a CPU bus cycle, including its timing. */
+#define RTL_SAV_VERSION 20u
 /* States are build-specific. Older blobs lack required live DSP phases. */
-#define RTL_SAV_VERSION_MIN RTL_SAV_VERSION
+#define RTL_SAV_VERSION_MIN 19u
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
 #define RTL_SAV_MAX_SIZE (16u * 1024u * 1024u)
 
@@ -645,6 +646,8 @@ static void snapshot_check_func(SaveLoadInfo *sli, void *data, size_t n) {
 
 static bool snapshot_check_guest(const void *data, size_t size, uint32 version) {
   Snes staged = *g_snes;
+  uint8_t request = staged.cpuDmaRequest ? *staged.cpuDmaRequest : 0;
+  staged.cpuDmaRequest = &request;
   Cpu cpu = *staged.cpu;
   Dma dma = *staged.dma;
   staged.cpu = &cpu;
@@ -1316,7 +1319,7 @@ bool RtlLoadSnapshot(const char *filename) {
   return ok;
 }
 
-size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
+static size_t rtl_snapshot_guest_layout(uint32 version, size_t *wram_offset_out) {
   size_t offset = SIZE_MAX;
   MemorySli count = {{&memory_sli_func}, NULL, 0, sizeof(uint32)*2, true, false};
   count.locate = g_snes->ram;
@@ -1324,17 +1327,29 @@ size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
   count.locate_offset = &offset;
   RtlApuLock();
   uint32 previous = snes_saveload_get_version();
-  /* snes_saveload normalizes the emulator-only E mirror even when counting.
-   * Preserve it: a preflight query must not change the running machine. */
-  bool e = g_snes->cpu->e;
-  snes_saveload_set_version(RTL_SAV_VERSION);
-  snes_saveload(g_snes, &count.base);
+  /* Older layouts default missing DMA fields. Count through private CPU and
+   * console state so measuring one cannot clear a live request or E flag. */
+  Snes staged = *g_snes;
+  Cpu cpu = *staged.cpu;
+  uint8 mask = staged.cpuDmaRequest ? *staged.cpuDmaRequest : 0;
+  staged.cpu = &cpu;
+  staged.cpuDmaRequest = &mask;
+  snes_saveload_set_version(version);
+  snes_saveload(&staged, &count.base);
   snes_saveload_set_version(previous);
-  g_snes->cpu->e = e;
   RtlApuUnlock();
-  if (version_out) *version_out = RTL_SAV_VERSION;
   if (wram_offset_out) *wram_offset_out = offset;
   return count.error || offset == SIZE_MAX ? 0 : count.position;
+}
+
+size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
+  if (version_out) *version_out = RTL_SAV_VERSION;
+  return rtl_snapshot_guest_layout(RTL_SAV_VERSION, wram_offset_out);
+}
+
+size_t RtlSnapshotGuestSizeForVersion(uint32 version) {
+  if (version != RTL_SAV_VERSION && version != RTL_SAV_VERSION_MIN) return 0;
+  return rtl_snapshot_guest_layout(version, NULL);
 }
 
 size_t RtlSnapshotGuestSize(uint32 *version_out) {
@@ -1389,8 +1404,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
   if (!data || size < sizeof(uint32) * 2) return false;
   uint32 hdr[2];
   memcpy(hdr, data, sizeof hdr);
-  if (hdr[0] != RTL_SAV_MAGIC || hdr[1] < RTL_SAV_VERSION_MIN ||
-      hdr[1] > RTL_SAV_VERSION ||
+  if (hdr[0] != RTL_SAV_MAGIC || (hdr[1] != RTL_SAV_VERSION_MIN && hdr[1] != RTL_SAV_VERSION) ||
       (g_rtl_game_info && hdr[1] < g_rtl_game_info->minimum_state_version))
     return false;
   /* Drop an MSU-1 trailer before anything measures the payload. */

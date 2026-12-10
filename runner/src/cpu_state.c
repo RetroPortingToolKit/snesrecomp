@@ -275,6 +275,11 @@ static int is_hw_reg(uint8 bank, uint16 addr) {
     return 0;
 }
 
+/* A word starting at the last MMIO byte has two independent bus targets. */
+static bool cpu_word_leaves_mmio(uint8 bank, uint16 addr) {
+    return addr == 0x5fff && is_hw_reg(bank, addr);
+}
+
 /* Map a 24-bit logical address onto a g_sram offset for cart battery
  * RAM. Returns -1 if (bank, addr) is NOT SRAM. Mirrors snes9x's
  * cart_readLorom and cart_readHirom SRAM mappings so save-data
@@ -294,9 +299,7 @@ static int cpu_sram_offset(uint8 bank, uint16 addr) {
         return (int)((addr & 0x1FFF) & (g_sram_size - 1));
     }
     /* HiROM SRAM: banks $00-$3F + $80-$BF, addr $6000-$7FFF. */
-    if (cart_type == CART_HIROM &&
-        (bank < 0x40 || (bank >= 0x80 && bank < 0xC0))
-        && addr >= 0x6000 && addr < 0x8000) {
+    if (cart_is_hirom_sram_window(g_snes ? g_snes->cart : NULL, bank, addr)) {
         return (int)((((bank & 0x3F) << 13) | (addr & 0x1FFF))
                      & (g_sram_size - 1));
     }
@@ -430,7 +433,7 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
      * banks, LoROM mirrors) unless SRAM claims the address. In the system
      * banks WRAM, MMIO and SRAM take precedence; coprocessors can own even
      * vectors. Always resolve the live mapping: no retained pointer state. */
-    if (!cart || (cart->type != CART_LOROM && cart->type != CART_HIROM) ||
+    if (!cart || (cart->type != CART_LOROM && cart->type != CART_HIROM && cart->type != CART_EXHIROM) ||
         bank == 0x7E || bank == 0x7F) return false;
     if (addr < 0x8000 && ((bank & 0x7F) < 0x40 || cpu_sram_offset(bank, addr) >= 0))
         return false;
@@ -441,15 +444,9 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
     return true;
 }
 
-/* $00-$3F/$80-$BF:$6000-$7FFF on a plain LoROM or HiROM cartridge. Nothing
- * drives the bus there unless cart RAM is mapped (callers test SRAM first). */
-static bool cpu_cart_open_bus_window(uint8 bank, uint16 addr) {
-    const Cart *cart = g_snes ? g_snes->cart : NULL;
-    return cart && (cart->type == CART_LOROM || cart->type == CART_HIROM) &&
-           (bank & 0x7f) < 0x40 && addr >= 0x6000 && addr < 0x8000;
-}
+uint8 g_cpu_dma_pending;
 
-uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
+static uint8 cpu_bus_read_byte(CpuState *cpu, uint8 bank, uint16 addr) {
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
     int off = cpu_wram_offset(bank, addr);
@@ -476,13 +473,24 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
      * unmapped when no SRAM claimed it above. Data reads there observe open
      * bus; they are not invalid ROM pointers. Keep RomPtr's pointer guard
      * intact. */
-    if (cpu_cart_open_bus_window(bank, addr))
+    if (cart_is_plain_ram_area(g_snes ? g_snes->cart : NULL, bank, addr))
         return cpu->open_bus;
     /* ROM read. RomPtr requires the global g_rom pointer to be live. */
     return cpu_latch_read8(cpu, *RomPtr(((uint32)bank << 16) | addr));
 }
 
+uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
+    uint8 value = cpu_bus_read_byte(cpu, bank, addr);
+    if (g_cpu_dma_pending && g_snes && g_snes->grantDma) g_snes->grantDma(g_snes);
+    return value;
+}
+
 uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
+    if (cpu_word_leaves_mmio(bank, addr)) {
+        uint8 lo = cpu_read8(cpu, bank, addr);
+        uint8 hi = cpu_read8(cpu, bank, addr + 1);
+        return (uint16)lo | ((uint16)hi << 8);
+    }
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
     int off = cpu_wram_offset(bank, addr);
@@ -561,17 +569,24 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
     }
     /* Split an unmapped LoROM/HiROM word (including the $7FFF/$8000 boundary)
      * through the byte bus so the second fetch observes the first latch. */
-    if (cpu_cart_open_bus_window(bank, addr)) {
+    if (cart_is_plain_ram_area(g_snes ? g_snes->cart : NULL, bank, addr)) {
         uint8 lo = cpu_read8(cpu, bank, addr);
         uint8 hi = cpu_read8(cpu, bank, (uint16)(addr + 1));
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
+    }
+    /* A bank-end word wraps to the same bank, potentially onto WRAM or a
+     * different physical ROM chip. A contiguous host pointer cannot do so. */
+    if (addr == 0xffff) {
+        uint8 lo = cpu_read8(cpu, bank, addr);
+        uint8 hi = cpu_read8(cpu, bank, 0);
+        return (uint16)lo | ((uint16)hi << 8);
     }
     /* ROM word read. */
     const uint8 *p = RomPtr(((uint32)bank << 16) | addr);
     return cpu_latch_read16(cpu, (uint16)p[0] | ((uint16)p[1] << 8));
 }
 
-void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
+static void cpu_bus_write_byte(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
     cpu->open_bus = v;
@@ -628,7 +643,12 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
 #endif
         return;
     }
-    if (is_hw_reg(bank, addr)) { cpu_pace_cycles(addr); cpu_hw_log(addr, 0, v); WriteReg(addr, v); return; }
+    if (is_hw_reg(bank, addr)) {
+        cpu_pace_cycles(addr);
+        cpu_hw_log(addr, 0, v);
+        WriteReg(addr, v);
+        return;
+    }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX) {
         cart_write(g_snes->cart, bank, addr, v); return;
     }
@@ -649,7 +669,38 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
     /* ROM / unmapped write: drop. */
 }
 
+void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
+    uint8 pending = g_cpu_dma_pending;
+    cpu_bus_write_byte(cpu, bank, addr, v);
+    if (pending && g_snes && g_snes->grantDma) g_snes->grantDma(g_snes);
+}
+
+void cpu_guest_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
+    if (addr != 0x420b || (bank & 0x40) || !g_snes || !g_snes->cpuDmaRequest) {
+        cpu_write8(cpu, bank, addr, v);
+        return;
+    }
+    bool previous = g_snes->guestDmaWrite;
+    g_snes->guestDmaWrite = true;
+    cpu_write8(cpu, bank, addr, v);
+    g_snes->guestDmaWrite = previous;
+}
+
+void cpu_guest_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    if ((addr == 0x420a || addr == 0x420b) && is_hw_reg(bank, addr)) {
+        cpu_guest_write8(cpu, bank, addr, (uint8)v);
+        cpu_guest_write8(cpu, bank, addr + 1, (uint8)(v >> 8));
+        return;
+    }
+    cpu_write16(cpu, bank, addr, v);
+}
+
 void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    if (addr == 0xffff || cpu_word_leaves_mmio(bank, addr)) {
+        cpu_write8(cpu, bank, addr, (uint8)v);
+        cpu_write8(cpu, bank, (uint16)(addr + 1), (uint8)(v >> 8));
+        return;
+    }
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
     cpu->open_bus = (uint8)v;

@@ -55,7 +55,7 @@ size_t ppu_rasterStateSize(void) { return 0; }
 bool ppu_rasterStateValid(const void *in, size_t size) { (void)in; return size == 0; }
 bool ppu_rasterStateSave(SaveLoadInfo *s) { (void)s; return true; }
 bool ppu_rasterStateLoad(SaveLoadInfo *s) { (void)s; return true; }
-size_t RtlSnapshotGuestSize(uint32 *version) { *version = 10; return 8; }
+size_t RtlSnapshotGuestSizeForVersion(uint32 version) { return version == 10 ? 8 : 0; }
 size_t RtlExecutionStateSize(void) { return 0; }
 bool RtlExecutionStateValid(const void *in, size_t size) { (void)in; return size == 0; }
 void RtlSaveExecutionState(SaveLoadInfo *s) { (void)s; }

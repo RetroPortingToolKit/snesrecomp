@@ -40,8 +40,8 @@ int main(void) {
   assert(snes_readReg(&s,0x4210)==0x82 && snes_readReg(&s,0x4210)==2);
   static Buffer b;
   b.base.func=transfer;
-  /* Only the current-build snapshot layout is supported. */
-  for(unsigned version=16;version<=16;++version) {
+  /* Both supported layouts carry the RDNMI latch. */
+  for(unsigned version=19;version<=20;++version) {
     for(unsigned pending=0;pending<2;++pending) {
       snes_saveload_set_version(version);s.rdnmiPending=pending;
       b.pos=0;b.reading=false;snes_saveload(&s,&b.base);
@@ -52,6 +52,36 @@ int main(void) {
       assert(s.rdnmiPending==pending);
     }
   }
+  Cart cart={0}; cart.type=CART_EXHIROM;
+  s.cart=&cart; dma.snes=&s;
+  s.ramAdr=0x1000; s.hdmaBeamOff=true;
+  dma.channel[6].bAdr=0x80; dma.channel[6].aBank=0x80;
+  dma.channel[6].aAdr=0x6000; dma.channel[6].fromB=false; dma.channel[6].size=1;
+  uint8_t mask=0x40;
+  s.cpuDmaRequest=&mask;
+  s.dmaGrantClock=1400; s.dmaStartup=12; s.dmaTail=4; s.dmaMaster=48;
+  snes_saveload_set_version(0);
+  assert(snes_saveload_get_version()==20u);
+  s.hPos=1360; s.vPos=261;
+  snes_advance_master_cycles(&s,8); /* a field cut before the next CPU cycle */
+  assert(mask==0x40);
+  b.pos=0;b.reading=false;snes_saveload(&s,&b.base);
+  size_t pending_size=b.pos;
+  snes_reset(&s,false);
+  assert(!mask && !s.dmaGrantClock && !s.dmaMaster);
+  b.pos=0;b.reading=true;snes_saveload(&s,&b.base);
+  assert(b.pos==pending_size && mask==0x40 && s.dmaGrantClock==1400 &&
+         s.dmaStartup==12 && s.dmaTail==4 && s.dmaMaster==48);
+  /* The restored request owns the bus exactly once and observes its next
+   * cycle's MDR at the first undriven A read. Channel 6 writes to WMDATA. */
+  uint8_t mdr=0x5a; s.cpuMdr=&mdr;
+  snes_grant_dma(&s);
+  assert(!mask && ram[0x1000]==0x5a && dma.channel[6].size==0);
+  snes_grant_dma(&s);
+  assert(s.ramAdr==0x1001);
+  /* The v19 layout ends before the pending-grant fields. */
+  snes_saveload_set_version(19);b.pos=0;snes_saveload(&s,&b.base);
+  assert(b.pos<pending_size && !mask && !s.dmaGrantClock && !s.dmaMaster);
   s.rdnmiPending=true;snes_reset(&s,false);assert(!s.rdnmiPending);
   puts("RDNMI: disabled/enabled NMI, read-clear, field expiry, instance isolation, host compatibility, current snapshots and reset PASS");
   return 0;

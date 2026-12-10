@@ -63,7 +63,7 @@ static inline int32_t cpu_wram_offset(uint8 bank, uint16 addr) {
  * unusual. A false reject would refuse a legitimate resume, which is worse
  * than the miss it is trying to catch.
  */
-static inline int cpu_pc24_resumable(uint32_t pc24) {
+static inline int cpu_pc24_resumable_with_vector_mirror(uint32_t pc24, bool mirror) {
     uint8 bank = (uint8)((pc24 >> 16) & 0xFF);
     uint16 addr = (uint16)(pc24 & 0xFFFF);
     if (pc24 == 0)
@@ -75,9 +75,13 @@ static inline int cpu_pc24_resumable(uint32_t pc24) {
         (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)))
         return 0;
     /* The vector table itself is data; resuming there means executing it. */
-    if ((bank == 0x00 || bank == 0x80) && addr >= 0xFFE0)
+    if ((bank == 0x00 || (mirror && bank == 0x80)) && addr >= 0xFFE0)
         return 0;
     return 1;                           /* ROM window, SRAM window, HiROM */
+}
+
+static inline int cpu_pc24_resumable(uint32_t pc24) {
+    return cpu_pc24_resumable_with_vector_mirror(pc24, true);
 }
 
 /* ── Register / flag state ─────────────────────────────────────────────── */
@@ -423,6 +427,48 @@ uint8  cpu_read8 (CpuState *cpu, uint8 bank, uint16 addr);
 uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr);
 void   cpu_write8 (CpuState *cpu, uint8 bank, uint16 addr, uint8  v);
 void   cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v);
+
+/* Regenerated banks and the interpreter report the cycle following MDMAEN.
+ * Existing modules keep the synchronous byte/word ABI and CpuState layout. */
+extern uint8 g_cpu_dma_pending;
+void cpu_guest_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 value);
+void cpu_guest_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 value);
+
+static inline void cpu_aot_fetch(CpuState *cpu, uint16 pc, uint8 last, bool has_operand) {
+#ifdef SNESRECOMP_AOT_DMA_CYCLES
+    if (g_cpu_dma_pending) {
+        (void)cpu_read8(cpu, cpu->PB, pc);
+        if (!has_operand) return;
+    }
+#else
+    (void)pc; (void)has_operand;
+#endif
+    cpu->open_bus = last;
+}
+
+#ifdef SNESRECOMP_AOT_DMA_CYCLES
+#define cpu_write8 cpu_guest_write8
+#define cpu_write16 cpu_guest_write16
+#endif
+
+/* Data operands with a 24-bit effective address advance into the next
+ * bank for their high byte. Pointer and bank-local words retain read16 /
+ * write16 semantics. Keep device-specific word handling within a bank. */
+static inline uint16 cpu_read16_linear(CpuState *cpu, uint8 bank, uint16 addr) {
+    if (addr != 0xffff) return cpu_read16(cpu, bank, addr);
+    uint8 lo = cpu_read8(cpu, bank, addr);
+    uint8 hi = cpu_read8(cpu, (uint8)(bank + 1), 0);
+    return (uint16)lo | ((uint16)hi << 8);
+}
+
+static inline void cpu_write16_linear(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    if (addr != 0xffff) {
+        cpu_write16(cpu, bank, addr, v);
+        return;
+    }
+    cpu_write8(cpu, bank, addr, (uint8)v);
+    cpu_write8(cpu, (uint8)(bank + 1), 0, (uint8)(v >> 8));
+}
 
 /* Region-paced AOT bus: opt-in region-paced emission accounts for fetch and
  * internal clocks separately, and uses these helpers for supported data/stack
