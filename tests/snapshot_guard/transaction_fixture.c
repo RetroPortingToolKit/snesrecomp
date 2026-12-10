@@ -46,9 +46,8 @@ bool msu1_load_state(const uint8_t *state, size_t size) { (void)state; (void)siz
 void msu1_state_absent(void) {}
 /* Nor does it map a Cx4 or Super FX: the loader still notifies both on
  * every accepted guest restore, with the cart's absent coprocessors. */
-static unsigned coprocessor_restores;
-void cx4_state_restored(Cx4 *c) { assert(!c); ++coprocessor_restores; }
-void superfx_state_restored(SuperFx *f) { assert(!f); ++coprocessor_restores; }
+void cx4_state_restored(Cx4 *c) { assert(!c); }
+void superfx_state_restored(SuperFx *f) { assert(!f); }
 const RtlGameInfo *g_rtl_game_info;
 
 void RtlApuLock(void) { ++locks; }
