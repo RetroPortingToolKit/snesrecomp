@@ -22,6 +22,7 @@ fn proof_node(key: VariantKey) -> NodeSummary {
         max_pc24: key.pc24,
         demands: Vec::new(),
         reasons: Vec::new(),
+        insns: std::sync::Arc::new(Vec::new()),
     }
 }
 
@@ -77,6 +78,7 @@ fn replay_equation(
             BTreeSet::new()
         },
         noreturn_requirements: truncated_noreturn_requirements(source),
+        partial_calls: std::collections::BTreeMap::new(),
     })
 }
 

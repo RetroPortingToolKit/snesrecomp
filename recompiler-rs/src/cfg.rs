@@ -28,6 +28,7 @@ pub struct BankEntry {
     pub force_variants: Option<Vec<(u8, u8)>>, // extra (m,x) pairs to force-generate
     pub exit_mx: Option<(u8, u8)>, // callee-exit (m,x) override
     pub inline_skip: Option<i32>, // JSR-inline-param skip bytes
+    pub stack_args: Option<u8>, // caller stack bytes the callee removes on return
     /// cfg `force_host_return:<hex>[,<hex>]` — RTS/RTL SITE addresses (parsed
     /// values, masked 24-bit; emit adds the bank) whose terminal host-returns NORMAL.
     pub force_host_return_sites: BTreeSet<u32>,
@@ -47,6 +48,7 @@ impl BankEntry {
             force_variants: None,
             exit_mx: None,
             inline_skip: None,
+            stack_args: None,
             force_host_return_sites: BTreeSet::new(),
         }
     }
@@ -59,6 +61,16 @@ pub struct NameDecl {
     pub name: String,
 }
 
+/// WRAM as the CPU addresses it: banks $7E/$7F, or $0000-$1FFF of a system
+/// bank ($00-$3F, $80-$BF), which mirrors $7E:0000-$1FFF. A game that runs a
+/// routine copied to low RAM usually calls it through the mirror (`JSL
+/// $00:014F`), so the `ram_routine` must be declared at that address.
+pub fn is_wram_pc24(pc24: u32) -> bool {
+    let bank = (pc24 >> 16) & 0xFF;
+    let addr = pc24 & 0xFFFF;
+    bank == 0x7E || bank == 0x7F || ((bank & 0x40) == 0 && addr < 0x2000)
+}
+
 /// A `ram_routine <pc24> <MmXn> <hexbytes>` directive: a deterministic
 /// runtime-generated routine resident in WRAM ($7E/$7F) whose captured bytes
 /// are literally recompiled (LLE) as an AOT body. The bytes are appended to the
@@ -68,7 +80,7 @@ pub struct NameDecl {
 /// ram_routines[] (deterministic, terminated entries only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RamRoutine {
-    pub pc24: u32,      // absolute 24-bit WRAM entry (bank $7E/$7F)
+    pub pc24: u32,      // absolute 24-bit WRAM entry (see is_wram_pc24)
     pub entry_m: u8,    // entry M flag to emit + gate on
     pub entry_x: u8,    // entry X flag to emit + gate on
     pub bytes: Vec<u8>, // captured snapshot (length = routine length)
@@ -125,6 +137,10 @@ pub struct BankCfg {
     /// width per variant) can express. Feeds `callee_exit_mx_modes`, which the
     /// decoder already forks the post-call continuation on.
     pub exit_mx_set: Vec<(u8, u32, u8, u8, Vec<(u8, u8)>)>,
+    /// `longjmp_slot <abs16>`: an absolute slot that only ever holds a stack
+    /// pointer saved by `TSC; STA slot` in an enclosing frame. A TCS that
+    /// reloads it in a function that did not save it leaves for that frame.
+    pub longjmp_slots: Vec<u32>,
     pub auto_vectors: bool,
     pub indirect_dispatch: Vec<IndirectDispatch>,
     pub inline_dispatch_loops: BTreeSet<u32>,
@@ -364,12 +380,27 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
             cfg.hle_spc_upload.push(pc16);
             continue;
         }
-        // hle_func <pc16> <c_function_name>
+        // hle_func <pc16> <c_function_name> [max_master:N]
+        // max_master only changes the emitted stub (recompiler/v2), not
+        // analysis; it is validated here so both parsers accept the same lines.
         if head == "hle_func" {
-            if tokens.len() != 3 {
+            if tokens.len() != 3 && tokens.len() != 4 {
                 return Err(format!(
-                    "{path}: hle_func needs <pc> <c_function_name>, got: {stripped:?}"
+                    "{path}: hle_func needs <pc> <c_function_name> [max_master:N], got: {stripped:?}"
                 ));
+            }
+            if tokens.len() == 4 {
+                let valid = tokens[3].strip_prefix("max_master:").is_some_and(|n| {
+                    !n.is_empty()
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                        && n.parse::<u32>().is_ok_and(|v| v > 0)
+                });
+                if !valid {
+                    return Err(format!(
+                        "{path}: hle_func option must be max_master:N (N > 0 master clocks), got: {:?}",
+                        tokens[3]
+                    ));
+                }
             }
             let pc16 = parse_hex(tokens[1]).map_err(|e| format!("{path}: hle_func {e}"))? & 0xFFFF;
             let c_name = tokens[2];
@@ -796,6 +827,7 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
             let mut entry_mx: Option<(u8, u8)> = None;
             let mut entry_s_offset_val: i32 = 0;
             let mut inline_skip_val: Option<i32> = None;
+            let mut stack_args_val: Option<u8> = None;
             let mut force_variants_val: Option<Vec<(u8, u8)>> = None;
             let mut force_host_return_sites_val: BTreeSet<u32> = BTreeSet::new();
             for t in &tokens[3..] {
@@ -844,6 +876,14 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                     if let Ok(n) = v.parse::<i32>() {
                         inline_skip_val = Some(n);
                     }
+                } else if let Some(v) = t.strip_prefix("stack_args:") {
+                    // Bytes the caller pushed before the call that the callee
+                    // removes on return (e.g. a `PEA table; JSL dispatcher`
+                    // whose dispatcher consumes the PEA). 1..=8.
+                    match v.parse::<u8>() {
+                        Ok(n) if (1..=8).contains(&n) => stack_args_val = Some(n),
+                        _ => return Err(format!("{path}: func stack_args needs 1..8, got {v:?}")),
+                    }
                 } else if let Some(raw) = t.strip_prefix("force_host_return") {
                     // `force_host_return:<hex>[,<hex>]` — terminal RTS/RTL at the
                     // named SITE(s) host-returns RECOMP_RETURN_NORMAL, bypassing
@@ -869,6 +909,7 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
             be.entry_s_offset = entry_s_offset_val;
             be.exit_mx = exit_mx;
             be.inline_skip = inline_skip_val;
+            be.stack_args = stack_args_val;
             be.force_variants = force_variants_val;
             be.force_host_return_sites = force_host_return_sites_val;
             // Entry-mode seed: explicit entry_mx: wins; else *_STRAT/_ISTRAT → M1X0.
@@ -934,6 +975,22 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                 let addr16 = addr_24 & 0xFFFF;
                 cfg.exit_mx_at
                     .push((bank_id, addr16, (m_val & 1) as u8, (x_val & 1) as u8));
+            }
+            continue;
+        }
+        // longjmp_slot <abs16>
+        if head == "longjmp_slot" {
+            if tokens.len() != 2 {
+                return Err(format!("{path}: longjmp_slot needs <abs16>"));
+            }
+            let slot = parse_hex(tokens[1])?;
+            if slot > 0xffff {
+                return Err(format!(
+                    "{path}: longjmp_slot needs a 16-bit absolute address"
+                ));
+            }
+            if !cfg.longjmp_slots.contains(&slot) {
+                cfg.longjmp_slots.push(slot);
             }
             continue;
         }
@@ -1077,10 +1134,17 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                     "{path}: ram_routine {pc24:06X} has empty byte blob"
                 ));
             }
-            let bank = (pc24 >> 16) & 0xFF;
-            if bank != 0x7E && bank != 0x7F {
+            if !is_wram_pc24(pc24) {
                 return Err(format!(
-                    "{path}: ram_routine {pc24:06X} not in WRAM bank $7E/$7F"
+                    "{path}: ram_routine {pc24:06X} not in WRAM ($7E/$7F, or the                      $0000-$1FFF low-RAM mirror of a system bank)"
+                ));
+            }
+            if (pc24 & 0xFFFF) as usize + bytes.len() > 0x10000
+                || (!matches!((pc24 >> 16) & 0xFF, 0x7E | 0x7F)
+                    && (pc24 & 0xFFFF) as usize + bytes.len() > 0x2000)
+            {
+                return Err(format!(
+                    "{path}: ram_routine {pc24:06X} runs past the end of its WRAM window"
                 ));
             }
             cfg.ram_routines.push(RamRoutine {
@@ -1298,6 +1362,57 @@ mod tests {
         assert!(parse_bank_cfg("bank = 00\nram_routine 7F8000 M1X1 A9F0F\n", "t").is_err());
         // Bad variant token is rejected.
         assert!(parse_bank_cfg("bank = 00\nram_routine 7F8000 Q9Z9 6B\n", "t").is_err());
+    }
+
+    #[test]
+    fn ram_routine_accepts_the_low_ram_mirror() {
+        // A routine copied to low WRAM and called through a system bank's
+        // $0000-$1FFF mirror (FFMQ's JSL $00:014F stubs).
+        let cfg = parse_bank_cfg(
+            "bank = 00
+ram_routine 00014F M0X0 229F96006B
+",
+            "t",
+        )
+        .unwrap();
+        assert_eq!(cfg.ram_routines[0].pc24, 0x00014F);
+        assert!(parse_bank_cfg(
+            "bank = 00
+ram_routine 801FFC M1X1 EAEAEA6B
+",
+            "t"
+        )
+        .is_ok());
+        // Past the 8 KiB mirror, or in a bank with no WRAM mirror: rejected.
+        assert!(parse_bank_cfg(
+            "bank = 00
+ram_routine 001FFE M1X1 EAEA6B
+",
+            "t"
+        )
+        .is_err());
+        assert!(parse_bank_cfg(
+            "bank = 00
+ram_routine 00200 M1X1 6B
+",
+            "t"
+        )
+        .is_ok());
+        assert!(parse_bank_cfg(
+            "bank = 00
+ram_routine 002000 M1X1 6B
+",
+            "t"
+        )
+        .is_err());
+        assert!(parse_bank_cfg(
+            "bank = 00
+ram_routine 40014F M1X1 6B
+",
+            "t"
+        )
+        .is_err());
+        assert!(is_wram_pc24(0x7E2000) && is_wram_pc24(0xBF0000) && !is_wram_pc24(0xC00000));
     }
 
     #[test]
@@ -1676,5 +1791,27 @@ mod_hook 9110 A
         ] {
             assert!(parse_bank_cfg(&format!("bank = 00\n{line}\n"), "t").is_err());
         }
+    }
+
+    #[test]
+    fn hle_func_accepts_max_master_and_rejects_other_options() {
+        let cfg =
+            parse_bank_cfg("bank = 00\nhle_func 9776 HleTest max_master:2048\n", "t").unwrap();
+        assert_eq!(
+            cfg.hle_func.get(&0x9776).map(String::as_str),
+            Some("HleTest")
+        );
+        for option in [
+            "max_master:0",
+            "max_master:",
+            "max_master:+5",
+            "max_master:2k",
+            "frame:3",
+        ] {
+            let err = parse_bank_cfg(&format!("bank = 00\nhle_func 9776 HleTest {option}\n"), "t")
+                .unwrap_err();
+            assert!(err.contains("max_master"), "{option}: {err}");
+        }
+        assert!(parse_bank_cfg("bank = 00\nhle_func 9776 HleTest max_master:1 x\n", "t").is_err());
     }
 }

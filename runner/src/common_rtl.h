@@ -389,6 +389,13 @@ size_t RtlSaveSnapshotToMemory(void *data, size_t capacity);
  * modified. No save callback is called to validate input. Input must remain
  * stable until this synchronous call returns. */
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size);
+/* The same snapshot for a blob that never leaves the process (the rewind
+ * ring; the rollback ring through RtlRollbackSaveToMemoryLocal): a guarded
+ * title's envelope is written without its CRC, and only
+ * RtlLoadSnapshotFromMemoryLocal accepts it. Files, peers and anything else
+ * that crosses the process boundary use the pair above. */
+size_t RtlSaveSnapshotToMemoryLocal(void *data, size_t capacity);
+bool RtlLoadSnapshotFromMemoryLocal(const void *data, size_t size);
 /* True only while a rollback restore invokes the game's load callbacks.
  * Preserve presentation cue acknowledgements in this context; an ordinary
  * save-state load still ends the old presentation timeline. */
@@ -410,6 +417,13 @@ bool RtlIsRollbackSave(void);
  * Callback-owned allocations must be made outside the scope (abort unwinds C).
  */
 typedef bool (*RtlGuestScopeCallback)(void *context);
+/* Whole-machine keep/restore around one speculative interpreted re-run, usable
+ * inside a guest call (SNESRECOMP_ORACLE only; see snes/aot_oracle.c). */
+void *RtlOracleSave(void);
+void RtlOracleLoad(const void *state);   /* restore; the state stays usable */
+void RtlOracleFree(void *state);
+size_t RtlOracleDiff(const void *a, const void *b);
+void RtlOracleSpeculative(bool on);
 bool RtlGuestScopeRun(RtlGuestScopeCallback callback, void *context,
                       uint32_t budget);
 bool RtlGuestScopeActive(void);
@@ -434,12 +448,20 @@ void RtlGuestScopeCheckpoint(void);
  * is left where the live audio thread has it, because that consumer is host
  * state and does not rewind. See DspOutputRing in snes/dsp.h.
  *
- * These blobs are in-process and in-memory only — never a file, never a wire
- * payload. They are not RTLS savestates and carry no version compatibility
- * promise across builds.
+ * These blobs are in-memory only, never a file. They are not RTLS savestates
+ * and carry no version compatibility promise across builds. One does cross to
+ * peers of the same build: the netplay pause state (RtlNetplaySnapshotToMemory
+ * below), so this pair keeps a guarded title's CRC.
  */
 size_t RtlRollbackSaveToMemory(void *data, size_t capacity);
 bool RtlRollbackLoadFromMemory(const void *data, size_t size);
+/* The same snapshot for a blob that never leaves the process (the rollback
+ * ring, run-ahead, the offline probe): the guest blob carries the local
+ * envelope from RtlSaveSnapshotToMemoryLocal, and only
+ * RtlRollbackLoadFromMemoryLocal accepts it. RtlRollbackLoadFromMemory
+ * refuses it before touching the machine, so a peer can never hand one in. */
+size_t RtlRollbackSaveToMemoryLocal(void *data, size_t capacity);
+bool RtlRollbackLoadFromMemoryLocal(const void *data, size_t size);
 /* Netplay: snapshots two peers in the same guest state write byte-for-byte
  * alike (the live audio output ring is blanked while writing). The memory
  * form is the rollback format -- load it with RtlRollbackLoadFromMemory,

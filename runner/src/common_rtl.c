@@ -10,6 +10,7 @@
 #include "apu_frame_clock.h"
 #include "audio_capture_cursor.h"
 #include "common_cpu_infra.h"
+#include "timing_horizon.h"
 #include "snes/interp_bridge.h"
 #include <setjmp.h>
 #include <time.h>
@@ -274,6 +275,7 @@ static uint64_t rtl_finish_apu_frame_clock(void) {
 
 void RtlEnableExtendedFrameTiming(void) {
   g_extended_frame_timing = true;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
 }
 
 bool rtl_apu_extended_frame_timing(void) {
@@ -288,6 +290,7 @@ void rtl_apu_snapshot_pacing(uint64_t *frame_start_master, uint8_t *frame_time_v
 void rtl_apu_restore_pacing(uint64_t frame_start_master, uint8_t frame_time_valid) {
   g_apu_frame_start_master = frame_start_master;
   g_apu_frame_time_valid = frame_time_valid != 0;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
 }
 
 /* Fast-forward advances the real SPC/DSP state faster than the host device can
@@ -349,6 +352,7 @@ uint8_t rtl_cpu_open_bus(void) { return g_cpu.open_bus; }
 void RtlApuUseMasterClock(bool on, uint32_t lead) {
   rtl_apu_master_clock();
   s_apu_master = on;
+  snes_refresh_rule_changed();   /* snes_refresh_at_beam follows this */
   if (!getenv("SNESRECOMP_APU_LEAD")) s_apu_lead = lead;
 }
 static RtlCpuAccessClockHook s_cpu_access_clock;
@@ -671,6 +675,7 @@ static bool snapshot_check_guest(const void *data, size_t size, uint32 version) 
 void rtl_reset_host_pacing(void) {
   snes_frame_counter = 0;
   g_apu_frame_time_valid = false;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
   g_apu_frame_clock = (RtlApuFrameClock){0};
   g_apu_frame_start_master = g_cpu.master_cycles;
   g_main_cpu_cycles_estimate = 0;
@@ -1045,6 +1050,7 @@ bool RtlRunFrame(uint32 inputs) {
    * duration. */
   g_apu_frame_start_master = g_cpu.master_cycles;
   g_apu_frame_time_valid = true;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
   rtl_apu_clock_begin(&g_apu_frame_clock, g_cpu.master_cycles);
   WatchdogFrameStart();
   // Watchdog guard: WatchdogCheck() (called per-block in v2 gen) longjmps
@@ -1235,7 +1241,8 @@ static const uint8 *rtl_split_msu1_trailer(const void *data, size_t *size, size_
   return bytes + *size;
 }
 
-static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1);
+static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1,
+                                       bool local);
 
 bool RtlSaveSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
@@ -1244,11 +1251,11 @@ bool RtlSaveSnapshot(const char *filename) {
    * Count first: game extensions may contain a runtime-sized actor roster. */
   if (g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity &&
       g_rtl_game_info->snapshot_guard_identity()) {
-    size_t capacity=rtl_save_snapshot_memory(NULL,0,true);
+    size_t capacity=rtl_save_snapshot_memory(NULL,0,true,false);
     if (!capacity) return false;
     void *bytes=malloc(capacity);
     if (!bytes) return false;
-    size_t size=rtl_save_snapshot_memory(bytes,capacity,true);
+    size_t size=rtl_save_snapshot_memory(bytes,capacity,true,false);
     bool ok=false;
     if (size) {
       FILE *out=fopen(filename,"wb");
@@ -1281,7 +1288,8 @@ bool RtlSaveSnapshot(const char *filename) {
   return !fs.error && close_ok;
 }
 
-static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file);
+static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file,
+                                     bool local);
 
 bool RtlLoadSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
@@ -1297,7 +1305,7 @@ bool RtlLoadSnapshot(const char *filename) {
   if (!bytes) { fclose(f); return false; }
   bool ok = fread(bytes, 1, (size_t)end, f) == (size_t)end;
   if (fclose(f)) ok = false;
-  if (ok) ok = rtl_load_snapshot_memory(bytes, (size_t)end, true);
+  if (ok) ok = rtl_load_snapshot_memory(bytes, (size_t)end, true, false);
   free(bytes);
   return ok;
 }
@@ -1328,10 +1336,17 @@ size_t RtlSnapshotGuestSize(uint32 *version_out) {
 }
 
 size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
-  return rtl_save_snapshot_memory(data, capacity, false);
+  return rtl_save_snapshot_memory(data, capacity, false, false);
 }
 
-static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1) {
+/* For a blob that never leaves the process: the guard envelope without its
+ * CRC, loadable only by RtlLoadSnapshotFromMemoryLocal. */
+size_t RtlSaveSnapshotToMemoryLocal(void *data, size_t capacity) {
+  return rtl_save_snapshot_memory(data, capacity, false, true);
+}
+
+static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1,
+                                       bool local) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return 0;
   const char *guard=g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
@@ -1352,8 +1367,9 @@ static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_ms
   if (with_msu1) rtl_write_msu1_trailer(&memory.base);
   RtlApuUnlock();
   if (memory.error) return 0;
-  return guard ? snes_snapshot_guard_finish(data,capacity,memory.position-prefix,guard)
-               : memory.position;
+  if (!guard) return memory.position;
+  return local ? snes_snapshot_guard_finish_local(data,capacity,memory.position-prefix,guard)
+               : snes_snapshot_guard_finish(data,capacity,memory.position-prefix,guard);
 }
 
 static bool s_rollback_load;
@@ -1362,16 +1378,22 @@ static bool s_rollback_save;
 bool RtlIsRollbackSave(void) {return s_rollback_save;}
 
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
-  return rtl_load_snapshot_memory(data, size, false);
+  return rtl_load_snapshot_memory(data, size, false, false);
 }
 
-static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file) {
+bool RtlLoadSnapshotFromMemoryLocal(const void *data, size_t size) {
+  return rtl_load_snapshot_memory(data, size, false, true);
+}
+
+static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file,
+                                     bool local) {
   if (!data || size > RTL_SAV_MAX_SIZE) return false;
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return false;
   const char *guard=g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
       ? g_rtl_game_info->snapshot_guard_identity() : NULL;
-  if(!snes_snapshot_guard_open(data,size,guard,&data,&size)) return false;
+  if (local ? !snes_snapshot_guard_open_local(data,size,guard,&data,&size)
+            : !snes_snapshot_guard_open(data,size,guard,&data,&size)) return false;
   if (!data || size < sizeof(uint32) * 2) return false;
   uint32 hdr[2];
   memcpy(hdr, data, sizeof hdr);
@@ -1515,18 +1537,54 @@ typedef struct RtlRollbackResidue {
   /* v8 extends ppu_rb with all hardware port/latch state. v9 adds the PPU open-bus latches. */
 } RtlRollbackResidue;
 
+/* The guest blob a rollback save writes for the registered game, measured by
+ * a counting save (no buffer) and kept until the game or machine changes.
+ * The 1 MiB allowance below covers the machine and a small state_save_extra
+ * chunk, but a title's chunk can be far larger: the beam-frame driver saves
+ * its raster state there (~180 KiB), which put every title on that driver,
+ * every scaffolded port included, past the allowance -- each rollback save
+ * returned 0, so netplay rollback had no snapshots and run-ahead disabled
+ * itself. The guest blob's size is fixed for a game and its cartridge; what
+ * grows (the execution chunk, a dynamic world's extra) has its own bound
+ * below. Counted the way the save runs (as a rollback save, guard envelope
+ * included), and only once: a count runs every save-side hook, and netplay
+ * asks for the bound on every tick. A count that fails is not kept. */
+static const RtlGameInfo *s_rb_measured_game;
+static const Snes *s_rb_measured_snes;
+static size_t s_rb_measured_guest;
+static size_t rtl_rollback_guest_measured(void) {
+  if (!g_snes) return 0;
+  if (s_rb_measured_guest && s_rb_measured_game == g_rtl_game_info &&
+      s_rb_measured_snes == g_snes)
+    return s_rb_measured_guest;
+  const bool previous_rollback_save = s_rollback_save;
+  s_rollback_save = true;
+  const size_t guest = RtlSaveSnapshotToMemory(NULL, 0);
+  s_rollback_save = previous_rollback_save;
+  if (guest) {
+    s_rb_measured_game = g_rtl_game_info;
+    s_rb_measured_snes = g_snes;
+    s_rb_measured_guest = guest;
+  }
+  return guest;
+}
+
 size_t RtlRollbackSnapshotBound(void) {
   /* Guest blob upper bound + residue. The guest blob is WRAM (128 KiB) +
    * APU RAM (64 KiB) + DSP (incl. the 32 KiB output ring) + PPU VRAM/CGRAM/OAM
    * (~64 KiB) + cart SRAM and coprocessor RAM; 1 MiB clears all of it with
-   * room for a game's state_save_extra chunk. A game that also puts its
+   * room for a small state_save_extra chunk, and a game whose blob measures
+   * larger gets its measured size instead. A game that also puts its
    * execution position in (a fiber's live stack) adds its own bound, which
    * grows and shrinks with the guest's call depth. */
   size_t exec = 0;
   if (g_rtl_game_info && g_rtl_game_info->exec_state_bound)
     exec = g_rtl_game_info->exec_state_bound();
   size_t extra=s_state_extra_bound?s_state_extra_bound():0;
-  size_t base=(1u << 20)+sizeof(uint32)+sizeof(RtlRollbackResidue);
+  size_t guest=rtl_rollback_guest_measured();
+  if(guest<(1u << 20))guest=1u << 20;
+  if(guest>SIZE_MAX-sizeof(uint32)-sizeof(RtlRollbackResidue))return SIZE_MAX;
+  size_t base=guest+sizeof(uint32)+sizeof(RtlRollbackResidue);
   if(exec>SIZE_MAX-base||extra>SIZE_MAX-base-exec)return SIZE_MAX;
   return base+exec+extra;
 }
@@ -1561,6 +1619,7 @@ static void rtl_apu_pace_resync_set(uint64_t pace, uint64_t last_sync,
   g_apu_frame_start_master = frame_start;
   g_main_cpu_cycles_estimate = main_cycles;
   g_apu_frame_time_valid = time_valid != 0;
+  snes_timing_horizon_invalidate();   /* the APU batch rule */
 }
 
 /* MMIO shadows: guest hardware state that happens to live in host globals
@@ -1705,6 +1764,119 @@ bool RtlGuestScopeRun(RtlGuestScopeCallback callback, void *context,
   RtlApuUnlock();
   return ok;
 }
+/* SNESRECOMP_ORACLE (snes/aot_oracle.c): keep the whole machine around a
+ * speculative interpreted re-run of one compiled call, from INSIDE a guest
+ * call -- where RtlGuestScopeRun refuses. The same parts as the scope: the
+ * device serializer, the Snes/DMA/PPU structs, the rollback residue (g_cpu,
+ * clocks, bridge pacing) and the tail-call context. The re-run's PPU writes
+ * stay out of the raster journal and host side effects stay speculative. */
+typedef struct RtlOracleState {
+  uint8_t *saved;
+  size_t bytes;
+  uint32_t old_version;
+  RtlRollbackResidue residue;
+  Snes snes;
+  Dma dma;
+  Ppu ppu;
+  CpuTailcallContextSave tailcall;
+  const char *last_function;
+  bool speculative;
+} RtlOracleState;
+
+void *RtlOracleSave(void) {
+  if (!g_snes) return NULL;
+  RtlOracleState *s = malloc(sizeof(*s));
+  if (!s) return NULL;
+  MemorySli memory = {{&memory_sli_func}, NULL, 0, 0, true, false};
+  RtlApuLock();
+  s->old_version = snes_saveload_get_version();
+  snes_saveload_set_version(RTL_SAV_VERSION);
+  snes_saveload(g_snes, &memory.base);
+  s->bytes = memory.position;
+  s->saved = malloc(s->bytes);
+  if (!s->saved || memory.error) {
+    snes_saveload_set_version(s->old_version);
+    RtlApuUnlock();
+    free(s->saved); free(s);
+    return NULL;
+  }
+  memory.data = s->saved; memory.capacity = s->bytes; memory.position = 0;
+  snes_saveload(g_snes, &memory.base);
+  snes_saveload_set_version(s->old_version);
+  rtl_rb_residue_capture(&s->residue);
+  s->snes = *g_snes;
+  s->dma = *g_snes->dma;
+  s->ppu = *g_ppu;
+  cpu_tailcall_context_save(&s->tailcall);
+  extern const char *g_last_recomp_func;
+  s->last_function = g_last_recomp_func;
+  s->speculative = g_rtl_speculative_frame;
+  RtlApuUnlock();
+  if (memory.error) { free(s->saved); free(s); return NULL; }
+  return s;
+}
+
+void RtlOracleLoad(const void *state) {
+  const RtlOracleState *s = state;
+  if (!s) return;
+  RtlApuLock();
+  extern const char *g_last_recomp_func;
+  g_last_recomp_func = s->last_function;
+  cpu_tailcall_context_restore(&s->tailcall);
+  MemorySli memory = {{&memory_sli_func}, s->saved, s->bytes, 0, false, false};
+  uint32_t version = snes_saveload_get_version();
+  snes_saveload_set_version(RTL_SAV_VERSION);
+  snes_saveload(g_snes, &memory.base);
+  snes_saveload_set_version(version);
+  *g_snes = s->snes;
+  *g_snes->dma = s->dma;
+  *g_ppu = s->ppu;
+  rtl_rb_residue_apply(&s->residue);
+  RtlApuUnlock();
+}
+
+/* 0 when two kept machines serialize alike, else 1 + the first differing
+ * byte offset of the serialized devices (CPU registers, WRAM, PPU, APU, DMA,
+ * cartridge). The out-of-band clocks and host structs are not compared. */
+size_t RtlOracleDiff(const void *a, const void *b) {
+  const RtlOracleState *x = a, *y = b;
+  if (!x || !y) return 0;
+  /* The S-DSP output ring (sampleBuffer..sampleRead, the end of Dsp) is host
+   * audio: the audio thread drains it on its own schedule, so it is skipped.
+   * It sits after the CPU block and the APU's leading fields. */
+  static size_t ring_lo = 1, ring_hi = 0;
+  if (ring_lo > ring_hi && g_snes) {
+    MemorySli count = {{&memory_sli_func}, NULL, 0, 0, true, false};
+    cpu_saveload(g_snes->cpu, &count.base);
+    const size_t dsp_at = count.position + (offsetof(Apu, pad) + 6 - offsetof(Apu, ram)) +
+                          sizeof(g_snes->apu->timerAhead) + sizeof(g_snes->apu->dspAhead);
+    ring_lo = dsp_at + offsetof(Dsp, sampleBuffer) - offsetof(Dsp, ram);
+    ring_hi = dsp_at + sizeof(Dsp) - offsetof(Dsp, ram);
+  }
+  size_t n = x->bytes < y->bytes ? x->bytes : y->bytes;
+  for (size_t i = 0; i < n; i++) {
+    if (i >= ring_lo && i < ring_hi) { i = ring_hi - 1; continue; }
+    if (x->saved[i] != y->saved[i]) return i + 1;
+  }
+  return x->bytes != y->bytes ? n + 1 : 0;
+}
+
+void RtlOracleFree(void *state) {
+  RtlOracleState *s = state;
+  if (!s) return;
+  free(s->saved);
+  free(s);
+}
+
+/* While on, guest work is speculative: PPU writes stay out of the raster
+ * journal and host side effects that honor RtlSpeculativeFrame are off. */
+void RtlOracleSpeculative(bool on) {
+  static bool saved;
+  if (on) { saved = g_rtl_speculative_frame; g_rtl_speculative_frame = true; }
+  else g_rtl_speculative_frame = saved;
+  ppu_setGuestScope(on);
+}
+
 static bool s_loaded_execution_valid;
 
 size_t RtlExecutionStateSize(void) {
@@ -1776,8 +1948,9 @@ void RtlApplyExecutionState(void) {
  * The residue stays last so the load can find it without a directory, and the
  * execution chunk carries its own length just before it for the same reason.
  * A game with no exec_state_save writes a zero length, which is what every
- * title that has no fiber to rewind does. */
-size_t RtlRollbackSaveToMemory(void *data, size_t capacity) {
+ * title that has no fiber to rewind does. `local` picks the guest blob's
+ * envelope: the CRC-less one for a blob that never leaves the process. */
+static size_t rtl_rollback_save(void *data, size_t capacity, bool local) {
   size_t guest, used;
   uint32 exec_len = 0;
   RtlRollbackResidue residue;
@@ -1786,7 +1959,8 @@ size_t RtlRollbackSaveToMemory(void *data, size_t capacity) {
     return 0;
   const bool previous_rollback_save=s_rollback_save;
   s_rollback_save=true;
-  guest = RtlSaveSnapshotToMemory(data, capacity);
+  guest = local ? RtlSaveSnapshotToMemoryLocal(data, capacity)
+                : RtlSaveSnapshotToMemory(data, capacity);
   s_rollback_save=previous_rollback_save;
   if (guest == 0)
     return 0;
@@ -1810,6 +1984,17 @@ size_t RtlRollbackSaveToMemory(void *data, size_t capacity) {
   RtlApuUnlock();
   memcpy((uint8 *)data + used, &residue, sizeof(residue));
   return used + sizeof(residue);
+}
+
+size_t RtlRollbackSaveToMemory(void *data, size_t capacity) {
+  return rtl_rollback_save(data, capacity, false);
+}
+
+/* For a blob that never leaves the process (the netplay rollback ring): the
+ * guest blob's envelope without its CRC, loadable only by
+ * RtlRollbackLoadFromMemoryLocal. */
+size_t RtlRollbackSaveToMemoryLocal(void *data, size_t capacity) {
+  return rtl_rollback_save(data, capacity, true);
 }
 
 /* The S-DSP output ring is live audio-consumer state: the SDL audio thread
@@ -1853,7 +2038,7 @@ bool RtlSaveSnapshotRingBlanked(const char *filename) {
   return ok;
 }
 
-bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
+static bool rtl_rollback_load(const void *data, size_t size, bool local) {
   RtlRollbackResidue residue;
   size_t guest;
   uint32 exec_len = 0;
@@ -1887,7 +2072,8 @@ bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
   { const uint64_t generation = s_state_generation;
     const bool previous_rollback_load=s_rollback_load;
     s_rollback_load=true;
-    ok = RtlLoadSnapshotFromMemory(data, guest);
+    ok = local ? RtlLoadSnapshotFromMemoryLocal(data, guest)
+               : RtlLoadSnapshotFromMemory(data, guest);
     s_rollback_load=previous_rollback_load;
     s_state_generation = generation; }
 
@@ -1908,6 +2094,16 @@ bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
     rtl_rb_residue_apply(&residue);
   RtlApuUnlock();
   return ok;
+}
+
+bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
+  return rtl_rollback_load(data, size, false);
+}
+
+/* Refusing a CRC-less envelope above is what keeps one from arriving from a
+ * peer: only this loader accepts it, and it still checks a CRC that is there. */
+bool RtlRollbackLoadFromMemoryLocal(const void *data, size_t size) {
+  return rtl_rollback_load(data, size, true);
 }
 
 uint32_t RtlAudioProducerCursor(void) {
@@ -2016,7 +2212,7 @@ uint8 *RomPtr(uint32_t addr) {
  * interpreter has settled by then and this adds nothing. Not inside a guest
  * scope, whose clock the ordinary settlement leaves alone too. */
 static void rtl_settle_refresh_for_access(void) {
-  if (g_snes && !s_guest_scope_active) snes_refresh_charge();
+  if (g_snes && !s_guest_scope_active && !snes_refresh_is_settled()) snes_refresh_charge();
 }
 
 static int _writereg_ppu_count = 0;
@@ -2040,6 +2236,10 @@ static uint64_t sa1_cpu_access_clock(uint16 reg, bool write) {
 }
 
 void WriteReg(uint16 reg, uint8 value) {
+  /* Register state (IRQ timers and enables, NMITIMEN, DMA) feeds the timing
+   * horizon, and this sync may not move the beam: the interpreter calls in at
+   * its instruction's start clock. */
+  snes_timing_horizon_invalidate();
   /* Advance emulated beam time before the write lands.
    *
    * AOT-compiled code never advances the PPU beam — only a $2137 read did, in
@@ -2125,6 +2325,7 @@ void WriteReg(uint16 reg, uint8 value) {
 
 
 uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
+  snes_timing_horizon_invalidate();   /* as in WriteReg: reads clear latches */
   rtl_settle_refresh_for_access();
   // Direct dispatch — bypass emulator bus
   // MSU-1 ($2000-$2007). An absent device leaves the data bus undriven.
@@ -2221,6 +2422,7 @@ uint16 ReadRegWord(uint16 reg) {
 }
 
 void WriteRegWord(uint16 reg, uint16 value) {
+  snes_timing_horizon_invalidate();   /* as in WriteReg */
   if (reg == 0x2118) {
     /* A 16-bit store to the VRAM data port is two byte writes on the bus,
      * $2118 then $2119, which is how the interpreter performs it. WriteReg

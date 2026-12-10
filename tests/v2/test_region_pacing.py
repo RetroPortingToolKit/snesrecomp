@@ -222,7 +222,10 @@ int cosim_apu_shared_clock(void) { return shared_on; }
 '''
     credit_fixture += _c_function((REPO / "runner/src/snes/snes.h").read_text(encoding="utf-8"),
                                   "snes_set_cpu_read_clocked")
-    credit_fixture += timeline + _c_function(bridge, "bridge_aot_credit_master")
+    # bridge_aot_credit_master asks bridge_apu_accumulates whether the clocks
+    # join the APU batch (the interpreted opcode's predicate).
+    credit_fixture += (timeline + _c_function(bridge, "bridge_apu_accumulates") +
+                       _c_function(bridge, "bridge_aot_credit_master"))
     credit_fixture += "\n#undef SNES_COSIM\n"
     main = ["int main(void) { int fails = 0;"]
     for name, code, m, x, dp in cases:

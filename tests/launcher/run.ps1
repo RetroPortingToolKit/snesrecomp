@@ -14,6 +14,7 @@ $args = @(
     "$root\runner\src\host_paths.c",
     "$root\runner\src\crc32.c",
     "$root\runner\src\sha1.c",
+    "-I$root\external\shared-cores\recomp-mod-core\include", "$root\external\shared-cores\recomp-mod-core\src\rmod_sha256.c",
     "$root\runner\src\sha256.c",
     "-lcomdlg32",
     "-o", $out

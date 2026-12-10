@@ -26,7 +26,7 @@ class HostContext(unittest.TestCase):
           's_sched_yield_flag_value','s_lle_unwind_active','s_lle_unwind_pc24',
           's_lle_unwind_owner_depth','s_lle_unwind_is_deadline','s_lle_next_unwind_is_deadline',
           'g_interp_wlog_pc24','s_pre_opcode_redirect_valid','s_pre_opcode_redirect_pc24',
-          's_pre_opcode_redirect_is_return')
+          's_pre_opcode_redirect_is_return','s_lle_irq_owner_depth')
         for name in names:
             source+=re.search(r'^(?:static )?[^\n;]*\b'+name+r'\b[^\n;]*;',bridge,re.M)[0]+'\n'
         start=bridge.index('typedef struct AotResumeRec')

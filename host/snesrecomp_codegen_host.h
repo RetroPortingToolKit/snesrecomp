@@ -81,6 +81,14 @@ void snesrecomp_codegen_host_relaunch_or_exit(const char* rom_path);
 void snesrecomp_codegen_host_autowire(RecompLauncherCGameInfo* gi,
                                       const char* display_name);
 
+/* Headless "generate + build" for an external launcher (a companion app):
+ *   <setup exe> --companion-build --rom <path>
+ * No window. "progress <0..1> <text>" lines on stdout, details on stderr and
+ * in build/snesrecomp_rebuild.log. Returns the process exit code: 0 when the
+ * game in build/ is current. */
+int snesrecomp_codegen_host_companion_build(const char* display_name,
+                                            const char* rom);
+
 #ifdef __cplusplus
 }
 #endif

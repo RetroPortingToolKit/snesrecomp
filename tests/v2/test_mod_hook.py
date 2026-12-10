@@ -498,7 +498,9 @@ def _build(tmp_path, name, sources, extra_flags=()):
     build = subprocess.run(
         [compiler, '-std=c11', '-O1', '-D_POSIX_C_SOURCE=200809L',
          '-I', str(_REPO / 'runner' / 'src'),
-         '-I', str(_REPO / 'runner' / 'src' / 'snes'), *extra_flags,
+         '-I', str(_REPO / 'runner' / 'src' / 'snes'),
+         '-I', str(_REPO / 'external' / 'shared-cores' / 'recomp-mod-core' / 'include'),
+         *extra_flags,
          *map(str, sources), '-lm', '-o', str(exe)],
         capture_output=True, text=True, cwd=_REPO)
     assert build.returncode == 0, build.stdout + build.stderr

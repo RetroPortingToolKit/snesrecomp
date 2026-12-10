@@ -34,7 +34,7 @@ echo "=== bounded audio report windows ==="
 
 echo "=== launcher ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" \
+    -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/tests/launcher/launcher_test.c" \
     "$ROOT/runner/src/launcher.c" \
     "$ROOT/runner/src/launcher_cache.c" \
@@ -55,7 +55,7 @@ echo "=== launcher ==="
 
 echo "=== ROM identity (wrong revision / unknown dump / archive messages) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/tests/launcher/rom_identity_test.c" \
     "$ROOT/runner/src/rom_identity.c" \
     "$ROOT/runner/src/crc32.c" \
@@ -182,6 +182,15 @@ echo "=== PPU bounded view anchoring ==="
     "$ROOT/runner/src/snes/ppu_legacy.c" \
     -lm -o "$OUT/ppu_view_anchor_test"
 "$OUT/ppu_view_anchor_test"
+
+echo "=== PPU widescreen window scaling ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ppu_window_scale_test.c" \
+    "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/execution_mode.c" \
+    "$ROOT/runner/src/snes/ppu_legacy.c" \
+    -lm -o "$OUT/ppu_window_scale_test"
+"$OUT/ppu_window_scale_test"
 
 echo "=== HD Mode 7 sampling and composition ==="
 "$CC" -std=c11 -Wall -Wextra -O1 \
@@ -319,7 +328,8 @@ echo "=== \$4212 at the access, the automatic joypad read's decision, refresh po
 "$OUT/hvbjoy_refresh_test"
 
 echo "=== beam frame driver: IRQ approach and DMA subtraction ==="
-for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test; do
+for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test \
+         event_deadline_test late_nmi_event_test; do
 "$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -370,7 +380,7 @@ echo "=== fiber snapshot (rewindable execution position) ==="
 
 echo "=== interpreter and bridge ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src/snes" \
+    -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src/snes" -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/tests/interp816/tier2_capture_test.c" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
@@ -391,7 +401,7 @@ echo "=== interpreter and bridge ==="
 
 "$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
     -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/interp816/bridge_test.c" \
     "$ROOT/runner/src/snes/interp816.c" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
@@ -406,7 +416,7 @@ echo "=== interpreter and bridge ==="
 
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/runtime_dispatch/rom_image_identity_test.c" \
     "$ROOT/runner/src/snes/snes_other.c" -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
@@ -467,6 +477,29 @@ echo "=== DSP-1 bus/core shell ==="
     -o "$OUT/dsp1_firmware_test"
 "$OUT/dsp1_firmware_test"
 
+# NEC DSP-2/3/4 loader (synthetic files only); built with and without HLE.
+for hle in 0 1; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -DSNESRECOMP_DSP1_HLE=$hle \
+    "$ROOT/tests/dsp1/dsp1_variant_loader_test.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm \
+    -o "$OUT/dsp1_variant_loader_test_$hle"
+"$OUT/dsp1_variant_loader_test_$hle"
+done
+
+# Real DSP-2/3/4 firmware smoke test: skips unless SNESRECOMP_DSPn_ROM is set.
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dsp1/dsp1_variant_smoke_test.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm \
+    -o "$OUT/dsp1_variant_smoke_test"
+"$OUT/dsp1_variant_smoke_test"
+
 echo "=== SA-1 CPU, mapping and peripherals ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -476,7 +509,7 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
 "$OUT/sa1_header_test"
 
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_test.c" \
     "$ROOT/runner/src/snes/sa1.c" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
@@ -490,7 +523,7 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
 
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -DSNESRECOMP_SA1_TIMER_NATIVE=1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_test.c" \
     "$ROOT/runner/src/snes/sa1.c" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
@@ -503,7 +536,7 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
 "$OUT/sa1_test_native"
 
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/timer_span_test.c" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
     "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
@@ -582,7 +615,7 @@ echo "=== unmapped cartridge reads return open bus ==="
 
 echo "=== runtime dispatch ==="
 "$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/runtime_dispatch/known_lle_entry_test.c" \
     "$ROOT/runner/src/cpu_state.c" \
     "$ROOT/runner/src/snes/cart.c" \
@@ -902,6 +935,22 @@ echo "=== mod runtime: long and UTF-8 catalog paths ==="
     -o "$OUT/mod_long_path_test"
 "$OUT/mod_long_path_test" "$OUT"
 
+echo "=== mod runtime: shipped catalog beside a --data-dir root ==="
+"${CXX:-g++}" -std=c++17 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/mod_resources/shipped_root_test.cpp" \
+    -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
+    -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/crc32.c" \
+    "$ROOT/runner/src/rom_identity.c" "$ROOT/runner/src/sha1.c" \
+    -o "$OUT/mod_shipped_root_test"
+"$OUT/mod_shipped_root_test" "$OUT"
+
 echo "=== mod runtime: feature requirements enable and drop together ==="
 # The launcher provider needs recomp-ui's header, which a game checkout
 # carries beside this one (or RECOMP_UI_DIR names).
@@ -964,6 +1013,20 @@ if [ -f "$RECOMP_UI_SRC/recomp_launcher.h" ]; then
         "$ROOT/runner/src/rom_identity.c" "$ROOT/runner/src/sha1.c" \
         -o "$OUT/mod_msu_file_selection_test"
     "$OUT/mod_msu_file_selection_test" "$OUT/mod_msu_file_selection_fixture"
+    # The same --data-dir case through the launcher's Remove button.
+    "${CXX:-g++}" -std=c++17 -Wall -Wextra -O1 -DRECOMP_LAUNCHER \
+        -I "$ROOT/runner/src" -I "$RECOMP_UI_SRC" \
+        "$ROOT/tests/mod_resources/shipped_root_test.cpp" \
+        -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+        -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
+        "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
+        "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
+        "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
+        "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+        "$ROOT/runner/src/crc32.c" \
+        "$ROOT/runner/src/rom_identity.c" "$ROOT/runner/src/sha1.c" \
+        -o "$OUT/mod_shipped_root_launcher_test"
+    "$OUT/mod_shipped_root_launcher_test" "$OUT"
 else
     echo "  (skipped: no recomp-ui; set RECOMP_UI_DIR)"
 fi
@@ -1031,7 +1094,7 @@ echo "=== Super FX state and presentation isolation ==="
 
 echo "=== program module registry ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/program_module/program_module_test.c" \
     "$ROOT/runner/src/program_module.c" \
     -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
@@ -1053,7 +1116,7 @@ echo "=== ROM patch (IPS/BPS) ==="
 
 echo "=== content variants + selector ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
-    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/third_party" \
+    -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" -I "$ROOT/runner/src/snes" -I "$ROOT/third_party" \
     -DSNESRECOMP_ENABLE_MODS=0 \
     "$ROOT/tests/content_variant/content_variant_test.c" \
     "$ROOT/runner/src/content_variant.c" \
@@ -1084,48 +1147,62 @@ echo "=== Super FX PC hooks ==="
 # -Dmain=SDL_main that sdl2.pc carries on Windows (no SDL2main is linked here
 # to call SDL_main); SDL_MAIN_HANDLED keeps SDL_main.h from renaming main()
 # again.
-RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include"
+# Skipped rather than failed where SDL headers are absent, like the keybinds
+# test above.
+if pkg-config --exists sdl2 2>/dev/null; then
+    RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include"
 
-echo "=== audio delivery + console reset ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_delivery_test.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    "$ROOT/runner/src/execution_mode.c" \
-    -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
-"$OUT/audio_delivery_test"
+    echo "=== audio delivery + console reset ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_delivery_test.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        "$ROOT/runner/src/execution_mode.c" \
+        -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
+    "$OUT/audio_delivery_test"
 
-echo "=== SA-1 window access after a DRAM refresh stall ==="
-"$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
-    "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
-    "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    -Wl,--gc-sections -lm -o "$OUT/sa1_access_refresh_test"
-"$OUT/sa1_access_refresh_test"
+    echo "=== SA-1 window access after a DRAM refresh stall ==="
+    "$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
+        "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
+        "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        -Wl,--gc-sections -lm -o "$OUT/sa1_access_refresh_test"
+    "$OUT/sa1_access_refresh_test"
 
-echo "=== APU port word writes on the master-clock timeline ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_apu_word_write_test.c" \
-    "$ROOT/runner/src/execution_mode.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
-    -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
-"$OUT/audio_apu_word_write_test"
+    echo "=== APU port word writes on the master-clock timeline ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_apu_word_write_test.c" \
+        "$ROOT/runner/src/execution_mode.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
+        -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
+    "$OUT/audio_apu_word_write_test"
 
-echo "=== master-clock APU timeline default and opt-out ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/apu_master_clock_default_test.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    -Wl,--gc-sections -lm -o "$OUT/apu_master_clock_default_test"
-for mode in default env0 env1 envempty api_false api_over_env; do
-    "$OUT/apu_master_clock_default_test" "$mode"
-done
+    echo "=== master-clock APU timeline default and opt-out ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/apu_master_clock_default_test.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        -Wl,--gc-sections -lm -o "$OUT/apu_master_clock_default_test"
+    for mode in default env0 env1 envempty api_false api_over_env; do
+        "$OUT/apu_master_clock_default_test" "$mode"
+    done
 
-echo "=== DMA snapshot layouts ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
-    "$ROOT/runner/src/snes/dma.c" \
-    -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
-"$OUT/dma_snapshot_test"
+    echo "=== DMA snapshot layouts ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
+        "$ROOT/runner/src/snes/dma.c" \
+        -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
+    "$OUT/dma_snapshot_test"
 
-echo "=== 16-bit VRAM stores reach the raster journal ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/ppu/vram_word_store_test.c" \
-    "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
-    "$ROOT/runner/src/snes/hd_jobs.c" \
-    -Wl,--gc-sections -lm -o "$OUT/vram_word_store_test"
-"$OUT/vram_word_store_test"
+    echo "=== 16-bit VRAM stores reach the raster journal ==="
+    "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/ppu/vram_word_store_test.c" \
+        "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
+        "$ROOT/runner/src/snes/hd_jobs.c" \
+        -Wl,--gc-sections -lm -o "$OUT/vram_word_store_test"
+    "$OUT/vram_word_store_test"
+else
+    for t in "audio delivery + console reset" \
+             "SA-1 window access after a DRAM refresh stall" \
+             "APU port word writes on the master-clock timeline" \
+             "master-clock APU timeline default and opt-out" \
+             "DMA snapshot layouts" \
+             "16-bit VRAM stores reach the raster journal"; do
+        echo "=== $t ==="
+        echo "  (skipped: no SDL headers)"
+    done
+fi

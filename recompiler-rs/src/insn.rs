@@ -149,9 +149,23 @@ pub struct Insn {
     /// Number of explicit guest-stack bytes consumed by a synthetic dynamic
     /// call transfer (PEA/JMP = 2, PHK/PEA/JML = 3).
     pub dispatch_consumed_stack_bytes: u8,
+    /// Direct JSR/JSL to a callee declared `stack_args:N`: the callee removes
+    /// N bytes the caller pushed before the call (callee-cleaned arguments),
+    /// so the caller's local stack height drops by N across the call.
+    pub callee_stack_args: u8,
     /// PEI fused with its following RTS as an authorized internal computed
     /// transfer. The synthetic two-byte frame has no net local stack effect.
     pub dispatch_stack_pointer: bool,
+    /// RTS proven to pop a word this function pushed itself (a PEA constant
+    /// or a cfg `rtsstack` PHA): a value-matched local goto to popped+1, not
+    /// a return from the function. `dispatch_entries` holds the targets.
+    pub dispatch_rts_pop: bool,
+    /// cfg `rtsstack` on a PHA: the RTS targets the pushed word selects
+    /// (each pushed value is target-1). The PHA itself executes normally.
+    pub rts_push_targets: Vec<u32>,
+    /// TCS right after `LDA abs` of a cfg `longjmp_slot`: S reloaded from a
+    /// save made by an enclosing frame.
+    pub longjmp_restore: bool,
     /// Direct JSR whose callee consumes the call frame and never resumes the
     /// lexical fall-through.
     pub terminal_jsr: bool,
@@ -193,7 +207,11 @@ impl Insn {
             dispatch_pointer_match: false,
             dispatch_popped_call_frame: false,
             dispatch_consumed_stack_bytes: 0,
+            callee_stack_args: 0,
             dispatch_stack_pointer: false,
+            dispatch_rts_pop: false,
+            rts_push_targets: Vec::new(),
+            longjmp_restore: false,
             terminal_jsr: false,
             dispatch_runtime: false,
             dispatch_local_goto: false,

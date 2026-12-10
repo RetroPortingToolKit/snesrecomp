@@ -7,6 +7,7 @@ $args = @(
     "-I$root\runner\src", "-I$root\runner\src\snes",
     "$root\tests\program_module\program_module_test.c",
     "$root\runner\src\program_module.c",
+    "-I$root\external\shared-cores\recomp-mod-core\include", "$root\external\shared-cores\recomp-mod-core\src\rmod_sha256.c",
     "$root\runner\src\sha256.c",
     "-o", $out
 )

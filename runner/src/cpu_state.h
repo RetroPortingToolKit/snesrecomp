@@ -711,6 +711,38 @@ typedef struct AotResumeEntry {
 } AotResumeEntry;
 extern const AotResumeEntry g_aot_resume_table[];
 extern const unsigned g_aot_resume_count;
+/* Wait loops the runtime may fast-forward (docs/IDLE_POLL.md, "Table
+ * loops"). The recompiler finds them in the ROM bytes (recompiler/v2/idle_loops.py) and
+ * emits one IdleLoopTable per program, entries sorted by (rom_offset, mx). A
+ * step is one instruction of the loop path, in order from the head. */
+#define IDLE_STEP_DP      0x01u  /* +1 cycle when D.l != 0 */
+#define IDLE_STEP_XCROSS  0x02u  /* +1 cycle when an 8-bit index crosses a page */
+#define IDLE_STEP_INDEX_X 0x04u  /* data read indexed by X */
+#define IDLE_STEP_INDEX_Y 0x08u  /* data read indexed by Y */
+#define IDLE_STEP_CLOSING 0x10u  /* the branch back to the head, taken */
+typedef struct IdleLoopStep {
+    uint8 off;      /* bytes from the head */
+    uint8 op;
+    uint8 len;      /* instruction bytes */
+    uint8 cyc;      /* CPU cycles on the loop path, before the D.l/page-cross adds */
+    uint8 flags;    /* IDLE_STEP_* */
+    uint8 width;    /* data bytes read: 0 (none), 1 or 2 */
+    uint8 mode;     /* addressing mode of the read (SNES_MODE_*), 255 none */
+    uint32 operand; /* direct-page offset, 16-bit absolute or 24-bit long */
+} IdleLoopStep;
+typedef struct IdleLoopEntry {
+    uint32 rom_offset;  /* head, as an offset into the ROM image */
+    uint32 hash;        /* FNV-1a of the loop's `len` bytes */
+    uint32 first_step;  /* index into IdleLoopTable.steps */
+    uint8 mx;           /* ((m & 1) << 1) | (x & 1) the bytes were decoded with */
+    uint8 len;          /* bytes from the head through the closing branch */
+    uint8 n_steps;
+} IdleLoopEntry;
+typedef struct IdleLoopTable {
+    const IdleLoopEntry *entries;
+    unsigned count;
+    const IdleLoopStep *steps;
+} IdleLoopTable;
 /* Selected program's compiled instruction entries. NULL/zero is deliberate
  * for an older module; NULL program dispatch continues to use stock entries. */
 void cpu_select_program_resumes(const AotResumeEntry *entries,unsigned count);
@@ -742,6 +774,8 @@ void cpu_aot_resume_miss(CpuState *cpu, uint32 key);
 /* Read-only exact-AOT probe used by interpreter bounce and RTS rewriting.
  * A known LLE-only row intentionally returns false. */
 int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24);
+unsigned cpu_dispatch_entry_count(void);
+uint32 cpu_dispatch_entry_pc(unsigned index);
 /* Exact PC identity, or the same alternate bank admitted by ROM dispatch.
  * Never equate WRAM, I/O or cartridge banks just by dropping bank bit 7. */
 int cpu_dispatch_pc_matches(uint32 a, uint32 b);
@@ -834,6 +868,18 @@ RecompReturn interp_tier_run_call_frame(CpuState *cpu, uint32 target_pc24,
                                         uint32 source_pc24,
                                         uint8 frame_size,
                                         uint32 *return_pc24);
+/* `hle_func <pc> <helper> max_master:N` (docs/HLE_FUNC.md). The generated stub
+ * asks interp_bridge_hle_deadline_within whether a stop the bridge would take
+ * (the master deadline, or an IRQ latching with I clear) falls within the next
+ * `clocks` master clocks, and if so runs the routine's ROM bytes with
+ * interp_tier_run_hle_rom instead of the helper, so the stop lands at the
+ * instruction where it would without the helper. The probe is true only where
+ * that run can stop (a host that walks the beam, interp_bridge_set_irq_deadline,
+ * under a bridge frame); elsewhere the helper runs. The ROM run consumes the
+ * routine's own RTS or RTL frame; a return that pops anything else becomes
+ * SKIP_N, and a stop returns the yield unwind. */
+int interp_bridge_hle_deadline_within(const CpuState *cpu, uint32 clocks);
+RecompReturn interp_tier_run_hle_rom(CpuState *cpu, uint32 pc24);
 /* Phase-4 (opt-in) bank-miss tier-down: the body emitted for a cross-ROM-bank
  * function the static pass couldn't translate (unresolved_stubs_v2.c). Runs
  * the real ROM bytes at addr_pc24 instead of the no-op trap; bail -> the same

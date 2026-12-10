@@ -8,6 +8,7 @@
 #undef NDEBUG
 #endif
 #include <assert.h>
+#include <string.h>
 
 /* argv[1]: SNESRECOMP_HVBJOY_OPEN_BUS as "on", "off", or "default" (unset:
  * this harness has no master-clock APU timeline, so off). */

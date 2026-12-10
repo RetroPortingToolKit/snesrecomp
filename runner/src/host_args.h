@@ -56,6 +56,11 @@ typedef struct SnesrecompHostArgs {
    * the config.ini there", which is what the absence of the flag has always
    * meant; it is load-bearing, not merely a default. */
   const char *config_file;
+  /* --data-dir <dir>: absolute, with a trailing separator, already applied
+   * with snesrecomp_set_data_dir() by the parser. NULL when absent. Every
+   * writable per-user file (config, keybinds, rom.cfg, saves, mod state,
+   * logs) goes there; shipped content is still read beside the executable. */
+  const char *data_dir;
   const char *script_file;    /* --script <path> */
   const char *framedump_dir;  /* --framedump <dir> */
   /* --resume-state <path>: a save state to load before the first frame and then
@@ -66,6 +71,9 @@ typedef struct SnesrecompHostArgs {
   int start_paused;           /* --paused */
   int force_launcher;         /* --launcher */
   int no_launcher;            /* --no-launcher */
+  /* --unpaced: no real-time pacing for this run (tests and gates). Never
+   * written to config.ini. The guest runs the same; only wall time changes. */
+  int unpaced;
   /* Headless capture (see desktop/headless_capture.h). All optional. */
   const char *capture_out;    /* --capture-out <dir>: presented frames */
   const char *capture_wav;    /* --capture-wav <file>: mixed audio */
@@ -81,6 +89,7 @@ typedef struct SnesrecompHostArgs {
   /* Storage for the absolutized forms above. Not read directly. */
   char rom_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char config_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
+  char data_dir_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char script_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char framedump_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char resume_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
@@ -101,6 +110,12 @@ typedef struct SnesrecompHostArgs {
  * On a usage error the port should exit non-zero rather than continue.
  */
 int snesrecomp_host_args_parse(int *argc, char ***argv, SnesrecompHostArgs *out);
+
+/* Apply --data-dir from an untouched argv, for a host that opens files (its
+ * session log) before it parses. The parser applies the same flag again, to
+ * the same folder. Returns 0 after printing a message when the folder cannot
+ * be created or written; 1 otherwise, including when the flag is absent. */
+int snesrecomp_host_args_apply_data_dir(int argc, char **argv);
 
 /* Print the engine-owned usage block to stderr. `program` may be NULL.
  * `extra` is an optional port-specific block appended verbatim, so a port with

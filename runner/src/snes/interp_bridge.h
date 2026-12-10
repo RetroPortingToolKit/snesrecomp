@@ -190,6 +190,35 @@ bool interp_bridge_run_native_pre_opcode_hooks(CpuState *cpu, uint32_t pc24,
 bool interp_bridge_set_idle_poll(uint32_t pc24);
 void interp_bridge_clear_idle_polls(void);
 
+/* Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops"). The program's
+ * table of wait loops (generated, IdleLoopTable in cpu_state.h; NULL disables). A
+ * whole-program run under a master deadline charges whole iterations of such
+ * a loop without interpreting them, up to just before the next event (the
+ * deadline, an H/V IRQ latch, an HDMA), with the same clocks, refresh and APU
+ * time as interpreting them; the rest run normally. Host configuration, like
+ * the idle polls above; selecting a program module selects its table. */
+void interp_bridge_select_idle_loops(const IdleLoopTable *table);
+/* Off by default: the fast-forward runs only after a host opts in, or with
+ * SNESRECOMP_IDLE_FF set (either way, overriding the host). Off, a table
+ * loop runs every iteration, as before. */
+void interp_bridge_set_idle_ff(bool on);
+/* The compiled tier's entry: `cpu` at the head of a table loop whose previous
+ * iteration it has just executed from this same state. Returns the
+ * iterations charged; execution continues at the head. */
+uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
+                                    uint64_t max_iterations);
+typedef struct InterpIdleFfStats {
+    uint64_t skips;            /* fast-forwards taken */
+    uint64_t iterations;       /* loop iterations charged without running */
+    uint64_t steps;            /* their instructions */
+    uint64_t cycles;           /* their CPU cycles (also in g_cpu.cycles) */
+    uint64_t master_clocks;    /* their master clocks, refresh included */
+    uint64_t model_mismatches; /* table cost != interpreted cost: not skipped */
+} InterpIdleFfStats;
+void interp_bridge_idle_ff_stats(InterpIdleFfStats *out);
+/* Tests only: iterations of room kept before the limit (default 1). */
+void interp_bridge_idle_ff_set_margin(int iterations);
+
 /*
  * Run the interpreter over guest code at entry_pc24, in the context of `cpu`.
  * `cpu` is updated in place. Returns:
@@ -197,6 +226,18 @@ void interp_bridge_clear_idle_polls(void);
  *   0 = the bridge bailed (iteration cap / contained failure).
  */
 int interp_bridge_run(CpuState *cpu, uint32_t entry_pc24);
+
+/* Compiled-code oracle support (snes/aot_oracle.c, docs/ORACLE.md). */
+extern void (*g_interp_bridge_oracle_call)(CpuState *cpu, uint32_t target, uint8_t frame_size);
+extern void (*g_interp_bridge_oracle_collect)(uint32_t key);
+uint32_t interp_bridge_oracle_key(const CpuState *cpu, uint32_t target);  /* pc24 << 3 | E M X */
+void interp_bridge_oracle_interp_only(int on);
+void interp_bridge_oracle_exclude(uint32_t key);
+int interp_bridge_oracle_paused(void);           /* compiled bodies paused for resume */
+void *interp_bridge_oracle_keep(void);           /* malloc'd; free() it */
+void interp_bridge_oracle_restore(const void *keep);
+int interp_bridge_oracle_run_call(CpuState *cpu, uint32_t target, uint8_t frame_size,
+                                  int interpreted, uint64_t budget);
 
 /* Only for a main-thread isolated scope entered outside all guest calls.
  * Discards host call-control left behind by a bounded scope's longjmp.
@@ -252,6 +293,28 @@ bool   interp_bridge_rb_state_valid(const void *in, size_t size);
 void   interp_bridge_rb_state_save(void *out);
 void   interp_bridge_rb_state_load(const void *in);
 
+/*
+ * Host state for a rollback that returns to the snapshot it just took, in
+ * this process: run-ahead undoing its speculative frames. Keep it with the
+ * snapshot and restore it after the load; never after loading any other
+ * snapshot.
+ *
+ * - Compiled-resume records: frames a deadline suspended in compiled code.
+ *   They hold host function pointers, so the rollback blob, which savestates
+ *   and netplay peers also carry, does not keep them, and
+ *   interp_bridge_rb_state_load drops them. Harmless after one load (the next
+ *   compiled call records frames again), but run-ahead loads every displayed
+ *   frame: each frame started interpreted, and FFMQ's boss fights interpreted
+ *   29% more per emulated frame at run-ahead 1.
+ * - Execution-share counters (interpreted instructions and cycles, replayed
+ *   cycles, compiled resumes). The share is g_cpu.cycles, which the rollback
+ *   rewinds, less these, which it did not: a run exactly as compiled as
+ *   without run-ahead reported 18% compiled at run-ahead 1 and 0% at 2.
+ */
+#define INTERP_BRIDGE_SPECULATION_KEEP_BYTES 2048u
+void   interp_bridge_speculation_keep(void *out);     /* INTERP_BRIDGE_SPECULATION_KEEP_BYTES */
+void   interp_bridge_speculation_restore(const void *in);
+
 /* True if the most recent auto-quiescent yield was a 65816 WAI. The host
  * should deliver NMI/IRQ before resuming at interp_bridge_lle_resume_pc().
  * Sticky until read (then cleared). */
@@ -268,6 +331,15 @@ int interp_bridge_lle_took_quiescent(void);
  * clock reaches this value.  Event-driven game schedulers use this to prevent
  * a productive CPU/MMIO loop from running across multiple vblanks atomically. */
 void interp_bridge_set_master_deadline(uint64_t master_clock);
+/* The first stop at or after the master deadline that is an event: the next
+ * master deadline that is not a DRAM refresh point (the exact beam driver
+ * slices at those). hle_func max_master reads it, to let a helper run
+ * across a refresh-only stop (interp_bridge_hle_deadline_within), and so does
+ * the idle-loop fast-forward, whose skip may cross one too (docs/IDLE_POLL.md,
+ * "Limit"). Every
+ * interp_bridge_set_master_deadline call clears it (0: the master deadline is
+ * itself an event), so a host that does not set it keeps the old answer. */
+void interp_bridge_set_event_deadline(uint64_t master_clock);
 void interp_bridge_reset_dynamic_cache(void);
 
 /* Optional H/V IRQ deadline for region-paced compiled code. The interpreter
@@ -330,11 +402,15 @@ int interp_bridge_resume_task(CpuState *cpu, uint32_t resume_pc24,
 /* Count of tier-downs taken this run (observability / tests / Phase-2
  * manifest). */
 /* Optional host coverage hooks; NULL by default. pc_hook fires once per
- * INTERPRETED opcode (exact). bounce_hook fires once per compiled body
+ * INTERPRETED opcode (exact), and also at the start of each region-paced
+ * compiled instruction (cpu_aot_insn_begin), with g_interp_bridge_pc_hook_aot
+ * set to 1 for the length of that call: a coverage host that wants only the
+ * interpreter's work skips those. bounce_hook fires once per compiled body
  * ENTERED -- an entry, not an extent, since a compiled body runs an unknown
  * number of opcodes without reporting them. Do not treat a bounce as coverage
  * of the body interior. */
 extern void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
+extern int g_interp_bridge_pc_hook_aot;
 extern void (*g_interp_bridge_bounce_hook)(uint32_t pc24, int m_flag, int x_flag);
 
 long interp_tier_hit_count(void);
@@ -374,8 +450,9 @@ typedef struct {
      *                               cycles charged for them;
      *   scpu_replayed_cycles        charged without running an opcode: declared
      *                               idle polls replayed to the deadline
-     *                               (docs/IDLE_POLL.md) and a synthesized
-     *                               wait loop;
+     *                               (docs/IDLE_POLL.md), table wait loops
+     *                               fast-forwarded (same doc, "Table
+     *                               loops") and a synthesized wait loop;
      *   native_cycles               physical_cpu_cycles - interp - replayed (compiled remainder);
      *   native_resumes              compiled resumes taken from a record. */
     uint64_t interp_insns, interp_cycles, cpu_cycles, master_cycles;

@@ -72,6 +72,9 @@ enum {
   kKeys_PresentationDebug,
   kKeys_PresentationStepForward,
   kKeys_PresentationStepBack,
+  /* In-game settings (snes_settings_menu.c), for a host that offers it
+   * (SnesDesktopHostGame.settings_menu). Appended like the rest. */
+  kKeys_SettingsMenu,
   kKeys_Total,
 };
 
@@ -100,6 +103,7 @@ typedef struct Config {
   uint8 window_scale;
   bool enable_audio;
   bool linear_filtering;
+  bool blur_borders;   /* fill the bars beside the picture with a blur of it */
   bool integer_scaling; /* Keep source rows equally tall, including custom views. */
   SnesHdSettings mode7; /* Local presentation; defaults to GPU 8x. */
   uint8 output_method;
@@ -112,6 +116,11 @@ typedef struct Config {
   // This is host presentation state, not emulated game state.
   bool widescreen;
   bool display_perf_title;
+  /* [General] RetroAchievements: Casual achievements. On by default; the host
+   * still starts the client only when a sign-in token is stored beside the
+   * executable (SnesRa_HasToken), so no token means no client and no
+   * network. RetroAchievements = 0 turns it off with a token present. */
+  bool retroachievements;
 
   // Skip the per-frame SDL_Delay pacing. Off by default (pacing on) so audio
   // stays in sync; cfg-only escape hatch (DisableFrameDelay = 1) for users on
@@ -139,6 +148,9 @@ typedef struct Config {
   /* [Controller] LauncherGesture: the same syntax, opening the launcher
    * mid-game for a host that offers it (default "Select+L3"). */
   char launcher_gesture[64];
+  /* [Controller] SettingsGesture: the same syntax, opening the in-game
+   * settings for a host that offers them (default "Select+L"). */
+  char settings_gesture[64];
   /* Portable launcher pad binding; 0 uses the host default, -1 disables. */
   int state_menu_pad_binding;
   int input_action_key[3], input_action_pad[3];
@@ -244,6 +256,8 @@ void ConfigUseStateMenuDefaults(void);
 void ConfigUsePresentationDebugDefaults(void);
 /* Opt in before parsing: binds [KeyMap] OpenLauncher to Ctrl+L by default. */
 void ConfigUseInGameLauncherDefaults(void);
+/* Escape opens the in-game settings (SnesDesktopHostGame.settings_menu). */
+void ConfigUseSettingsMenuDefaults(void);
 void ParseConfigFile(const char *filename);
 // Re-apply only the [KeyMap] section (launcher hotkey editor wrote it after
 // the initial parse). Keyboard command map is rebuilt; gamepad map and all
@@ -261,6 +275,7 @@ bool ConfigKeyMapMigrated(void);
 /* True when the file carried the former generated GamepadDeadzone (10000 raw
  * units, 30%) and it was read as the current default instead. The caller
  * rewrites config.ini once so the file says what the game is using. */
+bool ConfigRewindKeyMigrated(void);
 bool ConfigDeadzoneMigrated(void);
 
 /* True when config.ini actually named [Controller] SourceP<player+1>. A file

@@ -513,3 +513,14 @@ Vendored here for the same reason as the GL loader above: eight repositories
 in this workspace carried byte-identical copies, because the include in
 glsl_shader.c was spelled relative to a game repo's layout and so compiled
 nowhere else.
+
+## third_party/rcheevos — RetroAchievements client
+
+`third_party/rcheevos/` is [rcheevos](https://github.com/RetroAchievements/rcheevos)
+v12.5.0 (commit recorded in `third_party/rcheevos/UPSTREAM_COMMIT`), the
+official RetroAchievements client library, Copyright (c) 2018
+RetroAchievements.org, under the **MIT** licence in
+[`third_party/rcheevos/LICENSE`](third_party/rcheevos/LICENSE). It is compiled
+into builds with RetroAchievements (`runner/src/achievements/`, Casual/softcore
+only) and is absent from builds made with `SNESRECOMP_DISABLE_RETROACHIEVEMENTS`.
+Packages carry the licence beside this file.

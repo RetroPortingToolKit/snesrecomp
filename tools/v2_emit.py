@@ -266,6 +266,12 @@ def main() -> int:
              "linker noise long after generation reported success; turn it "
              "off only to inspect a known-broken tree")
     parser.add_argument(
+        "--native-coverage", metavar="PATH", default=None,
+        help="also write the analyzer's decoded instructions per variant to "
+             "PATH, the input of tools/gap_bracket.py (docs/GAP_BRACKET.md); "
+             "generated output is unchanged, but a verified cached tree is "
+             "re-analyzed so the coverage matches it")
+    parser.add_argument(
         "--bank-shard-threshold-kib", type=int, default=4096,
         help="shard generated banks at or above this source size into "
              "stable translation units (default: 4096 KiB; 0 shards every "
@@ -330,6 +336,11 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
     rom_sha256_hex = hashlib.sha256(rom).hexdigest()
     rom_image_size = len(rom)
     parsed = _load_cfgs(cfg_dir)
+    from v2.cfg_loader import verify_expected_bytes
+    try:
+        verify_expected_bytes(parsed, rom)
+    except ValueError as exc:
+        parser.error(str(exc))
     # cfg entry_mx_at/manual func overrides remain authoritative when a
     # symbol requests an AOT root at an already configured entry.
     entry_modes = {
@@ -424,6 +435,10 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
         aot_resume=args.aot_resume,
     )
     cached = _verified_cached_stats(out_dir, analysis_input_digest)
+    if cached is not None and args.native_coverage:
+        # Coverage comes from the analyzer, which a reused tree skips.
+        # Unchanged banks are still reused by the emitter's bank cache.
+        cached = None
     if cached is not None and not args.no_link_closure_check:
         # Reuse re-publishes an earlier run's verdict. If that tree predates
         # this check (or was produced with it off), reusing it would silently
@@ -453,7 +468,8 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
             executable=native_path,
             max_insns=args.max_insns,
             max_nodes=args.max_nodes,
-            collect_source_reads=True)
+            collect_source_reads=True,
+            coverage_out=args.native_coverage)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(f"native analysis failed: {exc}")
     if native_output:

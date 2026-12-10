@@ -127,6 +127,20 @@ has its own switch (`=0` turns it off, `=1` on regardless of the timeline):
 | `SNESRECOMP_REFRESH_AT_BEAM` | runtime | DRAM refresh: 40 clocks at H = 538 - (line start & 7) of every line, per point the CPU crosses, also in front of an APU port access |
 | `SNESRECOMP_BEAM_EXACT` | driver | The interrupt sequence (8 cycles, 60 clocks); the field's NMI after the first instruction with a cycle from V=225 H=6 (`snes/last_cycle.h`); an NMI enabled inside vblank fires after the next instruction; slices end at each refresh point; the beam follows the CPU after each slice |
 
+To find an NMI enabled inside vblank, the exact rules run one instruction per
+slice while NMI is off and RDNMI is still set. Compiled code yields at once in
+such a slice, so on a game that keeps NMI off into vblank most of that window
+runs interpreted. The late-NMI event stop (`SNESRECOMP_LATE_NMI_EVENT=1`, or
+`snes_beam_frame_driver_set_late_nmi_event`; off by default) runs ordinary
+slices there instead and lets the `$4200` write that raises NMITIMEN.7 end the
+slice at the next instruction boundary. That write is the only CPU action
+that can fire the late NMI. The NMI still follows one instruction later, so
+the clock it is taken at is unchanged (`tests/frame_driver/late_nmi_event_test.c`).
+On FFMQ (three 3,000-frame sessions from save points), WRAM was identical
+every frame with it on. Compiled S-CPU cycles rose 38%, and unpaced host time
+fell 23% and 51% at the two points timed. Most of the saving is the
+thousands of one-instruction slices per field, not the interpreter.
+
 No host needs to walk the beam ahead of the CPU or move it after a field for
 these. A host adds its own work through `SnesBeamFrameHooks` (field start,
 interrupt entry, NMI taken, a field NMI it takes itself, slice end) and reads
@@ -177,3 +191,73 @@ called by the bridge.
 hardware interrupt frame, for example with `cpu_push_interrupt_frame_at()`. If
 the host has not materialized that frame, use the normal resume path after
 pushing it rather than entering the interrupt body directly.
+
+### Deadlines inside an interrupt handler
+
+A host can arm a master deadline before `interp_bridge_run_interrupt()`. The
+beam frame driver does this; see `run_interrupt` and `take_interrupt` in
+`beam_frame_driver.c`. The interpreter then leaves the handler at the deadline,
+or when the IRQ line asserts with I clear, and publishes the PC it stopped at
+(`interp_bridge_lle_resume_pc()`). The host continues from that PC as an
+ordinary slice. This is how a handler that never returns becomes the main
+thread. Final Fantasy Mystic Quest's Start handler at `$8BCF` is an example:
+it runs `CLI`, waits frames at `$0C:8000`, then jumps into the main loop with
+no `RTI`.
+
+Compiled code that such a handler calls yields at the same points:
+
+- **The deadline poll fires inside the handler.** It normally needs a
+  scheduler frame. It also accepts the outermost bridge frame when that frame
+  is an interrupt run with a deadline armed.
+- **The handler run publishes the compiled unwind's resume PC,** as a
+  scheduler frame does.
+- **The beam driver arms the IRQ-latch deadline for the handler,** as it does
+  for slices (`interp_bridge_set_irq_deadline`). Paced code then stops at the
+  first boundary after a nested IRQ latches.
+
+Without these, a compiled frame wait called from the handler spins until the
+watchdog fires, because no interrupt can reach it.
+
+These rules apply only to an interrupt run that is the outermost bridge frame
+and has a deadline armed. Handlers run with no deadline, or nested inside
+another bridge frame, behave as before. `tests/interp816/bridge_test.c` S8j
+covers both the armed and unarmed cases.
+
+### Interpreted code under a compiled caller
+
+When a compiled body tiers down to the interpreter, for example a call to a
+routine kept interpreted, that interpreted stretch runs as a nested bridge
+frame. A nested frame cannot return to the host. It used to ignore the
+deadline and the IRQ line, so an interpreted wait under a compiled caller spun
+past the raster IRQ's line, and the IRQ landed later in other code.
+
+Final Fantasy Mystic Quest showed this. With `$0C:8000` (its frame wait) kept
+interpreted and its callers compiled, 26 of the 31 sweep points BRK in the
+raster handlers (`$00:B846`, `$00:B862`) or at `$0C:D0C1`.
+
+Now, when the host walks the beam (the IRQ-latch deadline is armed), a nested
+frame stops where a top-level run stops: at the master deadline, or when the
+IRQ line asserts with I clear. It raises the same deadline unwind compiled
+code raises. Every frame passes it outward until the frame that owns the
+deadline publishes the nested frame's PC, and the host resumes there after
+the interrupt. The compiled callers above it continue interpreted after their
+callee returns.
+
+Unlike a top-level run, a nested frame checks before its first instruction
+too. The host checks the IRQ line before it starts a top-level run, but a
+nested frame starts mid-slice, where compiled code would poll before the
+callee's first instruction. Skipping that check took an IRQ that latched
+during the call one instruction late. On FFMQ, a game-flag routine run as ROM
+from its `hle_func` helper drifted from the plain build at 3 of 7 test points
+this way.
+
+Hosts that arm no IRQ-latch deadline are unchanged. S8k in
+`tests/interp816/bridge_test.c` covers both cases, and S8l the first
+instruction.
+
+An `hle_func` helper runs straight through such stops. `max_master` makes its
+stub run the ROM bytes, as a nested frame, near one; see
+[HLE_FUNC.md](HLE_FUNC.md#deadlines). It only counts stops that are events:
+the exact beam driver also publishes, with each slice, the first stop that is
+not a refresh point or a late-NMI watch step
+(`interp_bridge_set_event_deadline`; `tests/frame_driver/event_deadline_test.c`).

@@ -37,6 +37,7 @@
 #include "types.h"
 #include "util.h"
 #include "glsl_shader.h"
+#include "blur_borders.h"
 #include "config.h"
 #include "display_aspect.h"
 #include "hd_gpu.h"
@@ -64,6 +65,27 @@ void snesrecomp_opengl_set_horizontal_scale(int scale) {
 }
 static unsigned int g_program, g_flash_program, g_VAO;
 static GlTextureWithSize g_texture;
+static GLuint g_blur_texture;
+
+/* Blurred borders: see blur_borders.h. */
+static void DrawBlurredBorders(const uint32_t *src, int w, int h, int dw, int dh) {
+  if (!src || w <= 0 || h <= 0) return;
+  uint32_t out[kBlurH][kBlurW];
+  SnesBlurBorders_Compute(src, w, w, h, out);
+  if (!g_blur_texture) glGenTextures(1, &g_blur_texture);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, g_blur_texture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kBlurW, kBlurH, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, out);
+  glViewport(0, 0, dw, dh);
+  glUseProgram(g_program);
+  glUniform1i(glGetUniformLocation(g_program, "exactNearest"), 0);
+  glBindVertexArray(g_VAO);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
 static GlslShader *g_glsl_shader;
 int snesrecomp_opengl_shader_loaded(void) {return g_glsl_shader!=NULL;}
 static SnesHdGpu *g_hd_gpu;
@@ -556,6 +578,14 @@ static void OpenGLRenderer_EndDraw(void) {
 
   glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT);
+
+  if (g_config.blur_borders &&
+      (viewport.width < drawable_width || viewport.height < drawable_height)) {
+    DrawBlurredBorders((const uint32_t *)g_screen_buffer, g_draw_width, g_draw_height,
+                       drawable_width, drawable_height);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, image.gl_texture);
+  }
 
   if (g_glsl_shader == NULL) {
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);

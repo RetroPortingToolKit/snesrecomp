@@ -99,6 +99,30 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/superfx.c"
 message(STATUS "SNES Super FX halted clocks: ${SNESRECOMP_SUPERFX_IDLE_IMPL}")
 option(SNESRECOMP_EXPOSE_COVERAGE_MOD "Show the default-off Coverage Capture mod" OFF)
 add_compile_definitions(SNESRECOMP_EXPOSE_COVERAGE_MOD=$<BOOL:${SNESRECOMP_EXPOSE_COVERAGE_MOD}>)
+# A build folder configured while the horizon was opt-in cached OFF as the old
+# default, and a cached value outranks option()'s new one. Such an entry still
+# carries the old help text: option() rewrites the help text on every
+# configure, and a -D on this command line has already replaced it with
+# CMake's "specified on the command line" text before this runs. So an OFF
+# under the old text was not asked for now; move it to ON once, and say so.
+# An explicit -DSNESRECOMP_TIMING_HORIZON=OFF keeps it out from then on.
+set(_snesrecomp_hz_help
+    "Skip timing work that provably does nothing (default ON since 2026-12-07; runtime SNESRECOMP_TIMING_HORIZON=0|1|verify)")
+get_property(_snesrecomp_hz_cached_help CACHE SNESRECOMP_TIMING_HORIZON PROPERTY HELPSTRING)
+if(_snesrecomp_hz_cached_help STREQUAL
+       "Skip timing work that provably does nothing (runtime SNESRECOMP_TIMING_HORIZON=0|1|verify)"
+   AND NOT SNESRECOMP_TIMING_HORIZON)
+    set(SNESRECOMP_TIMING_HORIZON ON CACHE BOOL "${_snesrecomp_hz_help}" FORCE)
+    message(STATUS "SNES timing horizon: this build folder cached OFF from when it was opt-in; "
+        "moved to ON (-DSNESRECOMP_TIMING_HORIZON=OFF keeps it out)")
+endif()
+option(SNESRECOMP_TIMING_HORIZON "${_snesrecomp_hz_help}" ON)
+add_compile_definitions(SNESRECOMP_TIMING_HORIZON=$<BOOL:${SNESRECOMP_TIMING_HORIZON}>)
+if(SNESRECOMP_TIMING_HORIZON)
+    message(STATUS "SNES timing horizon: compiled in (SNESRECOMP_TIMING_HORIZON=0|1|verify at run time)")
+else()
+    message(STATUS "SNES timing horizon: compiled out (the reference timing path)")
+endif()
 include(${CMAKE_CURRENT_LIST_DIR}/ppu_8bpp_backend.cmake)
 
 # runner.cmake â€” shared source list for snesrecomp game projects.
@@ -128,6 +152,135 @@ set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/crc32.c" APPEND PROPERTY
     COMPILE_DEFINITIONS SNESRECOMP_CRC32_SLICES=${_SNESRECOMP_CRC32_SLICES})
 message(STATUS "SNES IEEE CRC: ${SNESRECOMP_CRC32_IMPL}")
 unset(_SNESRECOMP_CRC32_SLICES)
+# Link-time optimization for the targets the includer defines after this file
+# (the game executable). The per-instruction timing path is a chain of small
+# functions in separate files (refresh charge, beam points, APU clock and
+# deadline predicates) that only the linker can inline. See PERFORMANCE.md for
+# measurements.
+#
+#   AUTO (default)  optimized builds (Release, RelWithDebInfo, MinSizeRel) with
+#                   Clang's GNU driver and ld.lld on Windows or Linux, the
+#                   combination measured, when the toolchain can do it;
+#                   otherwise off. Debug builds never get it. Recognizing
+#                   ld.lld needs CMake 3.29 or newer.
+#   ON              every configuration and any linker; configure stops if the
+#                   toolchain cannot link-time optimize.
+#   OFF             never.
+#
+# A build directory configured before AUTO existed keeps the OFF it cached;
+# pass -DSNESRECOMP_LTO=AUTO once to move it to the default.
+set(SNESRECOMP_LTO AUTO CACHE STRING
+    "Link-time optimization for the game target: AUTO, ON or OFF")
+set_property(CACHE SNESRECOMP_LTO PROPERTY STRINGS AUTO ON OFF)
+string(TOUPPER "${SNESRECOMP_LTO}" _snesrecomp_lto_mode)
+if(_snesrecomp_lto_mode MATCHES "^(ON|TRUE|YES|Y|1)$")
+    set(_snesrecomp_lto_mode ON)
+elseif(_snesrecomp_lto_mode MATCHES "^(OFF|FALSE|NO|N|0|)$")
+    set(_snesrecomp_lto_mode OFF)
+elseif(NOT _snesrecomp_lto_mode STREQUAL "AUTO")
+    message(FATAL_ERROR "SNESRECOMP_LTO must be AUTO, ON or OFF, not '${SNESRECOMP_LTO}'")
+endif()
+set(_snesrecomp_lto_state "off")
+set(_snesrecomp_lto_configs "")
+# Without a ThinLTO cache, ld.lld redoes every module's backend on each link:
+# a one-file edit to FFMQ relinked in 9.4 s against 0.7 s without LTO. AUTO
+# therefore turns on only where the cache below can be kept.
+set(_snesrecomp_lto_lld OFF)
+if(CMAKE_CXX_COMPILER_LINKER_ID STREQUAL "LLD" AND
+   CMAKE_CXX_COMPILER_LINKER_FRONTEND_VARIANT STREQUAL "GNU")
+    set(_snesrecomp_lto_lld ON)
+endif()
+if(_snesrecomp_lto_mode STREQUAL "AUTO" AND NOT (
+        CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND
+        CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" AND
+        (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT ANDROID))
+    set(_snesrecomp_lto_state "off (AUTO: not measured with this compiler or platform)")
+elseif(_snesrecomp_lto_mode STREQUAL "AUTO" AND NOT _snesrecomp_lto_lld)
+    set(_snesrecomp_lto_state "off (AUTO: the linker is not ld.lld, or CMake is older than 3.29 and cannot tell)")
+elseif(NOT _snesrecomp_lto_mode STREQUAL "OFF")
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _snesrecomp_lto OUTPUT _snesrecomp_lto_why)
+    if(NOT _snesrecomp_lto AND _snesrecomp_lto_mode STREQUAL "ON")
+        message(FATAL_ERROR "SNESRECOMP_LTO: this toolchain cannot link-time optimize: ${_snesrecomp_lto_why}")
+    elseif(NOT _snesrecomp_lto)
+        set(_snesrecomp_lto_state "off (AUTO: this toolchain cannot link-time optimize)")
+    elseif(_snesrecomp_lto_mode STREQUAL "ON")
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+        set(_snesrecomp_lto_state "on, every configuration")
+    else()
+        set(_snesrecomp_lto_configs Release RelWithDebInfo MinSizeRel)
+        foreach(_snesrecomp_lto_config IN LISTS _snesrecomp_lto_configs)
+            string(TOUPPER "${_snesrecomp_lto_config}" _snesrecomp_lto_config)
+            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_${_snesrecomp_lto_config} ON)
+        endforeach()
+        set(_snesrecomp_lto_state "on for Release, RelWithDebInfo and MinSizeRel")
+    endif()
+    # With the cache that edit relinks in 0.8 s. Bounded (1 GB, entries unused
+    # for a week pruned) so a long-lived build directory cannot grow without end.
+    if(_snesrecomp_lto AND _snesrecomp_lto_lld)
+        set(_snesrecomp_lto_cache "${CMAKE_BINARY_DIR}/thinlto-cache")
+        set(_snesrecomp_lto_flags
+            "LINKER:--thinlto-cache-dir=${_snesrecomp_lto_cache}"
+            "LINKER:--thinlto-cache-policy=cache_size_bytes=1g:prune_after=168h")
+        if(_snesrecomp_lto_configs)
+            string(REPLACE ";" "," _snesrecomp_lto_config_list "${_snesrecomp_lto_configs}")
+            foreach(_snesrecomp_lto_flag IN LISTS _snesrecomp_lto_flags)
+                add_link_options("$<$<CONFIG:${_snesrecomp_lto_config_list}>:${_snesrecomp_lto_flag}>")
+            endforeach()
+        else()
+            add_link_options(${_snesrecomp_lto_flags})
+        endif()
+        string(APPEND _snesrecomp_lto_state "; ThinLTO cache in ${_snesrecomp_lto_cache}")
+    endif()
+endif()
+message(STATUS "SNES link-time optimization (${SNESRECOMP_LTO}): ${_snesrecomp_lto_state}")
+unset(_snesrecomp_lto)
+unset(_snesrecomp_lto_why)
+unset(_snesrecomp_lto_mode)
+unset(_snesrecomp_lto_state)
+unset(_snesrecomp_lto_configs)
+unset(_snesrecomp_lto_config)
+unset(_snesrecomp_lto_config_list)
+unset(_snesrecomp_lto_cache)
+unset(_snesrecomp_lto_flags)
+unset(_snesrecomp_lto_flag)
+unset(_snesrecomp_lto_lld)
+
+# Profile-guided optimization, opt-in, Clang only. Two builds:
+#   1. -DSNESRECOMP_PGO=GENERATE: an instrumented build. Play or replay it
+#      (headless and unpaced is fine); each run adds counts to
+#      <build>/pgo-raw/*.profraw.
+#   2. llvm-profdata merge -o game.profdata <build>/pgo-raw/*.profraw, then
+#      -DSNESRECOMP_PGO=<path>/game.profdata in the release build folder.
+# A profile belongs to one game and one regen: after regenerating, train
+# again (Clang's out-of-date warnings say so). Train on gameplay that covers
+# the game broadly. Measured 2026-12-08 on six titles, on top of ThinLTO:
+# trained on one input, timed on another: 14-22% less main-thread CPU, WRAM
+# identical (docs/PERFORMANCE.md).
+set(SNESRECOMP_PGO "" CACHE STRING
+    "Profile-guided optimization: empty (off), GENERATE, or a merged .profdata path")
+if(SNESRECOMP_PGO)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "SNESRECOMP_PGO needs Clang (this is ${CMAKE_C_COMPILER_ID})")
+    endif()
+    if(SNESRECOMP_PGO STREQUAL "GENERATE")
+        set(_snesrecomp_pgo_flag "-fprofile-generate=${CMAKE_BINARY_DIR}/pgo-raw")
+        message(STATUS "SNES PGO: instrumented build; runs write ${CMAKE_BINARY_DIR}/pgo-raw/*.profraw")
+    else()
+        get_filename_component(_snesrecomp_pgo_path "${SNESRECOMP_PGO}" ABSOLUTE)
+        if(NOT EXISTS "${_snesrecomp_pgo_path}")
+            message(FATAL_ERROR "SNESRECOMP_PGO: no profile at ${_snesrecomp_pgo_path} "
+                "(merge one with llvm-profdata, or use GENERATE)")
+        endif()
+        set(_snesrecomp_pgo_flag "-fprofile-use=${_snesrecomp_pgo_path}")
+        add_compile_options(-Wno-profile-instr-unprofiled)
+        message(STATUS "SNES PGO: optimizing with ${_snesrecomp_pgo_path}")
+    endif()
+    add_compile_options(${_snesrecomp_pgo_flag})
+    add_link_options(${_snesrecomp_pgo_flag})
+    unset(_snesrecomp_pgo_flag)
+    unset(_snesrecomp_pgo_path)
+endif()
 include(${SNESRECOMP_RUNNER_ROOT}/dsp1_backend.cmake)
 # The framework checkout itself (runner/..). Derived, not taken from the
 # caller's SNESRECOMP_ROOT: that one is the includer's own spelling and a
@@ -336,6 +489,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/snes_overlay_draw.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes_runahead.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes_savestate_menu.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes_settings_menu.c
     # The facade supplies offline stubs unless this target enables netplay.
     # Shared menus must link even without snesrecomp_enable_recomp_net().
     ${SNESRECOMP_RUNNER_ROOT}/src/netplay/snes_netplay.c
@@ -347,6 +501,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/rom_patch.c
     ${SNESRECOMP_RUNNER_ROOT}/src/generic_frame_driver.c
     ${SNESRECOMP_RUNNER_ROOT}/src/beam_frame_driver.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/aot_oracle.c
     ${SNESRECOMP_RUNNER_ROOT}/src/beam_frame_driver_state.c
     ${SNESRECOMP_RUNNER_ROOT}/src/content_variant.c
     ${SNESRECOMP_RUNNER_ROOT}/src/variant_selector.c
@@ -1122,6 +1277,51 @@ function(snesrecomp_guard_header_shadowing target)
         "cmake_language(DEFER CALL _snesrecomp_check_header_shadowing [[${target}]])")
 endfunction()
 
+# RetroAchievements (rcheevos rc_client, Casual/softcore only; see
+# runner/src/achievements/snes_ra.h and third_party/rcheevos). The network
+# backend is WinHTTP on Windows and libcurl elsewhere when it is installed;
+# without one the module builds and reports "not available". A game that
+# leaves RetroAchievements out configures with
+# -DSNESRECOMP_DISABLE_RETROACHIEVEMENTS=ON: the API is then stubs, and no
+# rcheevos code, HTTP client or token handling is compiled in.
+option(SNESRECOMP_DISABLE_RETROACHIEVEMENTS
+    "Leave the RetroAchievements client (rcheevos, network) out of this build" OFF)
+function(snesrecomp_target_retroachievements target)
+    if(SNESRECOMP_DISABLE_RETROACHIEVEMENTS)
+        target_sources(${target} PRIVATE
+            ${SNESRECOMP_RUNNER_ROOT}/src/achievements/snes_ra_disabled.c)
+        target_include_directories(${target} PRIVATE
+            ${SNESRECOMP_RUNNER_ROOT}/src/achievements)
+        target_compile_definitions(${target} PRIVATE SNESRECOMP_DISABLE_RETROACHIEVEMENTS=1)
+        message(STATUS "${target}: RetroAchievements left out (SNESRECOMP_DISABLE_RETROACHIEVEMENTS)")
+        return()
+    endif()
+    set(_rc ${SNESRECOMP_FRAMEWORK_ROOT}/third_party/rcheevos)
+    file(GLOB _rc_src
+        ${_rc}/src/rc_client.c ${_rc}/src/rc_compat.c ${_rc}/src/rc_util.c
+        ${_rc}/src/rc_version.c ${_rc}/src/rc_client_external.c
+        ${_rc}/src/rapi/*.c ${_rc}/src/rcheevos/*.c ${_rc}/src/rhash/*.c)
+    target_sources(${target} PRIVATE ${_rc_src}
+        ${SNESRECOMP_RUNNER_ROOT}/src/achievements/ra_http.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/achievements/snes_ra.c)
+    target_include_directories(${target} PRIVATE ${_rc}/include ${_rc}/src
+        ${SNESRECOMP_RUNNER_ROOT}/src/achievements)
+    set_source_files_properties(${_rc_src} PROPERTIES COMPILE_OPTIONS "-w")
+    set(_backend "none")
+    if(WIN32)
+        target_link_libraries(${target} PRIVATE winhttp)
+        set(_backend "WinHTTP")
+    elseif(NOT ANDROID)
+        find_package(CURL QUIET)
+        if(CURL_FOUND)
+            target_compile_definitions(${target} PRIVATE SNESRECOMP_RA_CURL=1)
+            target_link_libraries(${target} PRIVATE CURL::libcurl)
+            set(_backend "libcurl")
+        endif()
+    endif()
+    message(STATUS "${target}: RetroAchievements network backend: ${_backend}")
+endfunction()
+
 function(snesrecomp_target_desktop_host target)
     find_package(Threads REQUIRED)
     target_link_libraries(${target} PRIVATE Threads::Threads)
@@ -1162,6 +1362,7 @@ function(snesrecomp_target_desktop_host target)
     elseif(NOT SNESRECOMP_SDL_GLES2_ONLY)
         snesrecomp_target_opengl(${target})
     endif()
+    snesrecomp_target_retroachievements(${target})
     # Run-ahead and rewind are the host's (snes_runahead.c, snes_rewind.c,
     # on the runtime's own snapshot API) and need no extra library. The
     # rollback ENGINE (lib/retcomm-rbengine) is the netplay rollback session;

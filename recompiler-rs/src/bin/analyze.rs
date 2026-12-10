@@ -21,7 +21,7 @@ use snesrecomp_analyzer::decoder::{
     analyze_function_exit_mx, analyze_function_exit_mx_modes_with_sets,
     classify_dispatch_helper_with_barrier, decode_function, detect_inline_arg_bytes_with_barrier,
     function_exit_mx_equation, function_return_stack_delta_states, DecodeCache, DecodeEnv,
-    FunctionDecodeGraph, IndirectDispatchSite,
+    FunctionDecodeGraph, IndirectDispatchSite, NONLOCAL_RETURN_DEPENDENCY,
 };
 use snesrecomp_analyzer::insn::Mode;
 use snesrecomp_analyzer::source_reads;
@@ -87,6 +87,9 @@ struct NodeSummary {
     max_pc24: u32,
     demands: Vec<DemandEdge>,
     reasons: Vec<String>,
+    /// (pc24, length, m << 1 | x) of every decoded instruction, for
+    /// `--coverage-out`. Not part of the manifest wire format.
+    insns: Arc<Vec<(u32, u8, u8)>>,
 }
 
 impl NodeSummary {
@@ -119,12 +122,14 @@ struct Inputs {
     cfg_index: HashMap<u32, usize>,
     authority_bytes: HashMap<u32, Vec<u8>>,
     authority_data: HashMap<u32, Vec<bool>>,
+    longjmp_slots: HashSet<u32>,
     data_regions: Vec<(u32, u32, u32)>,
     exclude_ranges: HashMap<u32, Vec<(u32, u32)>>,
     force_lle: BTreeSet<u32>,
     indirect_dispatch: HashMap<u32, IndirectDispatchSite>,
     hle_dispatch: HashMap<u32, String>,
     inline_skip: HashMap<u32, i32>,
+    stack_args: HashMap<u32, u8>,
     terminal_jsr_sites: BTreeSet<u32>,
     live_operand_sites: BTreeSet<u32>,
     /// cfg `mod_hook` sites / `mod_hook_target` PCs (24-bit, mirrors
@@ -299,6 +304,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
     let mut indirect_dispatch = HashMap::new();
     let mut hle_dispatch = HashMap::new();
     let mut inline_skip = HashMap::new();
+    let mut stack_args: HashMap<u32, u8> = HashMap::new();
     let mut terminal_jsr_sites = BTreeSet::new();
     let mut live_operand_sites = BTreeSet::new();
     let mut mod_hook_sites = BTreeSet::new();
@@ -380,6 +386,12 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
                 inline_skip.insert(pc24, skip);
                 if let Some(mirror) = mirror_pc24(mapping, pc24) {
                     inline_skip.insert(mirror, skip);
+                }
+            }
+            if let Some(n) = entry.stack_args {
+                stack_args.insert(pc24, n);
+                if let Some(mirror) = mirror_pc24(mapping, pc24) {
+                    stack_args.insert(mirror, n);
                 }
             }
         }
@@ -527,6 +539,10 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
     for cfg in &cfgs {
         reloc_regions.extend(cfg.reloc_regions.iter().copied());
     }
+    let longjmp_slots: HashSet<u32> = cfgs
+        .iter()
+        .flat_map(|cfg| cfg.longjmp_slots.iter().copied())
+        .collect();
     for cfg in &cfgs {
         for rr in &cfg.ram_routines {
             let ram_bank = (rr.pc24 >> 16) & 0xFF;
@@ -565,12 +581,14 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
         cfg_index,
         authority_bytes,
         authority_data,
+        longjmp_slots,
         data_regions,
         exclude_ranges,
         force_lle,
         indirect_dispatch,
         hle_dispatch,
         inline_skip,
+        stack_args,
         terminal_jsr_sites,
         live_operand_sites,
         mod_hook_barrier: mod_hook_sites
@@ -676,12 +694,18 @@ fn summarize(
     let mut edges = BTreeSet::new();
     let mut reasons = BTreeSet::new();
     let mut pcs = Vec::new();
+    let mut insns = Vec::with_capacity(graph.len());
     let mut poison_reasons = BTreeSet::new();
 
     for decoded in graph.insns() {
         let insn = &decoded.insn;
         let site = insn.addr & 0xFFFFFF;
         pcs.push(site);
+        insns.push((
+            site,
+            insn.length,
+            (decoded.key.m & 1) << 1 | (decoded.key.x & 1),
+        ));
         // COP tiers to the interpreter (see lowering::_h_cop) and is M/X-
         // transparent, so it is a modelled call, not poison. BRK is not.
         if insn.mnem == "BRK"
@@ -900,6 +924,7 @@ fn summarize(
         max_pc24: pcs.iter().copied().max().unwrap_or(key.pc24),
         demands,
         reasons: reasons.into_iter().collect(),
+        insns: Arc::new(insns),
     }
 }
 
@@ -991,6 +1016,10 @@ struct ExitEquation {
     // A call whose proven empty exit set pruned its continuation. Unlike a
     // tail dependency, its modes must not become the caller's exit modes.
     noreturn_requirements: BTreeSet<ExitDependency>,
+    // Probe equations only: each unproven call the probe decoded through,
+    // with the exit widths it continued with (those discovered so far). The
+    // equation holds only if the callee's solved exits are exactly this set.
+    partial_calls: BTreeMap<ExitDependency, BTreeSet<(u8, u8)>>,
 }
 
 fn truncated_noreturn_requirements(graph: &FunctionDecodeGraph) -> BTreeSet<ExitDependency> {
@@ -1066,8 +1095,26 @@ fn solve_exit_equation_sccs(
     exact: &HashMap<ExitDependency, (u8, u8)>,
     sets: &HashMap<ExitDependency, Vec<(u8, u8)>>,
 ) -> BTreeMap<VariantKey, BTreeSet<(u8, u8)>> {
+    solve_exit_equation_sccs_with_candidates(mapping, equations, exact, sets).0
+}
+
+type ExitSolutions = BTreeMap<VariantKey, BTreeSet<(u8, u8)>>;
+
+/// As `solve_exit_equation_sccs`, plus the fixpoint values of every closed
+/// component whose assumptions failed. Those values are not facts: a
+/// caller's continuation was decoded under a wrong guess about a callee's
+/// exit width. The analyzer feeds the single-width ones back as next
+/// round's probe hints, so the next decode guesses better and is checked
+/// again.
+fn solve_exit_equation_sccs_with_candidates(
+    mapping: RomMapping,
+    equations: &BTreeMap<VariantKey, ExitEquation>,
+    exact: &HashMap<ExitDependency, (u8, u8)>,
+    sets: &HashMap<ExitDependency, Vec<(u8, u8)>>,
+) -> (ExitSolutions, ExitSolutions) {
+    let mut candidates: ExitSolutions = BTreeMap::new();
     if equations.is_empty() {
-        return BTreeMap::new();
+        return (BTreeMap::new(), candidates);
     }
 
     let mut tuple_to_key: HashMap<ExitDependency, VariantKey> = equations
@@ -1097,7 +1144,11 @@ fn solve_exit_equation_sccs(
                 adjacency.get_mut(&key).unwrap().insert(target);
             }
         }
-        for &dependency in &equation.noreturn_requirements {
+        for &dependency in equation
+            .noreturn_requirements
+            .iter()
+            .chain(equation.partial_calls.keys())
+        {
             if let Some(target) = equation_target(mapping, dependency, &tuple_to_key) {
                 adjacency.get_mut(&key).unwrap().insert(target);
             }
@@ -1205,6 +1256,7 @@ fn solve_exit_equation_sccs(
                     .iter()
                     .map(|&(dep, _, _)| dep)
                     .chain(equations[&key].noreturn_requirements.iter().copied())
+                    .chain(equations[&key].partial_calls.keys().copied())
                 {
                     if equation_target(mapping, dependency, &tuple_to_key)
                         .is_some_and(|target| component.contains(&target))
@@ -1300,18 +1352,110 @@ fn solve_exit_equation_sccs(
                             .is_some_and(|modes| modes.is_empty())
                     })
             });
-            if !assumptions_hold || !noreturn_requirements_hold {
+            let partial_calls_hold = component.iter().all(|key| {
+                equations[key]
+                    .partial_calls
+                    .iter()
+                    .all(|(&dependency, used)| {
+                        equation_target(mapping, dependency, &tuple_to_key)
+                            .filter(|target| component.contains(target))
+                            .and_then(|target| values.get(&target).cloned())
+                            .or_else(|| {
+                                known_equation_modes(
+                                    mapping,
+                                    dependency,
+                                    exact,
+                                    sets,
+                                    &tuple_to_key,
+                                    &solved,
+                                )
+                            })
+                            .is_some_and(|modes| &modes == used)
+                    })
+            });
+            if !assumptions_hold || !noreturn_requirements_hold || !partial_calls_hold {
+                candidates.extend(values);
                 continue;
             }
             solved.extend(values);
             progressed = true;
         }
+        pending = next_pending;
         if !progressed {
             break;
         }
-        pending = next_pending;
     }
-    solved
+    // Components still open have an external exit nobody knows yet. Their
+    // fixpoint over what is known is still the best guess for a hint.
+    //
+    // A discovered exit must be a real exit (RHS95 summary edges are valid
+    // paths). An equation carrying the unproven-nonlocal-return sentinel has
+    // RTS/RTLs that may pop someone else's frame, so its local modes are not
+    // known to be exits of this variant; nor are the modes of anything that
+    // inherits them through a mode-flow dependency. Those keys get no
+    // candidate: callers wait for a proven fact instead of decoding on a
+    // width that may belong to a different frame.
+    let mut nonlocal_tainted: BTreeSet<VariantKey> = equations
+        .iter()
+        .filter(|(_, equation)| equation.dependencies.contains(&NONLOCAL_RETURN_DEPENDENCY))
+        .map(|(&key, _)| key)
+        .collect();
+    loop {
+        let before = nonlocal_tainted.len();
+        for (&key, equation) in equations {
+            if nonlocal_tainted.contains(&key) {
+                continue;
+            }
+            if equation.dependencies.iter().any(|&dependency| {
+                equation_target(mapping, dependency, &tuple_to_key)
+                    .is_some_and(|target| nonlocal_tainted.contains(&target))
+            }) {
+                nonlocal_tainted.insert(key);
+            }
+        }
+        if nonlocal_tainted.len() == before {
+            break;
+        }
+    }
+    for component in pending {
+        let mut values: BTreeMap<_, BTreeSet<(u8, u8)>> = component
+            .iter()
+            .map(|&key| (key, equations[&key].local_modes.clone()))
+            .collect();
+        for &key in &component {
+            for &dependency in &equations[&key].dependencies {
+                if let Some(modes) =
+                    known_equation_modes(mapping, dependency, exact, sets, &tuple_to_key, &solved)
+                {
+                    values.get_mut(&key).unwrap().extend(modes);
+                }
+            }
+        }
+        loop {
+            let mut changed = false;
+            for &key in &component {
+                let targets: Vec<_> = mode_adjacency[&key]
+                    .intersection(&component)
+                    .copied()
+                    .collect();
+                for target in targets {
+                    let target_modes = values[&target].clone();
+                    let before = values[&key].len();
+                    values.get_mut(&key).unwrap().extend(target_modes);
+                    changed |= values[&key].len() != before;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        candidates.extend(
+            values
+                .into_iter()
+                .filter(|(key, _)| !nonlocal_tainted.contains(key)),
+        );
+    }
+    (solved, candidates)
 }
 
 #[cfg(test)]
@@ -1371,6 +1515,11 @@ fn analyze_certified(
     let mut round_log = std::env::var("SNESRECOMP_NATIVE_ROUND_LOG")
         .ok()
         .map(|path| fs::File::create(path).expect("create analysis round log"));
+    // Exit widths discovered so far for variants whose exit is not proven
+    // yet (see DecodeEnv::callee_exit_discovered). They only grow, and there
+    // are four widths, so they settle. Never facts: the solver checks every
+    // one a probe used.
+    let mut exit_discovered: HashMap<(u32, u8, u8), Vec<(u8, u8)>> = HashMap::new();
     for _round in 1..=128 {
         let mut pending = inputs.roots.clone();
         let mut nodes = BTreeMap::new();
@@ -1422,12 +1571,14 @@ fn analyze_certified(
                 hle_dispatch: Some(&inputs.hle_dispatch),
                 authority_bytes: Some(&inputs.authority_bytes),
                 authority_data: Some(&inputs.authority_data),
+                longjmp_slots: Some(&inputs.longjmp_slots),
                 data_regions: Some(&inputs.data_regions),
                 callee_exit_mx: Some(&active_exact),
                 callee_exit_mx_modes: Some(&active_sets),
                 sibling_entry_pcs: Some(&siblings),
                 hle_entry_pcs: hle_pcs,
                 callee_inline_skip: Some(&inline_args),
+                callee_stack_args: Some(&inputs.stack_args),
                 inline_dispatch_loop_pcs: inline_loops,
                 terminal_jsr_sites: Some(&inputs.terminal_jsr_sites),
                 live_operand_sites: Some(&inputs.live_operand_sites),
@@ -1453,6 +1604,7 @@ fn analyze_certified(
                         max_pc24: key.pc24,
                         demands: Vec::new(),
                         reasons: vec!["decode_budget_exhausted".to_string()],
+                        insns: Arc::new(Vec::new()),
                     },
                 );
                 continue;
@@ -1601,6 +1753,10 @@ fn analyze_certified(
             });
             let graph_has_dynamic_unknown = !graph.unresolved_indirects.is_empty()
                 || !graph.suppressed_indirect_calls.is_empty();
+            // Callees the probe reached past an unproven return. The main
+            // graph stops before them, so nothing else would analyze them,
+            // and the recursive component above them could never close.
+            let mut probe_callees: Vec<VariantKey> = Vec::new();
             if !structural_poison && !graph_has_poison && !graph_has_dynamic_unknown {
                 if !analysis_unknown {
                     let (local_modes, dependencies) = function_exit_mx_equation(&graph);
@@ -1611,17 +1767,26 @@ fn analyze_certified(
                             dependencies: dependencies.into_iter().collect(),
                             assumptions: BTreeSet::new(),
                             noreturn_requirements: truncated_noreturn_requirements(&graph),
+                            partial_calls: BTreeMap::new(),
                         },
                     );
                 } else {
                     let probe_env = DecodeEnv {
                         stop_on_unknown_callee_exit: false,
+                        record_unknown_callee_exits: true,
+                        callee_exit_discovered: Some(&exit_discovered),
                         ..env.clone()
                     };
                     let probe = catch_unwind(AssertUnwindSafe(|| {
                         decode_function(rom, bank, pc, key.m, key.x, end, &probe_env)
                     }));
                     if let Ok(probe) = probe {
+                        // Queue them even if this probe went wrong further on:
+                        // a wrong guess is usually fixed by the first callee's
+                        // own exit fact.
+                        probe_callees.extend(probe.unknown_callee_exit_sites.iter().map(
+                            |&(_, target, m, x)| VariantKey::new(target & 0xFFFFFF, m & 1, x & 1),
+                        ));
                         let probe_has_poison = probe.insns().iter().any(|decoded| {
                             decoded.insn.mnem == "BRK"
                                 && !probe
@@ -1630,11 +1795,18 @@ fn analyze_certified(
                         });
                         if !probe_has_poison && !probe.authority_conflict {
                             let (local_modes, dependencies) = function_exit_mx_equation(&probe);
-                            let assumptions = graph
+                            // Every unproven call the probe decoded through,
+                            // with the exits it continued with.
+                            let partial_calls: BTreeMap<_, BTreeSet<_>> = probe
                                 .unknown_callee_exit_sites
                                 .iter()
                                 .map(|&(_, target, m, x)| {
-                                    ((target & 0xFFFFFF, m & 1, x & 1), m & 1, x & 1)
+                                    let dep = (target & 0xFFFFFF, m & 1, x & 1);
+                                    let used = exit_discovered
+                                        .get(&dep)
+                                        .map(|modes| modes.iter().copied().collect())
+                                        .unwrap_or_default();
+                                    (dep, used)
                                 })
                                 .collect();
                             round_equations.insert(
@@ -1642,8 +1814,9 @@ fn analyze_certified(
                                 ExitEquation {
                                     local_modes: local_modes.into_iter().collect(),
                                     dependencies: dependencies.into_iter().collect(),
-                                    assumptions,
+                                    assumptions: BTreeSet::new(),
                                     noreturn_requirements: truncated_noreturn_requirements(&probe),
+                                    partial_calls,
                                 },
                             );
                         }
@@ -1681,11 +1854,37 @@ fn analyze_certified(
                     }
                 }
             }
+            // Same gate as a demand edge: a target that is not code is an
+            // LLE exit, never a node to analyze.
+            for target in probe_callees {
+                if !nodes.contains_key(&target) && target_is_code(target, inputs, rom, mapping) {
+                    pending.insert(target);
+                }
+            }
             nodes.insert(key, summary);
         }
 
-        let recursive_solutions =
-            solve_exit_equation_sccs(mapping, &round_equations, &active_exact, &active_sets);
+        let (recursive_solutions, recursive_candidates) = solve_exit_equation_sccs_with_candidates(
+            mapping,
+            &round_equations,
+            &active_exact,
+            &active_sets,
+        );
+        let mut discovered_changed = false;
+        for (key, modes) in recursive_candidates
+            .iter()
+            .chain(recursive_solutions.iter())
+        {
+            let fact_key = (key.pc24, key.m, key.x);
+            let entry = exit_discovered.entry(fact_key).or_default();
+            for &mode in modes {
+                if !entry.contains(&mode) {
+                    entry.push(mode);
+                    entry.sort();
+                    discovered_changed = true;
+                }
+            }
+        }
         let mut recursive_solution_keys = HashSet::new();
         for (key, modes) in recursive_solutions {
             let fact_key = (key.pc24, key.m, key.x);
@@ -1807,7 +2006,8 @@ fn analyze_certified(
                 next_sets.remove(&fact_key);
             }
         }
-        let stable = next_exact == active_exact
+        let stable = !discovered_changed
+            && next_exact == active_exact
             && next_sets == active_sets
             && before_poisoned == poisoned
             && before_helpers == helpers
@@ -1987,6 +2187,71 @@ fn manifest_json(
     })
 }
 
+/// Reasons that decide `lle_only` (see `summarize`), plus the decode-failure
+/// fallback. A coverage reader uses them to say why code is not native.
+const LLE_BLOCKERS: [&str; 5] = [
+    "structural_poison",
+    "unproven_callee_exit",
+    "unstable_exit_fact",
+    "truncated_call_continuation",
+    "decode_budget_exhausted",
+];
+
+/// `--coverage-out`: every analyzed variant's decoded instructions, for the
+/// gap bracket (tools/gap_bracket.py, docs/GAP_BRACKET.md). Each instruction
+/// is [pc24, length, rom_offset, mx]; rom_offset folds mirrors and reloc
+/// regions to the physical ROM byte, or is -1 for code that has no ROM home;
+/// mx is the instruction's own width, m << 1 | x (Coverage Capture's encoding).
+fn coverage_json(
+    inputs: &Inputs,
+    nodes: &BTreeMap<VariantKey, NodeSummary>,
+    mapping: RomMapping,
+) -> Value {
+    let offset_of = |pc24: u32| -> i64 {
+        let bank = (pc24 >> 16) & 0xFF;
+        let pc = pc24 & 0xFFFF;
+        let relocated =
+            snesrecomp_analyzer::rom::addr_in_reloc_region(bank, pc, &inputs.reloc_regions)
+                .is_some();
+        if !relocated && !is_rom_address(mapping, bank, pc) {
+            return -1;
+        }
+        let offset = addr_to_rom_offset(mapping, bank, pc, &inputs.reloc_regions);
+        if offset < inputs.rom_image_size {
+            offset as i64
+        } else {
+            -1
+        }
+    };
+    let mut node_map = Map::new();
+    for (key, node) in nodes {
+        let insns: Vec<Value> = node
+            .insns
+            .iter()
+            .map(|&(pc24, length, mx)| json!([pc24, length, offset_of(pc24), mx]))
+            .collect();
+        let blockers: Vec<&str> = LLE_BLOCKERS
+            .iter()
+            .copied()
+            .filter(|b| node.reasons.iter().any(|r| r == b))
+            .collect();
+        node_map.insert(
+            key.manifest_key(),
+            json!({
+                "disposition": node.disposition,
+                "blockers": blockers,
+                "insns": insns,
+            }),
+        );
+    }
+    json!({
+        "schema": "snesrecomp native coverage v1",
+        "rom_mapping": format!("{mapping:?}"),
+        "rom_image_size": inputs.rom_image_size,
+        "nodes": node_map,
+    })
+}
+
 fn parse_root(value: &str) -> Result<VariantKey, String> {
     let parts: Vec<_> = value.split(':').collect();
     if parts.len() != 3 {
@@ -2081,6 +2346,11 @@ fn main() {
     let manifest = manifest_json(&inputs, &nodes, &exact, &sets, &helpers, &inline_args);
     let text = serde_json::to_string_pretty(&manifest).expect("serialize manifest") + "\n";
     fs::write(&manifest_path, text).expect("write manifest");
+    if let Some(coverage_path) = arg_value(&args, "--coverage-out") {
+        let coverage = coverage_json(&inputs, &nodes, mapping);
+        let text = serde_json::to_string(&coverage).expect("serialize coverage") + "\n";
+        fs::write(&coverage_path, text).expect("write coverage");
+    }
     let edge_count: usize = nodes.values().map(|node| node.demands.len()).sum();
     let lle = nodes
         .values()
@@ -2107,6 +2377,128 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn issue323_solve(
+        head_bytes: &[u8],
+        tail_bytes: &[u8],
+    ) -> (BTreeMap<VariantKey, BTreeSet<(u8, u8)>>, bool) {
+        let mut rom = vec![0u8; 0x8000];
+        rom[..4].copy_from_slice(&[0x20, 0x08, 0x80, 0x60]);
+        rom[8..8 + head_bytes.len()].copy_from_slice(head_bytes);
+        rom[0x10..0x10 + tail_bytes.len()].copy_from_slice(tail_bytes);
+        let mut equations = BTreeMap::new();
+        let mut head_has_boundary = false;
+        for pc in [0x8008u32, 0x8010] {
+            let mut siblings = BTreeSet::from([0x8000u32, 0x8008, 0x8010]);
+            siblings.remove(&pc);
+            let env = DecodeEnv {
+                sibling_entry_pcs: Some(&siblings),
+                ..DecodeEnv::default()
+            };
+            let g = decode_function(&rom, 0, pc, 1, 1, None, &env);
+            if pc == 0x8008 {
+                head_has_boundary = !g.boundary_exits.is_empty();
+            }
+            let (local, deps) = function_exit_mx_equation(&g);
+            equations.insert(
+                VariantKey::new(pc, 1, 1),
+                ExitEquation {
+                    local_modes: local.into_iter().collect(),
+                    dependencies: deps.into_iter().collect(),
+                    assumptions: BTreeSet::new(),
+                    noreturn_requirements: BTreeSet::new(),
+                    partial_calls: BTreeMap::new(),
+                },
+            );
+        }
+        (
+            solve_exit_equation_sccs(
+                RomMapping::default(),
+                &equations,
+                &HashMap::new(),
+                &HashMap::new(),
+            ),
+            head_has_boundary,
+        )
+    }
+
+    #[test]
+    fn issue323_tail_fragment_pull_of_head_push_returns_to_caller() {
+        for (name, head, tail) in [
+            (
+                "PHB/PLB",
+                vec![0x8Bu8, 0x4C, 0x10, 0x80],
+                vec![0xABu8, 0x60],
+            ),
+            ("PHX/PLX", vec![0xDA, 0x4C, 0x10, 0x80], vec![0xFA, 0x60]),
+            ("PHA/PLA", vec![0x48, 0x4C, 0x10, 0x80], vec![0x68, 0x60]),
+        ] {
+            let (solved, _) = issue323_solve(&head, &tail);
+            assert_eq!(
+                solved.get(&VariantKey::new(0x8008, 1, 1)),
+                Some(&BTreeSet::from([(1, 1)])),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn issue323_push_falling_into_sibling_entry_returns_to_caller() {
+        // $8008: PHB / $8009 (its own func): PLB; RTS. Only jump edges split
+        // at a sibling entry; a push that falls into one must stay decoded
+        // through as well.
+        let mut rom = vec![0u8; 0x8000];
+        rom[..4].copy_from_slice(&[0x20, 0x08, 0x80, 0x60]);
+        rom[8..11].copy_from_slice(&[0x8B, 0xAB, 0x60]);
+        let mut equations = BTreeMap::new();
+        for pc in [0x8008u32, 0x8009] {
+            let mut siblings = BTreeSet::from([0x8000u32, 0x8008, 0x8009]);
+            siblings.remove(&pc);
+            let env = DecodeEnv {
+                sibling_entry_pcs: Some(&siblings),
+                ..DecodeEnv::default()
+            };
+            let g = decode_function(&rom, 0, pc, 1, 1, None, &env);
+            if pc == 0x8008 {
+                assert!(
+                    g.boundary_exits.is_empty(),
+                    "head must decode through the pull"
+                );
+            }
+            let (local, deps) = function_exit_mx_equation(&g);
+            equations.insert(
+                VariantKey::new(pc, 1, 1),
+                ExitEquation {
+                    local_modes: local.into_iter().collect(),
+                    dependencies: deps.into_iter().collect(),
+                    assumptions: BTreeSet::new(),
+                    noreturn_requirements: BTreeSet::new(),
+                    partial_calls: BTreeMap::new(),
+                },
+            );
+        }
+        let solved = solve_exit_equation_sccs(
+            RomMapping::default(),
+            &equations,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            solved.get(&VariantKey::new(0x8008, 1, 1)),
+            Some(&BTreeSet::from([(1, 1)]))
+        );
+    }
+
+    #[test]
+    fn issue323_balanced_jump_onto_sibling_still_splits() {
+        // $8008: NOP; JMP $8010 / $8010: RTS — no outstanding push, keep the tail edge.
+        let (solved, boundary) = issue323_solve(&[0xEA, 0x4C, 0x10, 0x80], &[0x60]);
+        assert!(boundary);
+        assert_eq!(
+            solved.get(&VariantKey::new(0x8008, 1, 1)),
+            Some(&BTreeSet::from([(1, 1)]))
+        );
+    }
 
     #[test]
     fn nonterminal_call_leaf_is_not_aot_safe() {
@@ -2256,6 +2648,7 @@ mod tests {
             dependencies: deps.iter().copied().collect(),
             assumptions: assumptions.iter().copied().collect(),
             noreturn_requirements: BTreeSet::new(),
+            partial_calls: BTreeMap::new(),
         }
     }
 

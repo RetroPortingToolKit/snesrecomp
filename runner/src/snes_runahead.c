@@ -10,10 +10,14 @@
 #include "snes/ppu.h"
 #include "common_cpu_infra.h"   /* g_snes, g_rtl_game_info */
 #include "netplay/snes_netplay.h"
+#include "snes/interp_bridge.h"
 
 static int      s_frames;
 static uint8_t *s_blob;
 static size_t   s_cap;
+/* Bridge host state at the snapshot that the rollback does not rewind
+ * (interp_bridge.h): compiled-resume records and execution-share counters. */
+static uint8_t  s_bridge_keep[INTERP_BRIDGE_SPECULATION_KEEP_BYTES];
 static int      s_warned;
 static int      s_unrewindable;
 static SnesRunaheadCapture s_capture;
@@ -161,7 +165,9 @@ int snes_runahead_run_frame(uint32_t inputs)
      * below is the one the player sees. */
     s_capture(s_capture_ctx, 0);
 
-    len = RtlRollbackSaveToMemory(s_blob, s_cap);
+    /* s_blob never leaves the process, so it takes the Local pair: no CRC
+     * over the whole guest blob on each frame's save and load. */
+    len = RtlRollbackSaveToMemoryLocal(s_blob, s_cap);
     if (!len) {
         /* The real raster has already executed its guest IRQ/HDMA effects.
          * Replaying it to get pixels would execute those effects twice.
@@ -171,6 +177,11 @@ int snes_runahead_run_frame(uint32_t inputs)
         s_frames = 0;
         return 1;
     }
+    /* The rollback load below drops the frames compiled code had suspended,
+     * which would leave every displayed frame to start interpreted, and does
+     * not rewind the bridge's execution-share counters. This load returns to
+     * exactly this snapshot, so put both back afterwards. */
+    interp_bridge_speculation_keep(s_bridge_keep);
 
     /* Everything below must leave no trace except the picture. */
     saved_render  = g_snes->disableRender;
@@ -201,13 +212,15 @@ int snes_runahead_run_frame(uint32_t inputs)
      * The rollback loader preserves the live queue and resampler atomically. */
     RtlAudioRewindProducer(audio_cursor);
 
-    if (!RtlRollbackLoadFromMemory(s_blob, len)) {
+    if (!RtlRollbackLoadFromMemoryLocal(s_blob, len)) {
         /* The guest is now N frames ahead of where the host thinks it is, and
          * there is no way back. Loud, and run-ahead turns itself off rather
          * than corrupting every subsequent frame the same way. */
         fprintf(stderr, "[runahead] rollback load FAILED; disabling run-ahead "
                         "(the guest has advanced %d extra frame(s))\n", s_frames);
         s_frames = 0;
+    } else {
+        interp_bridge_speculation_restore(s_bridge_keep);
     }
 
     /* snes_frame_counter is host state and is not in the snapshot, so it does

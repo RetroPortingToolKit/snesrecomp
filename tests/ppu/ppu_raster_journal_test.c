@@ -29,12 +29,19 @@ void WsShadowOnVramWrite(uint16_t address, uint16_t value) { (void)address; (voi
 
 static Snes s_snes;
 static Ppu p;
-typedef struct { SaveLoadInfo base; uint8_t *bytes; size_t length; bool save; } JournalStream;
+/* A stream, as the snapshot writers are: any number of transfers in order. */
+typedef struct { SaveLoadInfo base; uint8_t *bytes; size_t length, position; bool save; } JournalStream;
 static void journal_transfer(SaveLoadInfo *base, void *data, size_t size) {
   JournalStream *stream=(JournalStream *)base;
-  CHECK(size==stream->length);
-  if(stream->save)memcpy(stream->bytes,data,size);
-  else memcpy(data,stream->bytes,size);
+  CHECK(size<=stream->length-stream->position);
+  if(size>stream->length-stream->position)return;
+  if(stream->save)memcpy(stream->bytes+stream->position,data,size);
+  else memcpy(data,stream->bytes+stream->position,size);
+  stream->position+=size;
+}
+/* A stream that moves no bytes, like a counting pass. */
+static void journal_skip(SaveLoadInfo *base, void *data, size_t size) {
+  (void)base; (void)data; (void)size;
 }
 
 static void write_at(uint16_t line, uint8_t reg, uint8_t val) {
@@ -104,8 +111,9 @@ int main(void) {
   p.oamAdr = 0x41;                  /* ... which a following $2104 advanced */
   size_t state_size=ppu_rasterStateSize();
   uint8_t *saved=malloc(state_size); CHECK(saved!=NULL);
-  JournalStream state={{&journal_transfer},saved,state_size,true};
+  JournalStream state={{&journal_transfer,NULL},saved,state_size,0,true};
   CHECK(ppu_rasterStateSave(&state.base));
+  CHECK(state.position==state_size);
   CHECK(ppu_rasterStateValid(saved,state_size));
   for(size_t n=0;n<state_size;++n)CHECK(!ppu_rasterStateValid(saved,n));
 
@@ -151,7 +159,21 @@ int main(void) {
 
   /* A different scene must not supply the loaded scene's register waveform.
    * Restore both the completed field A and the recording field B. */
-  state.save=false; CHECK(ppu_rasterStateLoad(&state.base));
+  state.save=false; state.position=0; CHECK(ppu_rasterStateLoad(&state.base));
+  /* Saving the loaded journal writes the same bytes, unused capacity
+   * included: the state is a pure function of the journal. */
+  {
+    uint8_t *again=malloc(state_size); CHECK(again!=NULL);
+    JournalStream resave={{&journal_transfer,NULL},again,state_size,0,true};
+    CHECK(ppu_rasterStateSave(&resave.base));
+    CHECK(resave.position==state_size && !memcmp(again,saved,state_size));
+    free(again);
+  }
+  /* A stream that fills nothing does not load whatever the last load left. */
+  {
+    SaveLoadInfo skip={&journal_skip,NULL};
+    CHECK(!ppu_rasterStateLoad(&skip));
+  }
   ppu_rasterRenderBegin(&p);
   CHECK(p.inidisp==0x80 && p.window1left==0xFF);
   ppu_rasterApplyLine(&p,22);
@@ -160,7 +182,7 @@ int main(void) {
   CHECK(p.inidisp==0x80 && p.window1left==0xFF);
   ppu_rasterRenderEnd(&p);
   CHECK(p.window1left==0x20);
-  saved[0]^=1; CHECK(!ppu_rasterStateLoad(&state.base));
+  saved[0]^=1; state.position=0; CHECK(!ppu_rasterStateLoad(&state.base));
   ppu_rasterRenderBegin(&p);ppu_rasterApplyLine(&p,22);
   CHECK(p.window1left==0x14);ppu_rasterRenderEnd(&p);
   free(saved);

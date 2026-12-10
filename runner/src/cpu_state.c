@@ -1045,6 +1045,16 @@ void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
 #define ACTIVE_GUARDS (s_program_dispatch ? s_program_guards : g_ram_routine_guards)
 #define ACTIVE_GUARD_COUNT (s_program_dispatch ? s_program_guard_count : g_ram_routine_guard_count)
 
+/* WRAM as the CPU addresses it: banks $7E/$7F, or $0000-$1FFF of a system
+ * bank ($00-$3F, $80-$BF), which mirrors $7E:0000-$1FFF. A routine copied to
+ * low RAM is usually called through the mirror ($00:014F), so its AOT body and
+ * guard are keyed there. Peer: is_wram_pc24 in recompiler-rs/src/cfg.rs. */
+static int _pc24_is_wram(uint32 pc24) {
+    uint8 bank = (uint8)((pc24 >> 16) & 0xFF);
+    return bank == 0x7E || bank == 0x7F ||
+           ((bank & 0x40) == 0 && (pc24 & 0xFFFF) < 0x2000);
+}
+
 static const RamRoutineGuard *_ram_guard_find(uint32 pc24) {
     unsigned lo = 0, hi = ACTIVE_GUARD_COUNT;
     while (lo < hi) {
@@ -1076,7 +1086,7 @@ static uint64 _ram_guard_note(uint32 pc24) {
 static int _ram_guard_blocks(CpuState *cpu, uint32 pc24) {
     pc24 &= 0xFFFFFFu;
     uint8 bank = (uint8)((pc24 >> 16) & 0xFF);
-    if (bank != 0x7E && bank != 0x7F) return 0;   /* ROM target: never guarded */
+    if (!_pc24_is_wram(pc24)) return 0;   /* ROM target: never guarded */
     const RamRoutineGuard *g = _ram_guard_find(pc24);
     if (g == NULL) {
         uint64 c = _ram_guard_note(pc24);
@@ -1182,12 +1192,14 @@ const char *cpu_dispatch_entry_reason(uint32_t pc24, uint8_t mx) {
     if (!row) return "missing_entry";
     if (!row->variant[mx & 3]) return "missing_exact_variant";
     unsigned bank = pc24 >> 16;
-    if (bank == 0x7E || bank == 0x7F) {
+    if (_pc24_is_wram(pc24)) {
         const RamRoutineGuard *guard = _ram_guard_find(pc24);
         if (!guard) return "ram_guard_missing";
+        /* The low-RAM mirror reads $7E:0000-$1FFF. */
+        const unsigned wbank = (bank == 0x7F) ? 1u : 0u;
         uint32_t h = 2166136261u;
         for (uint32_t i = 0; i < guard->len; ++i) {
-            h ^= g_ram[((bank - 0x7E) << 16) | ((pc24 + i) & 0xFFFF)];
+            h ^= g_ram[(wbank << 16) | ((pc24 + i) & 0xFFFF)];
             h *= 16777619u;
         }
         if (h != guard->hash) return "ram_guard_mismatch";
@@ -1476,6 +1488,12 @@ int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24) {
     if (dispatch_has_rom_mirror(pc24))
         if (_cpu_dispatch_lookup(cpu, pc24 ^ 0x800000u) != NULL) return 1;
     return 0;
+}
+
+/* The compiled entries, for coverage reports (SNESRECOMP_ORACLE's UNCOVERED). */
+unsigned cpu_dispatch_entry_count(void) { return (unsigned)ACTIVE_DISPATCH_COUNT; }
+uint32 cpu_dispatch_entry_pc(unsigned index) {
+    return index < (unsigned)ACTIVE_DISPATCH_COUNT ? ACTIVE_DISPATCH[index].pc24 : 0;
 }
 
 uint8 cpu_dispatch_inline_arg_bytes(uint32 pc24) {

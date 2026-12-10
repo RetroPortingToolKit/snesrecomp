@@ -1024,7 +1024,9 @@ static int run_generate_win(const char* rom,
 
     char mutable_cmd[4096];
     snprintf(mutable_cmd, sizeof(mutable_cmd), "%s", cmdline);
-    if (!CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE, 0, NULL,
+    /* CREATE_NO_WINDOW: python is a console program, and a launcher has no
+     * console to share, so without it Windows pops one up for the whole run. */
+    if (!CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL,
                         g_project_root, &si, &pi)) {
         CloseHandle(rd);
         CloseHandle(wr);
@@ -1250,9 +1252,25 @@ static int write_windows_deferred_rebuild_helper(char* err_msg, size_t err_cap) 
             "  ping -n 2 127.0.0.1 >NUL\r\n"
             "  goto waitloop\r\n"
             ")\r\n"
-            /* The pack's env.bat is its own statement of how to use it
-             * (PATH, CC/CXX, SDL3_DIR); calling it beats a second copy. */
-            "if exist \"%%PACK%%\\env.bat\" call \"%%PACK%%\\env.bat\"\r\n"
+            /* The pack's environment, set here rather than by calling its
+             * env.bat: cmd-pack 1.0.14 ships env.bat with LF line endings,
+             * and cmd misparses a called LF batch and ABORTS THE CALLER, so
+             * this helper died before configuring (verified 2026-12-07).
+             * Same settings env.bat makes. */
+            "if not \"%%PACK%%\"==\"\" (\r\n"
+            "  set \"PATH=%%PACK%%\\bin;%%PACK%%\\python;%%PATH%%\"\r\n"
+            "  set \"CC=%%PACK%%\\bin\\clang.exe\"\r\n"
+            "  set \"CXX=%%PACK%%\\bin\\clang++.exe\"\r\n"
+            "  set \"AR=%%PACK%%\\bin\\llvm-ar.exe\"\r\n"
+            "  set \"RANLIB=%%PACK%%\\bin\\llvm-ranlib.exe\"\r\n"
+            "  set \"RETCOMM_TOOLCHAIN_DIR=%%PACK%%\"\r\n"
+            "  set \"PYTHONHOME=\"\r\n"
+            "  set \"PYTHONPATH=\"\r\n"
+            ")\r\n"
+            "if not \"%%PACK%%\"==\"\" if exist \"%%PACK%%\\deps\\include\\zlib.h\" "
+            "set \"ZLIB_ROOT=%%PACK%%\\deps\"\r\n"
+            "if not \"%%PACK%%\"==\"\" if exist \"%%PACK%%\\deps\\lib\\cmake\\SDL3\" "
+            "set \"SDL3_DIR=%%PACK%%\\deps\\lib\\cmake\\SDL3\"\r\n"
             "cd /d \"%%ROOT%%\"\r\n"
             /* A setup zip ships no build tree: configure on first rebuild. */
             "if not exist \"%%BUILD_DIR%%\\CMakeCache.txt\" (\r\n"
@@ -1497,6 +1515,218 @@ static int host_rebuild_game(const char* rom_path, char* out_exe_path,
         on_progress(progress_ctx, 1.0f, "Build complete");
     return 1;
 #endif
+}
+
+/* ── Headless build for an external launcher ─────────────────────────────
+ *
+ * A release's front door is a companion launcher, not recomp-ui. Players were
+ * handed TWO launchers: the companion, and -- whenever a rebuild was due,
+ * which is after every update -- this binary's own recomp-ui window. They
+ * pressed Play there, skipped Generate & rebuild, and kept playing the game
+ * from before the update ("blurred borders still not working", 2026-12-08).
+ *
+ *   <setup exe> --companion-build --rom <path>
+ *
+ * does the whole job with no window: fetch the toolchain if needed, generate,
+ * configure on first use, build. Progress goes to stdout as
+ * "progress <0..1> <text>" lines; tool output and the reasons for a failure go
+ * to stderr and build/snesrecomp_rebuild.log. Exit 0 = the game in build/ is
+ * current; anything else = it is not. The setup exe is never the build target,
+ * so nothing is locked and no deferred helper is needed. */
+typedef struct { float base, span; } HeadlessStage;
+
+static void headless_progress(void* ctx, float pct, const char* msg) {
+    const HeadlessStage* st = (const HeadlessStage*)ctx;
+    if (pct >= 0.0f) {
+        if (pct > 1.0f) pct = 1.0f;
+        printf("progress %.3f %s\n", st->base + st->span * pct, msg ? msg : "");
+    } else if (msg && msg[0]) {
+        printf("progress - %s\n", msg);
+    }
+    fflush(stdout);
+}
+
+#if defined(_WIN32)
+/* Runs a command line with its output captured line by line into the step log.
+ * Ninja's "[n/m]" lines drive progress. Returns the exit code, -1 if it could
+ * not start. */
+static int headless_run_win(const char* cmdline, HeadlessStage* st) {
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE rd = NULL, wr = NULL;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return -1;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    char mutable_cmd[8192];
+    snprintf(mutable_cmd, sizeof(mutable_cmd), "%s", cmdline);
+    if (!CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW,
+                        NULL, g_project_root, &si, &pi)) {
+        CloseHandle(rd);
+        CloseHandle(wr);
+        return -1;
+    }
+    CloseHandle(wr);
+    char buf[512], line[2048];
+    size_t len = 0;
+    DWORD n = 0;
+    while (ReadFile(rd, buf, sizeof(buf), &n, NULL) && n > 0) {
+        for (DWORD i = 0; i < n; ++i) {
+            char c = buf[i];
+            if (c == '\r') continue;
+            if (c != '\n') {
+                if (len + 1 < sizeof(line)) line[len++] = c;
+                continue;
+            }
+            line[len] = '\0';
+            len = 0;
+            if (!line[0]) continue;
+            step_log_line(line);
+            unsigned done = 0, total = 0;
+            if (sscanf(line, "[%u/%u]", &done, &total) == 2 && total > 0)
+                headless_progress(st, (float)done / (float)total, "Building the game…");
+        }
+    }
+    if (len) {
+        line[len] = '\0';
+        step_log_line(line);
+    }
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+}
+#endif
+
+int snesrecomp_codegen_host_companion_build(const char* display_name,
+                                            const char* rom) {
+    static RecompLauncherCGameInfo gi;
+    char err[1024] = "";
+    HeadlessStage st = { 0.0f, 0.05f };
+
+    /* apply() would otherwise start the built game from a setup build. */
+#if defined(_WIN32)
+    SetEnvironmentVariableA("SNESRECOMP_NO_HANDOFF", "1");
+    _putenv("SNESRECOMP_NO_HANDOFF=1");
+#else
+    setenv("SNESRECOMP_NO_HANDOFF", "1", 1);
+#endif
+    memset(&gi, 0, sizeof(gi));
+    snesrecomp_codegen_host_autowire(&gi, display_name);
+    if (!g_ready || !g_build_dir[0] || !g_exe_path[0]) {
+        fprintf(stderr, "This folder is not a complete release: the source tree "
+                        "beside the setup program was not found.\n");
+        return 2;
+    }
+    if (!rom || !rom[0] || !path_is_file(rom)) {
+        fprintf(stderr, "Your ROM was not found: %s\n", rom ? rom : "(none)");
+        return 2;
+    }
+    headless_progress(&st, 0.0f, "Checking the build tools…");
+
+    char why[256];
+    if (!resolve_tools(why, sizeof(why))) {
+        st.base = 0.0f; st.span = 0.20f;
+        if (!host_ensure_toolchain_with_progress(1, NULL, err, sizeof(err),
+                                                 headless_progress, &st)) {
+            fprintf(stderr, "%s\n", err);
+            return 1;
+        }
+    }
+
+    st.base = 0.20f; st.span = 0.20f;
+    step_log_open("snesrecomp generate");
+    headless_progress(&st, 0.0f, "Checking your ROM and generating the game's code…");
+#if defined(_WIN32)
+    if (!run_generate_win(rom, headless_progress, &st, err, sizeof(err))) {
+#else
+    if (!run_generate_posix(rom, headless_progress, &st, err, sizeof(err))) {
+#endif
+        fprintf(stderr, "%s\n", err);
+        return 1;
+    }
+
+    st.base = 0.40f; st.span = 0.05f;
+#if defined(_WIN32)
+    char cmake_cache[1400];
+    if (!join_path(cmake_cache, sizeof(cmake_cache), g_build_dir, "CMakeCache.txt") ||
+        !path_is_file(cmake_cache)) {
+        char cmd[4096];
+        headless_progress(&st, 0.0f, "Preparing the build (first time)…");
+        step_log_open("cmake configure");
+        /* Zip time is zone-less; files unpacked west of the packer sit in the
+         * future and ninja regenerates forever. Pull them back to now. */
+        snprintf(cmd, sizeof(cmd),
+                 "powershell -NoProfile -Command \"Get-ChildItem -Recurse -File "
+                 "-Exclude build | Where-Object { $_.LastWriteTime -gt (Get-Date) } | "
+                 "ForEach-Object { $_.LastWriteTime = Get-Date }\"");
+        (void)headless_run_win(cmd, &st);
+        char ninja[1400];
+        int have_ninja = (g_toolchain_root[0] &&
+                          pack_tool(g_toolchain_root, "ninja", ninja, sizeof(ninja)))
+                      || find_on_path("ninja", ninja, sizeof(ninja));
+        mkdir_p(g_build_dir);
+        if (have_ninja)
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" -S \"%s\" -B \"%s\" -G Ninja -DCMAKE_MAKE_PROGRAM=\"%s\" "
+                     "-DCMAKE_BUILD_TYPE=Release",
+                     g_cmake, g_project_root, g_build_dir, ninja);
+        else
+            snprintf(cmd, sizeof(cmd),
+                     "\"%s\" -S \"%s\" -B \"%s\" -DCMAKE_BUILD_TYPE=Release",
+                     g_cmake, g_project_root, g_build_dir);
+        int rc = headless_run_win(cmd, &st);
+        if (rc != 0) {
+            step_fail_message(err, sizeof(err), "cmake configure", rc);
+            fprintf(stderr, "%s\n", err);
+            return 1;
+        }
+    }
+    {
+        char cmd[4096];
+        st.base = 0.45f; st.span = 0.55f;
+        headless_progress(&st, 0.0f, "Building the game (a few minutes)…");
+        step_log_open("cmake --build");
+        snprintf(cmd, sizeof(cmd), "\"%s\" --build \"%s\" --parallel --target \"%s\"",
+                 g_cmake, g_build_dir, g_cmake_target);
+        int rc = headless_run_win(cmd, &st);
+        if (rc != 0) {
+            step_fail_message(err, sizeof(err), "The build", rc);
+            fprintf(stderr, "%s\n", err);
+            return 1;
+        }
+    }
+#else
+    if (!build_dir_is_configured() &&
+        !run_cmake_configure_posix(headless_progress, &st, err, sizeof(err))) {
+        fprintf(stderr, "%s\n", err);
+        return 1;
+    }
+    st.base = 0.45f; st.span = 0.55f;
+    if (!run_cmake_build_posix(headless_progress, &st, err, sizeof(err))) {
+        fprintf(stderr, "%s\n", err);
+        return 1;
+    }
+#endif
+    if (!path_is_file(g_exe_path)) {
+        fprintf(stderr, "The build finished but %s is missing.\n", g_exe_path);
+        return 1;
+    }
+    st.base = 0.0f; st.span = 1.0f;
+    headless_progress(&st, 1.0f, "The game is built.");
+    return 0;
 }
 
 /* ── Setup build → playable build handoff ────────────────────────────────

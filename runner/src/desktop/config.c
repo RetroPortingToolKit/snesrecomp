@@ -34,6 +34,8 @@ static bool s_state_menu_defaults;
  * binding. See ParseKeyArray. */
 static bool s_keymap_migrated;
 bool ConfigKeyMapMigrated(void) { return s_keymap_migrated; }
+static bool s_rewind_key_migrated;
+bool ConfigRewindKeyMigrated(void) { return s_rewind_key_migrated; }
 static bool s_deadzone_migrated;
 bool ConfigDeadzoneMigrated(void) { return s_deadzone_migrated; }
 /* Set per player when [Controller] SourceP1/SourceP2 was actually present. */
@@ -86,9 +88,13 @@ static uint16 kDefaultKbdControls[kKeys_Total] = {
    * into either overlay unless the port's config.ini said otherwise -- and
    * Super Metroid's did not, so its rewind could not be opened at all. F11
    * and F12 collide with nothing in this table. A port's [KeyMap] can still
-   * move them. */
+   * move them. Rewind was F12 until 2026-12-08, but F12 is Steam's
+   * screenshot key: a player taking a screenshot in a game launched from
+   * Steam opened the rewind strip instead. Backspace (bsnes' and Mesen's
+   * rewind key) collides with nothing here either; a config.ini still
+   * saying the old generated "Rewind = F12" is moved over once. */
   _(SDLK_F11),
-  _(SDLK_F12),
+  _(SDLK_BACKSPACE),
   /* Desktop capture has its own key, without taking a state/rewind F-key. */
 #if defined(__ANDROID__) || SNESRECOMP_SDL_GLES2_ONLY
   N,
@@ -108,6 +114,12 @@ void ConfigUseStateMenuDefaults(void) {
  * does not offer the in-game launcher, so its KeyMap is unchanged. */
 void ConfigUseInGameLauncherDefaults(void) {
   kDefaultKbdControls[kKeys_OpenLauncher] = C(SDLK_l);
+}
+/* Escape collides with nothing in the table above (netplay's "leave the
+ * match" Escape is read before the KeyMap, and the settings menu refuses to
+ * open in a match). Unbound for a host without the menu. */
+void ConfigUseSettingsMenuDefaults(void) {
+  kDefaultKbdControls[kKeys_SettingsMenu] = _(SDLK_ESCAPE);
 }
 void ConfigUsePresentationDebugDefaults(void) {
 #if SNESRECOMP_DEBUG_RINGS
@@ -139,6 +151,7 @@ static const KeyNameId kKeyNameId[] = {
   S(SaveStateMenu), S(Rewind), S(Screenshot), S(OpenLauncher),
   S(ToggleVSync), S(ToggleFrameBlend), S(ToggleRunAhead),
   S(PresentationDebug), S(PresentationStepForward), S(PresentationStepBack),
+  S(SettingsMenu),
 };
 #undef S
 #undef M
@@ -241,6 +254,12 @@ static void ParseKeyArray(char *value, int cmd, int size) {
      * Migrate those two defaults without rewriting the user's config. */
     if (s_state_menu_defaults && !key_with_mod && cmd == kKeys_Load + 6 && key == SDLK_F7) key = SDLK_F11;
     if (s_state_menu_defaults && !key_with_mod && cmd == kKeys_Load + 7 && key == SDLK_F8) key = SDLK_F12;
+    /* Rewind's former default F12 is Steam's screenshot key (see the
+     * defaults table): the generated line moves to Backspace, rewritten
+     * once. Any other binding, F12 with a modifier included, is kept. */
+    if (!s_state_menu_defaults && !key_with_mod && cmd == kKeys_Rewind && key == SDLK_F12) {
+      key = SDLK_BACKSPACE; s_rewind_key_migrated = true;
+    }
     /* Volume keys. The config.ini this host wrote on a first launch said
      * "VolumeUp = Shift+=" / "VolumeDown = Shift+-" for years; the defaults
      * are Keypad + / Keypad - now (they collide with nothing, and Shift+=
@@ -546,6 +565,9 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
     } else if (StringEqualsNoCase(key, "LauncherGesture")) {
       snprintf(g_config.launcher_gesture, sizeof(g_config.launcher_gesture), "%s", value);
       return true;
+    } else if (StringEqualsNoCase(key, "SettingsGesture")) {
+      snprintf(g_config.settings_gesture, sizeof(g_config.settings_gesture), "%s", value);
+      return true;
     } else if (StringStartsWithNoCase(key, "SourceP") && key[7] >= '1' &&
                key[7] < '1' + kSnesHostPadSeats && !key[8]) {
       return ParsePlayerSource(key[7] - '1', value);
@@ -646,6 +668,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return true;
     } else if (StringEqualsNoCase(key, "LinearFiltering")) {
       return ParseBool(value, &g_config.linear_filtering);
+    } else if (StringEqualsNoCase(key, "BlurBorders")) {
+      return ParseBool(value, &g_config.blur_borders);
     } else if (StringEqualsNoCase(key, "IntegerScaling")) {
       return ParseBool(value, &g_config.integer_scaling);
     } else if (StringEqualsNoCase(key, "NoSpriteLimits")) {
@@ -683,6 +707,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return true;
     } else if (StringEqualsNoCase(key, "DisplayPerfInTitle")) {
       return ParseBool(value, &g_config.display_perf_title);
+    } else if (StringEqualsNoCase(key, "RetroAchievements")) {
+      return ParseBool(value, &g_config.retroachievements);
     } else if (StringEqualsNoCase(key, "DisableFrameDelay")) {
       return ParseBool(value, &g_config.disable_frame_delay);
     } else if (StringEqualsNoCase(key, "EnableSnes9xOracle")) {
@@ -853,6 +879,8 @@ void ParseConfigFile(const char *filename) {
    * share this framework code; per-game .ini sets it false where the
    * oracle is incompatible with the repro workflow. See config.h doc. */
   g_config.enable_snes9x_oracle = true;
+  /* RetroAchievements needs a stored sign-in token as well (see config.h). */
+  g_config.retroachievements = true;
 
   /* The config is config.ini next to the exe (cwd is anchored there
    * by main), or whatever --config said. No alternate names, no
@@ -1042,6 +1070,7 @@ void WriteConfigFile(const char *filename) {
     { "Graphics", "DisplayAspect" },
     { "Graphics", "OutputMethod" },
     { "Graphics", "LinearFiltering" },
+    { "Graphics", "BlurBorders" },
     { "Graphics", "IntegerScaling" },
     { "Graphics", "Shader" },
     { "Graphics", "Widescreen" },
@@ -1083,6 +1112,7 @@ void WriteConfigFile(const char *filename) {
     { "Rewind",     "Interval" },
     /* Only after a migration (see ParseKeyArray): [KeyMap] is otherwise the
      * player's, and left exactly as written. */
+    { "KeyMap",     "Rewind" },
     { "KeyMap",     "VolumeUp" },
     { "KeyMap",     "VolumeDown" },
   };
@@ -1113,6 +1143,7 @@ void WriteConfigFile(const char *filename) {
          g_config.output_method == kOutputMethod_OpenGL ? "OpenGL" :
          g_config.output_method == kOutputMethod_SDLSoftware ? "SDL-Software" : "SDL");
   CfgSet(kvs, N, "Graphics", "LinearFiltering", "%d", g_config.linear_filtering ? 1 : 0);
+  CfgSet(kvs, N, "Graphics", "BlurBorders", "%d", g_config.blur_borders ? 1 : 0);
   CfgSet(kvs, N, "Graphics", "IntegerScaling", "%d", g_config.integer_scaling ? 1 : 0);
   CfgSet(kvs, N, "Graphics", "Shader", "%s", g_config.shader ? g_config.shader : "");
   CfgSet(kvs, N, "Graphics", "Widescreen", "%d", g_config.widescreen ? 1 : 0);
@@ -1183,6 +1214,8 @@ void WriteConfigFile(const char *filename) {
     CfgSkip(kvs, N, "Rewind", "Depth");
     CfgSkip(kvs, N, "Rewind", "Interval");
   }
+  if (s_rewind_key_migrated) CfgSet(kvs, N, "KeyMap", "Rewind", "%s", "Backspace");
+  else CfgSkip(kvs, N, "KeyMap", "Rewind");
   if (s_keymap_migrated) {
     CfgSet(kvs, N, "KeyMap", "VolumeUp", "%s", "Keypad +");
     CfgSet(kvs, N, "KeyMap", "VolumeDown", "%s", "Keypad -");

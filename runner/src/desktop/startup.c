@@ -1,4 +1,5 @@
 #include "startup.h"
+#include "host_paths.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -252,6 +253,18 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
   *slash = 0;
   int count = swprintf(config, 32768, L"%ls\\logging.ini", root);
   if (count < 0 || count >= 32768) return;
+  /* --data-dir: logs go there, and a logging.ini there beats the shipped one. */
+  const char *data = snesrecomp_data_dir();
+  if (data) {
+    wchar_t user[32768], user_config[32768];
+    if (MultiByteToWideChar(CP_UTF8, 0, data, -1, user, 32768) <= 0) return;
+    size_t len = wcslen(user);
+    while (len > 3 && (user[len - 1] == L'\\' || user[len - 1] == L'/')) user[--len] = 0;
+    count = swprintf(user_config, 32768, L"%ls\\logging.ini", user);
+    if (count < 0 || count >= 32768) return;
+    if (GetFileAttributesW(user_config) != INVALID_FILE_ATTRIBUTES) wcscpy(config, user_config);
+    wcscpy(root, user);
+  }
   int console = console_override(env_prefix,
       GetPrivateProfileIntW(L"Logging", L"Console", 0, config) != 0);
   int out = redirected(stdout, STD_OUTPUT_HANDLE), err = redirected(stderr, STD_ERROR_HANDLE);
@@ -289,7 +302,6 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
       (unsigned long)GetCurrentProcessId(), console ? "enabled" : "off");
 }
 #else
-#include "host_paths.h"
 #include <ctype.h>
 #include <errno.h>
 #include <dirent.h>
@@ -309,6 +321,10 @@ static int console_requested(const char *prefix) {
   int result = 0;
   if (snesrecomp_exe_dir_path("logging.ini", ini, sizeof(ini))) {
     FILE *f = fopen(ini, "r");
+    /* --data-dir without its own logging.ini: the shipped one applies. */
+    if (!f && snesrecomp_data_dir() &&
+        snesrecomp_install_dir_path("logging.ini", ini, sizeof(ini)))
+      f = fopen(ini, "r");
     while (f && fgets(line, sizeof(line), f)) {
       char *p = line;
       while (isspace((unsigned char)*p)) ++p;

@@ -35,6 +35,7 @@
 #include "game_rtl.h"
 
 #include "beam_frame_driver.h"
+#include "common_rtl.h"
 
 void GameRunOneFrame(void)
 {
@@ -44,6 +45,16 @@ void GameRunOneFrame(void)
 void GameDrawPpuFrame(void)
 {
     snes_beam_frame_driver_draw_ppu_frame();
+}
+
+/* The master-clock timeline (docs/FRAME_MODEL_HOSTS.md, "Hardware timing rules"): the SPC on the CPU's master
+ * clock, and the beam and the driver on MesenCE's rules -- DRAM refresh at its place on every line, the 60-clock
+ * interrupt sequence and the field NMI's instruction boundary, $4212 at the read's own clock, the short line, the
+ * reset clock. Without it refresh is charged by elapsed CPU time (one stall per 1,404 clocks rather than per line)
+ * and interrupts enter in no time, and the game runs ahead of the beam. Set before snes_reset. */
+static void GameInitialize(void)
+{
+    RtlApuUseMasterClock(true, 0);
 }
 
 void GameSessionReset(void)
@@ -57,7 +68,7 @@ void GameSessionReset(void)
 
 const RtlGameInfo kGameInfo = {
     .title = "@CATALOG_SLUG@",
-    .initialize = NULL,
+    .initialize = &GameInitialize,
     .run_frame = &GameRunOneFrame,
     .draw_ppu_frame = &GameDrawPpuFrame,
     .save_name_prefix = "save",

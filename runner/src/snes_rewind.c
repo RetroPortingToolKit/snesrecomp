@@ -1,10 +1,12 @@
 /*
  * snes_rewind.c — a ring of whole-machine snapshots, and a filmstrip.
  *
- * A snapshot is RtlSaveSnapshotToMemory() -- the SAME thing a save-state file
- * holds, minus the file. Deliberately not a hand-rolled snes_saveload() sink:
- * that would capture the machine but skip everything the real path wraps
- * around it -- the magic/version header, the APU lock, and the game's own
+ * A snapshot is RtlSaveSnapshotToMemoryLocal() -- the SAME thing a save-state
+ * file holds, minus the file and the CRC, which guards blobs that cross the
+ * process boundary and only cost time here. Deliberately not a hand-rolled
+ * snes_saveload() sink: that would capture the machine but skip everything
+ * the real path wraps around it -- the magic/version header, the APU lock,
+ * and the game's own
  * state_save_extra, which on a widescreen port is where fields that sit
  * outside ppu_saveload live. A rewind that restored 99% of the machine would
  * be worse than no rewind, because the missing 1% would look like a game bug.
@@ -145,7 +147,7 @@ static void capture(void) {
     if (!s_blob_size) {
         uint8_t *probe = (uint8_t *)malloc(RW_PROBE_CAP);
         if (!probe) return;
-        n = RtlSaveSnapshotToMemory(probe, RW_PROBE_CAP);
+        n = RtlSaveSnapshotToMemoryLocal(probe, RW_PROBE_CAP);
         free(probe);
         if (!n) return;                /* machine not ready yet; try later */
         s_blob_size = n;
@@ -164,7 +166,7 @@ static void capture(void) {
         if (!slot->blob) { slot->cap = 0; return; }
     }
 
-    n = RtlSaveSnapshotToMemory(slot->blob, slot->cap);
+    n = RtlSaveSnapshotToMemoryLocal(slot->blob, slot->cap);
     if (!n) {
         /* Did not fit, or the machine refused. Record nothing rather than a
          * partial snapshot: restoring one would put the machine into a state
@@ -251,7 +253,7 @@ void snes_rewind_commit(void) {
     if (!s_open) return;
     s_open = 0;
     if (!slot || !slot->valid) return;
-    if (!RtlLoadSnapshotFromMemory(slot->blob, slot->len)) {
+    if (!RtlLoadSnapshotFromMemoryLocal(slot->blob, slot->len)) {
         /* Refused (bad magic, version drift, short read). The machine is
          * untouched -- the loader validates before it writes anything -- so
          * the honest move is to leave the player where they were. */

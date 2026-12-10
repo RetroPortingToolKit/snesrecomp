@@ -29,10 +29,15 @@ int main() {
                  error ? error : "(null)");
     return 1;
   }
+#if defined(__GLIBCXX__)
+  // Only libstdc++ throws here. libc++ (llvm-mingw) converts narrow paths
+  // through the ANSI code page, so the path is valid and commit, with no
+  // runtime initialized, is the usual no-mods success.
   if (snes_mod_runtime_commit_c("rom-Recompil\xE9.sfc") != 0) {
     std::fprintf(stderr, "c_boundary_test: FAIL: commit accepted an unconvertible path\n");
     return 1;
   }
+#endif
   std::puts("c_boundary_test: PASS");
 #else
   std::puts("c_boundary_test: skipped (narrow paths are bytes outside Windows)");

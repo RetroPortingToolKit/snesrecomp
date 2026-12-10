@@ -27,6 +27,7 @@
 #include <windows.h>
 #include <direct.h>
 #else
+#include <dirent.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -73,6 +74,7 @@
 #include "snes/tier2_capture.h"
 #include "framedump.h"
 #include "state_dump.h"
+#include "blur_borders.h"
 #include "config.h"
 #include "display_aspect.h"
 #include "crc32.h"
@@ -94,10 +96,12 @@
 #include "post_mortem.h"
 #include "widescreen.h"
 #include "snes_savestate_menu.h"
+#include "snes_settings_menu.h"
 #include "snes_rewind.h"
 #include "snes_overlay_draw.h"
 #include "snes_osd.h"
 #include "snes_runahead.h"
+#include "snes_ra.h"
 #if SNESRECOMP_TRACE
 #include "raster_inspector_panel.h"
 #endif
@@ -186,6 +190,8 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len);
 #endif
 static void SwitchDirectory(void);
 static void EnsureConfigIniNextToExe(const char *exe_path);
+static void SeedFromInstall(const char *leaf);
+static void HostKeybindsInit(const char *program_path);
 static void OpenOneGamepad(int i);
 static void OpenOneJoystick(int i);
 static bool SeatHeldForOtherPad(int seat, uint32 joystick_id);
@@ -231,8 +237,8 @@ struct SpcPlayer *g_spc_player;
  * renderer needs a stable target for the whole field (and the raster IRQ
  * runs guest code in the middle of it). Sized for the runner's maximum
  * side-space budget. */
-static uint8_t g_my_pixels[kPpuMaxFrameWidth * 4 * 240];
-static uint8_t g_hires_pixels[kPpuMaxFrameWidth * 4 * 240];
+static uint8_t g_my_pixels[kPpuMaxFrameWidth * 4 * kSnesDesktopMaxFrameHeight];
+static uint8_t g_hires_pixels[kPpuMaxFrameWidth * 4 * kSnesDesktopMaxFrameHeight];
 static int g_present_horizontal_scale = 1;
 static uint8_t *g_hires_preview;
 static size_t g_hires_preview_capacity;
@@ -530,8 +536,16 @@ static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
  * its own timer when the display does not match the simulation rate: waiting
  * on both clocks can otherwise stretch a game frame across two refreshes.
  * Keep the saved Off/On/Adaptive choice for a matching display. */
+/* --unpaced: this run only, never written to config.ini. Pacing is host
+ * presentation; the guest runs the same frames either way. */
+static bool g_unpaced;
+/* A scripted run on the dummy or offscreen video driver, not capturing: no one
+ * can see the window, so the SDL renderer skips clearing, scaling and
+ * presenting frames (SdlRenderer_EndDraw). Set once at startup. */
+static bool g_present_unseen;
+
 static int VSyncInterval(void) {
-  if (PresentationDecoupled() || g_config.disable_frame_delay || g_turbo) return 0;
+  if (PresentationDecoupled() || g_config.disable_frame_delay || g_turbo || g_unpaced) return 0;
   double refresh = DisplayRefresh();
   if (refresh > 0 && fabs(refresh - g_simulation_hz) > 1.5) return 0;
   switch (g_config.vsync) {
@@ -553,7 +567,7 @@ static int WindowBaseHeight(void) {
 
 static int g_last_drawable_width, g_last_drawable_height;
 static const char *g_active_config_file;
-static uint32_t g_enhanced_field[kSnesDesktopMaxFrameWidth * 240];
+static uint32_t g_enhanced_field[kSnesDesktopMaxFrameWidth * kSnesDesktopMaxFrameHeight];
 static bool g_enhanced_field_valid;
 static uint64_t s_enhanced_fields_produced;
 static uint64_t s_enhanced_compositions, s_game_compositions, s_ppu_compositions;
@@ -569,6 +583,7 @@ static bool g_state_menu_pad_armed;
 static bool g_state_menu_pad_was_held;
 static int g_rewind_hotkey;
 static int g_open_launcher_hotkey;   /* in_game_launcher only */
+static int g_settings_menu_hotkey;   /* settings_menu only */
 static uint64_t g_state_generation;
 static bool g_host_replaying_frame;
 
@@ -587,7 +602,7 @@ void snesrecomp_request_exit(void) {
 
 /* The last field actually presented, kept so an overlay can freeze the guest
  * and still have something to draw behind itself. Sized like g_my_pixels. */
-static uint8_t g_frozen_frame[kSnesDesktopMaxFrameWidth * 8 * 240];
+static uint8_t g_frozen_frame[kSnesDesktopMaxFrameWidth * 8 * kSnesDesktopMaxFrameHeight];
 static int g_frozen_w, g_frozen_h;
 /* The simulated frame the next present shows. Read by SNESRECOMP_SCREENSHOT
  * and by frame blending, which advances its kept frame once per simulated
@@ -600,10 +615,15 @@ static unsigned g_present_frame;
 #if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
 /* Compose where reads are cheap, then upload with a write-only row copy.
  * The frozen overlay snapshot and optional OSD/blend read this frame. */
-static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * 240];
+static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * kSnesDesktopMaxFrameHeight];
 #endif
 
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
+
+bool snesrecomp_host_pad_trigger_held(int seat, int right) {
+  if (seat < 0 || seat >= kSnesHostPadSeats) return false;
+  return (g_gamepad[seat].modifiers >> (right ? kGamepadBtn_R2 : kGamepadBtn_L2)) & 1u;
+}
 /* Device the launcher picked for each gamepad seat (SDL joystick id + 1, 0 =
  * any). Identical controllers - two DualSense - share a GUID, so the launcher
  * names the physical device; seats then follow that choice instead of the
@@ -906,7 +926,7 @@ static void PreparePpuFrame(void) {
     g_game->prepare_frame(drawable_width, drawable_height, &fw, &fh);
   int max_width = g_game->native_widescreen ? kPpuMaxFrameWidth : kSnesDesktopMaxFrameWidth;
   if (fw <= 0 || fw > max_width) fw = 256;
-  if (fh <= 0 || fh > 240) fh = 224;
+  if (fh <= 0 || fh > kSnesDesktopMaxFrameHeight) fh = 224;
   g_snes_width = fw;
   g_snes_height = fh;
   /* Native widescreen ports rasterize directly into the widened field. */
@@ -1645,6 +1665,7 @@ static void NoteStateFrame(void) {
     snes_rewind_note_framebuffer(frame, width, g_snes_height);
   }
   snes_rewind_note_frame();
+  SnesRa_Frame();   /* real frames only: never called for run-ahead's speculative ones */
 }
 
 void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
@@ -2270,6 +2291,7 @@ typedef struct PadGesture {
 } PadGesture;
 static PadGesture g_rewind_gesture;
 static PadGesture g_launcher_gesture;
+static PadGesture g_settings_gesture;   /* settings_menu only */
 
 /* Lower-cased `spec` into bits; returns the number of buttons, or -1 when a
  * name is not a button. */
@@ -2681,10 +2703,15 @@ static RasterInspectorPanel *g_raster_inspector;
 static const char *g_raster_inspector_dump;
 #endif
 
+/* The in-game settings' scripted check: write the next composited frame
+ * here (RunSettingsMenuLoop sets it for one presentation). */
+static const char *g_settings_dump;
+
 static void PresentFrozenWithOverlay(void) {
   const uint32_t *panel = NULL;
   int pw = 0, ph = 0;
-  int is_menu = snes_savestate_menu_overlay_image(&panel, &pw, &ph) && panel;
+  int is_menu = (snes_settings_menu_overlay_image(&panel, &pw, &ph) && panel) ||
+                (snes_savestate_menu_overlay_image(&panel, &pw, &ph) && panel);
   if (!is_menu && !(snes_rewind_overlay_image(&panel, &pw, &ph) && panel))
     panel = NULL;
   const char *inspector_dump = NULL;
@@ -2759,6 +2786,10 @@ static void PresentFrozenWithOverlay(void) {
     if (!g_raster_inspector)
 #endif
       dump = is_menu ? HostGetenv("OVERLAY_DUMP") : HostGetenv("REWIND_DUMP");
+    if (g_settings_dump && snes_settings_menu_is_open()) {
+      dump = g_settings_dump;
+      inspector_dump = g_settings_dump;   /* every request, not only the first */
+    }
     if (dump && (inspector_dump || !*dumped) && panel) {
       FILE *f = fopen(dump, "wb");
       if (f) {
@@ -2773,7 +2804,8 @@ static void PresentFrozenWithOverlay(void) {
         fclose(f);
         if (!inspector_dump) *dumped = 1;
         fprintf(stderr, "[overlay_dump] wrote %s (%dx%d, %s)\n", dump, draw_w, draw_h,
-                inspector_dump ? "raster inspector" : is_menu ? "save-state browser" : "rewind filmstrip");
+                snes_settings_menu_is_open() ? "settings menu"
+                : inspector_dump ? "raster inspector" : is_menu ? "save-state browser" : "rewind filmstrip");
       }
     }
   }
@@ -2853,6 +2885,7 @@ static void RunSavestateMenuLoop(bool *running) {
      * would load a state behind the browser that is asking which state to
      * load). */
     PumpOverlayEvents(running, &snes_savestate_menu_handle_key);
+    SnesRa_Idle();
     if (!*running)
       snes_savestate_menu_close();
     OverlaySelftestPadTick(frames);
@@ -2872,6 +2905,396 @@ static void RunSavestateMenuLoop(bool *running) {
   OverlayNoteClosed();
   host_report_breadcrumb("save-state browser CLOSED after %u pumps - guest resuming",
                          frames);
+}
+
+/* ---- in-game settings (SnesDesktopHostGame.settings_menu) ------------------
+ * A modal panel over the frozen guest, the save-state browser's shape: the
+ * loop never runs a frame. Items apply their own changes as they happen (the
+ * module holds no settings); what the host keeps in config.ini is written
+ * once, on the way out. */
+static bool g_settings_quit, g_settings_reset;
+
+static void SettingsKeyDown(int key, int repeat) {
+  /* A key that is one of player 1's SNES buttons already reaches the menu
+   * through the pad word; acting on its key event as well would move or
+   * toggle twice. */
+  if (KeyIsPadControl(key)) return;
+  /* The key that opened the menu closes it. Escape and Backspace go to the
+   * menu, which first cancels a pending "press A again". */
+  if (!repeat && key != (int)SDLK_ESCAPE && key != (int)SDLK_BACKSPACE &&
+      FindCmdForSdlKey((SDL_Keycode)key, SDL_GetModState()) == kKeys_SettingsMenu) {
+    snes_settings_menu_close();
+    return;
+  }
+  snes_settings_menu_handle_key(key, repeat);
+}
+
+/* SNESRECOMP_SETTINGS_SCRIPT="D,D,R,A,P,B": pad presses for a headless
+ * check, one every six pumps: U D L R A B; P writes the next frame to
+ * SNESRECOMP_SETTINGS_DUMP-<n>.ppm (n from 0); W waits a step. A scripted
+ * run whose script ends with the menu still open closes it, so a headless
+ * run cannot hang in the modal loop. */
+static uint32_t SettingsScriptStep(bool *script_done) {
+  static const char *script = (const char *)1;
+  static unsigned pump, pictures;
+  static char dump_path[1024];
+  if (script == (const char *)1) script = HostGetenv("SETTINGS_SCRIPT");
+  *script_done = script && !*script;
+  if (!script || !*script || (++pump % 6) != 3) return 0;
+  const char c = *script++;
+  if (*script == ',') script++;
+  if (c == 'P') {
+    const char *prefix = HostGetenv("SETTINGS_DUMP");
+    if (prefix) {
+      snprintf(dump_path, sizeof(dump_path), "%s-%u.ppm", prefix, pictures++);
+      g_settings_dump = dump_path;
+    }
+    return 0;
+  }
+  return c == 'U' ? SNES_PAD_UP : c == 'D' ? SNES_PAD_DOWN : c == 'L' ? SNES_PAD_LEFT :
+         c == 'R' ? SNES_PAD_RIGHT : c == 'A' ? SNES_PAD_A : c == 'B' ? SNES_PAD_B : 0;
+}
+
+static void RunSettingsMenuLoop(bool *running) {
+  unsigned frames = 0, after_script = 0;
+  host_report_breadcrumb("settings menu OPEN - guest frozen until it closes "
+                         "(pad B, or Escape on the keyboard)");
+  SetOverlayModal(true);
+  SetAudioPaused(true);
+  while (snes_settings_menu_is_open() && *running) {
+    PumpOverlayEvents(running, &SettingsKeyDown);
+    SnesRa_Idle();
+    if (!*running) {
+      snes_settings_menu_close();
+      break;
+    }
+    /* The opening gesture, pressed again, closes it. */
+    if (PadGesturePressed(&g_settings_gesture)) {
+      snes_settings_menu_close();
+      break;
+    }
+    bool script_done = false;
+    const uint32_t scripted = SettingsScriptStep(&script_done);
+    if (script_done && ++after_script > 60) {
+      fprintf(stderr, "[settings] script finished with the menu open; closing it\n");
+      snes_settings_menu_close();
+      break;
+    }
+    snes_settings_menu_poll_nav(OverlayNavInputs() | scripted, SDL_GetTicks());
+    if (!snes_settings_menu_is_open()) break;
+    PresentFrozenWithOverlay();
+    g_settings_dump = NULL;
+    SDL_Delay(8);
+    frames++;
+  }
+  g_settings_dump = NULL;
+  SetOverlayModal(false);
+  if (snes_settings_menu_take_dirty()) {
+    g_config_dirty = true;
+    if (g_active_config_file) WriteConfigFile(g_active_config_file);
+  }
+  ResetAudioTimeline();
+  SetAudioPaused(g_paused);
+  OverlayNoteClosed();
+  host_report_breadcrumb("settings menu CLOSED after %u pumps - guest resuming", frames);
+}
+
+/* The main loop's settings request: [KeyMap] SettingsMenu, the pad gesture,
+ * or SNESRECOMP_SETTINGS_OPEN_AT=<frame>[,<frame>...] (headless checks; the
+ * script runs on across the openings). True when the menu opened and ran to
+ * its close; the caller then skips the frame. */
+static bool RunSettingsRequest(bool *running, unsigned frame) {
+  bool requested = g_settings_menu_hotkey != 0;
+  g_settings_menu_hotkey = 0;
+  if (!g_game->settings_menu) return false;
+  requested |= PadGesturePressed(&g_settings_gesture);
+  {
+    static const char *open_at = (const char *)1;
+    if (open_at == (const char *)1) open_at = HostGetenv("SETTINGS_OPEN_AT");
+    if (open_at && *open_at) {
+      char *end = NULL;
+      const long at = strtol(open_at, &end, 0);
+      if (end == open_at) {
+        open_at = NULL;
+      } else if ((long)frame >= at) {
+        open_at = *end == ',' ? end + 1 : end;
+        requested = true;
+      }
+    }
+  }
+  if (!requested || snes_rewind_is_open() || snes_savestate_menu_is_open())
+    return false;
+  if (g_netplay_session) {
+    /* A frozen guest would stall the match, and a mod change mid-match
+     * would desync it. */
+    snes_osd_push("Settings are not available during netplay", 3000);
+    return false;
+  }
+  snes_settings_menu_open();
+  if (!snes_settings_menu_is_open()) return false;
+  RunSettingsMenuLoop(running);
+  GameReset();
+  if (g_settings_reset) {
+    g_settings_reset = false;
+    ConsoleReset();
+  }
+  if (g_settings_quit) {
+    g_settings_quit = false;
+    *running = false;
+  }
+  return true;
+}
+
+/* The host's own items. */
+static int SetFullscreenGet(void *ud) {
+  (void)ud;
+  return (g_win_flags & SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+}
+static void SetFullscreenSet(void *ud, int v) { (void)ud; snesrecomp_set_fullscreen(v ? 1 : 0); }
+static void SetWideRead(SnesWidescreenSettings *s) {
+  memset(s, 0, sizeof(*s));
+  const SnesWidescreenMod *mod = g_game->widescreen_mod ? g_game->widescreen_mod() : NULL;
+  if (mod && mod->get) mod->get(mod->context, s);
+}
+static void SetWideWrite(const SnesWidescreenSettings *s) {
+  const SnesWidescreenMod *mod = g_game->widescreen_mod ? g_game->widescreen_mod() : NULL;
+  if (!mod || !mod->apply || !mod->apply(mod->context, s)) return;
+  /* The next frame is laid out at the new width (PreparePpuFrame asks the
+   * title every frame); save() writes config.ini and the title's own file. */
+  if (mod->save && !mod->save(mod->context))
+    fprintf(stderr, "[settings] %s\n", mod->last_error ? mod->last_error(mod->context) : "widescreen not saved");
+}
+static int SetWideGet(void *ud) { (void)ud; SnesWidescreenSettings s; SetWideRead(&s); return s.enabled != 0; }
+static void SetWideSet(void *ud, int v) {
+  (void)ud;
+  SnesWidescreenSettings s;
+  SetWideRead(&s);
+  s.enabled = v != 0;
+  SetWideWrite(&s);
+}
+static int SetAspectGet(void *ud) {
+  (void)ud;
+  SnesWidescreenSettings s;
+  SetWideRead(&s);
+  return s.aspect >= 0 && s.aspect < 4 ? s.aspect : 0;
+}
+static void SetAspectSet(void *ud, int v) {
+  (void)ud;
+  SnesWidescreenSettings s;
+  SetWideRead(&s);
+  s.aspect = v;
+  SetWideWrite(&s);
+}
+static int SetAspectDimmed(void *ud) { return !SetWideGet(ud); }
+
+/* Pixel shape and shader: both read by the presenter on every frame, so a
+ * change shows at once; config.ini keeps them (written as the menu closes). */
+static int SetPixelShapeGet(void *ud) { (void)ud; return SnesDisplayAspect_Clamp(g_config.display_aspect); }
+static void SetPixelShapeSet(void *ud, int v) {
+  (void)ud;
+  g_config.display_aspect = (uint8)SnesDisplayAspect_Clamp(v);
+  g_config_dirty = true;
+}
+static int SetBlurBordersGet(void *ud) { (void)ud; return g_config.blur_borders; }
+static void SetBlurBordersSet(void *ud, int v) { (void)ud; g_config.blur_borders = v != 0; g_config_dirty = true; }
+static int SetBlurBordersDimmed(void *ud) { (void)ud; return 0; }   /* every presenter draws it */
+
+/* "NONE" then every assets/shaders/<name>.glslp beside the exe (the host runs
+ * from the exe's folder), sorted by name; paths stay relative so the game
+ * folder can move. */
+enum { kMaxShaderChoices = 32 };
+static const char *g_shader_labels[kMaxShaderChoices];
+static char g_shader_label_buf[kMaxShaderChoices][40];
+static char g_shader_paths[kMaxShaderChoices][96];
+static int g_shader_count;
+
+static void ShaderAdd(const char *file) {
+  size_t n = strlen(file);
+  if (g_shader_count >= kMaxShaderChoices || n < 6 || n > 60) return;
+  if (strcmp(file + n - 6, ".glslp") != 0 && strcmp(file + n - 6, ".GLSLP") != 0) return;
+  int i = g_shader_count++;
+  snprintf(g_shader_paths[i], sizeof(g_shader_paths[i]), "assets/shaders/%s", file);
+  size_t k = 0;
+  for (; k < n - 6 && k + 1 < sizeof(g_shader_label_buf[i]); k++) {
+    char c = file[k];
+    g_shader_label_buf[i][k] = (c == '_') ? ' ' : (char)((c >= 'a' && c <= 'z') ? c - 32 : c);
+  }
+  g_shader_label_buf[i][k] = 0;
+  g_shader_labels[i] = g_shader_label_buf[i];
+}
+
+static void ShaderScan(void) {
+  g_shader_count = 0;
+  snprintf(g_shader_label_buf[0], sizeof(g_shader_label_buf[0]), "NONE");
+  g_shader_paths[0][0] = 0;
+  g_shader_labels[0] = g_shader_label_buf[0];
+  g_shader_count = 1;
+#ifdef _WIN32
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA("assets\\shaders\\*.glslp", &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ShaderAdd(fd.cFileName); }
+    while (FindNextFileA(h, &fd));
+    FindClose(h);
+  }
+#else
+  DIR *d = opendir("assets/shaders");
+  if (d) {
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) ShaderAdd(e->d_name);
+    closedir(d);
+  }
+#endif
+  /* Sort the presets (not NONE) by label. */
+  for (int a = 1; a < g_shader_count; a++)
+    for (int b = a + 1; b < g_shader_count; b++)
+      if (strcmp(g_shader_label_buf[a], g_shader_label_buf[b]) > 0) {
+        char t[96];
+        memcpy(t, g_shader_label_buf[a], sizeof(g_shader_label_buf[a]));
+        memcpy(g_shader_label_buf[a], g_shader_label_buf[b], sizeof(g_shader_label_buf[a]));
+        memcpy(g_shader_label_buf[b], t, sizeof(g_shader_label_buf[a]));
+        memcpy(t, g_shader_paths[a], sizeof(t));
+        memcpy(g_shader_paths[a], g_shader_paths[b], sizeof(t));
+        memcpy(g_shader_paths[b], t, sizeof(t));
+      }
+  for (int i = 0; i < g_shader_count; i++) g_shader_labels[i] = g_shader_label_buf[i];
+}
+
+static int SetShaderGet(void *ud) {
+  (void)ud;
+  const char *cur = g_config.shader ? g_config.shader : "";
+  if (!cur[0]) return 0;
+  for (int i = 1; i < g_shader_count; i++) {
+    /* Match by file name, so an older absolute or ./ path still selects. */
+    const char *a = strrchr(cur, '/'), *b = strrchr(cur, '\\');
+    const char *base = a > b ? a + 1 : b ? b + 1 : cur;
+    const char *mine = strrchr(g_shader_paths[i], '/') + 1;
+    if (strcmp(base, mine) == 0) return i;
+  }
+  return 0;
+}
+static void SetShaderSet(void *ud, int v) {
+  (void)ud;
+  if (v < 0 || v >= g_shader_count) v = 0;
+  g_config.shader = v ? g_shader_paths[v] : NULL;
+  g_config_dirty = true;
+}
+static int SetVolumeGet(void *ud) { (void)ud; return g_config.volume; }
+static void SetVolumeSet(void *ud, int v) {
+  (void)ud;
+  g_config.volume = v;
+  ApplyVolume();
+  g_config_dirty = true;
+}
+static void SetPercentText(void *ud, int v, char *out, size_t cap) { (void)ud; snprintf(out, cap, "%d%%", v); }
+static void SetRaStatus(void *ud, int v, char *out, size_t cap) {
+  (void)ud; (void)v;
+  char s[160];
+  SnesRa_Status(s, sizeof(s));
+  snprintf(out, cap, "%s", s);
+}
+static void SetRaGame(void *ud, int v, char *out, size_t cap) { (void)ud; (void)v; SnesRa_GameStatus(out, cap); }
+static void SetActResume(void *ud) { (void)ud; snes_settings_menu_close(); }
+static void SetActSaveStates(void *ud) {
+  (void)ud;
+  snes_settings_menu_close();
+  g_savestate_menu_hotkey = 1;   /* the main loop opens the browser next */
+}
+static void SetActReset(void *ud) { (void)ud; snes_settings_menu_close(); g_settings_reset = true; }
+static void SetActQuit(void *ud) { (void)ud; snes_settings_menu_close(); g_settings_quit = true; }
+
+static void SettingsHeader(const char *label) {
+  SnesSettingItem it;
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Header;
+  it.label = label;
+  snes_settings_menu_add(&it);
+}
+
+/* Before the title's items (on_machine_ready): display and audio. */
+static void RegisterHostSettings(void) {
+  static const char *const kAspects[] = {"FIT WINDOW", "16:9", "21:9", "32:9"};
+  SnesSettingItem it;
+  SettingsHeader("DISPLAY");
+#if !defined(__ANDROID__) && !defined(__SWITCH__) && !defined(__3DS__) && !defined(__vita__)
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Toggle; it.label = "FULLSCREEN";
+  it.get = SetFullscreenGet; it.set = SetFullscreenSet;
+  it.help = "A WINDOW OR THE WHOLE SCREEN. ALT+ENTER SWITCHES IT IN GAME TOO.";
+  snes_settings_menu_add(&it);
+#endif
+  if (g_game->widescreen_mod && g_game->widescreen_mod()) {
+    memset(&it, 0, sizeof(it));
+    it.kind = kSnesSetting_Toggle; it.label = "WIDESCREEN";
+    it.get = SetWideGet; it.set = SetWideSet;
+    it.help = "SHOWS MORE OF THE GAME AT THE SIDES OF THE PICTURE.";
+    snes_settings_menu_add(&it);
+    memset(&it, 0, sizeof(it));
+    it.kind = kSnesSetting_Choice; it.label = "WIDESCREEN SHAPE"; it.indent = 1;
+    it.get = SetAspectGet; it.set = SetAspectSet; it.choices = kAspects; it.count = 4;
+    it.dimmed = SetAspectDimmed;
+    it.help = "HOW WIDE THE PICTURE GETS. FIT WINDOW FILLS THE WINDOW YOU HAVE.";
+    snes_settings_menu_add(&it);
+  }
+  if (g_game->display_aspect_supported) {
+    static const char *const kShapes[] = {"TV (4:3)", "SQUARE (8:7)", "SQUARE FRAME (1:1)"};
+    memset(&it, 0, sizeof(it));
+    it.kind = kSnesSetting_Choice; it.label = "PIXEL SHAPE";
+    it.get = SetPixelShapeGet; it.set = SetPixelShapeSet; it.choices = kShapes; it.count = 3;
+    it.help = "TV STRETCHES PIXELS LIKE A CRT DID. SQUARE KEEPS EVERY PIXEL SQUARE.";
+    snes_settings_menu_add(&it);
+  }
+  if (g_game->blur_borders_supported) {
+    memset(&it, 0, sizeof(it));
+    it.kind = kSnesSetting_Toggle; it.label = "BLURRED BORDERS";
+    it.get = SetBlurBordersGet; it.set = SetBlurBordersSet; it.dimmed = SetBlurBordersDimmed;
+    it.help = "FILLS THE BLACK BARS BESIDE THE PICTURE WITH A SOFT BLUR OF THE GAME.";
+    snes_settings_menu_add(&it);
+  }
+  if (g_game->shader_supported) {
+    ShaderScan();
+    memset(&it, 0, sizeof(it));
+    it.kind = kSnesSetting_Choice; it.label = "SHADER";
+    it.get = SetShaderGet; it.set = SetShaderSet; it.choices = g_shader_labels; it.count = g_shader_count;
+    it.help = "A PICTURE FILTER: CRT, LCD, SHARP PIXELS OR SMOOTH UPSCALERS. NEEDS OPENGL OUTPUT.";
+    snes_settings_menu_add(&it);
+  }
+  SettingsHeader("AUDIO");
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Range; it.label = "VOLUME";
+  it.get = SetVolumeGet; it.set = SetVolumeSet; it.value_text = SetPercentText;
+  it.min = 0; it.max = 100; it.step = 5;
+  it.help = "KEYPAD + AND - CHANGE IT IN GAME TOO.";
+  snes_settings_menu_add(&it);
+}
+
+/* After the title's: achievements, then what to do with the session. */
+static void RegisterHostTailSettings(void) {
+  SnesSettingItem it;
+  SettingsHeader("RETROACHIEVEMENTS");
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Info; it.label = "ACCOUNT"; it.value_text = SetRaStatus;
+  snes_settings_menu_add(&it);
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Info; it.label = "GAME"; it.value_text = SetRaGame;
+  snes_settings_menu_add(&it);
+  SettingsHeader("SYSTEM");
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Action; it.label = "BACK TO GAME"; it.action = SetActResume;
+  it.help = "CLOSES THIS MENU. B OR ESCAPE DO THE SAME.";
+  snes_settings_menu_add(&it);
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Action; it.label = "SAVE STATES"; it.action = SetActSaveStates;
+  it.help = "OPENS THE SAVE-STATE BROWSER.";
+  snes_settings_menu_add(&it);
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Action; it.label = "RESET GAME"; it.action = SetActReset; it.confirm = 1;
+  it.help = "RESTARTS FROM POWER-ON. PROGRESS SINCE YOUR LAST SAVE IS LOST.";
+  snes_settings_menu_add(&it);
+  memset(&it, 0, sizeof(it));
+  it.kind = kSnesSetting_Action; it.label = "QUIT TO DESKTOP"; it.action = SetActQuit; it.confirm = 1;
+  it.help = "CLOSES THE GAME AND GOES BACK TO WINDOWS. PROGRESS SINCE YOUR LAST SAVE IS LOST.";
+  snes_settings_menu_add(&it);
 }
 
 static void RewindKeyDown(int key, int repeat) {
@@ -2908,6 +3331,7 @@ static void RunRewindLoop(bool *running) {
   SetAudioPaused(true);
   while (snes_rewind_is_open() && *running) {
     PumpOverlayEvents(running, &RewindKeyDown);
+    SnesRa_Idle();
     if (!*running)
       snes_rewind_close();
     OverlaySelftestPadTick(frames);
@@ -3131,6 +3555,13 @@ static SDL_Renderer *g_renderer;
 static SDL_Texture *g_texture;
 static SDL_Rect g_sdl_renderer_rect;
 static SDL_Rect g_sdl_present_rect;
+/* Blurred borders on the SDL renderer (Direct3D, Metal, software): the
+ * frame's locked pixels, read at EndDraw before the unlock, and a small
+ * texture stretched under the picture (blur_borders.h). */
+static uint8 *g_sdl_locked_pixels;
+static int g_sdl_locked_pitch;
+static SDL_Texture *g_blur_sdl_texture;
+enum { kBlurSdlW = 128, kBlurSdlH = 96 };
 
 void snesrecomp_desktop_audio_diagnostics(int enabled,
     const SnesDesktopHostFrameStats *frame, int final_snapshot) {
@@ -3213,6 +3644,8 @@ static bool SdlRenderer_Init(SDL_Window *window) {
 }
 
 static void SdlRenderer_Destroy(void) {
+  if (g_blur_sdl_texture) SDL_DestroyTexture(g_blur_sdl_texture);
+  g_blur_sdl_texture = NULL;
   SDL_DestroyTexture(g_texture);
   SDL_DestroyRenderer(g_renderer);
 }
@@ -3262,7 +3695,47 @@ static void SdlRenderer_BeginDraw(int width, int height, uint8 **pixels, int *pi
     *pixels = NULL;
     return;
   }
+  g_sdl_locked_pixels = *pixels;
+  g_sdl_locked_pitch = *pitch;
   ProfileEnd(SNES_HOST_TEXTURE_LOCK,lock_start);
+}
+
+/* Bars around the picture: the whole output is not covered by it. */
+static bool SdlBlurWanted(void) {
+  if (!g_config.blur_borders || !g_sdl_locked_pixels) return false;
+  int ow = 0, oh = 0;
+  SdlRenderer_GetOutputSize(&ow, &oh);
+  return g_sdl_present_rect.w < ow || g_sdl_present_rect.h < oh;
+}
+
+/* Reads the locked frame (call before SDL_UnlockTexture). */
+static bool SdlBlurPrepare(uint32 *pixels) {
+  const int w = g_sdl_renderer_rect.w, h = g_sdl_renderer_rect.h;
+  if (w <= 0 || h <= 0 || g_sdl_locked_pitch < w * 4) return false;
+  uint32_t small[kBlurH][kBlurW];
+  SnesBlurBorders_Compute((const uint32_t *)g_sdl_locked_pixels, g_sdl_locked_pitch / 4, w, h, small);
+  SnesBlurBorders_Upsample(small, pixels, kBlurSdlW, kBlurSdlH);
+  return true;
+}
+
+static void SdlBlurDraw(const uint32 *pixels) {
+  if (!g_blur_sdl_texture) {
+    /* SDL2 takes linear filtering from a hint read when a texture is made;
+     * SDL3 per texture. Either way the blur is always smooth. */
+#if !SNESRECOMP_SDL3
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+#endif
+    g_blur_sdl_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ARGB8888,
+                                           SDL_TEXTUREACCESS_STATIC, kBlurSdlW, kBlurSdlH);
+#if !SNESRECOMP_SDL3
+    snesrecomp_sdl_set_texture_linear(g_texture, g_config.linear_filtering);
+#endif
+    if (!g_blur_sdl_texture) return;
+    snesrecomp_sdl_set_texture_linear(g_blur_sdl_texture, true);
+    snesrecomp_sdl_set_texture_opaque(g_blur_sdl_texture);
+  }
+  SDL_UpdateTexture(g_blur_sdl_texture, NULL, pixels, kBlurSdlW * 4);
+  snesrecomp_sdl_render_texture(g_renderer, g_blur_sdl_texture, NULL, NULL);
 }
 
 static void CaptureSdlFrame(uint32 frame) {
@@ -3298,10 +3771,21 @@ static void CaptureSdlFrame(uint32 frame) {
 }
 
 static void SdlRenderer_EndDraw(void) {
+  static uint32 blur[kBlurSdlW * kBlurSdlH];
+  const bool blurred = !g_present_unseen && SdlBlurWanted() && SdlBlurPrepare(blur);
+  g_sdl_locked_pixels = NULL;
   HostProfileToken phase=ProfileStart();
   SDL_UnlockTexture(g_texture);
-  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);phase=ProfileStart();
+  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);
+  /* Nothing on screen to update. On the dummy driver the software renderer
+   * still cleared the window and scaled every frame into it: 21.5% of Final
+   * Fantasy Mystic Quest's main thread in an unpaced headless run. Frame
+   * dumps, the debug server and presentation history read the locked buffer
+   * before this; save-state and rewind thumbnails read the PPU's own. */
+  if (g_present_unseen) return;
+  phase=ProfileStart();
   SDL_RenderClear(g_renderer);
+  if (blurred) SdlBlurDraw(blur);
   ProfileEnd(SNES_HOST_CLEAR,phase);phase=ProfileStart();
   /* SDL3's SDL_RenderTexture takes SDL_FRect, not SDL_Rect. */
   snesrecomp_sdl_render_texture(g_renderer, g_texture, &g_sdl_renderer_rect,
@@ -3671,6 +4155,15 @@ static int FindRomBesideExe(char *out, size_t cap) {
     fclose(f);
     snprintf(out, cap, "%s", name);
     return 1;
+  }
+  /* Under --data-dir the lookups above searched the data folder; the
+   * executable's own folder is still "beside the exe". */
+  if (snesrecomp_data_dir() && snesrecomp_install_dir_path(name, out, cap)) {
+    f = fopen(out, "rb");
+    if (f) {
+      fclose(f);
+      return 1;
+    }
   }
   out[0] = '\0';
   return 0;
@@ -4205,7 +4698,7 @@ static void ApplyLiveSettings(const Config *before) {
     snes_rewind_configure();
   }
   /* keybinds.ini: the controller page's keyboard half. */
-  keybinds_init(g_program_path);
+  HostKeybindsInit(g_program_path);
   bool seats_changed = false;
   for (int seat = 0; seat < kSnesHostPadSeats; ++seat)
     seats_changed |= g_config.player_src[seat] != before->player_src[seat] ||
@@ -4253,6 +4746,7 @@ static const char *RestartReason(const Config *before, const char *rom,
   }
   return NULL;
 }
+
 #endif /* RECOMP_LAUNCHER */
 
 /* The in-game launcher (SnesDesktopHostGame.in_game_launcher). The guest is
@@ -4262,7 +4756,11 @@ static const char *RestartReason(const Config *before, const char *rom,
 static void RunInGameLauncher(bool *running, const char **exit_reason) {
 #if !defined(RECOMP_LAUNCHER)
   (void)running; (void)exit_reason;
+  /* Built without recomp-ui: there is no window to open. Tell the player
+   * where they are looking instead of ignoring the key; settings live in
+   * config.ini, which an external launcher edits between runs. */
   host_report_breadcrumb("in-game launcher: this build has no launcher");
+  snes_osd_push("Settings menu not included in this build", 3000);
 #else
   host_report_breadcrumb("in-game launcher OPEN - guest frozen until RESUME "
                          "(or closing the launcher window)");
@@ -4387,10 +4885,66 @@ static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktop
 }
 /* A requested --replay-diagnostic exits 2 unless every recorded execution
  * matched, whichever path ended the host. */
+#if defined(SNESRECOMP_SETUP_HOST) && defined(_WIN32)
+/* A release whose front door is a companion launcher (any *.Companion.exe at
+ * the top of the pack): a setup build that was double-clicked opens that
+ * instead of showing recomp-ui, so a player only ever meets one launcher.
+ * Looks beside this exe and one folder up (packs keep the setup build in a
+ * subfolder). SNESRECOMP_NO_HANDOFF=1 keeps the setup host itself. */
+static int SetupHostOpenCompanion(void) {
+  const char *off = getenv("SNESRECOMP_NO_HANDOFF");
+  if (off && off[0] && off[0] != '0') return 0;
+  char dir[1100];
+  if (!snesrecomp_exe_dir_path(".", dir, sizeof(dir))) return 0;
+  for (int up = 0; up < 2; ++up) {
+    char pattern[1200];
+    snprintf(pattern, sizeof(pattern), "%s\\*.Companion.exe", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      FindClose(h);
+      char exe[1400], cmd[1500];
+      snprintf(exe, sizeof(exe), "%s\\%s", dir, fd.cFileName);
+      snprintf(cmd, sizeof(cmd), "\"%s\"", exe);
+      STARTUPINFOA si;
+      PROCESS_INFORMATION pi;
+      memset(&si, 0, sizeof(si));
+      memset(&pi, 0, sizeof(pi));
+      si.cb = sizeof(si);
+      if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) return 0;
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      return 1;
+    }
+    char *slash = strrchr(dir, '\\');
+    char *fslash = strrchr(dir, '/');
+    if (fslash && (!slash || fslash > slash)) slash = fslash;
+    if (!slash) break;
+    *slash = '\0';
+  }
+  return 0;
+}
+#endif
+
 int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) {
 #ifndef SNESRECOMP_APPLICATION_ID
 #define SNESRECOMP_APPLICATION_ID "snesrecomp"
 #endif
+#if defined(SNESRECOMP_SETUP_HOST) && defined(SNESRECOMP_HOST_HAS_CODEGEN)
+  /* The companion launcher builds the game through this, with no window:
+   * see snesrecomp_codegen_host_companion_build. */
+  if (argc >= 2 && strcmp(argv[1], "--companion-build") == 0) {
+    const char *rom = NULL;
+    for (int i = 2; i + 1 < argc; ++i)
+      if (strcmp(argv[i], "--rom") == 0) rom = argv[i + 1];
+    return snesrecomp_codegen_host_companion_build(game ? game->display_name : NULL, rom);
+  }
+#if defined(_WIN32)
+  if (argc <= 1 && SetupHostOpenCompanion()) return 0;
+#endif
+#endif
+  /* --data-dir before the session log opens, so the log lands there too. */
+  if (!snesrecomp_host_args_apply_data_dir(argc, argv)) return 2;
   SnesDesktopStartupLogging(SNESRECOMP_APPLICATION_ID, game ? game->env_prefix : NULL);
   int result = desktop_main(game, argc, argv);
   if (game && game->replay_session) {
@@ -4506,11 +5060,27 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     return 3;
   }
   const int no_launcher = args.no_launcher || capture_mode;
+  g_unpaced = args.unpaced != 0;
   const int start_paused = args.start_paused;
   const char *script_file = args.script_file;
   const char *framedump_dir = args.framedump_dir;
   const char *config_file = args.config_file;
-  if (!config_file) {
+  if (args.data_dir) {
+    /* --data-dir: everything this run writes (saves, mod state, reports,
+     * config.local.ini) lands in the launcher's folder, even beside an
+     * explicit --config. Never fall back to the install folder: a launcher
+     * that replaces it on update would delete what the player made. */
+    if (!snesrecomp_anchor_to_exe_dir()) {
+      fprintf(stderr, "--data-dir: could not switch to '%s'\n", args.data_dir);
+      return 1;
+    }
+    if (!config_file) {
+      SeedFromInstall("config.ini");
+      EnsureConfigIniNextToExe(program_path);
+    }
+    SeedFromInstall("keybinds.ini");
+    host_report_breadcrumb("config dir anchored: %s (--data-dir)", args.data_dir);
+  } else if (!config_file) {
     /* Anchor cwd to the binary's own directory FIRST. This is what makes an
      * AppImage work: host_paths.c prefers $APPIMAGE over /proc/self/exe, so
      * "next to the binary" means next to the user-visible .AppImage file
@@ -4533,6 +5103,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   if (game->state_menu_hotkeys) ConfigUseStateMenuDefaults();
   ConfigUsePresentationDebugDefaults();
   if (game->in_game_launcher) ConfigUseInGameLauncherDefaults();
+  if (game->settings_menu) ConfigUseSettingsMenuDefaults();
   /* Before parsing: default [GamepadMap] rows exist for each routed seat. */
   ConfigSetPadSeats(HostConfiguredSeats());
   ParseConfigFile(config_file);
@@ -4583,11 +5154,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       { "SaveStateMenu", kKeys_SaveStateMenu }, { "Rewind", kKeys_Rewind },
       { "Screenshot", kKeys_Screenshot }, { "DisplayPerf", kKeys_DisplayPerf },
       { "Pause", kKeys_Pause }, { "Reset", kKeys_Reset },
-      { "OpenLauncher", kKeys_OpenLauncher },
+      { "OpenLauncher", kKeys_OpenLauncher }, { "SettingsMenu", kKeys_SettingsMenu },
     };
     static const SDL_Keycode kKeys[] = {
-      SDLK_KP_PLUS, SDLK_KP_MINUS, SDLK_F11, SDLK_F12, SDLK_f, SDLK_p, SDLK_EQUALS, SDLK_MINUS,
-      SDLK_F7, SDLK_F8, SDLK_r, SDLK_l,
+      SDLK_KP_PLUS, SDLK_KP_MINUS, SDLK_F11, SDLK_F12, SDLK_BACKSPACE, SDLK_f, SDLK_p, SDLK_EQUALS, SDLK_MINUS,
+      SDLK_F7, SDLK_F8, SDLK_r, SDLK_l, SDLK_ESCAPE,
     };
     for (size_t i = 0; i < sizeof(kProbe) / sizeof(kProbe[0]); i++) {
       const char *bound = "(unbound among the probed keys)";
@@ -4611,6 +5182,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
      * is the current one and the file is made to agree, once. */
     host_report_breadcrumb("config: VolumeUp/VolumeDown moved from Shift+= / Shift+- "
                            "to Keypad + / Keypad - (rewriting config.ini)");
+    WriteConfigFile(config_file);
+  }
+  if (ConfigRewindKeyMigrated()) {
+    host_report_breadcrumb("config: Rewind moved from F12 (Steam's screenshot key) to Backspace "
+                           "(rewriting config.ini)");
     WriteConfigFile(config_file);
   }
   if (ConfigDeadzoneMigrated()) {
@@ -4639,6 +5215,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   if (game->in_game_launcher)
     PadGestureConfigure(&g_launcher_gesture, g_config.launcher_gesture,
                         "Select+L3", "launcher", "LauncherGesture");
+  if (game->settings_menu)
+    PadGestureConfigure(&g_settings_gesture, g_config.settings_gesture,
+                        "Select+L", "settings", "SettingsGesture");
   tier2_capture_configure(args.expose_coverage_mod || g_config.expose_coverage_mod,
                           g_config.coverage_capture, args.coverage_capture);
 
@@ -4648,13 +5227,26 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   snes_mod_runtime_set_rom_catalog_c(g_rom_catalog, g_rom_catalog_count);
   /* Before the launcher, which needs the provider to show the Mods page.
    * The catalog is mods/preloaded beside the executable, staged by the build;
-   * an empty one is valid. */
+   * an empty one is valid. Under --data-dir, state.toml and installed mods
+   * live in the data folder and the staged packages are read where the build
+   * put them. */
   if (game->game_id && game->game_id[0]) {
-    char mods_dir[1024];
-    /* Explicit profiles own their catalog and saved mod selections. Review
-     * profiles stage the build's declared catalog here before launching. */
-    if (config_file) snprintf(mods_dir, sizeof(mods_dir), SNES_MOD_CATALOG_ROOT);
-    if (config_file || snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir))) {
+    char mods_dir[1024], shipped_dir[1024];
+    int have_root;
+    if (snesrecomp_data_dir()) {
+      have_root = snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir));
+      snes_mod_runtime_set_shipped_root_c(
+          snesrecomp_install_dir_path(SNES_MOD_CATALOG_ROOT, shipped_dir, sizeof(shipped_dir))
+              ? shipped_dir : NULL);
+    } else if (config_file) {
+      /* Explicit profiles own their catalog and saved mod selections. Review
+       * profiles stage the build's declared catalog here before launching. */
+      snprintf(mods_dir, sizeof(mods_dir), SNES_MOD_CATALOG_ROOT);
+      have_root = 1;
+    } else {
+      have_root = snesrecomp_exe_dir_path(SNES_MOD_CATALOG_ROOT, mods_dir, sizeof(mods_dir));
+    }
+    if (have_root) {
       g_mods_ready = snes_mod_runtime_initialize_c(
           mods_dir, game->game_id,
           game->expected_sha256_hex ? game->expected_sha256_hex : "");
@@ -4670,19 +5262,14 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       snprintf(reason,sizeof(reason),"Unable to start Mods: %s",snes_mod_runtime_last_error_c());
       Die(reason);
     }
-    const RecompLauncherCModProvider *provider = g_mods_ready ?
-        snes_mod_runtime_launcher_provider_c() : NULL;
+    /* Ask the runtime, not recomp-ui's Mods provider: a build without the
+     * launcher has no provider (and no provider types), and this check must
+     * still refuse a partial extraction there. Installed at any version is
+     * the same answer the provider gave, because a manifest without
+     * features is rejected when the catalog is scanned. */
     for (const char *const *required = game->required_mod_packages; *required; ++required) {
-      int found = 0;
-      if (provider && provider->feature_count && provider->feature_get) {
-        int count = provider->feature_count(provider->ctx);
-        for (int i = 0; i < count; ++i) {
-          RecompLauncherCModFeature feature = {0};
-          if (provider->feature_get(provider->ctx, i, &feature) &&
-              !strcmp(feature.package_id, *required)) { found = 1; break; }
-        }
-      }
-      if (!found) Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
+      if (snes_mod_runtime_have_package_c(*required, NULL, NULL, 0) != 1)
+        Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
     }
   }
 #endif
@@ -4705,13 +5292,19 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     if (!have_positional)
       FindRomBesideExe(beside_exe, sizeof(beside_exe));
 
+    /* A dummy video driver means CI or a screenshot harness: there is no
+     * one to answer a GUI, and blocking on one would hang the job. That
+     * holds for recomp-ui's window and for the console resolver's native
+     * file picker alike -- and a build without recomp-ui reaches the picker
+     * on every launch that names no ROM and finds none. */
+    const char *vd = getenv("SDL_VIDEODRIVER");
+    const int headless = start_paused || (script_file != NULL) ||
+                         (framedump_dir != NULL) || capture_mode ||
+                         (vd && strcmp(vd, "dummy") == 0);
+    snesrecomp_launcher_set_interactive(!headless);
+
 #if defined(RECOMP_LAUNCHER)
     {
-      /* A dummy video driver means CI or a screenshot harness: there is no
-       * one to answer a GUI, and blocking on one would hang the job. */
-      const char *vd = getenv("SDL_VIDEODRIVER");
-      int headless = start_paused || (script_file != NULL) || (framedump_dir != NULL) ||
-                     (vd && strcmp(vd, "dummy") == 0);
       const char *env_no_launcher = getenv("SNESRECOMP_NO_LAUNCHER");
       int want_launcher = !headless && !no_launcher && !(env_no_launcher && *env_no_launcher) &&
                           (force_launcher || !have_positional);
@@ -4812,7 +5405,12 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       }
     }
 #else
-    (void)force_launcher; (void)no_launcher;
+    (void)no_launcher;
+    /* An external launcher may pass --launcher by habit. Booting the game is
+     * still the right answer, but say why no launcher appeared. */
+    if (force_launcher)
+      fprintf(stderr, "--launcher: this build has no built-in launcher "
+                      "(built without recomp-ui); starting the game\n");
 #endif
 
     if (!rom_resolved_by_launcher) {
@@ -4828,10 +5426,18 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       if (!snesrecomp_launcher_resolve_rom_identity(la_argc, la_argv, rom_path_buf,
                                                     sizeof(rom_path_buf),
                                                     &rom_policy)) {
-        /* User cancelled the picker or repeatedly chose a non-matching ROM. */
-        snesrecomp_host_args_usage(program_path, NULL);
-        fprintf(stderr, "\nYou must legally own a copy of %s.\n",
-                game->display_name);
+        /* A named ROM that could not be opened (the resolver has said which
+         * file), a cancelled picker, or no ROM anywhere on a run that cannot
+         * show a picker. The usage text only helps when no ROM was named.
+         * The breadcrumb puts the reason in last_run_report.json, which an
+         * external launcher that did not capture stderr can still read. */
+        host_report_breadcrumb("exit: no usable ROM (%s)",
+                               arg_rom ? arg_rom : "none named or found");
+        if (!arg_rom) {
+          snesrecomp_host_args_usage(program_path, NULL);
+          fprintf(stderr, "\nYou must legally own a copy of %s.\n",
+                  game->display_name);
+        }
         return 1;
       }
     }
@@ -4922,6 +5528,13 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_ppu_render_flags = g_config.new_renderer * kPpuRenderFlags_NewRenderer |
     g_config.no_sprite_limits * kPpuRenderFlags_NoSpriteLimits;
 
+  /* RecompLauncher's Big Picture mode (a controller on the couch) starts the
+   * game full screen for this run; its desktop mode keeps the player's choice. */
+  {
+    const char *rl_mode = getenv("RECOMPLAUNCHER_MODE");
+    if (rl_mode && strcmp(rl_mode, "bigpicture") == 0 && g_config.fullscreen == 0)
+      g_config.fullscreen = 1;
+  }
   if (capture_mode) {
     g_config.fullscreen = 0;
     g_win_flags = SDL_WINDOW_HIDDEN;
@@ -4974,9 +5587,28 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   host_report_breadcrumb("SDL init ok: video=%s audio=%s",
                          SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
+  {
+    /* A scripted run nobody can watch, still held to real time: the usual
+     * reason a test gate takes hours. Say so where its log will show it. */
+    const char *video = SDL_GetCurrentVideoDriver();
+    const bool unseen = video && (!strcmp(video, "dummy") || !strcmp(video, "offscreen"));
+    const bool scripted = args.exit_at_frame >= 0 || args.input_script || script_file;
+    if (unseen && scripted && !capture_mode && !g_unpaced && !g_config.disable_frame_delay)
+      fprintf(stderr, "[pacing] this headless scripted run is paced to real time. For "
+                      "tests and gates pass --unpaced (or DisableFrameDelay = 1): same "
+                      "results, several times faster. See snesrecomp "
+                      "docs/HEADLESS_GATES.md.\n");
+    /* A frame capture reads the rendered window back, so it keeps drawing;
+     * SNESRECOMP_HEADLESS_PRESENT=1 keeps it too, for debugging the
+     * presenter itself on an offscreen driver. */
+    const char *present = getenv("SNESRECOMP_HEADLESS_PRESENT");
+    g_present_unseen = unseen && scripted && !capture_mode &&
+                       !(present && present[0] && present[0] != '0');
+  }
 
-  /* Load (or generate) keybinds.ini next to the executable. */
-  keybinds_init(program_path);
+  /* Load (or generate) keybinds.ini next to the executable (--data-dir: in
+   * the data folder). */
+  HostKeybindsInit(program_path);
 
   bool custom_size = g_config.window_width != 0 && g_config.window_height != 0;
   int window_width = custom_size ? g_config.window_width :
@@ -5056,7 +5688,12 @@ error_reading:;
   if (game->coverage_bundle_enabled && game->coverage_bundle_enabled() &&
       !SnesCoverageBundleStart(game->game_info->title, game->game_info->save_name_prefix))
     Die("Unable to create the coverage capture folder");
+  /* In-game settings: the host's display and audio rows, then whatever the
+   * title adds from on_machine_ready (the mods are active by now), then
+   * achievements and the session's own actions. */
+  if (game->settings_menu) RegisterHostSettings();
   if (game->on_machine_ready) game->on_machine_ready();
+  if (game->settings_menu) RegisterHostTailSettings();
 #if defined(SNES_HAS_LOBBY_CLIENT)
   if (g_netplay_pending) {
 #if defined(SNESRECOMP_NET_ROLLBACK)
@@ -5373,6 +6010,15 @@ error_reading:;
   }
   g_state_generation = RtlStateGeneration();
 
+  /* RetroAchievements: after the mods are active (the game may have blocked
+   * it for this session), before the first frame. Only with a stored
+   * sign-in token: without one there is no client and no network at all. */
+  SnesRa_SetEnabled(g_config.retroachievements && SnesRa_HasToken());
+  if (SnesRa_Enabled()) {
+    SnesRa_Init(g_window_title, game->build_version ? game->build_version : "dev");
+    SnesRa_LoadGameFromFile(g_rom_path);
+  }
+
   snes_savestate_menu_set_compose(ComposeStateThumbnail);
   host_report_breadcrumb("entering main loop");
   RefreshGameCursor(true);
@@ -5552,7 +6198,8 @@ error_reading:;
       continue;
     }
     if (g_paused && !g_savestate_menu_hotkey && !g_state_menu_pad_hotkey && !g_rewind_hotkey &&
-        !g_open_launcher_hotkey) {
+        !g_open_launcher_hotkey && !g_settings_menu_hotkey) {
+      SnesRa_Idle();
       g_present_alpha = 1;
       DrawPpuFrameWithPerf();
       snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
@@ -5678,7 +6325,8 @@ error_reading:;
     /* Pacing. A title that decouples presentation (presentation_hz hook)
      * gets re-presented between simulated frames from the captured field;
      * everyone else presents once per simulated frame. */
-    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !capture_mode;
+    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !g_unpaced &&
+                          !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {
@@ -5834,6 +6482,13 @@ error_reading:;
     g_open_launcher_hotkey = 0;
     if (RunRewindRequest(&running))
       continue;   /* guest was frozen: no frame to run or present */
+    if (RunSettingsRequest(&running, frameCtr)) {
+      if (!running) {
+        exit_reason = "quit while the settings menu was open";
+        break;
+      }
+      continue;   /* guest was frozen: no frame to run or present */
+    }
     /* Exactly ONE poll_open per frame: it latches the previous word to edge
      * detect on, so a second call in the same frame eats the edge. */
     (void)StateMenuPollOpen(human);
@@ -6059,6 +6714,7 @@ error_reading:;
   snes_netplay_shutdown();
   snes_host_lobby_shutdown();
 #endif
+  SnesRa_Quit(3000);   /* unlocks earned just before quitting: up to 3 s, never a timeout */
   snes_rewind_shutdown();
   snes_runahead_shutdown();
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
@@ -6100,9 +6756,14 @@ error_reading:;
   /* After everything is released -- the audio device, the window, the SRAM
    * and config writes -- so the new process starts against a quiet machine. */
   if (g_relaunch.pending) {
-    const char *relaunch_args[8];
+    const char *relaunch_args[10];
     int n = 0;
     relaunch_args[n++] = g_relaunch.launcher ? "--launcher" : "--no-launcher";
+    if (snesrecomp_data_dir()) {
+      /* The restarted game must keep writing where its launcher expects. */
+      relaunch_args[n++] = "--data-dir";
+      relaunch_args[n++] = snesrecomp_data_dir();
+    }
     if (g_active_config_file) {
       relaunch_args[n++] = "--config";
       relaunch_args[n++] = g_active_config_file;
@@ -6216,6 +6877,9 @@ static void HandleCommand(uint32 j, bool pressed) {
       break;
     case kKeys_Reset:
       ConsoleReset();
+      break;
+    case kKeys_SettingsMenu:
+      g_settings_menu_hotkey = 1;
       break;
     case kKeys_Pause: g_paused = !g_paused; break;
     case kKeys_PauseDimmed:
@@ -6645,7 +7309,7 @@ static const char kDefaultConfigIniContent[] =
   "DisplayPerf = f\n"
   "ToggleRenderer = r\n"
   "SaveStateMenu = F11\n"
-  "Rewind = F12\n"
+  "Rewind = Backspace\n"
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   "Screenshot = PrintScreen\n"
 #endif
@@ -6747,4 +7411,48 @@ static void EnsureConfigIniNextToExe(const char *exe_path) {
   }
   /* Anchor declined (read-only install): fall back to the exe-relative write. */
   WriteDefaultConfigIni(exe_path);
+}
+
+/* --data-dir, first run: copy a file the install ships (its config.ini, its
+ * keybinds.ini) into the data folder, so the player starts from the port's
+ * defaults rather than the engine's. Existing files are never replaced: they
+ * are the player's. No-op without --data-dir, where both folders are one. */
+static void SeedFromInstall(const char *leaf) {
+  char from[1024], to[1024];
+  if (!snesrecomp_data_dir() ||
+      !snesrecomp_install_dir_path(leaf, from, sizeof(from)) ||
+      !snesrecomp_exe_dir_path(leaf, to, sizeof(to)))
+    return;
+  FILE *existing = fopen(to, "rb");
+  if (existing) {
+    fclose(existing);
+    return;
+  }
+  FILE *in = fopen(from, "rb");
+  if (!in) return;
+  FILE *out = fopen(to, "wb");
+  bool ok = out != NULL;
+  char chunk[8192];
+  size_t n;
+  while (ok && (n = fread(chunk, 1, sizeof(chunk), in)) > 0)
+    ok = fwrite(chunk, 1, n, out) == n;
+  ok = ok && !ferror(in);
+  fclose(in);
+  if (out && fclose(out) != 0) ok = false;
+  if (!ok) {
+    remove(to);   /* half a config is worse than the engine's defaults */
+    fprintf(stderr, "[%s] could not copy the shipped file into the data folder\n", leaf);
+    return;
+  }
+  printf("[%s] Copied the shipped %s into the data folder\n", leaf, leaf);
+}
+
+/* keybinds.ini lives in the data folder under --data-dir, beside the
+ * executable otherwise (argv[0] / the AppImage, as it always has). */
+static void HostKeybindsInit(const char *program_path) {
+  char ini[1024];
+  if (snesrecomp_data_dir() && snesrecomp_exe_dir_path("keybinds.ini", ini, sizeof(ini)))
+    keybinds_init_file(ini);
+  else
+    keybinds_init(program_path);
 }
