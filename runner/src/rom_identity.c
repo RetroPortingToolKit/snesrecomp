@@ -115,12 +115,16 @@ static int header_score(const uint8_t *img, size_t len, size_t base) {
  * of two mirrored up to the next one as the hardware sees it. */
 static unsigned snes_checksum(const uint8_t *d, size_t n) {
   size_t base = 1;
-  while (base * 2 <= n) base *= 2;
+  while (base <= n / 2) base *= 2;
   uint32_t sum = 0;
   for (size_t i = 0; i < base; ++i) sum += d[i];
   if (base < n) {
     const size_t rest = n - base;
-    for (size_t i = 0; i < base; ++i) sum += d[base + i % rest];
+    /* Mirror the tail to its own bus size before duplicating that block. */
+    unsigned tail = snes_checksum(d + base, rest);
+    size_t span = 1;
+    while (span < rest) span *= 2;
+    sum += tail * (base / span);
   }
   return sum & 0xFFFF;
 }
