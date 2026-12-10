@@ -101,6 +101,17 @@ static void check_int(const char *what, int got, int want) {
     }
 }
 
+/* A word spanning the end of MMIO must select SRAM for its high byte. */
+static void check_mmio_to_sram(CpuState *cpu, uint8 bank) {
+    cpu_write8(cpu, bank, 0x6000, 0x47);
+    cpu->open_bus = 0x33;
+    check_int("MMIO to SRAM word", cpu_read16(cpu, bank, 0x5fff), 0x4733);
+    check_int("word read leaves SRAM byte on bus", cpu->open_bus, 0x47);
+    cpu_write16(cpu, bank, 0x5fff, 0x9c25);
+    check_int("word write leaves high byte on bus", cpu->open_bus, 0x9c);
+    check_int("MMIO to SRAM write", cpu_read8(cpu, bank, 0x6000), 0x9c);
+}
+
 static void exercise(uint8 type, const char *name, uint32_t ram_size) {
     static uint8 rom[0x10000];
     static Snes snes;
@@ -139,6 +150,7 @@ static void exercise(uint8 type, const char *name, uint32_t ram_size) {
         snprintf(what, sizeof what, "%s latch after unmapped read", name);
         check_int(what, cpu.open_bus, 0x5a);
         cpu.open_bus = 0xc3;
+        check_int("MMIO to unmapped word", cpu_read16(&cpu, 0x00, 0x5fff), 0xc3c3);
         snprintf(what, sizeof what, "%s word read open bus", name);
         check_int(what, cpu_read16(&cpu, 0x00, 0x6000), 0xc3c3);
         /* Reading ROM afterwards moves the bus to the ROM byte. */
@@ -150,6 +162,7 @@ static void exercise(uint8 type, const char *name, uint32_t ram_size) {
         check_int(what, cart_read(&cart, 0x00, 0x6000), 0x00);
     } else {
         /* With RAM mapped the same window reads RAM, not the bus. */
+        check_mmio_to_sram(&cpu, 0x00);
         cart.ram[0] = 0x42;
         cpu.open_bus = 0x5a;
         snprintf(what, sizeof what, "%s mapped RAM wins over open bus", name);
@@ -197,6 +210,10 @@ static void exercise_exhirom(int prefix) {
     check_int("SRAM cart mirror", cart_read(&cart, 0x20, 0x6000), 0x47);
     cpu.open_bus = 0x33;
     check_int("system open bus", cpu_read8(&cpu, 0x00, 0x6000), 0x33);
+    cart.rom[0x405fff] = 0x12;
+    cart.rom[0x406000] = 0x34;
+    check_int("full bank stays in ROM", cpu_read16(&cpu, 0x40, 0x5fff), 0x3412);
+    check_mmio_to_sram(&cpu, 0xa0);
     free(cart.rom);
     free(cart.ram);
     free(file);

@@ -275,6 +275,11 @@ static int is_hw_reg(uint8 bank, uint16 addr) {
     return 0;
 }
 
+/* A word starting at the last MMIO byte has two independent bus targets. */
+static bool cpu_word_leaves_mmio(uint8 bank, uint16 addr) {
+    return addr == 0x5fff && is_hw_reg(bank, addr);
+}
+
 /* Map a 24-bit logical address onto a g_sram offset for cart battery
  * RAM. Returns -1 if (bank, addr) is NOT SRAM. Mirrors snes9x's
  * cart_readLorom and cart_readHirom SRAM mappings so save-data
@@ -481,6 +486,11 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
 }
 
 uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
+    if (cpu_word_leaves_mmio(bank, addr)) {
+        uint8 lo = cpu_read8(cpu, bank, addr);
+        uint8 hi = cpu_read8(cpu, bank, addr + 1);
+        return (uint16)lo | ((uint16)hi << 8);
+    }
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
     int off = cpu_wram_offset(bank, addr);
@@ -655,6 +665,11 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
 }
 
 void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    if (cpu_word_leaves_mmio(bank, addr)) {
+        cpu_write8(cpu, bank, addr, (uint8)v);
+        cpu_write8(cpu, bank, addr + 1, (uint8)(v >> 8));
+        return;
+    }
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
     cpu->open_bus = (uint8)v;
