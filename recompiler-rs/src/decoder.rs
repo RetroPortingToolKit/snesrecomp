@@ -1072,9 +1072,7 @@ pub fn decode_function(
     let mut rts_rounds = 0usize;
     let mut rts_abandoned = false;
     loop {
-        let graph = decode_function_pass(
-            rom, bank, start, entry_m, entry_x, end, env, &rts_gotos,
-        );
+        let graph = decode_function_pass(rom, bank, start, entry_m, entry_x, end, env, &rts_gotos);
         let mut changed = false;
         if !rts_abandoned {
             let found = rts_continuation_targets(&graph, env);
@@ -1685,7 +1683,8 @@ fn decode_function_pass(
                         }
                         if missing_targets.is_empty() || !env.stop_on_unknown_callee_exit {
                             for &target in &missing_targets {
-                                match discovered_callee_exits(env, mapping, target, site_m, site_x) {
+                                match discovered_callee_exits(env, mapping, target, site_m, site_x)
+                                {
                                     Some(found) => return_modes.extend(found),
                                     None => {
                                         return_modes.insert((site_m, site_x));
@@ -1769,9 +1768,7 @@ fn decode_function_pass(
                 insn.dispatch_rts_pop = true;
                 let successors: Vec<DecodeKey> = targets
                     .iter()
-                    .map(|&target| {
-                        DecodeKey::with_stack(target, key.m, key.x, key.p_stack.clone())
-                    })
+                    .map(|&target| DecodeKey::with_stack(target, key.m, key.x, key.p_stack.clone()))
                     .collect();
                 graph.insert(DecodedInsn {
                     key: key.clone(),
@@ -1857,8 +1854,8 @@ fn decode_function_pass(
                 .and_then(|o| rom.get(o..o + 3))
                 .filter(|b| b[0] == 0xAD)
                 .map(|b| u32::from(b[1]) | (u32::from(b[2]) << 8));
-            insn.longjmp_restore = lda
-                .is_some_and(|slot| env.longjmp_slots.is_some_and(|s| s.contains(&slot)));
+            insn.longjmp_restore =
+                lda.is_some_and(|slot| env.longjmp_slots.is_some_and(|s| s.contains(&slot)));
         }
         if insn.mnem == "PHA" {
             if let Some(site) = env
@@ -2037,39 +2034,41 @@ fn decode_function_pass(
                             }
                         }
                     }
-                    let labeled_succ =
-                        if !missing_targets.is_empty() && env.stop_on_unknown_callee_exit {
-                            Vec::new()
-                        } else {
-                            for &target_pc24 in &missing_targets {
-                                match discovered_callee_exits(env, mapping, target_pc24, site_m, site_x) {
-                                    Some(found) => return_modes.extend(found),
-                                    None => {
-                                        return_modes.insert((site_m, site_x));
-                                    }
+                    let labeled_succ = if !missing_targets.is_empty()
+                        && env.stop_on_unknown_callee_exit
+                    {
+                        Vec::new()
+                    } else {
+                        for &target_pc24 in &missing_targets {
+                            match discovered_callee_exits(env, mapping, target_pc24, site_m, site_x)
+                            {
+                                Some(found) => return_modes.extend(found),
+                                None => {
+                                    return_modes.insert((site_m, site_x));
                                 }
                             }
-                            if return_modes.is_empty() && env.callee_exit_discovered.is_none() {
-                                return_modes.insert((site_m, site_x));
-                            }
-                            let mut modes: Vec<_> = return_modes.into_iter().collect();
-                            modes.sort();
-                            let return_pc = (pc + insn.length as u32) & 0xFFFF;
-                            modes
-                                .into_iter()
-                                .map(|(m, x)| {
-                                    (
-                                        DecodeKey::with_stack(
-                                            addr24(bank, return_pc),
-                                            m & 1,
-                                            x & 1,
-                                            key.p_stack.clone(),
-                                        ),
-                                        "fall",
-                                    )
-                                })
-                                .collect()
-                        };
+                        }
+                        if return_modes.is_empty() && env.callee_exit_discovered.is_none() {
+                            return_modes.insert((site_m, site_x));
+                        }
+                        let mut modes: Vec<_> = return_modes.into_iter().collect();
+                        modes.sort();
+                        let return_pc = (pc + insn.length as u32) & 0xFFFF;
+                        modes
+                            .into_iter()
+                            .map(|(m, x)| {
+                                (
+                                    DecodeKey::with_stack(
+                                        addr24(bank, return_pc),
+                                        m & 1,
+                                        x & 1,
+                                        key.p_stack.clone(),
+                                    ),
+                                    "fall",
+                                )
+                            })
+                            .collect()
+                    };
                     let succ: Vec<DecodeKey> = labeled_succ
                         .iter()
                         .map(|(successor, _)| successor.clone())
@@ -2733,7 +2732,10 @@ fn db_holds_across_window(
         let (mut db, mut bytes) = in_states[&key].clone();
         let ins = &d.insn;
         let out = single(&key);
-        let delta = adjusting_tcs.get(&key).copied().or_else(|| local_stack_delta(ins));
+        let delta = adjusting_tcs
+            .get(&key)
+            .copied()
+            .or_else(|| local_stack_delta(ins));
         match (out, delta) {
             (Some(top), Some(delta)) => {
                 if ins.mnem == "PLB" {
@@ -2777,7 +2779,9 @@ fn db_holds_across_window(
             }
         }
     }
-    in_states.get(&c.tcs).is_some_and(|(db, _)| *db == DbValue::AtSave)
+    in_states
+        .get(&c.tcs)
+        .is_some_and(|(db, _)| *db == DbValue::AtSave)
 }
 
 /// The saved-stack restores (`TSC; STA slot ... LDA slot; TCS`) the height
@@ -2969,7 +2973,10 @@ fn saved_stack_restore_candidates(graph: &FunctionDecodeGraph) -> Vec<SavedStack
         let mut stack = vec![start.clone()];
         while let Some(key) = stack.pop() {
             let next: Vec<DecodeKey> = if forward {
-                graph.get(&key).map(|d| d.successors.clone()).unwrap_or_default()
+                graph
+                    .get(&key)
+                    .map(|d| d.successors.clone())
+                    .unwrap_or_default()
             } else {
                 predecessors.get(&key).cloned().unwrap_or_default()
             };
@@ -3013,11 +3020,22 @@ fn saved_stack_restore_candidates(graph: &FunctionDecodeGraph) -> Vec<SavedStack
             let ins = &d.insn;
             let writes_slot = matches!(
                 ins.mnem,
-                "STA" | "STX" | "STY" | "STZ" | "INC" | "DEC" | "ASL" | "LSR" | "ROL"
-                    | "ROR" | "TRB" | "TSB"
+                "STA"
+                    | "STX"
+                    | "STY"
+                    | "STZ"
+                    | "INC"
+                    | "DEC"
+                    | "ASL"
+                    | "LSR"
+                    | "ROL"
+                    | "ROR"
+                    | "TRB"
+                    | "TSB"
             ) && ins.mode == slot.0
                 && (ins.operand & 0xFFFF) == slot.1;
-            stack_relative_store |= ins.mnem == "STA" && matches!(ins.mode, Mode::Stk | Mode::StkIy);
+            stack_relative_store |=
+                ins.mnem == "STA" && matches!(ins.mode, Mode::Stk | Mode::StkIy);
             let moves_base = match slot.0 {
                 Mode::Dp => matches!(ins.mnem, "PLD" | "TCD"),
                 _ => {
@@ -3106,8 +3124,10 @@ fn stack_state_dataflow(
     let Some(entry) = graph.entry.as_ref() else {
         return flow;
     };
-    flow.in_states
-        .insert(entry.clone(), BTreeMap::from([(Some(0), PushedWords::new())]));
+    flow.in_states.insert(
+        entry.clone(),
+        BTreeMap::from([(Some(0), PushedWords::new())]),
+    );
     let mut worklist = vec![entry.clone()];
     while let Some(key) = worklist.pop() {
         let Some(di) = graph.get(&key) else {
@@ -3125,7 +3145,10 @@ fn stack_state_dataflow(
                 .extend(states.keys().copied());
             continue;
         }
-        let delta = adjusting_tcs.get(&key).copied().or_else(|| local_stack_delta(ins));
+        let delta = adjusting_tcs
+            .get(&key)
+            .copied()
+            .or_else(|| local_stack_delta(ins));
         let pushed_value: PushedWord = match ins.mnem {
             "PEA" => Some(BTreeSet::from([(ins.operand & 0xFFFF) as u16])),
             "PHA" if !ins.rts_push_targets.is_empty() => Some(
@@ -3177,7 +3200,10 @@ fn stack_state_dataflow(
                     *word = None;
                 }
             }
-            flow.out_heights.entry(key.clone()).or_default().insert(new_height);
+            flow.out_heights
+                .entry(key.clone())
+                .or_default()
+                .insert(new_height);
             next.push((new_height, new_words, popped));
         }
         for successor in &di.successors {
@@ -3188,7 +3214,10 @@ fn stack_state_dataflow(
             let target = flow.in_states.entry(successor.clone()).or_default();
             let mut changed = false;
             for (height, words, popped) in &next {
-                if popped.as_ref().is_some_and(|values| !values.contains(&selector)) {
+                if popped
+                    .as_ref()
+                    .is_some_and(|values| !values.contains(&selector))
+                {
                     continue;
                 }
                 match target.get_mut(height) {
@@ -3217,8 +3246,11 @@ const OUTER_FRAME_HEIGHT: i32 = -64;
 /// decoder stamped them for). A proven local save/restore of the same slot
 /// takes precedence (proven_stack_restores is consulted first).
 fn longjmp_restore_keys(graph: &FunctionDecodeGraph) -> HashSet<DecodeKey> {
-    let stamped: Vec<&DecodedInsn> =
-        graph.insns().iter().filter(|d| d.insn.longjmp_restore).collect();
+    let stamped: Vec<&DecodedInsn> = graph
+        .insns()
+        .iter()
+        .filter(|d| d.insn.longjmp_restore)
+        .collect();
     if stamped.is_empty() {
         return HashSet::new();
     }
@@ -5404,7 +5436,11 @@ mod tests {
             ..DecodeEnv::default()
         };
         let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &env);
-        let jsl = graph.insns().iter().find(|d| d.insn.addr & 0xFFFF == 0x8004).unwrap();
+        let jsl = graph
+            .insns()
+            .iter()
+            .find(|d| d.insn.addr & 0xFFFF == 0x8004)
+            .unwrap();
         assert_eq!(jsl.insn.callee_stack_args, 2);
         assert_eq!(
             function_return_stack_delta_states(&graph).get(&0x008009),
@@ -6148,7 +6184,15 @@ mod tests {
 
     #[test]
     fn pea_rts_is_a_local_goto() {
-        let graph = decode_function(&pea_continuation_rom(), 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        let graph = decode_function(
+            &pea_continuation_rom(),
+            0,
+            0x8000,
+            1,
+            1,
+            None,
+            &DecodeEnv::default(),
+        );
         let goto = insn_at(&graph, 0x008003);
         assert!(goto.insn.dispatch_rts_pop);
         assert_eq!(goto.insn.dispatch_entries, Some(vec![0x008006]));
@@ -6168,7 +6212,9 @@ mod tests {
         ]);
         let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
         assert!(!insn_at(&graph, 0x008006).insn.dispatch_rts_pop);
-        assert!(function_exit_mx_equation(&graph).1.contains(&NONLOCAL_RETURN_DEPENDENCY));
+        assert!(function_exit_mx_equation(&graph)
+            .1
+            .contains(&NONLOCAL_RETURN_DEPENDENCY));
     }
 
     #[test]
@@ -6204,7 +6250,10 @@ mod tests {
             ..DecodeEnv::default()
         };
         let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &env);
-        assert_eq!(insn_at(&graph, 0x008005).insn.rts_push_targets, vec![0x00800C, 0x00800E]);
+        assert_eq!(
+            insn_at(&graph, 0x008005).insn.rts_push_targets,
+            vec![0x00800C, 0x00800E]
+        );
         let goto = insn_at(&graph, 0x008008);
         assert!(goto.insn.dispatch_rts_pop);
         assert_eq!(goto.insn.dispatch_entries, Some(vec![0x00800C, 0x00800E]));
@@ -6222,14 +6271,11 @@ mod tests {
             0x48, // PHA ; path A: extra word
             0xF4, 0x15, 0x80, // PEA $8015 ; continuation $8016
             0x4C, 0x12, 0x80, // JMP $8012
-            0x00,
-            0xF4, 0x18, 0x80, // $800F: PEA $8018 ; continuation $8019
+            0x00, 0xF4, 0x18, 0x80, // $800F: PEA $8018 ; continuation $8019
             0x60, // $8012: RTS ; joined goto
-            0x00, 0x00, 0x00,
-            0x68, // $8016: PLA
+            0x00, 0x00, 0x00, 0x68, // $8016: PLA
             0x60, // $8017: RTS
-            0x00,
-            0x60, // $8019: RTS
+            0x00, 0x60, // $8019: RTS
         ]);
         let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
         let goto = insn_at(&graph, 0x008012);
@@ -6282,7 +6328,9 @@ mod tests {
             0x6B, // RTL
         ]);
         let plain = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
-        assert!(function_exit_mx_equation(&plain).1.contains(&NONLOCAL_RETURN_DEPENDENCY));
+        assert!(function_exit_mx_equation(&plain)
+            .1
+            .contains(&NONLOCAL_RETURN_DEPENDENCY));
         let slots = HashSet::from([0x0105u32]);
         let env = DecodeEnv {
             longjmp_slots: Some(&slots),

@@ -55,8 +55,10 @@ static void check_data_dir(const char *rom_path, const char *exe_cfg_path) {
     if (!snesrecomp_exe_dir_path("", exe_dir, sizeof(exe_dir)) ||
         !snesrecomp_install_dir_path("rom.cfg", install_cfg, sizeof(install_cfg)))
         fail("could not resolve the executable directory");
-    snprintf(data_parent, sizeof(data_parent), "%slauncher_test_data", exe_dir);
-    snprintf(data, sizeof(data), "%s/nested", data_parent);
+    if (snprintf(data_parent, sizeof(data_parent), "%slauncher_test_data", exe_dir) >= (int)sizeof(data_parent))
+        fail("data directory path too long");
+    if (snprintf(data, sizeof(data), "%s/nested", data_parent) >= (int)sizeof(data))
+        fail("nested data directory path too long");
 
     /* Created when missing, made absolute, ends in a separator. */
     if (!snesrecomp_set_data_dir(data) || !snesrecomp_data_dir())

@@ -28,7 +28,7 @@ pub struct BankEntry {
     pub force_variants: Option<Vec<(u8, u8)>>, // extra (m,x) pairs to force-generate
     pub exit_mx: Option<(u8, u8)>, // callee-exit (m,x) override
     pub inline_skip: Option<i32>, // JSR-inline-param skip bytes
-    pub stack_args: Option<u8>,   // caller stack bytes the callee removes on return
+    pub stack_args: Option<u8>, // caller stack bytes the callee removes on return
     /// cfg `force_host_return:<hex>[,<hex>]` — RTS/RTL SITE addresses (parsed
     /// values, masked 24-bit; emit adds the bank) whose terminal host-returns NORMAL.
     pub force_host_return_sites: BTreeSet<u32>,
@@ -390,10 +390,10 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                 ));
             }
             if tokens.len() == 4 {
-                let valid = tokens[3].strip_prefix("max_master:").map_or(false, |n| {
+                let valid = tokens[3].strip_prefix("max_master:").is_some_and(|n| {
                     !n.is_empty()
                         && n.bytes().all(|b| b.is_ascii_digit())
-                        && n.parse::<u32>().map_or(false, |v| v > 0)
+                        && n.parse::<u32>().is_ok_and(|v| v > 0)
                 });
                 if !valid {
                     return Err(format!(
@@ -985,7 +985,9 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
             }
             let slot = parse_hex(tokens[1])?;
             if slot > 0xffff {
-                return Err(format!("{path}: longjmp_slot needs a 16-bit absolute address"));
+                return Err(format!(
+                    "{path}: longjmp_slot needs a 16-bit absolute address"
+                ));
             }
             if !cfg.longjmp_slots.contains(&slot) {
                 cfg.longjmp_slots.push(slot);
@@ -1366,26 +1368,50 @@ mod tests {
     fn ram_routine_accepts_the_low_ram_mirror() {
         // A routine copied to low WRAM and called through a system bank's
         // $0000-$1FFF mirror (FFMQ's JSL $00:014F stubs).
-        let cfg = parse_bank_cfg("bank = 00
+        let cfg = parse_bank_cfg(
+            "bank = 00
 ram_routine 00014F M0X0 229F96006B
-", "t").unwrap();
+",
+            "t",
+        )
+        .unwrap();
         assert_eq!(cfg.ram_routines[0].pc24, 0x00014F);
-        assert!(parse_bank_cfg("bank = 00
+        assert!(parse_bank_cfg(
+            "bank = 00
 ram_routine 801FFC M1X1 EAEAEA6B
-", "t").is_ok());
+",
+            "t"
+        )
+        .is_ok());
         // Past the 8 KiB mirror, or in a bank with no WRAM mirror: rejected.
-        assert!(parse_bank_cfg("bank = 00
+        assert!(parse_bank_cfg(
+            "bank = 00
 ram_routine 001FFE M1X1 EAEA6B
-", "t").is_err());
-        assert!(parse_bank_cfg("bank = 00
+",
+            "t"
+        )
+        .is_err());
+        assert!(parse_bank_cfg(
+            "bank = 00
 ram_routine 00200 M1X1 6B
-", "t").is_ok());
-        assert!(parse_bank_cfg("bank = 00
+",
+            "t"
+        )
+        .is_ok());
+        assert!(parse_bank_cfg(
+            "bank = 00
 ram_routine 002000 M1X1 6B
-", "t").is_err());
-        assert!(parse_bank_cfg("bank = 00
+",
+            "t"
+        )
+        .is_err());
+        assert!(parse_bank_cfg(
+            "bank = 00
 ram_routine 40014F M1X1 6B
-", "t").is_err());
+",
+            "t"
+        )
+        .is_err());
         assert!(is_wram_pc24(0x7E2000) && is_wram_pc24(0xBF0000) && !is_wram_pc24(0xC00000));
     }
 
@@ -1769,9 +1795,19 @@ mod_hook 9110 A
 
     #[test]
     fn hle_func_accepts_max_master_and_rejects_other_options() {
-        let cfg = parse_bank_cfg("bank = 00\nhle_func 9776 HleTest max_master:2048\n", "t").unwrap();
-        assert_eq!(cfg.hle_func.get(&0x9776).map(String::as_str), Some("HleTest"));
-        for option in ["max_master:0", "max_master:", "max_master:+5", "max_master:2k", "frame:3"] {
+        let cfg =
+            parse_bank_cfg("bank = 00\nhle_func 9776 HleTest max_master:2048\n", "t").unwrap();
+        assert_eq!(
+            cfg.hle_func.get(&0x9776).map(String::as_str),
+            Some("HleTest")
+        );
+        for option in [
+            "max_master:0",
+            "max_master:",
+            "max_master:+5",
+            "max_master:2k",
+            "frame:3",
+        ] {
             let err = parse_bank_cfg(&format!("bank = 00\nhle_func 9776 HleTest {option}\n"), "t")
                 .unwrap_err();
             assert!(err.contains("max_master"), "{option}: {err}");

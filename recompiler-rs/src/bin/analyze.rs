@@ -1353,22 +1353,25 @@ fn solve_exit_equation_sccs_with_candidates(
                     })
             });
             let partial_calls_hold = component.iter().all(|key| {
-                equations[key].partial_calls.iter().all(|(&dependency, used)| {
-                    equation_target(mapping, dependency, &tuple_to_key)
-                        .filter(|target| component.contains(target))
-                        .and_then(|target| values.get(&target).cloned())
-                        .or_else(|| {
-                            known_equation_modes(
-                                mapping,
-                                dependency,
-                                exact,
-                                sets,
-                                &tuple_to_key,
-                                &solved,
-                            )
-                        })
-                        .is_some_and(|modes| &modes == used)
-                })
+                equations[key]
+                    .partial_calls
+                    .iter()
+                    .all(|(&dependency, used)| {
+                        equation_target(mapping, dependency, &tuple_to_key)
+                            .filter(|target| component.contains(target))
+                            .and_then(|target| values.get(&target).cloned())
+                            .or_else(|| {
+                                known_equation_modes(
+                                    mapping,
+                                    dependency,
+                                    exact,
+                                    sets,
+                                    &tuple_to_key,
+                                    &solved,
+                                )
+                            })
+                            .is_some_and(|modes| &modes == used)
+                    })
             });
             if !assumptions_hold || !noreturn_requirements_hold || !partial_calls_hold {
                 candidates.extend(values);
@@ -1431,7 +1434,10 @@ fn solve_exit_equation_sccs_with_candidates(
         loop {
             let mut changed = false;
             for &key in &component {
-                let targets: Vec<_> = mode_adjacency[&key].intersection(&component).copied().collect();
+                let targets: Vec<_> = mode_adjacency[&key]
+                    .intersection(&component)
+                    .copied()
+                    .collect();
                 for target in targets {
                     let target_modes = values[&target].clone();
                     let before = values[&key].len();
@@ -1865,7 +1871,10 @@ fn analyze_certified(
             &active_sets,
         );
         let mut discovered_changed = false;
-        for (key, modes) in recursive_candidates.iter().chain(recursive_solutions.iter()) {
+        for (key, modes) in recursive_candidates
+            .iter()
+            .chain(recursive_solutions.iter())
+        {
             let fact_key = (key.pc24, key.m, key.x);
             let entry = exit_discovered.entry(fact_key).or_default();
             for &mode in modes {
@@ -2369,7 +2378,10 @@ fn main() {
 mod tests {
     use super::*;
 
-    fn issue323_solve(head_bytes: &[u8], tail_bytes: &[u8]) -> (BTreeMap<VariantKey, BTreeSet<(u8, u8)>>, bool) {
+    fn issue323_solve(
+        head_bytes: &[u8],
+        tail_bytes: &[u8],
+    ) -> (BTreeMap<VariantKey, BTreeSet<(u8, u8)>>, bool) {
         let mut rom = vec![0u8; 0x8000];
         rom[..4].copy_from_slice(&[0x20, 0x08, 0x80, 0x60]);
         rom[8..8 + head_bytes.len()].copy_from_slice(head_bytes);
@@ -2379,30 +2391,54 @@ mod tests {
         for pc in [0x8008u32, 0x8010] {
             let mut siblings = BTreeSet::from([0x8000u32, 0x8008, 0x8010]);
             siblings.remove(&pc);
-            let env = DecodeEnv { sibling_entry_pcs: Some(&siblings), ..DecodeEnv::default() };
+            let env = DecodeEnv {
+                sibling_entry_pcs: Some(&siblings),
+                ..DecodeEnv::default()
+            };
             let g = decode_function(&rom, 0, pc, 1, 1, None, &env);
-            if pc == 0x8008 { head_has_boundary = !g.boundary_exits.is_empty(); }
+            if pc == 0x8008 {
+                head_has_boundary = !g.boundary_exits.is_empty();
+            }
             let (local, deps) = function_exit_mx_equation(&g);
-            equations.insert(VariantKey::new(pc, 1, 1), ExitEquation {
-                local_modes: local.into_iter().collect(),
-                dependencies: deps.into_iter().collect(),
-                assumptions: BTreeSet::new(),
-                noreturn_requirements: BTreeSet::new(),
-                partial_calls: BTreeMap::new(),
-            });
+            equations.insert(
+                VariantKey::new(pc, 1, 1),
+                ExitEquation {
+                    local_modes: local.into_iter().collect(),
+                    dependencies: deps.into_iter().collect(),
+                    assumptions: BTreeSet::new(),
+                    noreturn_requirements: BTreeSet::new(),
+                    partial_calls: BTreeMap::new(),
+                },
+            );
         }
-        (solve_exit_equation_sccs(RomMapping::default(), &equations, &HashMap::new(), &HashMap::new()), head_has_boundary)
+        (
+            solve_exit_equation_sccs(
+                RomMapping::default(),
+                &equations,
+                &HashMap::new(),
+                &HashMap::new(),
+            ),
+            head_has_boundary,
+        )
     }
 
     #[test]
     fn issue323_tail_fragment_pull_of_head_push_returns_to_caller() {
         for (name, head, tail) in [
-            ("PHB/PLB", vec![0x8Bu8, 0x4C, 0x10, 0x80], vec![0xABu8, 0x60]),
+            (
+                "PHB/PLB",
+                vec![0x8Bu8, 0x4C, 0x10, 0x80],
+                vec![0xABu8, 0x60],
+            ),
             ("PHX/PLX", vec![0xDA, 0x4C, 0x10, 0x80], vec![0xFA, 0x60]),
             ("PHA/PLA", vec![0x48, 0x4C, 0x10, 0x80], vec![0x68, 0x60]),
         ] {
             let (solved, _) = issue323_solve(&head, &tail);
-            assert_eq!(solved.get(&VariantKey::new(0x8008, 1, 1)), Some(&BTreeSet::from([(1, 1)])), "{name}");
+            assert_eq!(
+                solved.get(&VariantKey::new(0x8008, 1, 1)),
+                Some(&BTreeSet::from([(1, 1)])),
+                "{name}"
+            );
         }
     }
 
@@ -2418,22 +2454,39 @@ mod tests {
         for pc in [0x8008u32, 0x8009] {
             let mut siblings = BTreeSet::from([0x8000u32, 0x8008, 0x8009]);
             siblings.remove(&pc);
-            let env = DecodeEnv { sibling_entry_pcs: Some(&siblings), ..DecodeEnv::default() };
+            let env = DecodeEnv {
+                sibling_entry_pcs: Some(&siblings),
+                ..DecodeEnv::default()
+            };
             let g = decode_function(&rom, 0, pc, 1, 1, None, &env);
             if pc == 0x8008 {
-                assert!(g.boundary_exits.is_empty(), "head must decode through the pull");
+                assert!(
+                    g.boundary_exits.is_empty(),
+                    "head must decode through the pull"
+                );
             }
             let (local, deps) = function_exit_mx_equation(&g);
-            equations.insert(VariantKey::new(pc, 1, 1), ExitEquation {
-                local_modes: local.into_iter().collect(),
-                dependencies: deps.into_iter().collect(),
-                assumptions: BTreeSet::new(),
-                noreturn_requirements: BTreeSet::new(),
-                partial_calls: BTreeMap::new(),
-            });
+            equations.insert(
+                VariantKey::new(pc, 1, 1),
+                ExitEquation {
+                    local_modes: local.into_iter().collect(),
+                    dependencies: deps.into_iter().collect(),
+                    assumptions: BTreeSet::new(),
+                    noreturn_requirements: BTreeSet::new(),
+                    partial_calls: BTreeMap::new(),
+                },
+            );
         }
-        let solved = solve_exit_equation_sccs(RomMapping::default(), &equations, &HashMap::new(), &HashMap::new());
-        assert_eq!(solved.get(&VariantKey::new(0x8008, 1, 1)), Some(&BTreeSet::from([(1, 1)])));
+        let solved = solve_exit_equation_sccs(
+            RomMapping::default(),
+            &equations,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(
+            solved.get(&VariantKey::new(0x8008, 1, 1)),
+            Some(&BTreeSet::from([(1, 1)]))
+        );
     }
 
     #[test]
@@ -2441,7 +2494,10 @@ mod tests {
         // $8008: NOP; JMP $8010 / $8010: RTS — no outstanding push, keep the tail edge.
         let (solved, boundary) = issue323_solve(&[0xEA, 0x4C, 0x10, 0x80], &[0x60]);
         assert!(boundary);
-        assert_eq!(solved.get(&VariantKey::new(0x8008, 1, 1)), Some(&BTreeSet::from([(1, 1)])));
+        assert_eq!(
+            solved.get(&VariantKey::new(0x8008, 1, 1)),
+            Some(&BTreeSet::from([(1, 1)]))
+        );
     }
 
     #[test]
