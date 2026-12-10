@@ -80,6 +80,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   sdd1_destroy(cart->sdd1);
   cart->sdd1 = NULL;
   cart->type = type;
+  cart->exhiromBoard = EXHIROM_BOARD_GENERIC;
   if(cart->rom != NULL) free(cart->rom);
   if(cart->ram != NULL) free(cart->ram);
   cart->rom = malloc(romSize);
@@ -421,7 +422,7 @@ static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val)
 
 static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr) {
   uint8_t canonical = bank & 0x7f;
-  if(cart_is_hirom_sram_window(cart->type, bank, adr) && cart->ramSize > 0) {
+  if(cart_is_hirom_sram_window(cart, bank, adr) && cart->ramSize > 0) {
     // banks 00-3f and 80-bf, adr 6000-7fff
     return cart->ram[(((canonical & 0x3f) << 13) | (adr & 0x1fff)) & (cart->ramSize - 1)];
   }
@@ -436,8 +437,7 @@ static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr) {
 }
 
 static void cart_writeHirom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
-  bank &= 0x7f;
-  if(cart_is_hirom_sram_window(cart->type, bank, adr) && cart->ramSize > 0) {
+  if(cart_is_hirom_sram_window(cart, bank, adr) && cart->ramSize > 0) {
     // banks 00-3f and 80-bf, adr 6000-7fff
     cart->ram[(((bank & 0x3f) << 13) | (adr & 0x1fff)) & (cart->ramSize - 1)] = val;
   }

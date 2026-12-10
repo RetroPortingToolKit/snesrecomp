@@ -214,6 +214,13 @@ static void exercise_exhirom(int prefix) {
     cart.rom[0x406000] = 0x34;
     check_int("full bank stays in ROM", cpu_read16(&cpu, 0x40, 0x5fff), 0x3412);
     check_mmio_to_sram(&cpu, 0xa0);
+    cart.exhiromBoard = EXHIROM_BOARD_LJ3M_01;
+    cart_write(&cart, 0x80, 0x6000, 0x91);
+    check_int("LJ3M upper bank", cpu_read8(&cpu, 0x80, 0x6000), 0x91);
+    cart_write(&cart, 0x20, 0x6000, 0x22);
+    cpu_write8(&cpu, 0x20, 0x6000, 0x23);
+    check_int("LJ3M low bank undriven", cpu_read8(&cpu, 0x20, 0x6000), 0x23);
+    check_int("LJ3M rejected both low bank writes", cart_read(&cart, 0xa0, 0x6000), 0x91);
     free(cart.rom);
     free(cart.ram);
     free(file);

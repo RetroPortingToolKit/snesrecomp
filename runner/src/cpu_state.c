@@ -299,7 +299,7 @@ static int cpu_sram_offset(uint8 bank, uint16 addr) {
         return (int)((addr & 0x1FFF) & (g_sram_size - 1));
     }
     /* HiROM SRAM: banks $00-$3F + $80-$BF, addr $6000-$7FFF. */
-    if (cart_is_hirom_sram_window(cart_type, bank, addr)) {
+    if (cart_is_hirom_sram_window(g_snes ? g_snes->cart : NULL, bank, addr)) {
         return (int)((((bank & 0x3F) << 13) | (addr & 0x1FFF))
                      & (g_sram_size - 1));
     }

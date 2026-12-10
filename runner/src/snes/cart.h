@@ -16,9 +16,16 @@ typedef struct Sdd1 Sdd1;
 
 #include "snes.h"
 
+typedef enum {
+  EXHIROM_BOARD_GENERIC,
+  EXHIROM_BOARD_LJ3M_01
+} ExHiRomBoard;
+
 struct Cart {
   Snes* snes;
   uint8_t type;
+  /* Set by the host after loading when the PCB wiring is known. */
+  ExHiRomBoard exhiromBoard;
 
   uint8_t* rom;
   uint32_t romSize;
@@ -45,12 +52,12 @@ struct Cart {
 #define CART_SDD1 8
 #define CART_EXHIROM 9
 
-/* Plain HiROM boards supported historically include SRAM in all low banks.
- * ExHiROM decodes SRAM only in the upper 32 banks of each system window. */
-static inline bool cart_is_hirom_sram_window(int type, uint8_t bank, uint16_t adr) {
-  uint8_t canonical = bank & 0x7f;
-  return adr >= 0x6000 && adr < 0x8000 && canonical < 0x40 &&
-      (type == CART_HIROM || (type == CART_EXHIROM && canonical >= 0x20));
+static inline bool cart_is_hirom_sram_window(const Cart *cart, uint8_t bank, uint16_t adr) {
+  if (!cart || adr < 0x6000 || adr >= 0x8000 || (bank & 0x40)) return false;
+  if (cart->type == CART_HIROM) return true;
+  if (cart->type != CART_EXHIROM) return false;
+  if (cart->exhiromBoard == EXHIROM_BOARD_LJ3M_01) return bank >= 0x80;
+  return (bank & 0x20) != 0;
 }
 
 static inline bool cart_has_sa1(const Cart *cart) {
