@@ -219,6 +219,14 @@ def _live_operand(insn, ops: List[IROp]) -> List[IROp]:
     return [Read(seg=seg, width=first.width, out=first.out)] + list(ops[1:])
 
 
+def _fetch_latch(rom, insn) -> str:
+    # Fold the instruction fetch into its last byte. Data accesses that
+    # follow still update the latch through the normal bus helpers.
+    pc = (insn.addr + insn.length - 1) & 0xFFFF
+    offset = rom_offset(insn.addr >> 16, pc)
+    return f"cpu->open_bus = 0x{rom[offset]:02X}u; /* last opcode/operand fetch */"
+
+
 def _block_cycle_const(pairs) -> int:
     """Static (gen-time) 65816 CPU-cycle cost of a block's instructions.
 
@@ -1757,6 +1765,8 @@ def emit_function(rom: bytes, bank: int, start: int,
                         f"inlined into synthesized dispatch below */"
                     )
                 continue
+            if not region_paced:
+                lines.append(_fetch_latch(rom, di_insn))
             # Axis-2 step C dynamics: charge runtime-only modifiers (D.l != 0,
             # abs,X/Y and (dp),Y read page-cross) for this instruction before
             # its effect.
@@ -2530,8 +2540,7 @@ def emit_function(rom: bytes, bank: int, start: int,
                 src.append(f'    if ({_guard}) {{ RecompStackPop();')
                 src.append(f'      return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(block_pc24, False)}, '
                            f'0x{block_pc24:06X}u, _entry_s, _hrv); }} /* MMIO remains authoritative LLE */')
-            _fetch_last = rom_offset(bank, (_insn.addr + _insn.length - 1) & 0xFFFF)
-            src.append(f'    cpu->open_bus = 0x{rom[_fetch_last]:02X}u; /* last opcode/operand fetch */')
+            src.append('    ' + _fetch_latch(rom, _insn))
             # Compiled from here on: reported as the interpreter reports each
             # instruction (the bridge's PC hook).
             src.append(f'    cpu_aot_insn_begin(cpu, 0x{block_pc24 & 0xFFFF:04X}u);')
