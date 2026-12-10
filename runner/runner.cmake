@@ -397,6 +397,14 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/snes_other.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/spc.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_semantic_timing.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_render.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_dots.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_hud.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_geometry.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_material.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_clip3d.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx_starfox_clip_attr.c
     # Interpreter-fallback tier (docs/MULTI_TIER.md): LakeSnes core + bridge.
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/interp816.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/tier2_capture.c

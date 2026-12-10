@@ -47,6 +47,11 @@ typedef enum SuperFxEnhancementMode {
   kSuperFxEnhancement_PresentationReplay = 2,
 } SuperFxEnhancementMode;
 
+struct SuperFx;
+/* Shared semantic dispatch is independent of presentation PC hooks. A
+ * provider queues a complete result or leaves the original core untouched. */
+typedef void SuperFxSemanticProvider(struct SuperFx *fx, void *context);
+
 /* Architectural state for the Nintendo GSU/Super FX coprocessor.  This is a
  * correctness-oriented LLE core: callers expose the real register and memory
  * buses and advance it from the shared SNES master-clock timeline. */
@@ -114,6 +119,11 @@ typedef struct SuperFx {
   struct SuperFxPresentationReplay *presentation;
   SuperFxSemanticProgress semantic_progress;
   struct SuperFxSemanticJob *semantic_job;
+  uint8_t *semantic_written; /* private semantic RAM sink only, never streamed */
+  SuperFxSemanticProvider *semantic_provider;
+  void *semantic_context;
+  uint32_t semantic_provider_pc24;
+  bool semantic_unpaced; /* private presentation copy, never authoritative */
 } SuperFx;
 
 /* Private result for one whole semantic job. No reference instructions run
@@ -126,17 +136,29 @@ typedef struct SuperFxSemanticOutput {
 SuperFxSemanticOutput *superfx_semantic_begin(SuperFx *fx);
 void superfx_semantic_store8(SuperFxSemanticOutput *out, uint32_t address,
                             uint8_t value);
+/* Materialize prior buffered accesses privately, without creating a second
+ * output write. A semantic caller must first prove its prologue retires them;
+ * its timing model still starts from the original latched residuals. */
+void superfx_semantic_retire_inputs(SuperFxSemanticOutput *out);
 /* Pack an already composited indexed rectangle into the current target's real
  * planar format. Each supplied pixel is a semantic write, including index0. */
 bool superfx_semantic_pack_indices(SuperFxSemanticOutput *out,
                                   const uint8_t *pixels, size_t pitch,
                                   unsigned width, unsigned height,
                                   unsigned origin_x, unsigned origin_y);
+void superfx_semantic_plot(SuperFxSemanticOutput *out, uint8_t colr,
+                          uint8_t x, uint8_t y);
+uint8_t superfx_semantic_rpix(SuperFxSemanticOutput *out, uint8_t x, uint8_t y);
+/* The prepared core is at STOP after its forward fetch (R15 names that
+ * fetched byte). Completion reuses STOP then its ordinary R15 retirement. */
 bool superfx_semantic_submit(SuperFx *fx, uint64_t before_stop_clocks,
                             uint32_t stop_fetch_clocks);
 void superfx_semantic_decline(SuperFx *fx);
 bool superfx_semantic_pending(const SuperFx *fx);
 bool superfx_semantic_progress_valid(const SuperFxSemanticProgress *progress);
+void superfx_set_semantic_provider(SuperFx *fx, uint32_t pc24,
+                                   SuperFxSemanticProvider *provider,
+                                   void *context);
 
 /* A title may edit only the private RAM supplied to prepare. Returning false
  * declines this task. Complete receives a temporary, read-only replay result,

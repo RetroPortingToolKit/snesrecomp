@@ -47,6 +47,24 @@ static bool semantic_allocate(SuperFx *f) {
   return true;
 }
 
+static void semantic_free(SuperFx *f) {
+  if (!f || !f->semantic_job) return;
+  free(f->semantic_job->ram);
+  free(f->semantic_job->written);
+  free(f->semantic_job);
+  f->semantic_job = NULL;
+  f->semantic_written = NULL;
+}
+
+void superfx_set_semantic_provider(SuperFx *f, uint32_t pc24,
+                                   SuperFxSemanticProvider *provider,
+                                   void *context) {
+  if (!f) return;
+  f->semantic_provider = provider;
+  f->semantic_context = context;
+  f->semantic_provider_pc24 = pc24 & 0xffffffu;
+}
+
 static void semantic_clear(SuperFx *f) {
   memset(&f->semantic_progress, 0, sizeof(f->semantic_progress));
   if (!f->semantic_job) return;
@@ -84,6 +102,7 @@ SuperFxSemanticOutput *superfx_semantic_begin(SuperFx *f) {
   memcpy(job->ram, f->ram, f->ram_size);
   memset(job->written, 0, f->ram_size);
   job->result.ram = job->ram;
+  job->result.semantic_written = job->written;
   job->result.semantic_job = NULL;
   job->result.pc_hooks = NULL;
   job->result.pc_hook_count = job->result.pc_hook_cap = 0;
@@ -228,6 +247,7 @@ void superfx_state_restored(SuperFx *f) {
     f->semantic_job->preparing = false;
     f->semantic_job->result.rom = f->rom;
     f->semantic_job->result.ram = f->semantic_job->ram;
+    f->semantic_job->result.semantic_written = f->semantic_job->written;
     f->semantic_job->result.rom_size = f->rom_size;
     f->semantic_job->result.rom_mask = f->rom_mask;
     f->semantic_job->result.ram_size = f->ram_size;
@@ -350,8 +370,28 @@ static uint8_t gsu_read(SuperFx *f, uint32_t a) {
 }
 
 static void gsu_write(SuperFx *f, uint32_t a, uint8_t v) {
-  if ((a & 0xfe0000u) == 0x700000u)
-    f->ram[a & f->ram_mask] = v;
+  if ((a & 0xfe0000u) == 0x700000u) {
+    const uint32_t at = a & f->ram_mask;
+    f->ram[at] = v;
+    if (f->semantic_written) f->semantic_written[at] = 1;
+  }
+}
+
+void superfx_semantic_retire_inputs(SuperFxSemanticOutput *out) {
+  if (!out || !out->core) return;
+  SuperFx *f = out->core;
+  if (f->ramcl && f->ram_size) {
+    const uint32_t at = (((uint32_t)f->rambr << 16) + f->ramar) & f->ram_mask;
+    /* This input store also retires on the live bus while the job waits.
+     * Marking it in written[] would incorrectly issue it again at STOP. */
+    f->ram[at] = f->ramdr;
+    f->ramcl = 0;
+  }
+  if (f->romcl) {
+    f->romdr = gsu_read(f, ((uint32_t)f->rombr << 16) | rv(f, 14));
+    f->romcl = 0;
+    f->sfr &= (uint16_t)~SFR_R;
+  }
 }
 
 static void sync_rom(SuperFx *f) { if (f->romcl) step_clocks(f, f->romcl); }
@@ -525,6 +565,13 @@ static void plot(SuperFx *f, uint8_t x, uint8_t y) {
   plot_native(f, x, y, plot_color(f, x, y));
 }
 
+void superfx_semantic_plot(SuperFxSemanticOutput *out, uint8_t colr,
+                          uint8_t x, uint8_t y) {
+  if (!out || !out->core) return;
+  out->core->colr = colr;
+  plot(out->core, x, y);
+}
+
 static void enhanced_plot(SuperFx *f, uint16_t x, uint8_t y) {
   if (plot_transparent(f)) return;
   if (x < f->ws_width && y < f->ws_height) {
@@ -549,6 +596,10 @@ static uint8_t rpix(SuperFx *f, uint8_t x, uint8_t y) {
     d |= ((gsu_read(f, a + by) >> x) & 1) << n;
   }
   return d;
+}
+
+uint8_t superfx_semantic_rpix(SuperFxSemanticOutput *out, uint8_t x, uint8_t y) {
+  return out && out->core ? rpix(out->core, x, y) : 0;
 }
 
 static uint8_t enhanced_rpix(SuperFx *f, uint16_t x, uint8_t y) {
@@ -731,6 +782,12 @@ void superfx_hook_redirect(SuperFx *f, uint16_t address) {
 static bool run_semantic_job(SuperFx *f) {
   if (!superfx_semantic_pending(f)) return false;
   SuperFxSemanticProgress *p = &f->semantic_progress;
+  if (f->semantic_unpaced) {
+    /* A private presentation result has no CPU status-read timeline. Retire
+     * the same semantic result without running its replaced instructions. */
+    f->clock_credit = p->before_stop_clocks < (uint64_t)INT64_MAX - 6u
+        ? (int64_t)p->before_stop_clocks + 6 : INT64_MAX;
+  }
   if (p->before_stop_clocks) {
     const uint64_t available = f->clock_credit > 0
         ? (uint64_t)f->clock_credit : 0;
@@ -749,13 +806,28 @@ static bool run_semantic_job(SuperFx *f) {
     if (job->written[i]) f->ram[i] = job->ram[i];
   const uint64_t master = f->master_clock;
   const int64_t credit = f->clock_credit;
+  /* These registers are CPU-owned: no GSU instruction can produce a new
+   * value for them. A pending private result must not restore stale config,
+   * nor resurrect an IRQ that a real CPU status read acknowledged. */
+  const uint8_t bramr=f->bramr, scbr=f->scbr, scmr=f->scmr;
+  const uint8_t cfgr=f->cfgr, clsr=f->clsr;
+  const uint16_t live_irq=f->sfr&SFR_IRQ;
+  const bool irq_pending=f->irq_pending;
   memcpy(&f->r, &job->result.r, kSuperFxCoreStateBytes);
   f->master_clock = master;
   f->clock_credit = credit;
+  f->bramr=bramr;f->scbr=scbr;f->scmr=scmr;f->cfgr=cfgr;f->clsr=clsr;
+  f->sfr=(uint16_t)((f->sfr&~SFR_IRQ)|live_irq);
+  f->irq_pending=irq_pending;
   f->sfr |= SFR_G;
   /* Reuse the actual STOP ownership/IRQ path; do not execute a guest opcode
    * or count its final fetch as interpreted work. */
   instruction(f, 0x00);
+  /* STOP's final forward fetch is already priced, but run_one normally
+   * retires its R15 increment AFTER STOP/job_stop. Preserve both observed
+   * addresses without executing/counting a reference instruction. */
+  f->r[15].data = (uint16_t)(f->r[15].data + 1u);
+  f->r[15].modified = false;
   semantic_clear(f);
   return true;
 }
@@ -763,7 +835,19 @@ static bool run_semantic_job(SuperFx *f) {
 static void run_one(SuperFx *f) {
   if (!(f->sfr & SFR_G)) { step_clocks(f, 6); return; }
   if (run_semantic_job(f)) return;
-  if (f->pc_hook_count && run_pc_hook(f)) { s_superfx_native_hooks++; return; }
+  const uint32_t hook_pc = f->pipeline_pc;
+  if (f->pc_hook_count && run_pc_hook(f)) {
+    if (f->semantic_progress.entry_pc24 == hook_pc)
+      f->semantic_progress.entry_pc24 = 0;
+    s_superfx_native_hooks++;
+    return;
+  }
+#if SNESRECOMP_SUPERFX_TASK_HLE
+  if (f->semantic_provider &&
+      f->pipeline_pc == f->semantic_provider_pc24 &&
+      f->semantic_progress.entry_pc24 == f->pipeline_pc)
+    f->semantic_provider(f, f->semantic_context);
+#endif
   if (superfx_semantic_pending(f)) {
     ++s_superfx_native_hooks;
     (void)run_semantic_job(f);
@@ -804,7 +888,9 @@ static bool render_widescreen_frame(SuperFx *f) {
   clone.ram = work_ram;
   /* Borrowed private cores never own the authoritative pending allocation. */
   clone.semantic_job = NULL;
-  memset(&clone.semantic_progress, 0, sizeof(clone.semantic_progress));
+  clone.semantic_written = NULL;
+  clone.semantic_unpaced = true;
+  if (!semantic_allocate(&clone)) { free(work_ram); return false; }
   clone.ws_pixels = f->ws_pixels;
   clone.ws_valid = f->ws_valid;
   clone.ws_width = f->ws_width;
@@ -870,6 +956,7 @@ static bool render_widescreen_frame(SuperFx *f) {
     fprintf(stderr, "[superfx] widescreen replay exceeded guard\n");
 
   free(work_ram);
+  semantic_free(&clone);
   return complete;
 }
 
@@ -906,7 +993,15 @@ bool superfx_replay_snapshot_with_hooks(const SuperFx *source,
   *result = *source;
   result->ram = private_ram;
   result->semantic_job = NULL;
-  memset(&result->semantic_progress, 0, sizeof(result->semantic_progress));
+  result->semantic_written = NULL;
+  result->semantic_unpaced = true;
+  if (!semantic_allocate(result)) {
+    free(private_hooks);
+#if SNESRECOMP_PRIVATE_REVIEW
+    if (time_replay) host_span(prior_span);
+#endif
+    return false;
+  }
   result->presentation = NULL;
   result->enhancement_mode = kSuperFxEnhancement_None;
   result->ws_render_active = result->ws_replay_pending = result->ws_replay_mode = false;
@@ -917,6 +1012,7 @@ bool superfx_replay_snapshot_with_hooks(const SuperFx *source,
   while ((result->sfr & SFR_G) && guard++ < 20000000)
     run_one(result);
   free(result->pc_hooks);
+  semantic_free(result);
   result->pc_hooks = NULL;
   result->pc_hook_count = result->pc_hook_cap = 0;
 #if SNESRECOMP_PRIVATE_REVIEW
@@ -985,21 +1081,21 @@ void superfx_destroy(SuperFx *f) {
   free(f->ws_task_state);
   free(f->ws_task_ram);
   if (f->presentation) {
+    semantic_free(&f->presentation->clone);
     free(f->presentation->ram);
     free(f->presentation);
   }
   free(f->pc_hooks);
-  if (f->semantic_job) {
-    free(f->semantic_job->ram);
-    free(f->semantic_job->written);
-    free(f->semantic_job);
-  }
+  semantic_free(f);
   free(f);
 }
 void superfx_reset(SuperFx *f) {
   superfx_state_restored(f);
   semantic_clear(f);
   SuperFxSemanticJob *semantic_job = f->semantic_job;
+  SuperFxSemanticProvider *semantic_provider = f->semantic_provider;
+  void *semantic_context = f->semantic_context;
+  uint32_t semantic_provider_pc24 = f->semantic_provider_pc24;
   /* PC hooks are host policy, not GSU state: they survive a reset. */
   struct SuperFxPcHookSlot *pc_hooks = f->pc_hooks;
   uint16_t pc_hook_count = f->pc_hook_count, pc_hook_cap = f->pc_hook_cap;
@@ -1023,6 +1119,9 @@ void superfx_reset(SuperFx *f) {
   f->pipeline_pc=UINT32_MAX;
   f->pc_hooks=pc_hooks; f->pc_hook_count=pc_hook_count; f->pc_hook_cap=pc_hook_cap;
   f->semantic_job = semantic_job;
+  f->semantic_provider = semantic_provider;
+  f->semantic_context = semantic_context;
+  f->semantic_provider_pc24 = semantic_provider_pc24;
 }
 bool superfx_is_running(const SuperFx *f) { return f && (f->sfr & SFR_G) != 0; }
 
@@ -1144,11 +1243,18 @@ void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) {
     SuperFxPresentationReplay *p = f->presentation;
     if (f->enhancement_mode == kSuperFxEnhancement_PresentationReplay && p &&
         p->prepare && p->bank == f->pbr && p->address == rv(f,15)) {
+      semantic_free(&p->clone);
       p->clone = *f;
       memcpy(p->ram, f->ram, f->ram_size);
       p->clone.ram = p->ram;
       p->clone.semantic_job = NULL;
-      memset(&p->clone.semantic_progress, 0, sizeof(p->clone.semantic_progress));
+      p->clone.semantic_written = NULL;
+      p->clone.semantic_unpaced = true;
+      if (!semantic_allocate(&p->clone)) {
+        p->active = p->pending = false;
+        fprintf(stderr, "[superfx] private semantic allocation failed\n");
+        return;
+      }
       p->clone.presentation = NULL;
       p->clone.enhancement_mode = kSuperFxEnhancement_None;
       p->clone.ws_render_active = p->clone.ws_replay_pending = false;
@@ -1189,7 +1295,15 @@ void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) {
 #endif
     }break;
     case 0x3031:f->sfr=(f->sfr&0x00ff)|((uint16_t)v<<8);break;
-    case 0x3033:f->bramr=v&1;break; case 0x3034:f->pbr=v&0x7f;flush_cache(f);break;
+    case 0x3033:f->bramr=v&1;break; case 0x3034:
+      f->pbr=v&0x7f;flush_cache(f);
+      if (superfx_semantic_pending(f)) {
+        /* PBR is also GSU-writable, so preserve an actual CPU write in the
+         * queued result rather than blindly retaining the old live bank. */
+        f->semantic_job->result.pbr=f->pbr;
+        flush_cache(&f->semantic_job->result);
+      }
+      break;
     case 0x3037:f->cfgr=v&0xa0;break; case 0x3038:f->scbr=v;break;
     case 0x3039:f->clsr=v&1;break; case 0x303a:f->scmr=v&0x3f;break;
   }
