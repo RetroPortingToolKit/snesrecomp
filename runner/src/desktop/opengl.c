@@ -612,6 +612,33 @@ static void OpenGLRenderer_EndDraw(void) {
   SDL_GL_SwapWindow(g_window);
 }
 
+#if SNESRECOMP_STANDARD_REVIEW
+unsigned char *OpenGLRenderer_ReadPresented(unsigned *width, unsigned *height) {
+  int w=0,h=0;
+  snesrecomp_sdl_get_drawable_size(g_window,&w,&h);
+  if(!g_context||w<=0||h<=0||(uint64_t)w*h>16000000u)return NULL;
+  SDL_GL_MakeCurrent(g_window,g_context);
+  size_t pitch=(size_t)w*4,bytes=pitch*(size_t)h;
+  unsigned char *rgba=malloc(bytes),*row=malloc(pitch);
+  if(!rgba||!row){free(rgba);free(row);return NULL;}
+  GLint fbo,buffer,pack,alignment,length,rows,pixels;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&fbo);glGetIntegerv(GL_READ_BUFFER,&buffer);
+  glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);glGetIntegerv(GL_PACK_ALIGNMENT,&alignment);
+  glGetIntegerv(GL_PACK_ROW_LENGTH,&length);glGetIntegerv(GL_PACK_SKIP_ROWS,&rows);glGetIntegerv(GL_PACK_SKIP_PIXELS,&pixels);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_FRONT);glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+  glPixelStorei(GL_PACK_ALIGNMENT,1);glPixelStorei(GL_PACK_ROW_LENGTH,0);
+  glPixelStorei(GL_PACK_SKIP_ROWS,0);glPixelStorei(GL_PACK_SKIP_PIXELS,0);
+  glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+  GLenum error=glGetError();
+  glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glReadBuffer(buffer);glBindBuffer(GL_PIXEL_PACK_BUFFER,pack);
+  glPixelStorei(GL_PACK_ALIGNMENT,alignment);glPixelStorei(GL_PACK_ROW_LENGTH,length);
+  glPixelStorei(GL_PACK_SKIP_ROWS,rows);glPixelStorei(GL_PACK_SKIP_PIXELS,pixels);
+  if(error!=GL_NO_ERROR){free(rgba);free(row);return NULL;}
+  for(int y=0;y<h/2;++y){unsigned char *a=rgba+(size_t)y*pitch,*b=rgba+(size_t)(h-1-y)*pitch;
+    memcpy(row,a,pitch);memcpy(a,b,pitch);memcpy(b,row,pitch);}
+  free(row);*width=(unsigned)w;*height=(unsigned)h;return rgba;
+}
+#endif
 static const struct RendererFuncs kOpenGLRendererFuncs = {
   &OpenGLRenderer_Init,
   &OpenGLRenderer_Destroy,

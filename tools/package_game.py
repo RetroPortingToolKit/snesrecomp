@@ -362,7 +362,9 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         raise ValueError("Refusing a quick/debug build tree")
     if bool(profile.get("private_review")) != bool(receipt.get("private_review")):
         raise ValueError("Review profile and executable stamps disagree")
-    if purpose == "release" and profile.get("private_review"):
+    if purpose == "release" and (profile.get("private_review") or profile.get("standard_review") or
+            profile.get("build_purpose", "player") != "player" or
+            cmake_cache(build_dir).get("SNESRECOMP_BUILD_PURPOSE", "player") != "player"):
         raise ValueError("Private native review controls cannot ship in a player release")
     version = (title / "VERSION").read_text().strip()
     if receipt["version"] != version:
@@ -515,7 +517,8 @@ def main():
     variant=args.content_variant or metadata.get('generated_content',{}).get('release_default')
     if not args.package_only:
         metadata = build(args.title, args.rom, args.build_dir, args.cache,
-                         profile="release", engine_path="hle", jobs=args.jobs, cmake=args.cmake,
+                         profile="release", purpose="developer" if args.purpose == "review" else "player",
+                         engine_path="hle", jobs=args.jobs, cmake=args.cmake,
                          metadata_file=args.metadata, content_inputs=args.content_input, content_variant=variant,
                          definitions=("-DSNESRECOMP_GAMEPLAY_CONTROL=OFF",
                                       "-DSNESRECOMP_PRIVATE_REVIEW=" + ("ON" if args.private_review_controls else "OFF")))

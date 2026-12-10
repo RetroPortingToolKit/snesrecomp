@@ -39,6 +39,10 @@ void snesrecomp_opengl_set_hd_observer(void (*observe)(unsigned, unsigned));
 
 /* Capture the next fully composited OpenGL frame to screenshots/*.bmp. */
 void OpenGLRenderer_RequestScreenshot(void);
+#if SNESRECOMP_STANDARD_REVIEW
+/* Allocated top-down RGBA of the complete swapped client; caller frees it. */
+unsigned char *OpenGLRenderer_ReadPresented(unsigned *width, unsigned *height);
+#endif
 
 #ifdef __cplusplus
 }

@@ -68,6 +68,8 @@ uint32_t HeadlessCapture_InputWord(uint32_t frame);
  * Frames must be requested in non-decreasing order. */
 uint16_t HeadlessCapture_Pad(unsigned seat, uint32_t frame);
 bool HeadlessCapture_HasInput(void);
+/* Release the scripted provider; capture/recording configuration is unchanged. */
+void HeadlessCapture_ReleaseInput(void);
 
 /* Exit frame (0 = unset). */
 uint32_t HeadlessCapture_ExitFrame(void);
