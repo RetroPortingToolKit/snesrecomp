@@ -30,13 +30,13 @@ const char *snes_beam_frame_driver_state_identity(void) {
 
 bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) {
   if (!data || size < 8) return false;
-  uint32_t expected_version, version;
-  size_t guest = RtlSnapshotGuestSize(&expected_version);
+  uint32_t version;
+  memcpy(&version, (const uint8_t *)data + 4, sizeof version);
+  size_t guest = RtlSnapshotGuestSizeForVersion(version);
   size_t execution = RtlExecutionStateSize();
   size_t raster = ppu_rasterStateSize();
   size_t extra = sizeof(BeamFrameState) + execution + raster;
-  memcpy(&version, (const uint8_t *)data + 4, sizeof version);
-  if (!guest || guest > SIZE_MAX - extra || version != expected_version ||
+  if (!guest || guest > SIZE_MAX - extra ||
       size != guest + extra) return false;
   BeamFrameState state;
   const uint8_t *chunk = (const uint8_t *)data + guest;

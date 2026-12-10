@@ -15,7 +15,7 @@ bool ppu_rasterStateValid(const void *in,size_t size) {
 }
 bool ppu_rasterStateSave(SaveLoadInfo *s) {s->func(s,&raster,sizeof raster);return true;}
 bool ppu_rasterStateLoad(SaveLoadInfo *s) {s->func(s,&raster,sizeof raster);return true;}
-size_t RtlSnapshotGuestSize(uint32 *version) { *version = 10; return 8; }
+size_t RtlSnapshotGuestSizeForVersion(uint32 version) { return version == 10 ? 8 : 0; }
 static uint64_t wai_done, wai_rise;
 void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai) { *pc=resume; *wai=halted; }
 void snes_beam_frame_driver_get_wai_clocks(uint64_t *d, uint64_t *r) { *d=wai_done; *r=wai_rise; }

@@ -1319,7 +1319,7 @@ bool RtlLoadSnapshot(const char *filename) {
   return ok;
 }
 
-size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
+static size_t rtl_snapshot_guest_layout(uint32 version, size_t *wram_offset_out) {
   size_t offset = SIZE_MAX;
   MemorySli count = {{&memory_sli_func}, NULL, 0, sizeof(uint32)*2, true, false};
   count.locate = g_snes->ram;
@@ -1327,17 +1327,29 @@ size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
   count.locate_offset = &offset;
   RtlApuLock();
   uint32 previous = snes_saveload_get_version();
-  /* snes_saveload normalizes the emulator-only E mirror even when counting.
-   * Preserve it: a preflight query must not change the running machine. */
-  bool e = g_snes->cpu->e;
-  snes_saveload_set_version(RTL_SAV_VERSION);
-  snes_saveload(g_snes, &count.base);
+  /* Older layouts default missing DMA fields. Count through private CPU and
+   * console state so measuring one cannot clear a live request or E flag. */
+  Snes staged = *g_snes;
+  Cpu cpu = *staged.cpu;
+  uint8 mask = staged.cpuDmaRequest ? *staged.cpuDmaRequest : 0;
+  staged.cpu = &cpu;
+  staged.cpuDmaRequest = &mask;
+  snes_saveload_set_version(version);
+  snes_saveload(&staged, &count.base);
   snes_saveload_set_version(previous);
-  g_snes->cpu->e = e;
   RtlApuUnlock();
-  if (version_out) *version_out = RTL_SAV_VERSION;
   if (wram_offset_out) *wram_offset_out = offset;
   return count.error || offset == SIZE_MAX ? 0 : count.position;
+}
+
+size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
+  if (version_out) *version_out = RTL_SAV_VERSION;
+  return rtl_snapshot_guest_layout(RTL_SAV_VERSION, wram_offset_out);
+}
+
+size_t RtlSnapshotGuestSizeForVersion(uint32 version) {
+  if (version != RTL_SAV_VERSION && version != RTL_SAV_VERSION_MIN) return 0;
+  return rtl_snapshot_guest_layout(version, NULL);
 }
 
 size_t RtlSnapshotGuestSize(uint32 *version_out) {

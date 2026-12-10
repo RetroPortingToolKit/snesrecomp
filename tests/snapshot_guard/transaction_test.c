@@ -167,6 +167,22 @@ int main(void) {
         assert(machine.dmaTail == (version == 19 ? 0 : 23));
         assert(machine.dmaMaster == (version == 19 ? 0 : 57));
     }
+    {
+        uint32_t header[2]={RTL_SAV_MAGIC,RTL_SAV_VERSION_MIN};
+        MemorySli out={{&memory_sli_func},snapshot,1024*1024,0,true,false};
+        memory_sli_func(&out.base,header,sizeof(header));
+        snes_saveload_set_version(header[1]); snes_saveload(&machine,&out.base);
+        uint8_t armed=2; machine.cpuDmaRequest=&armed;
+        machine.dmaGrantClock=1400; machine.dmaStartup=12;
+        machine.dmaTail=4; machine.dmaMaster=48;
+        assert(RtlSnapshotGuestSizeForVersion(header[1])==out.position);
+        assert(!RtlLoadSnapshotFromMemory(snapshot,out.position-1));
+        assert(armed==2 && machine.dmaGrantClock==1400 && machine.dmaStartup==12 &&
+               machine.dmaTail==4 && machine.dmaMaster==48);
+        assert(RtlLoadSnapshotFromMemory(snapshot,out.position));
+        assert(!armed && !machine.dmaGrantClock && !machine.dmaMaster);
+        machine.cpuDmaRequest=NULL;
+    }
     const uint32_t unsupported[] = {16, 17, 18, 21, 0x58480001u};
     for (size_t i = 0; i < sizeof unsupported / sizeof *unsupported; i++) {
         memcpy(snapshot + 4, &unsupported[i], sizeof unsupported[i]);
