@@ -1325,6 +1325,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
 #else
   snes_program_sources_begin();
   g_snes = snes_init(g_ram);
+  g_snes->cpuMdr = &g_cpu.open_bus;
   snes_set_master_clock_charge_hook(rtl_snes_charge_master_cycles);
   snes_set_wram_write_log_hook(wlog_addr_note_direct);
   /* The CpuState's WRAM pointer is host state, not simulation state: no reset

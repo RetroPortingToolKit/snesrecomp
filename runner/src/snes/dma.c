@@ -327,6 +327,17 @@ void dma_runDmaTimed(Dma *dma, DmaMasterClockSlotHook slot) {
 uint64_t dma_prof_bytes = 0;
 double dma_prof_ms = 0.0;
 #endif
+/* DMA and HDMA reads drive the CPU's MDR. A later undriven read in the
+ * same transfer observes that byte, including across channel boundaries. */
+static uint8_t dma_latch_read(Dma *dma, uint8_t data) {
+  if (dma->snes->cpuMdr) *dma->snes->cpuMdr = data;
+  return data;
+}
+
+static uint8_t dma_read_a(Dma *dma, uint32_t address) {
+  return dma_latch_read(dma, snes_read(dma->snes, address));
+}
+
 static void dma_transferByte(Dma* dma, uint16_t aAdr, uint8_t aBank, uint8_t bAdr, bool fromB, int channel) {
 #ifdef SNESRECOMP_INTERP_PROFILE
   clock_t _t0 = clock();
@@ -334,13 +345,14 @@ static void dma_transferByte(Dma* dma, uint16_t aAdr, uint8_t aBank, uint8_t bAd
     dma_prof_bytes++; }
 #endif
   if (fromB) {
-    snes_write(dma->snes, (aBank << 16) | aAdr, snes_readBBus(dma->snes, bAdr));
+    uint8_t val = dma_latch_read(dma, snes_readBBus(dma->snes, bAdr));
+    snes_write(dma->snes, (aBank << 16) | aAdr, val);
   } else {
     uint8_t val;
     Cart* cart = dma->snes->cart;
     if (cart && cart->type == CART_SDD1 && cart->sdd1 && channel >= 0 && channel < 8) {
       if (sdd1_dma_active(cart->sdd1, channel)) {
-        val = sdd1_dma_get_byte(cart->sdd1, channel);
+        val = dma_latch_read(dma, sdd1_dma_get_byte(cart->sdd1, channel));
         if (dma_debug_enabled()) {
           static int sdd1_vram_log = 0;
           if (sdd1_vram_log < 30) {
@@ -354,7 +366,7 @@ static void dma_transferByte(Dma* dma, uint16_t aAdr, uint8_t aBank, uint8_t bAd
         return;
       }
     }
-    val = snes_read(dma->snes, (aBank << 16) | aAdr);
+    val = dma_read_a(dma, (aBank << 16) | aAdr);
     if (dma_debug_enabled() && (bAdr == 0x21 || bAdr == 0x22)) {
       static int cgram_dma_log = 0;
       if (cgram_dma_log < 30) {
@@ -412,19 +424,19 @@ static bool dma_hdmaLaterChannelLive(const Dma* dma, int index, bool setup) {
 static uint32_t dma_hdmaLoadDescriptor(Dma* dma, int index, bool setup) {
   DmaChannel* ch = &dma->channel[index];
   uint32_t clocks = 8;
-  ch->repCount = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
+  ch->repCount = dma_read_a(dma, (ch->aBank << 16) | ch->tableAdr++);
   ch->terminated = ch->repCount == 0;
   if (ch->indirect) {
     if (!ch->terminated) {
       clocks += 16;
-      ch->size = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
-      ch->size |= snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8;
+      ch->size = dma_read_a(dma, (ch->aBank << 16) | ch->tableAdr++);
+      ch->size |= dma_read_a(dma, (ch->aBank << 16) | ch->tableAdr++) << 8;
     } else {
       const uint32_t reads = dma_hdmaLaterChannelLive(dma, index, setup) ? 2u : 1u;
-      const uint8_t first = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
+      const uint8_t first = dma_read_a(dma, (ch->aBank << 16) | ch->tableAdr++);
       ch->size = (uint16_t)first << 8;
       if (reads == 2u)
-        ch->size = (snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8) | first;
+        ch->size = (dma_read_a(dma, (ch->aBank << 16) | ch->tableAdr++) << 8) | first;
       clocks += 8 * reads;
     }
   }

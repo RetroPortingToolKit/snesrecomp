@@ -1698,7 +1698,9 @@ uint8_t snes_read(Snes* snes, uint32_t adr) {
       return dma_read(snes->dma, adr); // dma registers
     }
   }
-  // read from cart
+  if (snes->cpuMdr && cart_is_plain_ram_area(snes->cart, bank, adr) &&
+      !(snes->cart->ramSize && cart_is_hirom_sram_window(snes->cart, bank, adr)))
+    return *snes->cpuMdr;
   return cart_read(snes->cart, bank, adr);
 }
 

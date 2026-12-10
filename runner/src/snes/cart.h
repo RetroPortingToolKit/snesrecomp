@@ -52,6 +52,13 @@ struct Cart {
 #define CART_SDD1 8
 #define CART_EXHIROM 9
 
+/* Plain cartridge RAM area. If no SRAM decodes here, the A-bus is undriven. */
+static inline bool cart_is_plain_ram_area(const Cart *cart, uint8_t bank, uint16_t adr) {
+  return cart && (cart->type == CART_LOROM || cart->type == CART_HIROM ||
+                  cart->type == CART_EXHIROM) && !(bank & 0x40) &&
+         adr >= 0x6000 && adr < 0x8000;
+}
+
 static inline bool cart_is_hirom_sram_window(const Cart *cart, uint8_t bank, uint16_t adr) {
   if (!cart || adr < 0x6000 || adr >= 0x8000 || (bank & 0x40)) return false;
   if (cart->type == CART_HIROM) return true;
