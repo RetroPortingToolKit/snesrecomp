@@ -38,6 +38,10 @@ struct Snes {
   /* Host binding to the CPU's memory data register. Outside the saved blob;
    * the owning CPU already saves its latch. Optional for device-only hosts. */
   uint8_t *cpuMdr;
+  uint8_t *cpuDmaRequest;
+  bool guestDmaWrite;
+  void (*grantDma)(Snes *snes);
+  uint64_t dmaGrantClock, dmaStartup, dmaTail, dmaMaster;
 
   // ram data port ($2180-$2183)
   uint32_t ramAdr;
@@ -153,6 +157,7 @@ struct Snes {
   uint16_t divideResult;
 };
 
+void snes_grant_dma(Snes *snes);
 Snes* snes_init(uint8_t *ram);
 void snes_free(Snes* snes);
 void snes_reset(Snes* snes, bool hard);

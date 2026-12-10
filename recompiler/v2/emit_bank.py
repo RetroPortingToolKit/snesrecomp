@@ -343,6 +343,7 @@ def _default_file_header(bank: int) -> str:
 #include <stdio.h>
 #include <stdlib.h>
 
+#define SNESRECOMP_AOT_DMA_CYCLES 1
 #include "cpu_state.h"
 #include "cpu_trace.h"
 #include "common_cpu_infra.h"

@@ -43,6 +43,7 @@
 #include "snes_cycles.h"
 
 CpuState g_cpu;
+uint8 g_cpu_dma_pending;
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
 void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
 
@@ -342,6 +343,14 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
 void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
     cpu_write8(cpu, bank, addr, (uint8)v);
     cpu_write8(cpu, bank, (uint16)(addr + 1), (uint8)(v >> 8));
+}
+/* This harness records bus cycles in RAM. Its MDMAEN write observer checks
+ * the bridge's real edge data; the DMA device itself is not linked here. */
+void cpu_guest_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
+    cpu_write8(cpu, bank, addr, v);
+}
+void cpu_guest_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    cpu_write16(cpu, bank, addr, v);
 }
 void wlog_scope_enter(const char *tag) { (void)tag; }
 void wlog_scope_exit(void) {}

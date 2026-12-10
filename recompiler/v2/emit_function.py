@@ -224,7 +224,11 @@ def _fetch_latch(rom, insn) -> str:
     # follow still update the latch through the normal bus helpers.
     pc = (insn.addr + insn.length - 1) & 0xFFFF
     offset = rom_offset(insn.addr >> 16, pc)
-    return f"cpu->open_bus = 0x{rom[offset]:02X}u; /* last opcode/operand fetch */"
+    # When DMA is pending, the first opcode fetch is a distinct guest bus
+    # cycle. Its value reaches the MDR before DMA owns the bus. A later
+    # operand fetch replaces the DMA latch only for multi-byte instructions.
+    operands = "true" if insn.length > 1 else "false"
+    return f"cpu_aot_fetch(cpu, 0x{insn.addr & 0xffff:04X}u, 0x{rom[offset]:02X}u, {operands});"
 
 
 def _block_cycle_const(pairs) -> int:

@@ -444,7 +444,9 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
     return true;
 }
 
-uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
+uint8 g_cpu_dma_pending;
+
+static uint8 cpu_bus_read_byte(CpuState *cpu, uint8 bank, uint16 addr) {
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
     int off = cpu_wram_offset(bank, addr);
@@ -475,6 +477,12 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
         return cpu->open_bus;
     /* ROM read. RomPtr requires the global g_rom pointer to be live. */
     return cpu_latch_read8(cpu, *RomPtr(((uint32)bank << 16) | addr));
+}
+
+uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
+    uint8 value = cpu_bus_read_byte(cpu, bank, addr);
+    if (g_cpu_dma_pending && g_snes && g_snes->grantDma) g_snes->grantDma(g_snes);
+    return value;
 }
 
 uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
@@ -578,7 +586,7 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
     return cpu_latch_read16(cpu, (uint16)p[0] | ((uint16)p[1] << 8));
 }
 
-void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
+static void cpu_bus_write_byte(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
     cpu->open_bus = v;
@@ -635,7 +643,12 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
 #endif
         return;
     }
-    if (is_hw_reg(bank, addr)) { cpu_pace_cycles(addr); cpu_hw_log(addr, 0, v); WriteReg(addr, v); return; }
+    if (is_hw_reg(bank, addr)) {
+        cpu_pace_cycles(addr);
+        cpu_hw_log(addr, 0, v);
+        WriteReg(addr, v);
+        return;
+    }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX) {
         cart_write(g_snes->cart, bank, addr, v); return;
     }
@@ -654,6 +667,32 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
     int sram = cpu_sram_offset(bank, addr);
     if (sram >= 0) { g_sram[sram] = v; return; }
     /* ROM / unmapped write: drop. */
+}
+
+void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
+    uint8 pending = g_cpu_dma_pending;
+    cpu_bus_write_byte(cpu, bank, addr, v);
+    if (pending && g_snes && g_snes->grantDma) g_snes->grantDma(g_snes);
+}
+
+void cpu_guest_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
+    if (addr != 0x420b || (bank & 0x40) || !g_snes || !g_snes->cpuDmaRequest) {
+        cpu_write8(cpu, bank, addr, v);
+        return;
+    }
+    bool previous = g_snes->guestDmaWrite;
+    g_snes->guestDmaWrite = true;
+    cpu_write8(cpu, bank, addr, v);
+    g_snes->guestDmaWrite = previous;
+}
+
+void cpu_guest_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    if ((addr == 0x420a || addr == 0x420b) && is_hw_reg(bank, addr)) {
+        cpu_guest_write8(cpu, bank, addr, (uint8)v);
+        cpu_guest_write8(cpu, bank, addr + 1, (uint8)(v >> 8));
+        return;
+    }
+    cpu_write16(cpu, bank, addr, v);
 }
 
 void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
