@@ -665,9 +665,9 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
 }
 
 void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
-    if (cpu_word_leaves_mmio(bank, addr)) {
+    if (addr == 0xffff || cpu_word_leaves_mmio(bank, addr)) {
         cpu_write8(cpu, bank, addr, (uint8)v);
-        cpu_write8(cpu, bank, addr + 1, (uint8)(v >> 8));
+        cpu_write8(cpu, bank, (uint16)(addr + 1), (uint8)(v >> 8));
         return;
     }
     if (g_snes && g_snes->cart)

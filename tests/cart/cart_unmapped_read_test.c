@@ -202,6 +202,11 @@ static void exercise_exhirom(int prefix) {
     check_int("low bank second chip", cpu_read8(&cpu, 0, 0x8000), 0x78);
     check_int("high bank first chip", cpu_read8(&cpu, 0x80, 0x8000), 0x21);
     check_int("physical tail mirror", cart_getRomPtr(&cart, 0x60, 0) == cart.rom + 0x400000, 1);
+    cpu.ram[0] = 0xff;
+    uint8 rom_byte = cpu_read8(&cpu, 0x00, 0xffff);
+    cpu_write16(&cpu, 0x00, 0xffff, 0x7241);
+    check_int("wrapped high byte reaches WRAM", cpu.ram[0], 0x72);
+    check_int("low byte remains ROM", cpu_read8(&cpu, 0x00, 0xffff), rom_byte);
     check_int("full bank wraps word", cpu_read16(&cpu, 0x40, 0xffff), 0x4277);
     check_int("preserve WRAM window", cart_getRomPtr(&cart, 0x7e, 0x8000) == NULL, 1);
     check_int("distinct dispatch banks", cpu_dispatch_pc_matches(0x008000, 0x808000), 0);
