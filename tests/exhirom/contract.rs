@@ -129,10 +129,69 @@ fn verify_geometry(banks: usize, board: i32) {
     }
 }
 
+// For partial banks, build the sequence of copy operations that would fill
+// the cartridge image, then walk it backwards to find the original byte.
+// This is the byte-granular counterpart to copying bank IDs in verify_geometry.
+fn verify_partial_tails(board: i32) {
+    let mut copies = Vec::with_capacity(23);
+    let mut sizes = 0;
+    let mut probes = 0;
+    for size in 0x410001usize..0x800000 {
+        if size % BANK == 0 {
+            continue;
+        }
+        sizes += 1;
+        copies.clear();
+        let mut length = size;
+        while length < 0x800000 {
+            let block = 1 << length.trailing_zeros();
+            copies.push((length, block));
+            length += block;
+        }
+        unsafe { begin_rom_geometry(size as u32, board) };
+        let mapping = RomMapping::ExHiRom(size);
+        for logical in [
+            size - 1,
+            size,
+            size + 1,
+            0x7dffff,
+            0x7fffff,
+            0x7fffff - (size - 0x400000),
+        ] {
+            if logical >= 0x800000 {
+                continue;
+            }
+            let mut bank = logical / BANK;
+            let addr = logical % BANK;
+            if bank >= 0x7e {
+                if addr < 0x8000 {
+                    continue; // no cartridge window here
+                }
+                bank -= 0x40; // upper-half window under the WRAM banks
+            }
+            let mut expected = logical;
+            for &(start, block) in copies.iter().rev() {
+                if expected >= start {
+                    expected -= block;
+                }
+            }
+            let runtime = unsafe { runtime_offset(bank as u8, addr as u16) };
+            let analyzer = rom_offset(mapping, bank as u32, addr as u32);
+            assert!(runtime == expected as i32 && analyzer == expected,
+                    "partial size {size:#x} board {board} logical {logical:#x}: C {runtime:#x} Rust {analyzer:#x} expected {expected:#x}");
+            probes += 1;
+        }
+    }
+    println!(
+        "board {board}: {probes} byte-offset probes matched across all {sizes} partial-bank sizes"
+    );
+}
+
 fn main() {
     verify_header_predicates();
     verify_headers();
     for board in [0, 1] {
+        verify_partial_tails(board);
         for banks in 65..=128 {
             verify_geometry(banks, board);
         }
