@@ -56,11 +56,16 @@ static void run(SuperFx *fx) {
   superfx_sync(fx, fx->master_clock + 100000);
 }
 
-typedef struct Sink { SaveLoadInfo base; uint8_t bytes[1024]; int load; } Sink;
+/* Sequential stream: chunks are appended on save and consumed in order on load. */
+typedef struct Sink {
+  SaveLoadInfo base; uint8_t bytes[2 * kRamSize + 4096]; size_t position; int load;
+} Sink;
 static void transfer(SaveLoadInfo *sli, void *data, size_t size) {
   Sink *s = (Sink *)sli;
-  if (size > sizeof(s->bytes)) abort();
-  if (s->load) memcpy(data, s->bytes, size); else memcpy(s->bytes, data, size);
+  if (size > sizeof(s->bytes) - s->position) abort();
+  if (s->load) memcpy(data, s->bytes + s->position, size);
+  else memcpy(s->bytes + s->position, data, size);
+  s->position += size;
 }
 
 int main(void) {
@@ -103,7 +108,7 @@ int main(void) {
 
   /* A save changes nothing; a load of a mid-job state rebuilds the pipeline
    * address so the next hooked instruction still fires. */
-  Sink sink;
+  static Sink sink;
   memset(&sink, 0, sizeof(sink));
   sink.base.func = transfer;
   for (unsigned n = 0; n < 16; ++n) fx->r[n].data = 0;
@@ -120,8 +125,11 @@ int main(void) {
   CHECK(fx->pipeline_pc == before);
   fx->pipeline_pc = UINT32_MAX;          /* as if restored into a fresh core */
   fx->r[1].data ^= 0xffff;               /* make the load visibly replace state */
+  const size_t saved = sink.position;
   sink.load = 1;
+  sink.position = 0;
   superfx_saveload(fx, &sink.base);
+  CHECK(sink.position == saved);
   CHECK(fx->pipeline_pc == 0x000005u);
   superfx_sync(fx, fx->master_clock + 100000);
   CHECK(fired_a == 1);
