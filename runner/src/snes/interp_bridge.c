@@ -4075,18 +4075,32 @@ idle_replay_step_cap:
  */
 extern const char *g_last_recomp_func; /* common_cpu_infra.c */
 
-#define INTERP_SCOPE_NAMES 4096u /* power of two; ~1400 tier sites seen in MMX */
+#define INTERP_SCOPE_NAMES 65536u /* power of two. 4096 was sized for ~1400 tier
+                                  * sites, but generated indirect-dispatch defaults
+                                  * trap far more often than that on larger ROMs (FF6
+                                  * has ~18k interpreter entry points), so the table
+                                  * filled early and every later call walked all 4096
+                                  * slots before reporting a miss. 64k slots (~1.6 MB)
+                                  * hold that working set at load ~0.3. */
 static char s_interp_scope_names[INTERP_SCOPE_NAMES][20];
 static uint32_t s_interp_scope_pc[INTERP_SCOPE_NAMES];
 static uint8_t s_interp_scope_used[INTERP_SCOPE_NAMES];
+static uint32_t s_interp_scope_count;
 
 static const char *interp_scope_name(uint32_t pc24) {
     pc24 &= 0xFFFFFFu;
     uint32_t h = (pc24 * 2654435761u) & (INTERP_SCOPE_NAMES - 1u);
+    /* A full table can never accept another entry, so the probe below can only
+     * ever fail. Answering in O(1) keeps the miss from costing one slot read per
+     * table entry: this is called once per interpreter entry, and an
+     * exact-timing frame takes thousands of those. */
+    if (s_interp_scope_count >= INTERP_SCOPE_NAMES)
+        return "interp@(table full)";
     for (uint32_t probe = 0; probe < INTERP_SCOPE_NAMES; probe++) {
         uint32_t slot = (h + probe) & (INTERP_SCOPE_NAMES - 1u);
         if (!s_interp_scope_used[slot]) {
             s_interp_scope_used[slot] = 1;
+            s_interp_scope_count++;
             s_interp_scope_pc[slot] = pc24;
             snprintf(s_interp_scope_names[slot],
                      sizeof(s_interp_scope_names[slot]),
