@@ -648,29 +648,37 @@ def _cached_segref_addr(seg: SegRef, name: str) -> tuple:
     return [], *_segref_addr_expr(seg)
 
 
+# Effective addresses formed in 24 bits from DB or a pointer/operand bank:
+# a word at bank:$FFFF takes its high byte from (bank+1):$0000. Direct page
+# and stack (bank 0, 16-bit wrap) are deliberately absent.
+_WORD_CARRY_KINDS = frozenset({
+    SegKind.ABS_BANK, SegKind.LONG, SegKind.DP_INDIRECT,
+    SegKind.DP_INDIRECT_LONG, SegKind.DP_INDIRECT_X,
+    SegKind.STACK_REL_INDIRECT_Y,
+})
+
+
+def _word_carries(seg: SegRef) -> bool:
+    """True when a word access through seg can cross into the next bank.
+    A constant unindexed operand crosses only when it is $FFFF."""
+    if seg.kind not in _WORD_CARRY_KINDS:
+        return False
+    if seg.kind in (SegKind.ABS_BANK, SegKind.LONG) and seg.index is None:
+        return (seg.offset & 0xFFFF) == 0xFFFF
+    return True
+
+
 def _emit_read(op: Read) -> List[str]:
     prefix, bank, addr = _cached_segref_addr(op.seg, f"_ptr{op.out.vid}")
-    if prefix and op.width == 2:
-        # The high data byte also carries at xx:FFFF. cpu_read16's generic
-        # API intentionally wraps within a bank, as required by pointer reads.
-        return prefix + [f"uint16 {_v(op.out)};", f"if ({addr} == 0xffff) {{",
-            f"  uint8 _lo = cpu_read8(cpu, {bank}, 0xffff);",
-            f"  {_v(op.out)} = (uint16)(_lo | ((uint16)cpu_read8(cpu, "
-            f"(uint8)({bank} + 1), 0) << 8));", "} else {",
-            f"  {_v(op.out)} = cpu_read16(cpu, {bank}, {addr});", "}"]
+    carry = op.width == 2 and _word_carries(op.seg)
     return prefix + [f"{widths.ctype(op.width)} {_v(op.out)} = "
-            f"{widths.read_fn(op.width)}(cpu, {bank}, {addr});"]
+            f"{widths.read_fn(op.width, carry)}(cpu, {bank}, {addr});"]
 
 
 def _emit_write(op: Write) -> List[str]:
     prefix, bank, addr = _cached_segref_addr(op.seg, "_ptr")
-    line = f"{widths.write_fn(op.width)}(cpu, {bank}, {addr}, {_v(op.src)});"
-    if prefix and op.width == 2:
-        return ["{"] + ["  " + s for s in prefix] + [
-            f"  if ({addr} == 0xffff) {{",
-            f"    cpu_write8(cpu, {bank}, 0xffff, (uint8){_v(op.src)});",
-            f"    cpu_write8(cpu, (uint8)({bank} + 1), 0, (uint8)({_v(op.src)} >> 8));",
-            "  } else {", "    " + line, "  }", "}"]
+    carry = op.width == 2 and _word_carries(op.seg)
+    line = f"{widths.write_fn(op.width, carry)}(cpu, {bank}, {addr}, {_v(op.src)});"
     if prefix:
         return ["{"] + ["  " + s for s in prefix + [line]] + ["}"]
     return [line]
@@ -957,13 +965,14 @@ def _emit_incmem(op: IncMem) -> List[str]:
     result; leave C and V untouched. 65816 hw spec for INC/DEC abs/dp.
     Distinct from ADC/SBC (Alu.ADD/SUB) which DO carry-in and update C/V."""
     bank, addr = _segref_addr_expr(op.seg)
+    carry = op.width == 2 and _word_carries(op.seg)
     delta = "+1" if op.delta == +1 else "-1"
     ctype = widths.ctype(op.width)
     lines = [
         "{",
-        f"  {ctype} _im = {widths.read_fn(op.width)}(cpu, {bank}, {addr});",
+        f"  {ctype} _im = {widths.read_fn(op.width, carry)}(cpu, {bank}, {addr});",
         f"  _im = ({ctype})(_im {delta});",
-        f"  {widths.write_fn(op.width)}(cpu, {bank}, {addr}, _im);",
+        f"  {widths.write_fn(op.width, carry)}(cpu, {bank}, {addr}, _im);",
     ]
     lines.extend(f"  {s}" for s in widths.set_nz_no_p("_im", op.width))
     lines.append("}")
@@ -999,24 +1008,26 @@ def _emit_bittest(op: BitTest) -> List[str]:
 
 def _emit_bitsetmem(op: BitSetMem) -> List[str]:
     bank, addr = _segref_addr_expr(op.seg)
+    carry = op.width == 2 and _word_carries(op.seg)
     ctype = widths.ctype(op.width)
     return [
         "{",
-        f"  {ctype} _m = {widths.read_fn(op.width)}(cpu, {bank}, {addr});",
+        f"  {ctype} _m = {widths.read_fn(op.width, carry)}(cpu, {bank}, {addr});",
         f"  cpu->_flag_Z = ((_m & cpu->A) == 0) ? 1 : 0;",
-        f"  {widths.write_fn(op.width)}(cpu, {bank}, {addr}, ({ctype})(_m | cpu->A));",
+        f"  {widths.write_fn(op.width, carry)}(cpu, {bank}, {addr}, ({ctype})(_m | cpu->A));",
         "}",
     ]
 
 
 def _emit_bitclearmem(op: BitClearMem) -> List[str]:
     bank, addr = _segref_addr_expr(op.seg)
+    carry = op.width == 2 and _word_carries(op.seg)
     ctype = widths.ctype(op.width)
     return [
         "{",
-        f"  {ctype} _m = {widths.read_fn(op.width)}(cpu, {bank}, {addr});",
+        f"  {ctype} _m = {widths.read_fn(op.width, carry)}(cpu, {bank}, {addr});",
         f"  cpu->_flag_Z = ((_m & cpu->A) == 0) ? 1 : 0;",
-        f"  {widths.write_fn(op.width)}(cpu, {bank}, {addr}, ({ctype})(_m & ~cpu->A));",
+        f"  {widths.write_fn(op.width, carry)}(cpu, {bank}, {addr}, ({ctype})(_m & ~cpu->A));",
         "}",
     ]
 
