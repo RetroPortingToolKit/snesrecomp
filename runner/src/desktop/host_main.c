@@ -98,6 +98,8 @@ static void StandardReviewPresented(void);
 #include "presentation_history.h"
 #include "execution_mode.h"
 #include "host_relaunch.h"
+#include "pad_poller.h"
+#include "shader_warmup.h"
 #include "keybinds.h"
 #include "host_report.h"
 #include "post_mortem.h"
@@ -2386,6 +2388,7 @@ static uint32 OverlayFilterGuestInput(uint32 inputs) {
  * reaches HandleInput so a direction held across the close does not stick
  * in the guest afterwards; and every controller event is handled exactly as
  * the main loop handles it. */
+static void PadPollerLatch(void);
 static void PumpOverlayEvents(bool *running, void (*key_down)(int key, int repeat)) {
   SDL_Event event;
   while (SDL_PollEvent(&event)) {
@@ -2405,6 +2408,7 @@ static void PumpOverlayEvents(bool *running, void (*key_down)(int key, int repea
       break;
     }
   }
+  PadPollerLatch();
   /* Both panels consume SNES control bits too (the browser navigates; in
    * rewind A commits and B closes), so a keyboard player's buttons must reach
    * them, from the same physical keys as in the game: keybinds.ini by
@@ -2522,6 +2526,167 @@ static bool PadGesturePressed(PadGesture *g) {
   return pressed;
 }
 
+/* Opt-in controller polling thread: pad_poller.h. SDL3 desktop only (SDL2
+ * documents no thread safety for its joystick update; macOS reads IOKit on the
+ * thread's own run loop). The guest's input is still assembled from events
+ * drained at the top of each frame; only direct state reads use the snapshot. */
+#if SNESRECOMP_SDL3 && !defined(__ANDROID__) && !defined(__APPLE__)
+#define SNESRECOMP_PAD_POLLER 1
+#else
+#define SNESRECOMP_PAD_POLLER 0
+#endif
+static bool g_pad_poller_active;
+static SnesPadPollSnapshot g_pad_latched;   /* main-thread copy, one per drain */
+#if SNESRECOMP_PAD_POLLER
+static SnesPadPollExchange g_pad_exchange;
+static SDL_Thread *g_pad_poller;
+static SDL_AtomicInt g_pad_poller_stop;
+static uint64_t g_pad_poll_count, g_pad_poll_slow, g_pad_poll_max_ns;
+
+static void PadPollerSnapshot(SnesPadPollSnapshot *out) {
+  out->count = 0;
+  int count = 0;
+  SDL_JoystickID *ids = SDL_GetJoysticks(&count);
+  for (int i = 0; ids && i < count && out->count < kSnesPadPollDevices; ++i) {
+    SnesPadPollDevice *d = &out->device[out->count];
+    memset(d, 0, sizeof(*d));
+    d->id = (int32_t)ids[i];
+    SDL_Gamepad *pad = SDL_GetGamepadFromID(ids[i]);
+    if (pad) {
+      d->gamepad = 1;
+      for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b < 32; ++b)
+        if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)b)) d->buttons |= 1u << b;
+      for (int a = 0; a < kSnesPadPollAxes; ++a)
+        d->axes[a] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)a);
+    } else {
+      SDL_Joystick *joy = SDL_GetJoystickFromID(ids[i]);
+      if (!joy) continue;   /* not opened by the host */
+      const int axes = SDL_GetNumJoystickAxes(joy);
+      for (int a = 0; a < axes && a < kSnesPadPollAxes; ++a)
+        d->axes[a] = SDL_GetJoystickAxis(joy, a);
+    }
+    out->count++;
+  }
+  SDL_free(ids);
+}
+
+static int SDLCALL PadPollerMain(void *unused) {
+  (void)unused;
+  while (!SDL_GetAtomicInt(&g_pad_poller_stop)) {
+    const Uint64 start = SDL_GetTicksNS();
+    SDL_UpdateJoysticks();
+    const Uint64 spent = SDL_GetTicksNS() - start;
+    g_pad_poll_count++;
+    if (spent > g_pad_poll_max_ns) g_pad_poll_max_ns = spent;
+    if (spent > 4000000) g_pad_poll_slow++;
+    PadPollerSnapshot(SnesPadPollExchange_Back(&g_pad_exchange));
+    SnesPadPollExchange_Publish(&g_pad_exchange);
+    SDL_DelayNS(2000000);   /* 500 Hz: at least as fresh as once per frame */
+  }
+  return 0;
+}
+#endif
+
+/* Before SDL_Init: the hint must be in place when joysticks start. */
+static void PadPollerConfigure(bool capture_mode) {
+  const bool wanted = SnesHostSwitch(HostGetenv("CONTROLLER_THREAD"), g_config.controller_thread);
+  if (!wanted) return;
+#if SNESRECOMP_PAD_POLLER
+  if (capture_mode) return;
+  SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+  g_pad_poller_active = true;
+#else
+  (void)capture_mode;
+  host_report_breadcrumb("controller thread: not available in this build (SDL3 "
+                         "desktop, not macOS); polling on the main thread");
+#endif
+}
+
+static void PadPollerStart(void) {
+#if SNESRECOMP_PAD_POLLER
+  if (!g_pad_poller_active) return;
+  SnesPadPollExchange_Init(&g_pad_exchange);
+  SDL_SetAtomicInt(&g_pad_poller_stop, 0);
+  g_pad_poller = SDL_CreateThread(PadPollerMain, "snes-pad-poll", NULL);
+  if (!g_pad_poller) {
+    /* Without the thread nothing would update controllers: give it back. */
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "1");
+    g_pad_poller_active = false;
+    host_report_breadcrumb("controller thread: SDL_CreateThread failed (%s); "
+                           "polling on the main thread", SDL_GetError());
+    return;
+  }
+  host_report_breadcrumb("controller thread: on (SDL_UpdateJoysticks at 500 Hz off "
+                         "the main thread)");
+#endif
+}
+
+static void PadPollerStop(void) {
+#if SNESRECOMP_PAD_POLLER
+  if (!g_pad_poller) return;
+  SDL_SetAtomicInt(&g_pad_poller_stop, 1);
+  SDL_WaitThread(g_pad_poller, NULL);
+  g_pad_poller = NULL;
+  host_report_breadcrumb("controller thread: polls=%llu update_max_ms=%.3f updates_over_4ms=%llu",
+      (unsigned long long)g_pad_poll_count, g_pad_poll_max_ns / 1e6,
+      (unsigned long long)g_pad_poll_slow);
+  g_pad_poller_active = false;
+  SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "1");
+#endif
+}
+
+/* After each event drain: every direct read until the next drain sees this. */
+static void PadPollerLatch(void) {
+#if SNESRECOMP_PAD_POLLER
+  if (g_pad_poller_active) g_pad_latched = *SnesPadPollExchange_Latest(&g_pad_exchange);
+#endif
+}
+
+/* A seat's current buttons and first six axes, for the host's own bindings
+ * (title actions, the state-menu chord). Raw joysticks report modifiers. */
+static void SeatPadRead(const GamepadInfo *seat, uint32_t *buttons, int16_t axes[6]) {
+  *buttons = 0;
+  memset(axes, 0, 6 * sizeof(axes[0]));
+  if (seat->joystick_id == (SDL_JoystickID)-1) return;
+  if (g_pad_poller_active) {
+    const SnesPadPollDevice *d = SnesPadPollSnapshot_Find(&g_pad_latched, (int32_t)seat->joystick_id);
+    if (seat->raw_joystick) *buttons = seat->modifiers & 0x7fffu;
+    else if (d) *buttons = d->buttons;
+    if (d) memcpy(axes, d->axes, 6 * sizeof(axes[0]));
+    return;
+  }
+  if (seat->raw_joystick && seat->joystick) {
+    *buttons = seat->modifiers & 0x7fffu;
+#if SNESRECOMP_SDL3
+    const int count = SDL_GetNumJoystickAxes(seat->joystick);
+    for (int a = 0; a < count && a < 6; ++a)
+      axes[a] = SDL_GetJoystickAxis(seat->joystick, a);
+#else
+    const int count = SDL_JoystickNumAxes(seat->joystick);
+    for (int a = 0; a < count && a < 6; ++a)
+      axes[a] = SDL_JoystickGetAxis(seat->joystick, a);
+#endif
+  } else {
+    /* Query the opened device directly. A missing/disconnected handle is
+     * neutral, and the host does not need a second cached axis layout. */
+#if SNESRECOMP_SDL3
+    SDL_Gamepad *pad = SDL_GetGamepadFromID(seat->joystick_id);
+    if (pad) {
+      for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b < 32; ++b)
+        if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)b)) *buttons |= 1u << b;
+      for (int a = 0; a < 6; ++a) axes[a] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)a);
+    }
+#else
+    SDL_GameController *pad = SDL_GameControllerFromInstanceID(seat->joystick_id);
+    if (pad) {
+      for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX && b < 32; ++b)
+        if (SDL_GameControllerGetButton(pad, (SDL_GameControllerButton)b)) *buttons |= 1u << b;
+      for (int a = 0; a < 6; ++a) axes[a] = SDL_GameControllerGetAxis(pad, (SDL_GameControllerAxis)a);
+    }
+#endif
+  }
+}
+
 static uint16_t PollTitleActions(void) {
   static uint16_t previous_quick;
   if (!g_game->input_action_labels || g_game->input_action_count <= 0 ||
@@ -2532,38 +2697,7 @@ static uint16_t PollTitleActions(void) {
   int16_t axes[6] = {0};
   const bool assigned = ConfigHasPlayerSource(0)
       ? g_config.player_src[0] == 2 : g_config.enable_gamepad[0];
-  if (assigned && seat->joystick_id != (SDL_JoystickID)-1) {
-    if (seat->raw_joystick && seat->joystick) {
-      buttons = seat->modifiers & 0x7fffu;
-#if SNESRECOMP_SDL3
-      const int count = SDL_GetNumJoystickAxes(seat->joystick);
-      for (int a = 0; a < count && a < 6; ++a)
-        axes[a] = SDL_GetJoystickAxis(seat->joystick, a);
-#else
-      const int count = SDL_JoystickNumAxes(seat->joystick);
-      for (int a = 0; a < count && a < 6; ++a)
-        axes[a] = SDL_JoystickGetAxis(seat->joystick, a);
-#endif
-    } else {
-      /* Query the opened device directly. A missing/disconnected handle is
-       * neutral, and the host does not need a second cached axis layout. */
-#if SNESRECOMP_SDL3
-      SDL_Gamepad *pad = SDL_GetGamepadFromID(seat->joystick_id);
-      if (pad) {
-        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b < 32; ++b)
-          if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)b)) buttons |= 1u << b;
-        for (int a = 0; a < 6; ++a) axes[a] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)a);
-      }
-#else
-      SDL_GameController *pad = SDL_GameControllerFromInstanceID(seat->joystick_id);
-      if (pad) {
-        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX && b < 32; ++b)
-          if (SDL_GameControllerGetButton(pad, (SDL_GameControllerButton)b)) buttons |= 1u << b;
-        for (int a = 0; a < 6; ++a) axes[a] = SDL_GameControllerGetAxis(pad, (SDL_GameControllerAxis)a);
-      }
-#endif
-    }
-  }
+  if (assigned) SeatPadRead(seat, &buttons, axes);
   const uint8_t *keys = snesrecomp_sdl_get_keyboard_state();
   uint16_t actions = 0;
   for (int i = 0; i < g_game->input_action_count && i < SNES_INPUT_ACTION_COUNT; ++i) {
@@ -2602,38 +2736,7 @@ static void StateMenuPadPoll(void) {
   int16_t axes[6] = {0};
   const bool assigned = ConfigHasPlayerSource(0)
       ? g_config.player_src[0] == 2 : g_config.enable_gamepad[0];
-  if (assigned && seat->joystick_id != (SDL_JoystickID)-1) {
-    if (seat->raw_joystick && seat->joystick) {
-      buttons = seat->modifiers & 0x7fffu;
-#if SNESRECOMP_SDL3
-      const int count = SDL_GetNumJoystickAxes(seat->joystick);
-      for (int a = 0; a < count && a < 6; ++a)
-        axes[a] = SDL_GetJoystickAxis(seat->joystick, a);
-#else
-      const int count = SDL_JoystickNumAxes(seat->joystick);
-      for (int a = 0; a < count && a < 6; ++a)
-        axes[a] = SDL_JoystickGetAxis(seat->joystick, a);
-#endif
-    } else {
-      /* Query the opened device directly. A missing/disconnected handle is
-       * neutral, and the host does not need a second cached axis layout. */
-#if SNESRECOMP_SDL3
-      SDL_Gamepad *pad = SDL_GetGamepadFromID(seat->joystick_id);
-      if (pad) {
-        for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && b < 32; ++b)
-          if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)b)) buttons |= 1u << b;
-        for (int a = 0; a < 6; ++a) axes[a] = SDL_GetGamepadAxis(pad, (SDL_GamepadAxis)a);
-      }
-#else
-      SDL_GameController *pad = SDL_GameControllerFromInstanceID(seat->joystick_id);
-      if (pad) {
-        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX && b < 32; ++b)
-          if (SDL_GameControllerGetButton(pad, (SDL_GameControllerButton)b)) buttons |= 1u << b;
-        for (int a = 0; a < 6; ++a) axes[a] = SDL_GameControllerGetAxis(pad, (SDL_GameControllerAxis)a);
-      }
-#endif
-    }
-  }
+  if (assigned) SeatPadRead(seat, &buttons, axes);
   const bool down = SnesHostPadBindingDown(g_config.state_menu_pad_binding, buttons, axes);
   /* Returning from capture with the chosen chord held must not open a menu.
    * Re-arm only after neutral input, including after a device reassignment. */
@@ -3332,6 +3435,12 @@ static void SetShaderSet(void *ud, int v) {
   if (v < 0 || v >= g_shader_count) v = 0;
   g_config.shader = v ? g_shader_paths[v] : NULL;
   g_config_dirty = true;
+  /* Build the preset now, while the menu is up, so its compile and first
+   * draw land here rather than on whichever frame of play next reconfigured
+   * the presenter (a turbo toggle, a VSync change). The menu's own frames
+   * then preview it. */
+  if (g_config.output_method == kOutputMethod_OpenGL && g_renderer_funcs.Reconfigure)
+    g_renderer_funcs.Reconfigure();
   /* The presenter is chosen at start-up; only OpenGL runs shaders. */
   if (v && g_config.output_method != kOutputMethod_OpenGL)
     snes_osd_push(!g_config.renderer[0] || !strcmp(g_config.renderer, "auto")
@@ -4400,6 +4509,7 @@ static void netplay_poll_events(void *ctx, int *want_soft_exit) {
     if (event.type == SDL_KEYUP)
       HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), false);
   }
+  PadPollerLatch();
 }
 #endif /* SNES_HAS_LOBBY_CLIENT */
 
@@ -5866,6 +5976,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     g_config.audio_samples = kDefaultSamples;
 
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  PadPollerConfigure(capture_mode);
 
   // set up SDL
   SDL_SetMainReady();
@@ -5884,6 +5995,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     printf("Failed to init SDL: %s\n", SDL_GetError());
     return 1;
   }
+  PadPollerStart();
   host_report_breadcrumb("SDL init ok: video=%s audio=%s",
                          SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
@@ -6458,6 +6570,7 @@ error_reading:;
         break;
       }
     }
+    PadPollerLatch();
     if (!running)
       break;
 #if SNESRECOMP_TRACE
@@ -7168,6 +7281,7 @@ error_reading:;
   snesrecomp_sdl_show_cursor(true);
   g_cursor = true;
   SDL_DestroyWindow(window);
+  PadPollerStop();
   SDL_Quit();
   SnesPresentationHistoryClear();
   /* After everything is released -- the audio device, the window, the SRAM
