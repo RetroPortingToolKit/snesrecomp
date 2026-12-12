@@ -677,6 +677,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
     } else if (StringEqualsNoCase(key, "Widescreen")) {
       s_widescreen_seen = true;
       return ParseBool(value, &g_config.widescreen);
+    } else if (StringEqualsNoCase(key, "ShaderWarmup")) {
+      return ParseBool(value, &g_config.shader_warmup);
     } else if (StringEqualsNoCase(key, "Shader")) {
       g_config.shader = *value ? value : NULL;
       return true;
@@ -711,6 +713,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return ParseBool(value, &g_config.retroachievements);
     } else if (StringEqualsNoCase(key, "DisableFrameDelay")) {
       return ParseBool(value, &g_config.disable_frame_delay);
+    } else if (StringEqualsNoCase(key, "ControllerThread")) {
+      return ParseBool(value, &g_config.controller_thread);
     } else if (StringEqualsNoCase(key, "EnableSnes9xOracle")) {
       return ParseBool(value, &g_config.enable_snes9x_oracle);
     } else if (StringEqualsNoCase(key, "SkipLauncher")) {
@@ -826,6 +830,7 @@ static bool ParseOneConfigFile(const char *filename, int depth) {
 
 void ParseConfigFile(const char *filename) {
   g_config.mode7 = SnesHdDefaultSettings();
+  g_config.shader_warmup = true;
   g_config.enable_audio = true;
   g_config.vsync = kSnesVSync_On;
   g_config.coverage_capture = -1;

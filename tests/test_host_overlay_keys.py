@@ -106,6 +106,7 @@ static void snes_rewind_commit(void) { ++commits; rewind_open = false; }
 static void snes_rewind_close(void) { ++closes; rewind_open = false; }
 static __attribute__((unused)) void SnesRa_Idle(void) {}
 static void PollLocalControls(const uint8_t *keys);
+static void PadPollerLatch(void) {}
 static void RewindKeyDown(int key, int repeat);
 '''
 

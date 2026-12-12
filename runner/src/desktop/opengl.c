@@ -45,6 +45,7 @@
 #include "headless_capture.h"
 #include "host_report.h"
 #include "present_shader.h"
+#include "shader_warmup.h"
 #if SNESRECOMP_SDL3
 #define DeleteGlContext SDL_GL_DestroyContext
 #else
@@ -223,10 +224,26 @@ static void LogGlContext(SDL_Window *window) {
       (flags & SDL_WINDOW_INPUT_FOCUS) ? 1u : 0u);
 }
 
-static void LoadShaderFromConfig(void) {
+static double GlSeconds(void) {
+  return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+}
+
+/* glShaderSource with the cache-bust line (shader_warmup.h) after #version. */
+static void GlShaderSource(GLuint shader, const char *code) {
+  const char *bust = SnesShaderCacheBust();
+  const GLint version = (GLint)SnesShaderVersionLineLength(code);
+  const GLchar *parts[3] = { code, bust, code + version };
+  const GLint lengths[3] = { version, (GLint)strlen(bust), (GLint)strlen(code + version) };
+  glShaderSource(shader, 3, parts, lengths);
+}
+
+/* True when the preset changed (loaded, replaced or dropped). *build_ms gets
+ * the time spent creating it. */
+static bool LoadShaderFromConfig(double *build_ms) {
   const char *want = g_config.shader ? g_config.shader : "";
   if (g_shader_resolved && strcmp(want, g_shader_path) == 0)
-    return;
+    return false;
+  const double start = GlSeconds();
   if (g_glsl_shader) {
     GlslShader_Destroy(g_glsl_shader);
     g_glsl_shader = NULL;
@@ -240,6 +257,54 @@ static void LoadShaderFromConfig(void) {
     SnesSlang_Load(want);
   else if (want[0])
     g_glsl_shader = GlslShader_CreateFromFile(want);
+  if (build_ms) *build_ms += (GlSeconds() - start) * 1000.0;
+  return true;
+}
+
+/* Every GPU program the current settings can use is built, then drawn once
+ * off-screen, before the frame that needs it (shader_warmup.h): the base and
+ * flash programs at start-up, the preset whenever it changes, and the HD Mode 7
+ * programs as soon as HD Mode 7 is on -- not on the first Mode 7 frame, which
+ * can arrive in the middle of play. What is drawn here lands in the back buffer
+ * and is cleared before anything is presented. glFinish makes the driver's
+ * deferred work complete now rather than inside the next real frame. */
+static void WarmPrograms(const char *reason, bool base, bool preset, double build_ms) {
+  const double start = GlSeconds();
+  double hd_build_ms = 0;
+  bool hd_new = false;
+  if (g_config.mode7.enabled && !g_hd_tried) {
+    g_hd_gpu = SnesHdGpuCreate();
+    g_hd_tried = true;
+    hd_new = g_hd_gpu != NULL;
+    hd_build_ms = (GlSeconds() - start) * 1000.0;
+  }
+  if (!base && !(preset && g_glsl_shader) && !hd_new) return;
+  const double draw_start = GlSeconds();
+  int width = 0, height = 0;
+  snesrecomp_sdl_get_drawable_size(g_window, &width, &height);
+  if (width <= 0 || height <= 0) width = 256, height = 224;
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, width, height);
+  if (base) {
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_texture.gl_texture);
+    glBindVertexArray(g_VAO);
+    glUseProgram(g_program);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glUseProgram(g_flash_program);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glUseProgram(0);
+  }
+  if (preset && g_glsl_shader) GlslShader_Warm(g_glsl_shader, width, height);
+  const unsigned hd_programs = hd_new ? SnesHdGpuWarm(g_hd_gpu) : 0;
+  glViewport(0, 0, width, height);
+  glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glFinish();
+  host_report_breadcrumb("video warm-up (%s): base=%d preset_passes=%d hd_programs=%u "
+      "build_ms=%.1f hd_build_ms=%.1f draw_ms=%.1f", reason, base ? 2 : 0,
+      preset ? GlslShader_PassCount(g_glsl_shader) : 0, hd_programs,
+      build_ms, hd_build_ms, (GlSeconds() - draw_start) * 1000.0);
 }
 
 static bool OpenGLRenderer_Init(SDL_Window *window) {
@@ -308,8 +373,9 @@ static bool OpenGLRenderer_Init(SDL_Window *window) {
   }
 );
 
+  const double build_start = GlSeconds();
   unsigned int vs = glCreateShader(GL_VERTEX_SHADER);
-  glShaderSource(vs, 1, &vs_code, NULL);
+  GlShaderSource(vs, vs_code);
   glCompileShader(vs);
 
   int success;
@@ -324,7 +390,7 @@ static bool OpenGLRenderer_Init(SDL_Window *window) {
   const GLchar *fs_code = SnesGlPresentFragmentShader();
 
   unsigned int fs = glCreateShader(GL_FRAGMENT_SHADER);
-  glShaderSource(fs, 1, &fs_code, NULL);
+  GlShaderSource(fs, fs_code);
   glCompileShader(fs);
 
   glGetShaderiv(fs, GL_COMPILE_STATUS, &success);
@@ -353,7 +419,7 @@ static bool OpenGLRenderer_Init(SDL_Window *window) {
   }
 );
   unsigned int flash_fs = glCreateShader(GL_FRAGMENT_SHADER);
-  glShaderSource(flash_fs, 1, &flash_fs_code, NULL);
+  GlShaderSource(flash_fs, flash_fs_code);
   glCompileShader(flash_fs);
   glGetShaderiv(flash_fs, GL_COMPILE_STATUS, &success);
   if (!success) {
@@ -370,7 +436,10 @@ static bool OpenGLRenderer_Init(SDL_Window *window) {
     printf("%s\n", infolog);
   }
 
-  LoadShaderFromConfig();
+  double build_ms = (GlSeconds() - build_start) * 1000.0;
+  LoadShaderFromConfig(&build_ms);
+  if (SnesShaderWarmupEnabled(g_config.shader_warmup))
+    WarmPrograms("start-up", true, true, build_ms);
 
   return true;
 }
@@ -381,7 +450,13 @@ static bool OpenGLRenderer_Init(SDL_Window *window) {
 static void OpenGLRenderer_Reconfigure(void) {
   if (g_context) SDL_GL_MakeCurrent(g_window, g_context);
   ApplySwapInterval();
-  LoadShaderFromConfig();
+  double build_ms = 0;
+  const bool preset = LoadShaderFromConfig(&build_ms);
+  /* A preset or HD Mode 7 switched on in a menu is built here, at the switch,
+   * rather than on a later frame of play. Unchanged settings cost nothing. */
+  if (SnesShaderWarmupEnabled(g_config.shader_warmup) &&
+      (preset || (g_config.mode7.enabled && !g_hd_tried)))
+    WarmPrograms("settings change", false, preset, build_ms);
 }
 
 static void OpenGLRenderer_Destroy(void) {

@@ -127,6 +127,15 @@ typedef struct Config {
   // an exactly-60 Hz / vsync-correct display who want the perf.
   bool disable_frame_delay;
 
+  /* [Graphics] ShaderWarmup (default 1): build and draw every GPU program the
+   * presentation settings can use before the frame that needs it; 0 restores
+   * build-on-first-use. SNESRECOMP_SHADER_WARMUP overrides. shader_warmup.h. */
+  bool shader_warmup;
+  /* [General] ControllerThread (default 0): poll controllers on their own
+   * thread (SDL3 desktop builds). SNESRECOMP_CONTROLLER_THREAD overrides.
+   * pad_poller.h. */
+  bool controller_thread;
+
   // Boot straight to the game, skipping the GUI launcher, on subsequent runs.
   // Set from the launcher's dashboard checkbox. Force the launcher back with the
   // --launcher argument or by setting SkipLauncher = 0 in config.ini.
