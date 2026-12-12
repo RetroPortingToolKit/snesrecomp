@@ -1946,7 +1946,19 @@ static void PrepareHdOsd(const SnesHdFrame *hd,int width,int height) {
   }
 }
 
+static void DrawPpuFrameWithPerfImpl(void);
+/* The first completed presentation gets a breadcrumb, so launch-to-first-
+ * frame is one subtraction in any host log (docs/WINDOWS_STARTUP_TIMING.md). */
 static void DrawPpuFrameWithPerf(void) {
+  static bool presented;
+  if (presented) { DrawPpuFrameWithPerfImpl(); return; }
+  const double start = MonotonicSeconds();
+  DrawPpuFrameWithPerfImpl();
+  presented = true;
+  host_report_breadcrumb("video first frame presented: frame=%u present_ms=%.3f",
+                         g_present_frame, (MonotonicSeconds() - start) * 1000.0);
+}
+static void DrawPpuFrameWithPerfImpl(void) {
   FrameTiming *timing_prior = BeginFrameTimingPresent(g_present_frame);
   HostProfileToken profile_start = ProfileStart();
   if (g_game->present_frame) {
