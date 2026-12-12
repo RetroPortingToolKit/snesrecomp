@@ -1517,9 +1517,13 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x40: { // rti imp
       interp816_setFlags(cpu, interp816_pullByte(cpu));
-      cpu->cyclesUsed++; // native mode: 1 extra cycle
       cpu->pc = interp816_pullWord(cpu);
-      cpu->k = interp816_pullByte(cpu);
+      /* Only native mode stacks PB: emulation RTI pulls P, PCL, PCH and
+       * takes 6 cycles (W65C816S datasheet; bsnes). */
+      if(!cpu->e) {
+        cpu->cyclesUsed++; // native mode: 1 extra cycle
+        cpu->k = interp816_pullByte(cpu);
+      }
       break;
     }
     case 0x41: { // eor idx

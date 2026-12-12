@@ -47,9 +47,9 @@ def test_long_x_write_emits_24bit_effective_with_bank_carry():
     # Must emit a 24-bit effective with the bank carry.
     assert '(uint8)(' in src and ' >> 16' in src, src
     assert '0x7e2000' in src or '0x7E2000' in src, src
-    # The cpu_write16 call should reference the carried bank, not 0x7e
-    # directly.
-    assert 'cpu_write16(cpu, (uint8)' in src, src
+    # The word write should reference the carried bank, not 0x7e directly,
+    # and carry its high byte into the next bank at $FFFF.
+    assert 'cpu_write16_carry(cpu, (uint8)' in src, src
 
 
 def test_abs_x_write_emits_24bit_effective_with_bank_carry():
@@ -72,7 +72,7 @@ def test_abs_x_write_emits_24bit_effective_with_bank_carry():
     assert 'cpu_write16(cpu, cpu->DB, (uint16)(0xc800 + cpu->X)' not in src, src
     # 24-bit effective with carry-bearing bank.
     assert 'cpu->DB' in src and '<< 16' in src, src
-    assert 'cpu_write16(cpu, (uint8)' in src, src
+    assert 'cpu_write16_carry(cpu, (uint8)' in src, src
 
 
 def test_non_indexed_abs_keeps_cheap_form():
@@ -110,7 +110,21 @@ def test_long_x_read_emits_24bit_effective_with_bank_carry():
     src = emit_function(rom, bank=0, start=0x8000, entry_m=1, entry_x=1)
 
     assert 'cpu_read16(cpu, 0x7e, (uint16)(0x2000 + cpu->X)' not in src, src
-    assert 'cpu_read16(cpu, (uint8)' in src, src
+    assert 'cpu_read16_carry(cpu, (uint8)' in src, src
+
+
+def test_word_at_bank_end_carries_only_when_it_can():
+    """A 16-bit data-bank word at $FFFF takes its high byte from the next
+    bank (cpu_read16_carry); a constant operand below $FFFF cannot cross and
+    keeps the plain cpu_read16. Found by fuzz/insnfuzz."""
+    # $8000: C2 20 ; REP #$20   $8002: AD FF FF ; LDA $FFFF
+    # $8005: AD FE FF ; LDA $FFFE   $8008: 60 ; RTS
+    rom = make_lorom_bank0({
+        0x8000: bytes([0xC2, 0x20, 0xAD, 0xFF, 0xFF, 0xAD, 0xFE, 0xFF, 0x60]),
+    })
+    src = emit_function(rom, bank=0, start=0x8000, entry_m=1, entry_x=1)
+    assert 'cpu_read16_carry(cpu, cpu->DB, (uint16)(0xffff))' in src, src
+    assert 'cpu_read16(cpu, cpu->DB, (uint16)(0xfffe))' in src, src
 
 
 def test_dp_indirect_long_y_read_carries_pointer_bank():
