@@ -146,7 +146,7 @@ class Em:
         cyc = self._cyc()
         self.probe.append((a.probe, cyc))
         t = self.tmp()
-        self.lines.append("uint8_t %s = spcr_rd(s, &io, %s, %d);" % (t, a.c, cyc))
+        self.lines.append("uint8_t %s = spcr_rd(s, &io, %s, %d); (void)%s;" % (t, a.c, cyc, t))
         return t
 
     def wr(self, a: Addr, val):

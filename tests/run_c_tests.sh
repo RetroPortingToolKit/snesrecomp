@@ -722,6 +722,22 @@ echo "=== SPC700 DIV and ADDW ==="
     -o "$OUT/spc_div_addw_test"
 "$OUT/spc_div_addw_test"
 
+echo "=== SPC700 recompiler against the interpreter ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -Wno-error=unknown-pragmas -Wno-error=comment \
+    -DSNESRECOMP_SPC_RECOMP=1 -DSNESRECOMP_SPC_RECOMP_GEN=1 -DSNESRECOMP_DSP_NATIVE_MIX=1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/spc/spc_recomp_test.c" \
+    "$ROOT/tests/spc/spc_recomp_test_gen.c" \
+    "$ROOT/runner/src/snes/spc_recomp.c" \
+    "$ROOT/runner/src/snes/apu.c" \
+    "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/dsp.c" \
+    "$ROOT/runner/src/execution_mode.c" \
+    "$ROOT/runner/src/snes/dsp_clock.c" \
+    -o "$OUT/spc_recomp_test"
+"$OUT/spc_recomp_test"
+
 echo "=== benchmark helper ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" \
