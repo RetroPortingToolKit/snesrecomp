@@ -37,4 +37,8 @@ def cases():
     # RTS then pops from $0182/$0183, not $0A82/$0A83.
     add(code=[0xFB], m=0, x=0, s=0x0A81, flags='C')
 
+    # RTI in emulation mode pulls P, PCL, PCH only: no PB, 6 cycles.
+    # interp816 always pulled PB and charged the native cycle.
+    add(code=[0x40], e=1, s=0x01F0, pokes=[(0x00, 0x01F1, 0x30),
+        (0x00, 0x01F2, 0x34), (0x00, 0x01F3, 0x92), (0x00, 0x01F4, 0x55)])
     return out
