@@ -1249,6 +1249,19 @@ INTERP_HZ_COLD static void interp_hz_check(const CpuState *cpu, uint32_t pc) {
  * variant interpreted. The hooks are NULL unless the oracle is on. */
 static int s_oracle_interp_only;
 static uint32_t s_oracle_exclude;
+/* SNESRECOMP_FUNCDIFF localisation (snes/aot_funcdiff.c): while an allow
+ * list is set, a call bounces into compiled code only if its variant is on
+ * the list, and every call that could have bounced is reported. */
+static const uint32_t *s_oracle_allow;
+static unsigned s_oracle_allow_n;
+static int s_oracle_allow_on;
+void (*g_interp_bridge_oracle_candidate)(uint32_t key) = 0;
+static int oracle_allowed(uint32_t key) {
+    if (!s_oracle_allow_on) return 1;
+    for (unsigned i = 0; i < s_oracle_allow_n; i++)
+        if (s_oracle_allow[i] == key) return 1;
+    return 0;
+}
 void (*g_interp_bridge_oracle_call)(CpuState *cpu, uint32_t target, uint8_t frame_size) = 0;
 
 /* hle_func PCs, registered by the generated hle_funcs_v2.c of a program that
@@ -4670,8 +4683,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             const int bounce_ok =
                 (!yield_pc || lle_yield_bounce_enabled()) &&
                 !lle_bounce_target_excluded(target) && !s_oracle_interp_only &&
-                !(s_oracle_exclude && s_oracle_exclude == interp_bridge_oracle_key(cpu, target));
+                !(s_oracle_exclude && s_oracle_exclude == interp_bridge_oracle_key(cpu, target)) &&
+                oracle_allowed(interp_bridge_oracle_key(cpu, target));
             const int has_body  = cpu_dispatch_has_entry(cpu, target);
+            if (has_body && g_interp_bridge_oracle_candidate)
+                g_interp_bridge_oracle_candidate(interp_bridge_oracle_key(cpu, target));
             if (bounce_ok && has_body) {
                 /* Paired-call ABI: the interp already pushed the return frame, so
                  * run the target with hrv=frame_size and let its RTS/RTL
@@ -6193,6 +6209,11 @@ void interp_bridge_speculation_restore(const void *in) {
  * source and pre-opcode redirects. */
 void interp_bridge_oracle_interp_only(int on) { s_oracle_interp_only = on; }
 void interp_bridge_oracle_exclude(uint32_t key) { s_oracle_exclude = key; }
+void interp_bridge_oracle_allow(const uint32_t *keys, unsigned n, int on) {
+    s_oracle_allow = keys;
+    s_oracle_allow_n = n;
+    s_oracle_allow_on = on;
+}
 int interp_bridge_oracle_paused(void) { return s_aot_resume_n; }
 
 typedef struct OracleBridgeKeep {
@@ -6249,7 +6270,10 @@ int interp_bridge_oracle_run_call(CpuState *cpu, uint32_t target, uint8_t frame_
     s_irq_next_latch = 0;
     snes_timing_horizon_invalidate();
     if (interpreted) {
-        s_oracle_interp_only = 1;
+        /* 1: every instruction interpreted. 2: the target interpreted, its
+         * calls bounce into compiled bodies as usual (filtered by the allow
+         * list, if one is set). */
+        s_oracle_interp_only = interpreted == 1;
         const int ok = interp_bridge_run(cpu, target);
         s_oracle_interp_only = 0;
         return ok;
