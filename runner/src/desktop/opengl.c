@@ -37,6 +37,7 @@
 #include "types.h"
 #include "util.h"
 #include "glsl_shader.h"
+#include "slang_shader.h"
 #include "blur_borders.h"
 #include "config.h"
 #include "display_aspect.h"
@@ -87,7 +88,7 @@ static void DrawBlurredBorders(const uint32_t *src, int w, int h, int dw, int dh
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 static GlslShader *g_glsl_shader;
-int snesrecomp_opengl_shader_loaded(void) {return g_glsl_shader!=NULL;}
+int snesrecomp_opengl_shader_loaded(void) {return g_glsl_shader!=NULL || SnesSlang_Active();}
 static SnesHdGpu *g_hd_gpu;
 static bool g_hd_tried;
 static uint g_hd_surface_osd;
@@ -230,9 +231,14 @@ static void LoadShaderFromConfig(void) {
     GlslShader_Destroy(g_glsl_shader);
     g_glsl_shader = NULL;
   }
+  SnesSlang_Unload();
   snprintf(g_shader_path, sizeof(g_shader_path), "%s", want);
   g_shader_resolved = true;
-  if (want[0])
+  /* A .slangp preset runs through librashader (slang_shader.c); on any
+   * failure it reports why and the plain picture is drawn. */
+  if (want[0] && SnesSlang_IsPresetPath(want))
+    SnesSlang_Load(want);
+  else if (want[0])
     g_glsl_shader = GlslShader_CreateFromFile(want);
 }
 
@@ -384,6 +390,7 @@ static void OpenGLRenderer_Destroy(void) {
   g_hd_surface_osd = 0;
   if (g_glsl_shader) GlslShader_Destroy(g_glsl_shader);
   g_glsl_shader = NULL; g_shader_resolved = false;
+  SnesSlang_Unload();
   glDeleteTextures(1, &g_texture.gl_texture); memset(&g_texture, 0, sizeof(g_texture));
   glDeleteProgram(g_program); glDeleteProgram(g_flash_program);
   glDeleteVertexArrays(1, &g_VAO);
@@ -551,11 +558,11 @@ static void OpenGLRenderer_EndDraw(void) {
     if (g_hd_gpu && g_hd_surface)
       custom_hd = enhanced = g_hd_surface(g_hd_gpu, g_config.mode7.scale,
           (unsigned)viewport.width, (unsigned)viewport.height,
-          !g_config.linear_filtering && !g_glsl_shader, &hd_image) != 0;
+          !g_config.linear_filtering && !g_glsl_shader && !SnesSlang_Active(), &hd_image) != 0;
     if (!enhanced && g_hd_frame) {
       enhanced = SnesHdGpuRender(g_hd_gpu, g_hd_frame, g_config.mode7.scale,
         (unsigned)viewport.width, (unsigned)viewport.height,
-        !g_config.linear_filtering && !g_glsl_shader, 128u * 1024u * 1024u,
+        !g_config.linear_filtering && !g_glsl_shader && !SnesSlang_Active(), 128u * 1024u * 1024u,
         (const uint32_t *)g_screen_buffer, g_draw_width * 4,
         g_hd_overlay, g_hd_overlay_pitch, &hd_image);
     }
@@ -587,7 +594,11 @@ static void OpenGLRenderer_EndDraw(void) {
     glBindTexture(GL_TEXTURE_2D, image.gl_texture);
   }
 
-  if (g_glsl_shader == NULL) {
+  if (SnesSlang_Active() &&
+      SnesSlang_Render(image.gl_texture, image.width, image.height,
+                       viewport.x, viewport.y, viewport.width, viewport.height)) {
+    /* drawn into the viewport rectangle */
+  } else if (g_glsl_shader == NULL) {
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
     glUseProgram(g_program);
     glUniform1i(glGetUniformLocation(g_program,"exactNearest"),enhanced && !g_config.linear_filtering);

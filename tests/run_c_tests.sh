@@ -32,6 +32,13 @@ echo "=== bounded audio report windows ==="
     -lm -o "$OUT/audio_report_test"
 "$OUT/audio_report_test"
 
+echo "=== slang preset selection and parameters (no GPU, no librashader) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src/desktop" \
+    "$ROOT/tests/host/slang_preset_test.c" "$ROOT/runner/src/desktop/slang_preset.c" \
+    -lm -o "$OUT/slang_preset_test"
+"$OUT/slang_preset_test"
+
 echo "=== launcher ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" -I "$ROOT/external/shared-cores/recomp-mod-core/include" \

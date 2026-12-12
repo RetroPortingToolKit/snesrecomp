@@ -226,6 +226,7 @@ static void RequestScreenshot(void);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
 void OpenGLRenderer_Create(struct RendererFuncs *funcs);
 #include "opengl.h"   /* snesrecomp_opengl_set_vsync */
+#include "slang_shader.h"
 #endif
 
 /* ── Symbols the framework leaves to the host ─────────────────────────────── */
@@ -3241,9 +3242,10 @@ static int SetBlurBordersGet(void *ud) { (void)ud; return g_config.blur_borders;
 static void SetBlurBordersSet(void *ud, int v) { (void)ud; g_config.blur_borders = v != 0; g_config_dirty = true; }
 static int SetBlurBordersDimmed(void *ud) { (void)ud; return 0; }   /* every presenter draws it */
 
-/* "NONE" then every assets/shaders/<name>.glslp beside the exe (the host runs
- * from the exe's folder), sorted by name; paths stay relative so the game
- * folder can move. */
+/* "NONE" then every assets/shaders/<name>.glslp (and .slangp, which run
+ * through librashader: slang_shader.c) beside the exe (the host runs from
+ * the exe's folder), sorted by name; paths stay relative so the game folder
+ * can move. */
 enum { kMaxShaderChoices = 32 };
 static const char *g_shader_labels[kMaxShaderChoices];
 static char g_shader_label_buf[kMaxShaderChoices][40];
@@ -3251,13 +3253,14 @@ static char g_shader_paths[kMaxShaderChoices][96];
 static int g_shader_count;
 
 static void ShaderAdd(const char *file) {
-  size_t n = strlen(file);
+  size_t n = strlen(file), ext = 6;
   if (g_shader_count >= kMaxShaderChoices || n < 6 || n > 60) return;
-  if (strcmp(file + n - 6, ".glslp") != 0 && strcmp(file + n - 6, ".GLSLP") != 0) return;
+  if (n >= 7 && (!strcmp(file + n - 7, ".slangp") || !strcmp(file + n - 7, ".SLANGP"))) ext = 7;
+  else if (strcmp(file + n - 6, ".glslp") != 0 && strcmp(file + n - 6, ".GLSLP") != 0) return;
   int i = g_shader_count++;
   snprintf(g_shader_paths[i], sizeof(g_shader_paths[i]), "assets/shaders/%s", file);
   size_t k = 0;
-  for (; k < n - 6 && k + 1 < sizeof(g_shader_label_buf[i]); k++) {
+  for (; k < n - ext && k + 1 < sizeof(g_shader_label_buf[i]); k++) {
     char c = file[k];
     g_shader_label_buf[i][k] = (c == '_') ? ' ' : (char)((c >= 'a' && c <= 'z') ? c - 32 : c);
   }
@@ -3273,8 +3276,10 @@ static void ShaderScan(void) {
   g_shader_count = 1;
 #ifdef _WIN32
   WIN32_FIND_DATAA fd;
-  HANDLE h = FindFirstFileA("assets\\shaders\\*.glslp", &fd);
-  if (h != INVALID_HANDLE_VALUE) {
+  static const char *const kPatterns[] = {"assets\\shaders\\*.glslp", "assets\\shaders\\*.slangp"};
+  for (size_t pi = 0; pi < sizeof(kPatterns) / sizeof(kPatterns[0]); pi++) {
+    HANDLE h = FindFirstFileA(kPatterns[pi], &fd);
+    if (h == INVALID_HANDLE_VALUE) continue;
     do { if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ShaderAdd(fd.cFileName); }
     while (FindNextFileA(h, &fd));
     FindClose(h);
@@ -3405,6 +3410,9 @@ static void RegisterHostSettings(void) {
     it.get = SetShaderGet; it.set = SetShaderSet; it.choices = g_shader_labels; it.count = g_shader_count;
     it.help = "A PICTURE FILTER: CRT, LCD, SHARP PIXELS OR SMOOTH UPSCALERS. NEEDS OPENGL OUTPUT.";
     snes_settings_menu_add(&it);
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+    SnesSlang_RegisterSettings();   /* live .slangp parameters */
+#endif
   }
   SettingsHeader("AUDIO");
   memset(&it, 0, sizeof(it));

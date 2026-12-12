@@ -26,3 +26,7 @@ CC0-1.0; their original attribution is retained.
 Preset paths and `_passes/` filenames are stable so existing MMX configurations
 continue to work. `_passes/` is hidden by the launcher picker. Users can add
 their own `.glsl` and `.glslp` presets alongside the bundled ones.
+
+RetroArch slang presets (`.slangp`) run through librashader when the host is
+built with `SNESRECOMP_LIBRASHADER=ON`; none are bundled. See
+`docs/SLANG_SHADERS.md`.
