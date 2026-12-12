@@ -56,6 +56,37 @@ bool snes_beam_frame_driver_exact(void);
  * compiled. */
 void snes_beam_frame_driver_set_late_nmi_event(bool on);
 
+/* Native Pace: lag-frame removal, opt-in (docs/NATIVE_PACE.md). When the
+ * field reaches the end of its last visible line (256 clocks before V=225)
+ * with the main loop still running, the beam and the APU stop there while the CPU runs on to its wait, then the NMI
+ * comes; the extra time is not counted. Changes game timing on purpose.
+ *
+ * SNESRECOMP_NATIVE_PACE overrides the host either way ('0' too). Without it,
+ * set_native_pace(true) turns it on unless set_native_pace_replay(true) says an
+ * input replay is running (a recording made without it must replay without
+ * it). Forced off for SA-1, Super FX and Cx4 carts, netplay, an armed rollback
+ * probe, the compiled-code oracle and the frame-quantized APU timeline.
+ * SNESRECOMP_NATIVE_PACE_CAP: the most lines one hold runs (default 262).
+ * SNESRECOMP_NATIVE_PACE_STAT=1: a stderr line per 60 fields. */
+void snes_beam_frame_driver_set_native_pace(bool on);
+void snes_beam_frame_driver_set_native_pace_replay(bool replay);
+/* The port's own "main loop is at its wait" signal, either or both, checked
+ * between slices (at least once a line during a hold):
+ *  - WRAM byte at `wram_offset` ($0000-$1FFFF): (byte & mask) == value.
+ *    mask 0 removes it.
+ *  - the resume PC within [lo, hi] (24-bit). lo > hi, or both 0, removes it.
+ * With a signal declared, a field whose main loop already signals its wait is
+ * never held, so a wait loop that keeps writing (a random-number spin) is
+ * recognised. A quiescent poll or a WAI still ends a hold. */
+void snes_beam_frame_driver_set_native_pace_wait_flag(uint32_t wram_offset, uint8_t mask, uint8_t value);
+void snes_beam_frame_driver_set_native_pace_wait_pc(uint32_t lo, uint32_t hi);
+/* Whether the next field may be held (the settings above, after the forced-off
+ * cases). */
+bool snes_beam_frame_driver_native_pace_active(void);
+
+/* Field-end load (SNESRECOMP_LAGSTAT=1, or a file path): a line per 60 fields
+ * counting the fields that ended with the CPU still running guest code. */
+
 /* Host hooks for the exact rules, all optional: instrumentation and host
  * features, never needed for correctness. */
 typedef struct SnesBeamFrameHooks {
