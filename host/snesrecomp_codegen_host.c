@@ -51,8 +51,8 @@ static char g_cmake[512];
 static char g_build_dir[1100];
 static char g_exe_path[1100];
 static char g_helper_path[1100];
-static char g_cfg_dir[256];
-static char g_out_dir[256];
+static char g_cfg_dir[1024];
+static char g_out_dir[1024];
 static char g_funcs_h[256];
 static char g_cmake_target[256];
 static char g_display[128];
@@ -62,6 +62,19 @@ static int g_ready;
 static int g_relaunch_is_helper;
 static int g_cfg_roots;
 static int g_has_funcs_h;
+/* A content variant built by --companion-build (a randomizer seed, say): its
+ * own ROM identity, cfg directory, generated-code directory and CMake cache
+ * values, all from the environment the caller sets (see
+ * companion_build_variant). Empty = the title's compiled-in defaults. */
+static char g_variant_crc32[16];
+static char g_variant_sha256[80];
+static char g_variant_cmake_args[2048];   /* ';'-separated -D arguments */
+static const char* expected_crc32(void) {
+    return g_variant_crc32[0] ? g_variant_crc32 : g_cfg->expected_crc32;
+}
+static const char* expected_sha256(void) {
+    return g_variant_sha256[0] ? g_variant_sha256 : g_cfg->expected_sha256;
+}
 
 static const char* cfg_or(const char* v, const char* d) {
     return (v && v[0]) ? v : d;
@@ -979,12 +992,12 @@ static int run_generate_win(const char* rom,
     char cmdline[4096];
     char crc_arg[96] = "";
     char sha_arg[160] = "";
-    if (g_cfg->expected_crc32 && g_cfg->expected_crc32[0])
+    if (expected_crc32() && expected_crc32()[0])
         snprintf(crc_arg, sizeof(crc_arg), " --expected-crc32 %s",
-                 g_cfg->expected_crc32);
-    if (g_cfg->expected_sha256 && g_cfg->expected_sha256[0])
+                 expected_crc32());
+    if (expected_sha256() && expected_sha256()[0])
         snprintf(sha_arg, sizeof(sha_arg), " --expected-sha256 %s",
-                 g_cfg->expected_sha256);
+                 expected_sha256());
 
     if (g_has_funcs_h) {
         snprintf(cmdline, sizeof(cmdline),
@@ -1106,13 +1119,13 @@ static int run_generate_posix(const char* rom,
     }
     if (g_cfg_roots)
         argv[argc++] = "--cfg-roots";
-    if (g_cfg->expected_crc32 && g_cfg->expected_crc32[0]) {
+    if (expected_crc32() && expected_crc32()[0]) {
         argv[argc++] = "--expected-crc32";
-        argv[argc++] = (char*)g_cfg->expected_crc32;
+        argv[argc++] = (char*)expected_crc32();
     }
-    if (g_cfg->expected_sha256 && g_cfg->expected_sha256[0]) {
+    if (expected_sha256() && expected_sha256()[0]) {
         argv[argc++] = "--expected-sha256";
-        argv[argc++] = (char*)g_cfg->expected_sha256;
+        argv[argc++] = (char*)expected_sha256();
     }
     argv[argc++] = "--json-progress";
     argv[argc] = NULL;
@@ -1432,8 +1445,9 @@ static int run_cmake_configure_posix(RecompLauncherCPrepareProgressFn on_progres
                   || find_on_path("ninja", ninja, sizeof(ninja));
     char make_program[1500];
     snprintf(make_program, sizeof(make_program), "-DCMAKE_MAKE_PROGRAM=%s", ninja);
-    char* args[12];
+    char* args[24];
     int n = 0;
+    static char variant_copy[2048];
     args[n++] = "-S"; args[n++] = g_project_root;
     args[n++] = "-B"; args[n++] = g_build_dir;
     args[n++] = "-DCMAKE_BUILD_TYPE=Release";
@@ -1441,6 +1455,9 @@ static int run_cmake_configure_posix(RecompLauncherCPrepareProgressFn on_progres
         args[n++] = "-G"; args[n++] = "Ninja";
         if (g_toolchain_root[0]) args[n++] = make_program;
     }
+    snprintf(variant_copy, sizeof(variant_copy), "%s", g_variant_cmake_args);
+    for (char* tok = strtok(variant_copy, ";"); tok && n < 22; tok = strtok(NULL, ";"))
+        args[n++] = tok;
     mkdir_p(g_build_dir);
     step_log_open("cmake configure");
     return run_cmake_posix(args, n, "configure", 0.05f, on_progress, progress_ctx,
@@ -1610,6 +1627,87 @@ static int headless_run_win(const char* cmdline, HeadlessStage* st) {
 }
 #endif
 
+/* Reads a `key = value` identity file (rom_identity.txt format) for the two
+ * digests generate verifies. */
+static int read_identity_digests(const char* path, char* err, size_t cap) {
+    FILE* f = fopen(path, "r");
+    if (!f) {
+        snprintf(err, cap, "The ROM identity file was not found: %s", path);
+        return 0;
+    }
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        char key[64], value[160];
+        if (line[0] == '#' || sscanf(line, " %63[A-Za-z0-9_] = %159s", key, value) != 2)
+            continue;
+        size_t n = strlen(value);
+        if (n >= 2 && value[0] == '"' && value[n - 1] == '"') {
+            memmove(value, value + 1, n - 2);
+            value[n - 2] = '\0';
+        }
+        if (strcmp(key, "expected_crc32") == 0)
+            snprintf(g_variant_crc32, sizeof(g_variant_crc32), "%s", value);
+        else if (strcmp(key, "expected_sha256") == 0)
+            snprintf(g_variant_sha256, sizeof(g_variant_sha256), "%s", value);
+    }
+    fclose(f);
+    if (!g_variant_crc32[0] || !g_variant_sha256[0]) {
+        snprintf(err, cap, "%s names no expected_crc32 and expected_sha256.", path);
+        return 0;
+    }
+    return 1;
+}
+
+/* A content variant (a randomizer seed): the caller generates the variant ROM
+ * itself, writes its identity file and cfg directory, and sets
+ *   SNESRECOMP_ROM_IDENTITY_FILE  digests generate must verify the ROM against
+ *   SNESRECOMP_CFG_DIR            cfg directory to generate with
+ *   SNESRECOMP_GEN_DIR            where the generated C goes
+ *   SNESRECOMP_CMAKE_ARGS         ';'-separated -D values for the configure
+ *   SNESRECOMP_BUILD_DIR          (already honoured) the variant's build tree
+ * The compiled-in identity is never loosened: without these the build is the
+ * title's own, verified against its own digests. Returns 0 with err set when
+ * a named file is missing. */
+static int companion_build_variant(char* err, size_t cap) {
+    const char* id = getenv("SNESRECOMP_ROM_IDENTITY_FILE");
+    const char* cfg = getenv("SNESRECOMP_CFG_DIR");
+    const char* gen = getenv("SNESRECOMP_GEN_DIR");
+    const char* args = getenv("SNESRECOMP_CMAKE_ARGS");
+    if (id && id[0] && !read_identity_digests(id, err, cap)) return 0;
+    if (cfg && cfg[0]) {
+        if (strlen(cfg) >= sizeof(g_cfg_dir)) { snprintf(err, cap, "SNESRECOMP_CFG_DIR is too long."); return 0; }
+        snprintf(g_cfg_dir, sizeof(g_cfg_dir), "%s", cfg);
+    }
+    if (gen && gen[0]) {
+        if (strlen(gen) >= sizeof(g_out_dir)) { snprintf(err, cap, "SNESRECOMP_GEN_DIR is too long."); return 0; }
+        snprintf(g_out_dir, sizeof(g_out_dir), "%s", gen);
+    }
+    if (args && args[0]) {
+        if (strlen(args) >= sizeof(g_variant_cmake_args)) { snprintf(err, cap, "SNESRECOMP_CMAKE_ARGS is too long."); return 0; }
+        snprintf(g_variant_cmake_args, sizeof(g_variant_cmake_args), "%s", args);
+    }
+    return 1;
+}
+
+#if defined(_WIN32)
+/* g_variant_cmake_args as quoted command-line arguments. */
+static void variant_cmake_cmdline(char* out, size_t cap) {
+    out[0] = '\0';
+    size_t used = 0;
+    const char* p = g_variant_cmake_args;
+    while (*p) {
+        const char* e = strchr(p, ';');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n) {
+            int w = snprintf(out + used, cap - used, " \"%.*s\"", (int)n, p);
+            if (w < 0 || (size_t)w >= cap - used) break;
+            used += (size_t)w;
+        }
+        p += n + (e ? 1 : 0);
+    }
+}
+#endif
+
 int snesrecomp_codegen_host_companion_build(const char* display_name,
                                             const char* rom) {
     static RecompLauncherCGameInfo gi;
@@ -1632,6 +1730,10 @@ int snesrecomp_codegen_host_companion_build(const char* display_name,
     }
     if (!rom || !rom[0] || !path_is_file(rom)) {
         fprintf(stderr, "Your ROM was not found: %s\n", rom ? rom : "(none)");
+        return 2;
+    }
+    if (!companion_build_variant(err, sizeof(err))) {
+        fprintf(stderr, "%s\n", err);
         return 2;
     }
     headless_progress(&st, 0.0f, "Checking the build tools…");
@@ -1661,9 +1763,15 @@ int snesrecomp_codegen_host_companion_build(const char* display_name,
     st.base = 0.40f; st.span = 0.05f;
 #if defined(_WIN32)
     char cmake_cache[1400];
-    if (!join_path(cmake_cache, sizeof(cmake_cache), g_build_dir, "CMakeCache.txt") ||
+    /* A variant configures every time: its cache values (which ROM identity,
+     * which generated code) change from one variant to the next in the same
+     * shared build tree, and a reconfigure of a warm tree takes seconds. */
+    if (g_variant_cmake_args[0] ||
+        !join_path(cmake_cache, sizeof(cmake_cache), g_build_dir, "CMakeCache.txt") ||
         !path_is_file(cmake_cache)) {
-        char cmd[4096];
+        char cmd[6144];
+        char extra[2400];
+        variant_cmake_cmdline(extra, sizeof(extra));
         headless_progress(&st, 0.0f, "Preparing the build (first time)…");
         step_log_open("cmake configure");
         /* Zip time is zone-less; files unpacked west of the packer sit in the
@@ -1681,12 +1789,12 @@ int snesrecomp_codegen_host_companion_build(const char* display_name,
         if (have_ninja)
             snprintf(cmd, sizeof(cmd),
                      "\"%s\" -S \"%s\" -B \"%s\" -G Ninja -DCMAKE_MAKE_PROGRAM=\"%s\" "
-                     "-DCMAKE_BUILD_TYPE=Release",
-                     g_cmake, g_project_root, g_build_dir, ninja);
+                     "-DCMAKE_BUILD_TYPE=Release%s",
+                     g_cmake, g_project_root, g_build_dir, ninja, extra);
         else
             snprintf(cmd, sizeof(cmd),
-                     "\"%s\" -S \"%s\" -B \"%s\" -DCMAKE_BUILD_TYPE=Release",
-                     g_cmake, g_project_root, g_build_dir);
+                     "\"%s\" -S \"%s\" -B \"%s\" -DCMAKE_BUILD_TYPE=Release%s",
+                     g_cmake, g_project_root, g_build_dir, extra);
         int rc = headless_run_win(cmd, &st);
         if (rc != 0) {
             step_fail_message(err, sizeof(err), "cmake configure", rc);
@@ -1709,7 +1817,7 @@ int snesrecomp_codegen_host_companion_build(const char* display_name,
         }
     }
 #else
-    if (!build_dir_is_configured() &&
+    if ((g_variant_cmake_args[0] || !build_dir_is_configured()) &&
         !run_cmake_configure_posix(headless_progress, &st, err, sizeof(err))) {
         fprintf(stderr, "%s\n", err);
         return 1;

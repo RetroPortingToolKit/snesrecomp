@@ -188,6 +188,15 @@ typedef struct SnesDesktopHostGame {
   /* Return nonzero while the guest is in a phase whose wall-time debt the
    * pacing clock should PRESERVE (see host_clock.h). Default: never. */
   int (*keep_pacing_debt)(void);
+  /* Return nonzero when the frame just simulated was a guest stall the
+   * player should not sit through: the guest spun on a device with
+   * interrupts off and drew nothing new (FFMQ's song upload). The host does
+   * not present that frame, runs the next one at once instead of waiting
+   * for its wall-clock slot, and trims the audio the stall queued (as after
+   * turbo). Guest state is untouched: the same frames run with the same
+   * inputs. Only consulted in paced real-time play (not netplay, turbo,
+   * capture or unpaced script runs). Default: never. */
+  int (*guest_stall)(void);
 
   /* ── Presenter. All optional; the defaults present the PPU field as is. ── */
 

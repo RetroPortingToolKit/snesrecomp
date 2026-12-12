@@ -2202,7 +2202,12 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu,
       }
       dstz += w, x += mosaic_size, ws_sx += mosaic_size;
       for (; x >= 8; x -= 8)
-        tp = (tp != tp_last) ? tp + 1 : tp_next;
+        /* Swap pages at every crossing, not just the first: a widened
+         * line crosses twice, and staying on the second page's row ran on
+         * into the next tilemap row (the map's left edge drawn as a bar at
+         * the native right edge during FFMQ's mosaic zoom-in, 2026-12-12). */
+        if (tp != tp_last) tp += 1;
+        else tp = tp_next, tp_next = tp_last - 31, tp_last = tp + 31;
       w = mosaic_size;
     } while (dstz_end - dstz != 0);
   }
@@ -2516,7 +2521,12 @@ static void PpuDrawBackground_2bpp_mosaic(Ppu *ppu, PpuPixelPrioBufs *dstbuf, in
       }
       dstz += w, x += mosaic_size;
       for (; x >= 8; x -= 8)
-        tp = (tp != tp_last) ? tp + 1 : tp_next;
+        /* Swap pages at every crossing, not just the first: a widened
+         * line crosses twice, and staying on the second page's row ran on
+         * into the next tilemap row (the map's left edge drawn as a bar at
+         * the native right edge during FFMQ's mosaic zoom-in, 2026-12-12). */
+        if (tp != tp_last) tp += 1;
+        else tp = tp_next, tp_next = tp_last - 31, tp_last = tp + 31;
       w = mosaic_size;
     } while (dstz_end - dstz != 0);
   }

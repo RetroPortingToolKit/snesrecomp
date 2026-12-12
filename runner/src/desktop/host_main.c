@@ -1021,9 +1021,13 @@ static void RendererApply(int choice) {
   else {
     g_config.output_method = kOutputMethod_SDL;
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-    /* Auto selects the shared GPU presenter. Explicit SDL drivers remain
-     * explicit; unavailable desktop GL falls back at initialization. */
-    if (!strcmp(id, "auto") && g_config.mode7.enabled)
+    /* Auto selects the shared GPU presenter, also for a GLSL shader (the
+     * SDL presenter cannot run one, so a shader chosen in a launcher that
+     * has no renderer setting would otherwise do nothing). Explicit SDL
+     * drivers remain explicit; unavailable desktop GL falls back at
+     * initialization. */
+    if (!strcmp(id, "auto") &&
+        (g_config.mode7.enabled || (g_config.shader && g_config.shader[0])))
       g_config.output_method = kOutputMethod_OpenGL;
 #endif
     if (strcmp(id, "auto")) {
@@ -3316,6 +3320,11 @@ static void SetShaderSet(void *ud, int v) {
   if (v < 0 || v >= g_shader_count) v = 0;
   g_config.shader = v ? g_shader_paths[v] : NULL;
   g_config_dirty = true;
+  /* The presenter is chosen at start-up; only OpenGL runs shaders. */
+  if (v && g_config.output_method != kOutputMethod_OpenGL)
+    snes_osd_push(!g_config.renderer[0] || !strcmp(g_config.renderer, "auto")
+                      ? "Shader: restart the game to apply"
+                      : "Shaders need the OpenGL renderer", 4000);
 }
 static int SetVolumeGet(void *ud) { (void)ud; return g_config.volume; }
 static void SetVolumeSet(void *ud, int v) {
@@ -6929,7 +6938,12 @@ error_reading:;
               g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB, g_cpu.P);
     ProfileEnd(kProfileTrace, profile_start);
     RecordFrameTiming(runahead_captured);
-    if (paced_realtime) {
+    /* Only real-time play skips a stall: unpaced and scripted runs keep
+     * presenting every frame, so their frame numbering is unchanged. */
+    bool stalled = paced_realtime && !capture_mode && game->guest_stall &&
+                   game->guest_stall() != 0;
+    RtlAudioSetFastForward(stalled);
+    if (paced_realtime && !stalled) {
       bool keep_debt = game->keep_pacing_debt && game->keep_pacing_debt();
       snes_host_clock_simulation_done_from_start(&video_clock, guest_start,
                                       MonotonicSeconds(), keep_debt,
@@ -6937,7 +6951,7 @@ error_reading:;
     }
     else
       snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
-    if (!g_snes->disableRender &&
+    if (!g_snes->disableRender && !stalled &&
         (!paced_custom || snes_host_clock_presentation_due(&video_clock, MonotonicSeconds()) ||
          (run_frames && frameCtr >= run_frames))) {
       double presented_at = MonotonicSeconds();

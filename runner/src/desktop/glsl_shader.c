@@ -434,6 +434,7 @@ GlslShader *GlslShader_CreateFromFile(const char *filename) {
     0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f,
     0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f
   };
+  glGenVertexArrays(1, &gs->gl_vao);
   glGenBuffers(1, &gs->gl_vbo);
   glBindBuffer(GL_ARRAY_BUFFER, gs->gl_vbo);
   glBufferData(GL_ARRAY_BUFFER, sizeof(kTexCoords), kTexCoords, GL_STATIC_DRAW);
@@ -475,6 +476,7 @@ void GlslShader_Destroy(GlslShader *gs) {
   for (int i = 0; i < 8; i++)
     glDeleteTextures(1, &gs->prev_frame[i].gl_texture);
   glDeleteBuffers(1, &gs->gl_vbo);
+  glDeleteVertexArrays(1, &gs->gl_vao);
   free(gs);
 }
 
@@ -563,8 +565,10 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
   gs->pass[0].width = tex->width;
   gs->pass[0].height = tex->height;
 
-  GLint previous_framebuffer;
+  GLint previous_framebuffer, previous_vao;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_framebuffer);
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previous_vao);
+  glBindVertexArray(gs->gl_vao);
   glBindBuffer(GL_ARRAY_BUFFER, gs->gl_vbo);
 
   for (int pass = 1; pass <= gs->n_pass; pass++) {
@@ -632,6 +636,7 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
   glUseProgram(0);
   glBindTexture(GL_TEXTURE_2D, 0);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
+  glBindVertexArray((GLuint)previous_vao);
 
   // Store the input frame in the prev array, and extract the next one.
   if (gs->max_prev_frame != 0) {
