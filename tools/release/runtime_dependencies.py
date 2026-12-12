@@ -17,7 +17,7 @@ def bundle_windows_runtime(stage: Path, search_dirs, *, compiler: Path) -> None:
     if powershell is None:
         raise RuntimeError("Windows runtime staging requires PowerShell")
     subprocess.run([
-        powershell, "-NoProfile", "-NonInteractive", "-File",
+        powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
         str(Path(__file__).with_name("stage_runtime_dlls.ps1")),
         "-StageDir", str(Path(stage).resolve()),
         "-SearchDirsJson", json.dumps([str(Path(p).resolve()) for p in search_dirs]),
