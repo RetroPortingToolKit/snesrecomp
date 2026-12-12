@@ -14,382 +14,402 @@ that names the variable; each entry says which. "Values" is inferred from the re
 "Read as" is the first read, verbatim. Source line numbers are refreshed on regeneration and
 ignored by `--check`. Shell, PowerShell and CMake reads are not scanned.
 
-360 variables: 360 described, 0 need a description, 2 templated names, 1 unresolved reads.
+380 variables: 380 described, 0 need a description, 2 templated names, 1 unresolved reads.
 
 ## Contents
 
 Line numbers in this file (read a range to get one entry).
-- line 392: **Runtime (229)**
-  - line 396: `APPIMAGE`
-  - line 405: `HOME`
-  - line 413: `LOCALAPPDATA`
-  - line 422: `RNET_RB_SNAP_DEPTH`
-  - line 431: `SNESRECOMP_AOTBLK`
-  - line 440: `SNESRECOMP_AOT_PROF`
-  - line 449: `SNESRECOMP_AOT_PROF_FROM`
-  - line 458: `SNESRECOMP_AOT_PROF_TO`
-  - line 467: `SNESRECOMP_AOT_RESUME`
-  - line 476: `SNESRECOMP_APURAM_TRACE_FILE`
-  - line 486: `SNESRECOMP_APU_KR`
-  - line 495: `SNESRECOMP_APU_KW`
-  - line 504: `SNESRECOMP_APU_LEAD`
-  - line 513: `SNESRECOMP_APU_MASTER_CLOCK`
-  - line 524: `SNESRECOMP_APU_PORT_DIAG`
-  - line 533: `SNESRECOMP_APU_REFERENCE`
-  - line 542: `SNESRECOMP_APU_TOUCH_CYCLES`
-  - line 551: `SNESRECOMP_AUDIO_SHADOW`
-  - line 562: `SNESRECOMP_AUDIO_STATS`
-  - line 572: `SNESRECOMP_BEAM_EXACT`
-  - line 583: `SNESRECOMP_BOOT_WATCHDOG_SECS`
-  - line 592: `SNESRECOMP_BOUNDARY_RING_ENTRIES`
-  - line 601: `SNESRECOMP_C2WATCH`
-  - line 609: `SNESRECOMP_CGRAM_15BIT`
-  - line 618: `SNESRECOMP_COVERAGE_DIR`
-  - line 627: `SNESRECOMP_CPU_TRACE_RING_ENTRIES`
-  - line 636: `SNESRECOMP_CRASH_TEST`
-  - line 644: `SNESRECOMP_CX4_ROM`
-  - line 652: `SNESRECOMP_CYC_WATCH`
-  - line 661: `SNESRECOMP_DATA_DIR`
-  - line 671: `SNESRECOMP_DBTRACE`
-  - line 679: `SNESRECOMP_DB_POISON_WATCH`
-  - line 688: `SNESRECOMP_DB_TRIP_TARGET`
-  - line 697: `SNESRECOMP_DEADLINE_DIAG`
-  - line 705: `SNESRECOMP_DEBUG_PORT`
-  - line 715: `SNESRECOMP_DMA_ALIGN`
-  - line 724: `SNESRECOMP_DMA_BEAM`
-  - line 734: `SNESRECOMP_DMA_DEBUG`
-  - line 742: `SNESRECOMP_DMA_END_SPEED`
-  - line 751: `SNESRECOMP_DMA_LEAD`
-  - line 760: `SNESRECOMP_DMA_LOG`
-  - line 769: `SNESRECOMP_DSP1_TIMING_TRACE`
-  - line 778: `SNESRECOMP_DSPOUT`
-  - line 788: `SNESRECOMP_DSPREG_TRACE_FILE`
-  - line 797: `SNESRECOMP_DSP_ENDX_AT`
-  - line 806: `SNESRECOMP_DSP_GLOBAL_COUNTER`
-  - line 815: `SNESRECOMP_DSP_KON_DELAY`
-  - line 824: `SNESRECOMP_DSP_LOG`
-  - line 832: `SNESRECOMP_DSP_PER_CLOCK`
-  - line 841: `SNESRECOMP_EXECUTION_MODE`
-  - line 850: `SNESRECOMP_FORCE_FLOOR`
-  - line 859: `SNESRECOMP_FPS`
-  - line 868: `SNESRECOMP_FRAMEDUMP_END`
-  - line 877: `SNESRECOMP_FRAMEDUMP_PIXELS`
-  - line 886: `SNESRECOMP_FRAMEDUMP_START`
-  - line 894: `SNESRECOMP_FRAMEDUMP_VIDEO`
-  - line 903: `SNESRECOMP_FRAME_BMP`
-  - line 911: `SNESRECOMP_FRAME_BMP_DIR`
-  - line 920: `SNESRECOMP_FRAME_BMP_END`
-  - line 929: `SNESRECOMP_FRAME_BMP_FRAME`
-  - line 938: `SNESRECOMP_FRAME_BMP_START`
-  - line 947: `SNESRECOMP_FRAME_BMP_STEP`
-  - line 957: `SNESRECOMP_FREEZE_AT_FRAME`
-  - line 966: `SNESRECOMP_FTRING_DUMP`
-  - line 974: `SNESRECOMP_GM14_TRACE_ENTRIES`
-  - line 983: `SNESRECOMP_HBLANK_EXACT`
-  - line 994: `SNESRECOMP_HEARTBEAT_WRAM`
-  - line 1003: `SNESRECOMP_HVBJOY_EXACT`
-  - line 1014: `SNESRECOMP_HV_LOG`
-  - line 1022: `SNESRECOMP_IBRWATCH`
-  - line 1031: `SNESRECOMP_IBRWATCH_FRAME`
-  - line 1040: `SNESRECOMP_IDLE_FF`
-  - line 1050: `SNESRECOMP_INTERP_DTRACE`
-  - line 1058: `SNESRECOMP_INTERP_MS_PROF`
-  - line 1067: `SNESRECOMP_INTERP_NOAPU`
-  - line 1075: `SNESRECOMP_INTERP_OPCODE_HIST`
-  - line 1084: `SNESRECOMP_INTERP_PCTRACE`
-  - line 1093: `SNESRECOMP_INTERP_PROFILE_END`
-  - line 1102: `SNESRECOMP_INTERP_PROFILE_START`
-  - line 1110: `SNESRECOMP_INTERP_RATE_LOG`
-  - line 1118: `SNESRECOMP_INTERP_STEP_CAP`
-  - line 1128: `SNESRECOMP_INTERP_TRACE`
-  - line 1136: `SNESRECOMP_LAGSTAT`
-  - line 1146: `SNESRECOMP_LATE_NMI_EVENT`
-  - line 1156: `SNESRECOMP_LAYER_MASK`
-  - line 1166: `SNESRECOMP_LLE_APU_FLUSH_THRESH`
-  - line 1175: `SNESRECOMP_LLE_BOUNCE`
-  - line 1185: `SNESRECOMP_LLE_INTERP_TARGET`
-  - line 1195: `SNESRECOMP_LLE_INTERP_TARGET_FILE`
-  - line 1203: `SNESRECOMP_LUA_PAUSED`
-  - line 1214: `SNESRECOMP_MMC_MAP`
-  - line 1223: `SNESRECOMP_MSU1`
-  - line 1233: `SNESRECOMP_NATIVE_PACE`
-  - line 1244: `SNESRECOMP_NATIVE_PACE_CAP`
-  - line 1255: `SNESRECOMP_NATIVE_PACE_STAT`
-  - line 1265: `SNESRECOMP_NO_D9FF`
-  - line 1274: `SNESRECOMP_NO_POLLGATE`
-  - line 1283: `SNESRECOMP_NO_VBLANK_FF`
-  - line 1292: `SNESRECOMP_OFFRAILS_STDERR`
-  - line 1301: `SNESRECOMP_ORACLE`
-  - line 1311: `SNESRECOMP_ORACLE_CALLS`
-  - line 1321: `SNESRECOMP_ORACLE_FRAMES`
-  - line 1331: `SNESRECOMP_ORACLE_FRAMES_BISECT`
-  - line 1341: `SNESRECOMP_ORACLE_OUT`
-  - line 1350: `SNESRECOMP_PACELOG`
-  - line 1358: `SNESRECOMP_PHASE_MS`
-  - line 1366: `SNESRECOMP_PORT_LOG`
-  - line 1374: `SNESRECOMP_PPU_HEARTBEAT`
-  - line 1383: `SNESRECOMP_PPU_READ_LOG`
-  - line 1391: `SNESRECOMP_PPU_RENDER_READS`
-  - line 1402: `SNESRECOMP_PPU_RENDER_VRAM_WRITES`
-  - line 1411: `SNESRECOMP_PROGRAM_FALLBACK`
-  - line 1421: `SNESRECOMP_RAMWRITE_TRACE`
-  - line 1429: `SNESRECOMP_RASTER_INSPECTION`
-  - line 1438: `SNESRECOMP_RA_DUMP_SET`
-  - line 1446: `SNESRECOMP_RB_PROBE`
-  - line 1454: `SNESRECOMP_RB_PROBE_NO_SYMMETRY`
-  - line 1462: `SNESRECOMP_RB_PROBE_STATICS`
-  - line 1470: `SNESRECOMP_RB_PROBE_VERBOSE`
-  - line 1478: `SNESRECOMP_REFRESH_AT_BEAM`
-  - line 1489: `SNESRECOMP_REGWRITE_DIAG`
-  - line 1497: `SNESRECOMP_REG_TRACE`
-  - line 1506: `SNESRECOMP_RENDER_WORKERS`
-  - line 1516: `SNESRECOMP_REPLAY_DIR`
-  - line 1526: `SNESRECOMP_REPLAY_HISTORY_MIB`
-  - line 1536: `SNESRECOMP_REPLAY_RECORD`
-  - line 1546: `SNESRECOMP_RESET_CLOCK`
-  - line 1557: `SNESRECOMP_REWIND`
-  - line 1566: `SNESRECOMP_REWIND_DEPTH`
-  - line 1576: `SNESRECOMP_REWIND_INTERVAL`
-  - line 1586: `SNESRECOMP_ROM_PTR_TRACE`
-  - line 1594: `SNESRECOMP_RUNAHEAD`
-  - line 1603: `SNESRECOMP_SA1_CYCLE_CHECK`
-  - line 1612: `SNESRECOMP_SA1_TIMING`
-  - line 1622: `SNESRECOMP_SBOUND`
-  - line 1631: `SNESRECOMP_SCREEN`
-  - line 1641: `SNESRECOMP_SDD1_DEBUG`
-  - line 1649: `SNESRECOMP_SHORT_LINE`
-  - line 1660: `SNESRECOMP_SPC_ACCESS_CYCLES`
-  - line 1669: `SNESRECOMP_SPC_EXEC_LOG`
-  - line 1677: `SNESRECOMP_SPC_PORT_TRACE`
-  - line 1685: `SNESRECOMP_SPC_READ_BIAS`
-  - line 1694: `SNESRECOMP_SPC_TIMER_PHASE`
-  - line 1703: `SNESRECOMP_SPC_TRACE`
-  - line 1711: `SNESRECOMP_SPC_WRITE_BIAS`
-  - line 1720: `SNESRECOMP_STACK_CAP_ABORT`
-  - line 1728: `SNESRECOMP_SYNC_WATCH`
-  - line 1737: `SNESRECOMP_TIER2`
-  - line 1746: `SNESRECOMP_TIER2_CAPTURE`
-  - line 1755: `SNESRECOMP_TIER2_JOURNAL`
-  - line 1766: `SNESRECOMP_TIER2_MANIFEST`
-  - line 1775: `SNESRECOMP_TIER2_VERBOSE`
-  - line 1784: `SNESRECOMP_TIMING_HORIZON`
-  - line 1794: `SNESRECOMP_TRAP_ANCESTOR`
-  - line 1802: `SNESRECOMP_TRAP_ANCESTOR_FRAMES`
-  - line 1810: `SNESRECOMP_TRAP_BADPB`
-  - line 1818: `SNESRECOMP_TRAP_NLR`
-  - line 1826: `SNESRECOMP_TRAP_RTS`
-  - line 1835: `SNESRECOMP_TRAP_YIELD`
-  - line 1843: `SNESRECOMP_VFF_LOG`
-  - line 1852: `SNESRECOMP_VRAM_RING_ENTRIES`
-  - line 1861: `SNESRECOMP_WLOG`
-  - line 1869: `SNESRECOMP_WLOG_ADDR`
-  - line 1878: `SNESRECOMP_WLOG_ADDR_CAP`
-  - line 1887: `SNESRECOMP_WLOG_ADDR_HALT`
-  - line 1895: `SNESRECOMP_WLOG_FUNC_PREFIX`
-  - line 1903: `SNESRECOMP_WLOG_INTERP_TARGET`
-  - line 1912: `SNESRECOMP_WLOG_MAXCALLS`
-  - line 1921: `SNESRECOMP_WLOG_STATE`
-  - line 1929: `SNESRECOMP_WRAM_TRACE_FILE`
-  - line 1939: `SNESRECOMP_WRAM_WATCH`
-  - line 1948: `SNESRECOMP_WRAM_WATCH_LOG`
-  - line 1956: `SNESRECOMP_WRITE_WATCH`
-  - line 1965: `SNESRECOMP_WRITE_WATCH_LOG`
-  - line 1973: `SNESRECOMP_WRITE_WATCH_LOG16`
-  - line 1981: `SNESRECOMP_WRITE_WATCH_MAX`
-  - line 1990: `SNESRECOMP_WS_AUDIT`
-  - line 1999: `SNESRECOMP_WS_AUDIT_LOG`
-  - line 2008: `SNESRECOMP_WS_AUDIT_WINDOW`
-  - line 2016: `SNESRECOMP_WS_BG_MARGINS`
-  - line 2025: `SNESRECOMP_WS_BG_MARGINS_DEBUG`
-  - line 2034: `SNESRECOMP_WS_EXTRA`
-  - line 2043: `SNESRECOMP_WS_OBJ_EDGE_CLIP`
-  - line 2052: `SNESRECOMP_WS_YLOG`
-  - line 2061: `SNESRECOMP_XCE_TRACE`
-  - line 2069: `SNESRECOMP_YIELD_DIAG`
-  - line 2077: `SNESRECOMP_YIELD_STACK_DIAG`
-  - line 2085: `SNES_COSIM_ACCURATE_APU`
-  - line 2094: `SNES_COSIM_APU_SHARED`
-  - line 2104: `SNES_COSIM_AUDIO`
-  - line 2113: `SNES_COSIM_AUDIT`
-  - line 2123: `SNES_COSIM_DRAW_PPU`
-  - line 2132: `SNES_COSIM_INSNDBG`
-  - line 2140: `SNES_COSIM_ISTRIDE`
-  - line 2149: `SNES_COSIM_OFF`
-  - line 2158: `SNES_COSIM_PORT`
-  - line 2168: `SNES_COSIM_STRIDE`
-  - line 2177: `SNES_COSIM_SYNC_PC`
-  - line 2186: `SNES_MULTITAP`
-  - line 2196: `SNES_NETPLAY`
-  - line 2205: `SNES_NET_BIND`
-  - line 2213: `SNES_NET_CATCHUP_CAP`
-  - line 2223: `SNES_NET_DELAY`
-  - line 2232: `SNES_NET_DIAG`
-  - line 2242: `SNES_NET_DIAG_HZ`
-  - line 2252: `SNES_NET_FORCE_TURN`
-  - line 2262: `SNES_NET_INPUT_PLAYER`
-  - line 2271: `SNES_NET_MENU_FORCE_MISMATCH`
-  - line 2280: `SNES_NET_MODE`
-  - line 2289: `SNES_NET_PEER`
-  - line 2297: `SNES_NET_SESSION_ID`
-  - line 2306: `SNES_NET_SLOT`
-  - line 2315: `SNES_NET_SLOTS`
-  - line 2325: `SNES_NET_STARVATION_ENTER_FRAMES`
-  - line 2335: `SNES_NET_STARVATION_EXIT_FRAMES`
-  - line 2344: `SNES_NET_STARVATION_EXIT_HR_LEAD`
-  - line 2353: `SNES_NET_STARVATION_RECOVERY_BURST`
-  - line 2363: `SNES_NET_STUN_HOST`
-  - line 2372: `SNES_NET_STUN_PORT`
-  - line 2382: `SNES_NET_TRANSPORT`
-  - line 2392: `SNES_NET_TURN_HOST`
-  - line 2401: `SNES_NET_TURN_PASS`
-  - line 2410: `SNES_NET_TURN_PORT`
-  - line 2420: `SNES_NET_TURN_USER`
-  - line 2429: `SNES_RB_PREDICTION`
-  - line 2439: `SNES_RB_SNAP_DEPTH`
-  - line 2449: `TEMP`
-  - line 2459: `TMPDIR`
-  - line 2467: `XDG_STATE_HOME`
-- line 2475: **Desktop host (78)**
-  - line 2479: `CMAKE`
-  - line 2487: `DISPLAY`
-  - line 2495: `PATH`
-  - line 2505: `PYTHON`
-  - line 2514: `RECOMPLAUNCHER_MODE`
-  - line 2523: `RETCOMM_DATA_HOME`
-  - line 2531: `RETCOMM_TOOLCHAIN_CACHE`
-  - line 2539: `RETCOMM_TOOLCHAIN_DIR`
-  - line 2548: `SDL_VIDEODRIVER`
-  - line 2558: `SNESRECOMP_BUILD_DIR`
-  - line 2567: `SNESRECOMP_CAPTURE_OUT`
-  - line 2575: `SNESRECOMP_CAPTURE_WAV`
-  - line 2583: `SNESRECOMP_CFG_DIR`
-  - line 2591: `SNESRECOMP_CMAKE_ARGS`
-  - line 2599: `SNESRECOMP_CONTROLLER_THREAD`
-  - line 2610: `SNESRECOMP_COVERAGE_BUNDLE_DIR`
-  - line 2618: `SNESRECOMP_COVERAGE_PROOF_DIR`
-  - line 2626: `SNESRECOMP_CX4_HOST_COSTS`
-  - line 2636: `SNESRECOMP_CX4_SHADOW`
-  - line 2646: `SNESRECOMP_DUMP_DIR`
-  - line 2654: `SNESRECOMP_FORCE_SETUP`
-  - line 2664: `SNESRECOMP_FRAME_TIMING`
-  - line 2675: `SNESRECOMP_GEN_DIR`
-  - line 2683: `SNESRECOMP_HD_NO_FP64`
-  - line 2692: `SNESRECOMP_HEADLESS_PRESENT`
-  - line 2702: `SNESRECOMP_HOST_PROFILE`
-  - line 2712: `SNESRECOMP_HOST_PROFILE_START_FRAME`
-  - line 2723: `SNESRECOMP_INGAME_LAUNCHER_SELFTEST`
-  - line 2734: `SNESRECOMP_INGAME_LAUNCHER_SELFTEST_RESTART`
-  - line 2745: `SNESRECOMP_KEYMAP_DUMP`
-  - line 2755: `SNESRECOMP_LIBRASHADER`
-  - line 2764: `SNESRECOMP_LOG_CONSOLE`
-  - line 2772: `SNESRECOMP_LUA_PORT`
-  - line 2783: `SNESRECOMP_NO_HANDOFF`
-  - line 2793: `SNESRECOMP_NO_LAUNCHER`
-  - line 2802: `SNESRECOMP_OSD_FPS`
-  - line 2812: `SNESRECOMP_OVERLAY_DUMP`
-  - line 2822: `SNESRECOMP_OVERLAY_SELFTEST`
-  - line 2832: `SNESRECOMP_OVERLAY_SELFTEST_LOADAT`
-  - line 2842: `SNESRECOMP_OVERLAY_SELFTEST_PAD`
-  - line 2852: `SNESRECOMP_OVERLAY_SELFTEST_SAVELOAD`
-  - line 2862: `SNESRECOMP_OVERLAY_SELFTEST_SAVEONLY`
-  - line 2872: `SNESRECOMP_POSTMORTEM_TRACE_N`
-  - line 2881: `SNESRECOMP_PRESENT_LOG`
-  - line 2891: `SNESRECOMP_PROJECT_ROOT`
-  - line 2900: `SNESRECOMP_RASTER_INSPECTOR_SELFTEST`
-  - line 2910: `SNESRECOMP_REVIEW_CONTROL`
-  - line 2919: `SNESRECOMP_REVIEW_PICTURE`
-  - line 2928: `SNESRECOMP_REVIEW_START_PAUSED`
-  - line 2938: `SNESRECOMP_REVIEW_STATUS`
-  - line 2947: `SNESRECOMP_REWIND_DUMP`
-  - line 2957: `SNESRECOMP_ROM_IDENTITY_FILE`
-  - line 2965: `SNESRECOMP_RUN_FRAMES`
-  - line 2975: `SNESRECOMP_SCREENSHOT`
-  - line 2985: `SNESRECOMP_SCREENSHOT_DIR`
-  - line 2995: `SNESRECOMP_SCREENSHOT_FRAME`
-  - line 3005: `SNESRECOMP_SCREENSHOT_FROM`
-  - line 3015: `SNESRECOMP_SCREENSHOT_TO`
-  - line 3025: `SNESRECOMP_SETTINGS_DUMP`
-  - line 3035: `SNESRECOMP_SETTINGS_OPEN_AT`
-  - line 3045: `SNESRECOMP_SETTINGS_SCRIPT`
-  - line 3055: `SNESRECOMP_SETUP_HANDOFF`
-  - line 3065: `SNESRECOMP_SHADER_CACHE_BUST`
-  - line 3074: `SNESRECOMP_SHADER_WARMUP`
-  - line 3083: `SNESRECOMP_SLANG_PARAMS`
-  - line 3092: `SNESRECOMP_SLANG_PARAMS_FILE`
-  - line 3101: `SNESRECOMP_STATE_MENU_PAD_EXPECT_REWIND`
-  - line 3111: `SNESRECOMP_STATE_TRACE`
-  - line 3121: `SNESRECOMP_STATE_TRACE_START_FRAME`
-  - line 3131: `SNESRECOMP_SUPERFX_HOST_COSTS`
-  - line 3141: `SNESRECOMP_VOLUME_DEMO`
-  - line 3151: `SNESRECOMP_WINDOW_HIDDEN`
-  - line 3160: `SNES_NET_MENU_SELFTEST`
-  - line 3168: `SNES_NET_MENU_SELFTEST_HOLD_MS`
-  - line 3176: `SNES_NET_MENU_SELFTEST_SHOTS`
-  - line 3184: `SNES_NET_MENU_SELFTEST_START`
-  - line 3193: `WAYLAND_DISPLAY`
-  - line 3201: `XDG_DATA_HOME`
-- line 3210: **Recompiler (5)**
-  - line 3214: `SNESRECOMP_EMIT_AOT_DENY_GATE`
-  - line 3222: `SNESRECOMP_NATIVE_ANALYSIS_SNAPSHOT`
-  - line 3230: `SNESRECOMP_NATIVE_ANALYSIS_SNAPSHOT_TARGET`
-  - line 3238: `SNESRECOMP_NATIVE_ROUND_LOG`
-  - line 3246: `SNESRECOMP_NLR_DEBUG`
-- line 3255: **Tools (36)**
-  - line 3259: `CARGO_TARGET_DIR`
-  - line 3267: `CC`
-  - line 3276: `MMX_SELFTEST`
-  - line 3285: `SDL_AUDIO_DRIVER`
-  - line 3292: `SDL_VIDEO_DRIVER`
-  - line 3299: `SNESRECOMP_JOBS`
-  - line 3308: `SNESRECOMP_NATIVE_ANALYZER`
-  - line 3317: `SNESRECOMP_ROM`
-  - line 3327: `SNESRECOMP_ROOT`
-  - line 3338: `SNESRECOMP_VCVARS64`
-  - line 3347: `SNESREF_APURAM_TRACE_FILE`
-  - line 3355: `SNESREF_CORE_OPTIONS`
-  - line 3363: `SNESREF_DSPREG_TRACE_FILE`
-  - line 3371: `SNESREF_DUMP_DIR`
-  - line 3379: `SNESREF_DUMP_SERIALIZED`
-  - line 3387: `SNESREF_FAST`
-  - line 3397: `SNESREF_FRAMES`
-  - line 3406: `SNESREF_FRAME_DUMP_DIR`
-  - line 3415: `SNESREF_FRAME_DUMP_FROM`
-  - line 3425: `SNESREF_FRAME_DUMP_NATIVE`
-  - line 3434: `SNESREF_FRAME_DUMP_STEP`
-  - line 3443: `SNESREF_FRAME_DUMP_TO`
-  - line 3452: `SNESREF_HEADLESS`
-  - line 3461: `SNESREF_INPUT_FILE`
-  - line 3470: `SNESREF_LAYERS`
-  - line 3479: `SNESREF_NO_CLIP`
-  - line 3488: `SNESREF_NO_COLORMATH`
-  - line 3497: `SNESREF_QUIT_FRAMES`
-  - line 3506: `SNESREF_SCRIPT`
-  - line 3514: `SNESREF_SRAM_IN`
-  - line 3522: `SNESREF_TRACE_FILE`
-  - line 3531: `SNESREF_WAV`
-  - line 3540: `SNESREF_WRAM_DUMP`
-  - line 3548: `SNESREF_WRAM_FILL`
-  - line 3557: `TRACE_RECOMP_STDERR`
-  - line 3565: `XDG_CACHE_HOME`
-- line 3573: **Tests (12)**
-  - line 3577: `CXX`
-  - line 3585: `L3_DEBUG`
-  - line 3593: `PKG_CONFIG`
-  - line 3601: `ProgramFiles`
-  - line 3610: `SDL_AUDIODRIVER`
-  - line 3618: `SNESRECOMP_AUDIO_TRACE_TEST_FOPEN_FAIL`
-  - line 3626: `SNESRECOMP_DSP1_ROM`
-  - line 3635: `SNESRECOMP_TEST_DSP_CAPTURE_SOURCE`
-  - line 3644: `SNESRECOMP_WAIT_SOURCE`
-  - line 3653: `SystemRoot`
-  - line 3662: `TEST_MODS`
-  - line 3670: `TMP`
-- line 3680: **Templated names (2)**
-  - line 3684: `<prefix>_LOG_CONSOLE`
-  - line 3689: `SNESRECOMP_DSP<n>_ROM`
-- line 3697: **Unresolved reads (1)**
+- line 412: **Runtime (249)**
+  - line 416: `APPIMAGE`
+  - line 425: `HOME`
+  - line 433: `LOCALAPPDATA`
+  - line 442: `RNET_RB_SNAP_DEPTH`
+  - line 451: `SNESRECOMP_AOTBLK`
+  - line 460: `SNESRECOMP_AOT_PROF`
+  - line 469: `SNESRECOMP_AOT_PROF_FROM`
+  - line 478: `SNESRECOMP_AOT_PROF_TO`
+  - line 487: `SNESRECOMP_AOT_RESUME`
+  - line 496: `SNESRECOMP_APURAM_TRACE_FILE`
+  - line 506: `SNESRECOMP_APU_KR`
+  - line 515: `SNESRECOMP_APU_KW`
+  - line 524: `SNESRECOMP_APU_LEAD`
+  - line 533: `SNESRECOMP_APU_MASTER_CLOCK`
+  - line 544: `SNESRECOMP_APU_PORT_DIAG`
+  - line 553: `SNESRECOMP_APU_REFERENCE`
+  - line 562: `SNESRECOMP_APU_TOUCH_CYCLES`
+  - line 571: `SNESRECOMP_AUDIO_SHADOW`
+  - line 582: `SNESRECOMP_AUDIO_STATS`
+  - line 592: `SNESRECOMP_BEAM_EXACT`
+  - line 603: `SNESRECOMP_BOOT_WATCHDOG_SECS`
+  - line 612: `SNESRECOMP_BOUNDARY_RING_ENTRIES`
+  - line 621: `SNESRECOMP_C2WATCH`
+  - line 629: `SNESRECOMP_CGRAM_15BIT`
+  - line 638: `SNESRECOMP_COVERAGE_DIR`
+  - line 647: `SNESRECOMP_CPU_TRACE_RING_ENTRIES`
+  - line 656: `SNESRECOMP_CRASH_TEST`
+  - line 664: `SNESRECOMP_CX4_ROM`
+  - line 672: `SNESRECOMP_CYC_WATCH`
+  - line 681: `SNESRECOMP_DATA_DIR`
+  - line 691: `SNESRECOMP_DBTRACE`
+  - line 699: `SNESRECOMP_DB_POISON_WATCH`
+  - line 708: `SNESRECOMP_DB_TRIP_TARGET`
+  - line 717: `SNESRECOMP_DEADLINE_DIAG`
+  - line 725: `SNESRECOMP_DEBUG_PORT`
+  - line 735: `SNESRECOMP_DMA_ALIGN`
+  - line 744: `SNESRECOMP_DMA_BEAM`
+  - line 754: `SNESRECOMP_DMA_DEBUG`
+  - line 762: `SNESRECOMP_DMA_END_SPEED`
+  - line 771: `SNESRECOMP_DMA_LEAD`
+  - line 780: `SNESRECOMP_DMA_LOG`
+  - line 789: `SNESRECOMP_DSP1_TIMING_TRACE`
+  - line 798: `SNESRECOMP_DSPOUT`
+  - line 808: `SNESRECOMP_DSPREG_TRACE_FILE`
+  - line 817: `SNESRECOMP_DSP_ENDX_AT`
+  - line 826: `SNESRECOMP_DSP_GLOBAL_COUNTER`
+  - line 835: `SNESRECOMP_DSP_KON_DELAY`
+  - line 844: `SNESRECOMP_DSP_LOG`
+  - line 852: `SNESRECOMP_DSP_PER_CLOCK`
+  - line 861: `SNESRECOMP_EXECUTION_MODE`
+  - line 870: `SNESRECOMP_FORCE_FLOOR`
+  - line 879: `SNESRECOMP_FPS`
+  - line 888: `SNESRECOMP_FRAMEDUMP_END`
+  - line 897: `SNESRECOMP_FRAMEDUMP_PIXELS`
+  - line 906: `SNESRECOMP_FRAMEDUMP_START`
+  - line 914: `SNESRECOMP_FRAMEDUMP_VIDEO`
+  - line 923: `SNESRECOMP_FRAME_BMP`
+  - line 931: `SNESRECOMP_FRAME_BMP_DIR`
+  - line 940: `SNESRECOMP_FRAME_BMP_END`
+  - line 949: `SNESRECOMP_FRAME_BMP_FRAME`
+  - line 958: `SNESRECOMP_FRAME_BMP_START`
+  - line 967: `SNESRECOMP_FRAME_BMP_STEP`
+  - line 977: `SNESRECOMP_FREEZE_AT_FRAME`
+  - line 986: `SNESRECOMP_FTRING_DUMP`
+  - line 994: `SNESRECOMP_FUNCDIFF`
+  - line 1004: `SNESRECOMP_FUNCDIFF_BUDGET`
+  - line 1014: `SNESRECOMP_FUNCDIFF_CALL`
+  - line 1024: `SNESRECOMP_FUNCDIFF_DB`
+  - line 1034: `SNESRECOMP_FUNCDIFF_DP`
+  - line 1043: `SNESRECOMP_FUNCDIFF_FLAGS`
+  - line 1052: `SNESRECOMP_FUNCDIFF_FRAME`
+  - line 1062: `SNESRECOMP_FUNCDIFF_FRAMES`
+  - line 1072: `SNESRECOMP_FUNCDIFF_LEAD`
+  - line 1082: `SNESRECOMP_FUNCDIFF_LOCALISE`
+  - line 1092: `SNESRECOMP_FUNCDIFF_MAX_PRINT`
+  - line 1102: `SNESRECOMP_FUNCDIFF_MX`
+  - line 1112: `SNESRECOMP_FUNCDIFF_OUT`
+  - line 1121: `SNESRECOMP_FUNCDIFF_RAM`
+  - line 1131: `SNESRECOMP_FUNCDIFF_RET`
+  - line 1141: `SNESRECOMP_FUNCDIFF_S`
+  - line 1151: `SNESRECOMP_FUNCDIFF_SEED`
+  - line 1160: `SNESRECOMP_FUNCDIFF_TRIAL`
+  - line 1169: `SNESRECOMP_FUNCDIFF_TRIALS`
+  - line 1179: `SNESRECOMP_FUNCDIFF_WRAM`
+  - line 1189: `SNESRECOMP_GM14_TRACE_ENTRIES`
+  - line 1198: `SNESRECOMP_HBLANK_EXACT`
+  - line 1209: `SNESRECOMP_HEARTBEAT_WRAM`
+  - line 1218: `SNESRECOMP_HVBJOY_EXACT`
+  - line 1229: `SNESRECOMP_HV_LOG`
+  - line 1237: `SNESRECOMP_IBRWATCH`
+  - line 1246: `SNESRECOMP_IBRWATCH_FRAME`
+  - line 1255: `SNESRECOMP_IDLE_FF`
+  - line 1265: `SNESRECOMP_INTERP_DTRACE`
+  - line 1273: `SNESRECOMP_INTERP_MS_PROF`
+  - line 1282: `SNESRECOMP_INTERP_NOAPU`
+  - line 1290: `SNESRECOMP_INTERP_OPCODE_HIST`
+  - line 1299: `SNESRECOMP_INTERP_PCTRACE`
+  - line 1308: `SNESRECOMP_INTERP_PROFILE_END`
+  - line 1317: `SNESRECOMP_INTERP_PROFILE_START`
+  - line 1325: `SNESRECOMP_INTERP_RATE_LOG`
+  - line 1333: `SNESRECOMP_INTERP_STEP_CAP`
+  - line 1343: `SNESRECOMP_INTERP_TRACE`
+  - line 1351: `SNESRECOMP_LAGSTAT`
+  - line 1361: `SNESRECOMP_LATE_NMI_EVENT`
+  - line 1371: `SNESRECOMP_LAYER_MASK`
+  - line 1381: `SNESRECOMP_LLE_APU_FLUSH_THRESH`
+  - line 1390: `SNESRECOMP_LLE_BOUNCE`
+  - line 1400: `SNESRECOMP_LLE_INTERP_TARGET`
+  - line 1410: `SNESRECOMP_LLE_INTERP_TARGET_FILE`
+  - line 1418: `SNESRECOMP_LUA_PAUSED`
+  - line 1429: `SNESRECOMP_MMC_MAP`
+  - line 1438: `SNESRECOMP_MSU1`
+  - line 1448: `SNESRECOMP_NATIVE_PACE`
+  - line 1459: `SNESRECOMP_NATIVE_PACE_CAP`
+  - line 1470: `SNESRECOMP_NATIVE_PACE_STAT`
+  - line 1480: `SNESRECOMP_NO_D9FF`
+  - line 1489: `SNESRECOMP_NO_POLLGATE`
+  - line 1498: `SNESRECOMP_NO_VBLANK_FF`
+  - line 1507: `SNESRECOMP_OFFRAILS_STDERR`
+  - line 1516: `SNESRECOMP_ORACLE`
+  - line 1526: `SNESRECOMP_ORACLE_CALLS`
+  - line 1536: `SNESRECOMP_ORACLE_FRAMES`
+  - line 1546: `SNESRECOMP_ORACLE_FRAMES_BISECT`
+  - line 1556: `SNESRECOMP_ORACLE_OUT`
+  - line 1565: `SNESRECOMP_PACELOG`
+  - line 1573: `SNESRECOMP_PHASE_MS`
+  - line 1581: `SNESRECOMP_PORT_LOG`
+  - line 1589: `SNESRECOMP_PPU_HEARTBEAT`
+  - line 1598: `SNESRECOMP_PPU_READ_LOG`
+  - line 1606: `SNESRECOMP_PPU_RENDER_READS`
+  - line 1617: `SNESRECOMP_PPU_RENDER_VRAM_WRITES`
+  - line 1626: `SNESRECOMP_PROGRAM_FALLBACK`
+  - line 1636: `SNESRECOMP_RAMWRITE_TRACE`
+  - line 1644: `SNESRECOMP_RASTER_INSPECTION`
+  - line 1653: `SNESRECOMP_RA_DUMP_SET`
+  - line 1661: `SNESRECOMP_RB_PROBE`
+  - line 1669: `SNESRECOMP_RB_PROBE_NO_SYMMETRY`
+  - line 1677: `SNESRECOMP_RB_PROBE_STATICS`
+  - line 1685: `SNESRECOMP_RB_PROBE_VERBOSE`
+  - line 1693: `SNESRECOMP_REFRESH_AT_BEAM`
+  - line 1704: `SNESRECOMP_REGWRITE_DIAG`
+  - line 1712: `SNESRECOMP_REG_TRACE`
+  - line 1721: `SNESRECOMP_RENDER_WORKERS`
+  - line 1731: `SNESRECOMP_REPLAY_DIR`
+  - line 1741: `SNESRECOMP_REPLAY_HISTORY_MIB`
+  - line 1751: `SNESRECOMP_REPLAY_RECORD`
+  - line 1761: `SNESRECOMP_RESET_CLOCK`
+  - line 1772: `SNESRECOMP_REWIND`
+  - line 1781: `SNESRECOMP_REWIND_DEPTH`
+  - line 1791: `SNESRECOMP_REWIND_INTERVAL`
+  - line 1801: `SNESRECOMP_ROM_PTR_TRACE`
+  - line 1809: `SNESRECOMP_RUNAHEAD`
+  - line 1819: `SNESRECOMP_SA1_CYCLE_CHECK`
+  - line 1828: `SNESRECOMP_SA1_TIMING`
+  - line 1838: `SNESRECOMP_SBOUND`
+  - line 1847: `SNESRECOMP_SCREEN`
+  - line 1857: `SNESRECOMP_SDD1_DEBUG`
+  - line 1865: `SNESRECOMP_SHORT_LINE`
+  - line 1876: `SNESRECOMP_SPC_ACCESS_CYCLES`
+  - line 1885: `SNESRECOMP_SPC_EXEC_LOG`
+  - line 1893: `SNESRECOMP_SPC_PORT_TRACE`
+  - line 1901: `SNESRECOMP_SPC_READ_BIAS`
+  - line 1910: `SNESRECOMP_SPC_TIMER_PHASE`
+  - line 1919: `SNESRECOMP_SPC_TRACE`
+  - line 1927: `SNESRECOMP_SPC_WRITE_BIAS`
+  - line 1936: `SNESRECOMP_STACK_CAP_ABORT`
+  - line 1944: `SNESRECOMP_SYNC_WATCH`
+  - line 1953: `SNESRECOMP_TIER2`
+  - line 1962: `SNESRECOMP_TIER2_CAPTURE`
+  - line 1971: `SNESRECOMP_TIER2_JOURNAL`
+  - line 1982: `SNESRECOMP_TIER2_MANIFEST`
+  - line 1991: `SNESRECOMP_TIER2_VERBOSE`
+  - line 2000: `SNESRECOMP_TIMING_HORIZON`
+  - line 2010: `SNESRECOMP_TRAP_ANCESTOR`
+  - line 2018: `SNESRECOMP_TRAP_ANCESTOR_FRAMES`
+  - line 2026: `SNESRECOMP_TRAP_BADPB`
+  - line 2034: `SNESRECOMP_TRAP_NLR`
+  - line 2042: `SNESRECOMP_TRAP_RTS`
+  - line 2051: `SNESRECOMP_TRAP_YIELD`
+  - line 2059: `SNESRECOMP_VFF_LOG`
+  - line 2068: `SNESRECOMP_VRAM_RING_ENTRIES`
+  - line 2077: `SNESRECOMP_WLOG`
+  - line 2085: `SNESRECOMP_WLOG_ADDR`
+  - line 2094: `SNESRECOMP_WLOG_ADDR_CAP`
+  - line 2103: `SNESRECOMP_WLOG_ADDR_HALT`
+  - line 2111: `SNESRECOMP_WLOG_FUNC_PREFIX`
+  - line 2119: `SNESRECOMP_WLOG_INTERP_TARGET`
+  - line 2128: `SNESRECOMP_WLOG_MAXCALLS`
+  - line 2137: `SNESRECOMP_WLOG_STATE`
+  - line 2145: `SNESRECOMP_WRAM_TRACE_FILE`
+  - line 2155: `SNESRECOMP_WRAM_WATCH`
+  - line 2164: `SNESRECOMP_WRAM_WATCH_LOG`
+  - line 2172: `SNESRECOMP_WRITE_WATCH`
+  - line 2181: `SNESRECOMP_WRITE_WATCH_LOG`
+  - line 2189: `SNESRECOMP_WRITE_WATCH_LOG16`
+  - line 2197: `SNESRECOMP_WRITE_WATCH_MAX`
+  - line 2206: `SNESRECOMP_WS_AUDIT`
+  - line 2215: `SNESRECOMP_WS_AUDIT_LOG`
+  - line 2224: `SNESRECOMP_WS_AUDIT_WINDOW`
+  - line 2232: `SNESRECOMP_WS_BG_MARGINS`
+  - line 2241: `SNESRECOMP_WS_BG_MARGINS_DEBUG`
+  - line 2250: `SNESRECOMP_WS_EXTRA`
+  - line 2259: `SNESRECOMP_WS_OBJ_EDGE_CLIP`
+  - line 2268: `SNESRECOMP_WS_YLOG`
+  - line 2277: `SNESRECOMP_XCE_TRACE`
+  - line 2285: `SNESRECOMP_YIELD_DIAG`
+  - line 2293: `SNESRECOMP_YIELD_STACK_DIAG`
+  - line 2301: `SNES_COSIM_ACCURATE_APU`
+  - line 2310: `SNES_COSIM_APU_SHARED`
+  - line 2320: `SNES_COSIM_AUDIO`
+  - line 2329: `SNES_COSIM_AUDIT`
+  - line 2339: `SNES_COSIM_DRAW_PPU`
+  - line 2348: `SNES_COSIM_INSNDBG`
+  - line 2356: `SNES_COSIM_ISTRIDE`
+  - line 2365: `SNES_COSIM_OFF`
+  - line 2374: `SNES_COSIM_PORT`
+  - line 2384: `SNES_COSIM_STRIDE`
+  - line 2393: `SNES_COSIM_SYNC_PC`
+  - line 2402: `SNES_MULTITAP`
+  - line 2412: `SNES_NETPLAY`
+  - line 2421: `SNES_NET_BIND`
+  - line 2429: `SNES_NET_CATCHUP_CAP`
+  - line 2439: `SNES_NET_DELAY`
+  - line 2448: `SNES_NET_DIAG`
+  - line 2458: `SNES_NET_DIAG_HZ`
+  - line 2468: `SNES_NET_FORCE_TURN`
+  - line 2478: `SNES_NET_INPUT_PLAYER`
+  - line 2487: `SNES_NET_MENU_FORCE_MISMATCH`
+  - line 2496: `SNES_NET_MODE`
+  - line 2505: `SNES_NET_PEER`
+  - line 2513: `SNES_NET_SESSION_ID`
+  - line 2522: `SNES_NET_SLOT`
+  - line 2531: `SNES_NET_SLOTS`
+  - line 2541: `SNES_NET_STARVATION_ENTER_FRAMES`
+  - line 2551: `SNES_NET_STARVATION_EXIT_FRAMES`
+  - line 2560: `SNES_NET_STARVATION_EXIT_HR_LEAD`
+  - line 2569: `SNES_NET_STARVATION_RECOVERY_BURST`
+  - line 2579: `SNES_NET_STUN_HOST`
+  - line 2588: `SNES_NET_STUN_PORT`
+  - line 2598: `SNES_NET_TRANSPORT`
+  - line 2608: `SNES_NET_TURN_HOST`
+  - line 2617: `SNES_NET_TURN_PASS`
+  - line 2626: `SNES_NET_TURN_PORT`
+  - line 2636: `SNES_NET_TURN_USER`
+  - line 2645: `SNES_RB_PREDICTION`
+  - line 2655: `SNES_RB_SNAP_DEPTH`
+  - line 2665: `TEMP`
+  - line 2675: `TMPDIR`
+  - line 2683: `XDG_STATE_HOME`
+- line 2691: **Desktop host (78)**
+  - line 2695: `CMAKE`
+  - line 2703: `DISPLAY`
+  - line 2711: `PATH`
+  - line 2721: `PYTHON`
+  - line 2730: `RECOMPLAUNCHER_MODE`
+  - line 2739: `RETCOMM_DATA_HOME`
+  - line 2747: `RETCOMM_TOOLCHAIN_CACHE`
+  - line 2755: `RETCOMM_TOOLCHAIN_DIR`
+  - line 2764: `SDL_VIDEODRIVER`
+  - line 2774: `SNESRECOMP_BUILD_DIR`
+  - line 2783: `SNESRECOMP_CAPTURE_OUT`
+  - line 2791: `SNESRECOMP_CAPTURE_WAV`
+  - line 2799: `SNESRECOMP_CFG_DIR`
+  - line 2807: `SNESRECOMP_CMAKE_ARGS`
+  - line 2815: `SNESRECOMP_CONTROLLER_THREAD`
+  - line 2826: `SNESRECOMP_COVERAGE_BUNDLE_DIR`
+  - line 2834: `SNESRECOMP_COVERAGE_PROOF_DIR`
+  - line 2842: `SNESRECOMP_CX4_HOST_COSTS`
+  - line 2852: `SNESRECOMP_CX4_SHADOW`
+  - line 2862: `SNESRECOMP_DUMP_DIR`
+  - line 2870: `SNESRECOMP_FORCE_SETUP`
+  - line 2880: `SNESRECOMP_FRAME_TIMING`
+  - line 2891: `SNESRECOMP_GEN_DIR`
+  - line 2899: `SNESRECOMP_HD_NO_FP64`
+  - line 2908: `SNESRECOMP_HEADLESS_PRESENT`
+  - line 2918: `SNESRECOMP_HOST_PROFILE`
+  - line 2928: `SNESRECOMP_HOST_PROFILE_START_FRAME`
+  - line 2939: `SNESRECOMP_INGAME_LAUNCHER_SELFTEST`
+  - line 2950: `SNESRECOMP_INGAME_LAUNCHER_SELFTEST_RESTART`
+  - line 2961: `SNESRECOMP_KEYMAP_DUMP`
+  - line 2971: `SNESRECOMP_LIBRASHADER`
+  - line 2980: `SNESRECOMP_LOG_CONSOLE`
+  - line 2988: `SNESRECOMP_LUA_PORT`
+  - line 2999: `SNESRECOMP_NO_HANDOFF`
+  - line 3009: `SNESRECOMP_NO_LAUNCHER`
+  - line 3018: `SNESRECOMP_OSD_FPS`
+  - line 3028: `SNESRECOMP_OVERLAY_DUMP`
+  - line 3038: `SNESRECOMP_OVERLAY_SELFTEST`
+  - line 3048: `SNESRECOMP_OVERLAY_SELFTEST_LOADAT`
+  - line 3058: `SNESRECOMP_OVERLAY_SELFTEST_PAD`
+  - line 3068: `SNESRECOMP_OVERLAY_SELFTEST_SAVELOAD`
+  - line 3078: `SNESRECOMP_OVERLAY_SELFTEST_SAVEONLY`
+  - line 3088: `SNESRECOMP_POSTMORTEM_TRACE_N`
+  - line 3097: `SNESRECOMP_PRESENT_LOG`
+  - line 3107: `SNESRECOMP_PROJECT_ROOT`
+  - line 3116: `SNESRECOMP_RASTER_INSPECTOR_SELFTEST`
+  - line 3126: `SNESRECOMP_REVIEW_CONTROL`
+  - line 3135: `SNESRECOMP_REVIEW_PICTURE`
+  - line 3144: `SNESRECOMP_REVIEW_START_PAUSED`
+  - line 3154: `SNESRECOMP_REVIEW_STATUS`
+  - line 3163: `SNESRECOMP_REWIND_DUMP`
+  - line 3173: `SNESRECOMP_ROM_IDENTITY_FILE`
+  - line 3181: `SNESRECOMP_RUN_FRAMES`
+  - line 3191: `SNESRECOMP_SCREENSHOT`
+  - line 3201: `SNESRECOMP_SCREENSHOT_DIR`
+  - line 3211: `SNESRECOMP_SCREENSHOT_FRAME`
+  - line 3221: `SNESRECOMP_SCREENSHOT_FROM`
+  - line 3231: `SNESRECOMP_SCREENSHOT_TO`
+  - line 3241: `SNESRECOMP_SETTINGS_DUMP`
+  - line 3251: `SNESRECOMP_SETTINGS_OPEN_AT`
+  - line 3261: `SNESRECOMP_SETTINGS_SCRIPT`
+  - line 3271: `SNESRECOMP_SETUP_HANDOFF`
+  - line 3281: `SNESRECOMP_SHADER_CACHE_BUST`
+  - line 3290: `SNESRECOMP_SHADER_WARMUP`
+  - line 3299: `SNESRECOMP_SLANG_PARAMS`
+  - line 3308: `SNESRECOMP_SLANG_PARAMS_FILE`
+  - line 3317: `SNESRECOMP_STATE_MENU_PAD_EXPECT_REWIND`
+  - line 3327: `SNESRECOMP_STATE_TRACE`
+  - line 3337: `SNESRECOMP_STATE_TRACE_START_FRAME`
+  - line 3347: `SNESRECOMP_SUPERFX_HOST_COSTS`
+  - line 3357: `SNESRECOMP_VOLUME_DEMO`
+  - line 3367: `SNESRECOMP_WINDOW_HIDDEN`
+  - line 3376: `SNES_NET_MENU_SELFTEST`
+  - line 3384: `SNES_NET_MENU_SELFTEST_HOLD_MS`
+  - line 3392: `SNES_NET_MENU_SELFTEST_SHOTS`
+  - line 3400: `SNES_NET_MENU_SELFTEST_START`
+  - line 3409: `WAYLAND_DISPLAY`
+  - line 3417: `XDG_DATA_HOME`
+- line 3426: **Recompiler (5)**
+  - line 3430: `SNESRECOMP_EMIT_AOT_DENY_GATE`
+  - line 3438: `SNESRECOMP_NATIVE_ANALYSIS_SNAPSHOT`
+  - line 3446: `SNESRECOMP_NATIVE_ANALYSIS_SNAPSHOT_TARGET`
+  - line 3454: `SNESRECOMP_NATIVE_ROUND_LOG`
+  - line 3462: `SNESRECOMP_NLR_DEBUG`
+- line 3471: **Tools (36)**
+  - line 3475: `CARGO_TARGET_DIR`
+  - line 3483: `CC`
+  - line 3492: `MMX_SELFTEST`
+  - line 3501: `SDL_AUDIO_DRIVER`
+  - line 3508: `SDL_VIDEO_DRIVER`
+  - line 3515: `SNESRECOMP_JOBS`
+  - line 3524: `SNESRECOMP_NATIVE_ANALYZER`
+  - line 3533: `SNESRECOMP_ROM`
+  - line 3543: `SNESRECOMP_ROOT`
+  - line 3554: `SNESRECOMP_VCVARS64`
+  - line 3563: `SNESREF_APURAM_TRACE_FILE`
+  - line 3571: `SNESREF_CORE_OPTIONS`
+  - line 3579: `SNESREF_DSPREG_TRACE_FILE`
+  - line 3587: `SNESREF_DUMP_DIR`
+  - line 3595: `SNESREF_DUMP_SERIALIZED`
+  - line 3603: `SNESREF_FAST`
+  - line 3613: `SNESREF_FRAMES`
+  - line 3622: `SNESREF_FRAME_DUMP_DIR`
+  - line 3631: `SNESREF_FRAME_DUMP_FROM`
+  - line 3641: `SNESREF_FRAME_DUMP_NATIVE`
+  - line 3650: `SNESREF_FRAME_DUMP_STEP`
+  - line 3659: `SNESREF_FRAME_DUMP_TO`
+  - line 3668: `SNESREF_HEADLESS`
+  - line 3677: `SNESREF_INPUT_FILE`
+  - line 3686: `SNESREF_LAYERS`
+  - line 3695: `SNESREF_NO_CLIP`
+  - line 3704: `SNESREF_NO_COLORMATH`
+  - line 3713: `SNESREF_QUIT_FRAMES`
+  - line 3722: `SNESREF_SCRIPT`
+  - line 3730: `SNESREF_SRAM_IN`
+  - line 3738: `SNESREF_TRACE_FILE`
+  - line 3747: `SNESREF_WAV`
+  - line 3756: `SNESREF_WRAM_DUMP`
+  - line 3764: `SNESREF_WRAM_FILL`
+  - line 3773: `TRACE_RECOMP_STDERR`
+  - line 3781: `XDG_CACHE_HOME`
+- line 3789: **Tests (12)**
+  - line 3793: `CXX`
+  - line 3801: `L3_DEBUG`
+  - line 3809: `PKG_CONFIG`
+  - line 3817: `ProgramFiles`
+  - line 3826: `SDL_AUDIODRIVER`
+  - line 3834: `SNESRECOMP_AUDIO_TRACE_TEST_FOPEN_FAIL`
+  - line 3842: `SNESRECOMP_DSP1_ROM`
+  - line 3851: `SNESRECOMP_TEST_DSP_CAPTURE_SOURCE`
+  - line 3860: `SNESRECOMP_WAIT_SOURCE`
+  - line 3869: `SystemRoot`
+  - line 3878: `TEST_MODS`
+  - line 3886: `TMP`
+- line 3896: **Templated names (2)**
+  - line 3900: `<prefix>_LOG_CONSOLE`
+  - line 3905: `SNESRECOMP_DSP<n>_ROM`
+- line 3913: **Unresolved reads (1)**
 
-## Runtime (229)
+## Runtime (249)
 
 runner/src outside desktop/: the recompiled game's runtime
 
@@ -434,7 +454,7 @@ AOT block-charge probe (2026-08-31): env SNESRECOMP_AOTBLK="lo-hi" (frame window
 
 - Description from: comment elsewhere in the file, [runner/src/cpu_trace.c:1246](../runner/src/cpu_trace.c#L1246)
 - Read as: `const char *_e = getenv("SNESRECOMP_AOTBLK");`
-- Read at: [runner/src/cpu_trace.c:1255](../runner/src/cpu_trace.c#L1255), [runner/src/snes/interp_bridge.c:3336](../runner/src/snes/interp_bridge.c#L3336)
+- Read at: [runner/src/cpu_trace.c:1255](../runner/src/cpu_trace.c#L1255), [runner/src/snes/interp_bridge.c:3349](../runner/src/snes/interp_bridge.c#L3349)
 - Mentioned in: [docs/REGION_PACED_TIMING.md](../docs/REGION_PACED_TIMING.md)
 
 ### `SNESRECOMP_AOT_PROF`
@@ -468,9 +488,9 @@ SNESRECOMP_AOT_PROF_TO=\<n>: last frame (inclusive) the AOT profiler counts; def
 
 Compiled resume (generate --aot-resume; SNESRECOMP_AOT_RESUME=0 at run time turns it off). A deadline unwinds every compiled frame of the bounce it hits, and the scheduler used to interpret the rest of each: the suspended routine and, after its RTS, its callers, until the next call bounced. Instead the unwind records each abandoned frame (innermost last): the S at which it continues and its own entry S and return ...
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2214](../runner/src/snes/interp_bridge.c#L2214)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2227](../runner/src/snes/interp_bridge.c#L2227)
 - Read as: `const char *e = getenv("SNESRECOMP_AOT_RESUME");`
-- Read at: [runner/src/snes/interp_bridge.c:2296](../runner/src/snes/interp_bridge.c#L2296)
+- Read at: [runner/src/snes/interp_bridge.c:2309](../runner/src/snes/interp_bridge.c#L2309)
 - Mentioned in: [docs/FRAME_MODEL_HOSTS.md](../docs/FRAME_MODEL_HOSTS.md)
 
 ### `SNESRECOMP_APURAM_TRACE_FILE`
@@ -602,9 +622,9 @@ SNESRECOMP_BOUNDARY_RING_ENTRIES=\<n>: boundary-audit ring size, 2^14..2^24, rou
 
 Env-gated diagnostic (SNESRECOMP_C2WATCH=1): log every interpreted opcode in the menu-blit range $C2:FC40-$C2:FF00 with the live mode bits and the instruction bytes AS THE RECOMP FETCHES THEM through the runtime mapping (cpu_read8). Decisive for the C2 AOT: runtime bytes vs static ROM at addr&0xFFFFF (SDD1 MMC) vs classic LoROM ((bank-0xC0)<<15 | (pc16-0x8000)), and the real entry/mx.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:4317](../runner/src/snes/interp_bridge.c#L4317)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:4330](../runner/src/snes/interp_bridge.c#L4330)
 - Read as: `if (s_c2w < 0) s_c2w = getenv("SNESRECOMP_C2WATCH") ? 1 : 0;`
-- Read at: [runner/src/snes/interp_bridge.c:4326](../runner/src/snes/interp_bridge.c#L4326)
+- Read at: [runner/src/snes/interp_bridge.c:4339](../runner/src/snes/interp_bridge.c#L4339)
 
 ### `SNESRECOMP_CGRAM_15BIT`
 
@@ -653,9 +673,9 @@ SNESRECOMP_CX4_ROM=\<path>: Cx4 data ROM dump to cross-check the synthesized tab
 
 SNESRECOMP_CYC_WATCH's line with the start clock (the interpreter's `start=`). The hook runs with g_interp_bridge_pc_hook_aot set, so a coverage host can tell these calls from the interpreter's. The watch is read on the first call (-1 = not yet, 0 = off, 1 = on); until it is known to be off, calls take the cold path, which keeps the original order (the hook, then the watch).
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2426](../runner/src/snes/interp_bridge.c#L2426)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2439](../runner/src/snes/interp_bridge.c#L2439)
 - Read as: `const char *e = getenv("SNESRECOMP_CYC_WATCH");`
-- Read at: [runner/src/snes/interp_bridge.c:2442](../runner/src/snes/interp_bridge.c#L2442), [runner/src/snes/interp_bridge.c:4580](../runner/src/snes/interp_bridge.c#L4580)
+- Read at: [runner/src/snes/interp_bridge.c:2455](../runner/src/snes/interp_bridge.c#L2455), [runner/src/snes/interp_bridge.c:4593](../runner/src/snes/interp_bridge.c#L4593)
 - Mentioned in: [docs/PERFORMANCE.md](../docs/PERFORMANCE.md)
 
 ### `SNESRECOMP_DATA_DIR`
@@ -698,9 +718,9 @@ SNESRECOMP_DB_TRIP_TARGET=\<hex>: DB value whose first transition arms the DB tr
 
 SNESRECOMP_DEADLINE_DIAG=1: report why the bound is not firing. Every generated block polls the deadline, so a host that arms one and still hangs cannot tell whether the deadline was never reached or one of the two depth guards is zero -- the guards are file-static and invisible from outside. Rate-limited to a handful of lines.
 
-- Description from: comment above the reading function, [runner/src/snes/interp_bridge.c:2461](../runner/src/snes/interp_bridge.c#L2461)
+- Description from: comment above the reading function, [runner/src/snes/interp_bridge.c:2474](../runner/src/snes/interp_bridge.c#L2474)
 - Read as: `if (diag_n < 0) diag_n = getenv("SNESRECOMP_DEADLINE_DIAG") ? 0 : 1000;`
-- Read at: [runner/src/snes/interp_bridge.c:2469](../runner/src/snes/interp_bridge.c#L2469), [runner/src/snes/interp_bridge.c:2487](../runner/src/snes/interp_bridge.c#L2487)
+- Read at: [runner/src/snes/interp_bridge.c:2482](../runner/src/snes/interp_bridge.c#L2482), [runner/src/snes/interp_bridge.c:2500](../runner/src/snes/interp_bridge.c#L2500)
 
 ### `SNESRECOMP_DEBUG_PORT`
 
@@ -971,6 +991,201 @@ SNESRECOMP_FTRING_DUMP=\<path>: write the foreign-controller trace ring as CSV t
 - Read as: `s_ftring_dump_path = getenv("SNESRECOMP_FTRING_DUMP");`
 - Read at: [runner/src/foreign_controller.c:362](../runner/src/foreign_controller.c#L362)
 
+### `SNESRECOMP_FUNCDIFF`
+
+Per-function differential tester (SNESRECOMP_FUNCDIFF, docs/FUNC_DIFF.md). At one frame boundary of a run (after --load-state, or N frames into a scripted run) the machine is kept. Then, for every target function and every trial, the inputs are randomised from (seed, target, trial) and the function is called twice from identical copies of that machine: once with every instruction interpreted (interp816, hle_func PCs ...
+
+- Description from: comment elsewhere in the file, [runner/src/snes/aot_funcdiff.c:1](../runner/src/snes/aot_funcdiff.c#L1)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `if (!fd_config_parse(&cfg, env("SNESRECOMP_FUNCDIFF"), env("SNESRECOMP_FUNCDIFF_TRIALS"), env("SNESRECOMP_FUNCDIFF_SEED"), env("SNESRECOMP_FUNCDIFF_TRIAL"), env("SNESRECOMP_FUNCDIFF_RAM"), env("SNESRECOMP_FUNCDIFF_MX") ...`
+- Read at: [runner/src/snes/aot_funcdiff.c:246](../runner/src/snes/aot_funcdiff.c#L246), [runner/src/snes/aot_funcdiff.c:402](../runner/src/snes/aot_funcdiff.c#L402)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_BUDGET`
+
+guest-scope checkpoints per run (compiled blocks plus interpreted instructions; 5,000,000, about 80 frames of guest code)
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:65](../docs/FUNC_DIFF.md#L65)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `if (env("SNESRECOMP_FUNCDIFF_BUDGET")) s_budget = (uint32_t)strtoul(env("SNESRECOMP_FUNCDIFF_BUDGET"), NULL, 0);`
+- Read at: [runner/src/snes/aot_funcdiff.c:256](../runner/src/snes/aot_funcdiff.c#L256)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_CALL`
+
+`jsr`, `jsl`, or `auto` (probe: the interpreted run's exit S tells RTS from RTL)
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:60](../docs/FUNC_DIFF.md#L60)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_CALL"), env("SNESRECOMP_FUNCDIFF_RET"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:250](../runner/src/snes/aot_funcdiff.c#L250)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_DB`
+
+`SNESRECOMP_FUNCDIFF_DB` / `_DP`; `keep` (the machine's), `pb` (DB = the target's bank), `random`, or hex
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:58](../docs/FUNC_DIFF.md#L58)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_RAM"), env("SNESRECOMP_FUNCDIFF_MX"), env("SNESRECOMP_FUNCDIFF_DB"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:248](../runner/src/snes/aot_funcdiff.c#L248)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_DP`
+
+SNESRECOMP_FUNCDIFF_DP: direct page D for each trial: keep (default), random, or a hex value.
+
+- Description from: comment elsewhere in the file, [runner/src/snes/aot_funcdiff.c:245](../runner/src/snes/aot_funcdiff.c#L245)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_DP"), getenv("SNESRECOMP_FUNCDIFF_FLAGS"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:249](../runner/src/snes/aot_funcdiff.c#L249)
+
+### `SNESRECOMP_FUNCDIFF_FLAGS`
+
+P bits to randomise, letters of `NVMXDIZC` (`NVZC`; empty for none). M and X always follow the variant
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:59](../docs/FUNC_DIFF.md#L59)
+- Read as: `env("SNESRECOMP_FUNCDIFF_DP"), getenv("SNESRECOMP_FUNCDIFF_FLAGS"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:249](../runner/src/snes/aot_funcdiff.c#L249)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_FRAME`
+
+SNESRECOMP_FUNCDIFF_FRAME: which frame boundary of this process (1 = the first, right after --load-state).
+
+- Description from: comment above the reading function, [runner/src/snes/aot_funcdiff.c:397](../runner/src/snes/aot_funcdiff.c#L397)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `const char *f = env("SNESRECOMP_FUNCDIFF_FRAME");`
+- Read at: [runner/src/snes/aot_funcdiff.c:403](../runner/src/snes/aot_funcdiff.c#L403)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_FRAMES`
+
+the compiled side's clock deadline, in frames of master clock (60)
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:66](../docs/FUNC_DIFF.md#L66)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `if (env("SNESRECOMP_FUNCDIFF_FRAMES"))`
+- Read at: [runner/src/snes/aot_funcdiff.c:257](../runner/src/snes/aot_funcdiff.c#L257), [runner/src/snes/aot_funcdiff.c:258](../runner/src/snes/aot_funcdiff.c#L258)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_LEAD`
+
+The frames before the test run with every call interpreted, so the starting machine is the reference's whatever the compiled code does; SNESRECOMP_FUNCDIFF_LEAD=native runs them as built.
+
+- Description from: comment above the read, [runner/src/snes/aot_funcdiff.c:407](../runner/src/snes/aot_funcdiff.c#L407)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `const char *lead = env("SNESRECOMP_FUNCDIFF_LEAD");`
+- Read at: [runner/src/snes/aot_funcdiff.c:408](../runner/src/snes/aot_funcdiff.c#L408)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_LOCALISE`
+
+failing trials per target to localise (1; 0 is off)
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:67](../docs/FUNC_DIFF.md#L67)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `if (env("SNESRECOMP_FUNCDIFF_LOCALISE")) s_localise = atoi(env("SNESRECOMP_FUNCDIFF_LOCALISE"));`
+- Read at: [runner/src/snes/aot_funcdiff.c:255](../runner/src/snes/aot_funcdiff.c#L255)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_MAX_PRINT`
+
+`SNESRECOMP_FUNCDIFF_MAX_PRINT` / `_OUT`; report lines per target (10), CSV path
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:68](../docs/FUNC_DIFF.md#L68)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_MAX_PRINT"), err, sizeof err)) {`
+- Read at: [runner/src/snes/aot_funcdiff.c:251](../runner/src/snes/aot_funcdiff.c#L251)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_MX`
+
+variants to test (`M1X1,M0X0`; default every compiled one)
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:57](../docs/FUNC_DIFF.md#L57)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_RAM"), env("SNESRECOMP_FUNCDIFF_MX"), env("SNESRECOMP_FUNCDIFF_DB"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:248](../runner/src/snes/aot_funcdiff.c#L248)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_OUT`
+
+SNESRECOMP_FUNCDIFF_OUT: write one CSV row per trial to this file.
+
+- Description from: comment above the read, [runner/src/snes/aot_funcdiff.c:270](../runner/src/snes/aot_funcdiff.c#L270)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `const char *out = env("SNESRECOMP_FUNCDIFF_OUT");`
+- Read at: [runner/src/snes/aot_funcdiff.c:271](../runner/src/snes/aot_funcdiff.c#L271)
+
+### `SNESRECOMP_FUNCDIFF_RAM`
+
+WRAM ranges to randomise, `LO:HI` inclusive, comma separated, in `$7E`/`$7F`
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:56](../docs/FUNC_DIFF.md#L56)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_RAM"), env("SNESRECOMP_FUNCDIFF_MX"), env("SNESRECOMP_FUNCDIFF_DB"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:248](../runner/src/snes/aot_funcdiff.c#L248)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_RET`
+
+return address pushed, 24-bit hex (the target's bank : `$8000`)
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:61](../docs/FUNC_DIFF.md#L61)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_CALL"), env("SNESRECOMP_FUNCDIFF_RET"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:250](../runner/src/snes/aot_funcdiff.c#L250)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_S`
+
+S at the call, hex (the machine's; `$1FFF` if the machine's is outside `$0100-$1FFF`)
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:62](../docs/FUNC_DIFF.md#L62)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `const char *sv = env("SNESRECOMP_FUNCDIFF_S");`
+- Read at: [runner/src/snes/aot_funcdiff.c:286](../runner/src/snes/aot_funcdiff.c#L286)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_SEED`
+
+SNESRECOMP_FUNCDIFF_SEED: seed for the random trial inputs (default 1).
+
+- Description from: comment elsewhere in the file, [runner/src/snes/aot_funcdiff.c:243](../runner/src/snes/aot_funcdiff.c#L243)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_SEED"), env("SNESRECOMP_FUNCDIFF_TRIAL"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:247](../runner/src/snes/aot_funcdiff.c#L247)
+
+### `SNESRECOMP_FUNCDIFF_TRIAL`
+
+SNESRECOMP_FUNCDIFF_TRIAL: run only this trial number, to reproduce one report line.
+
+- Description from: comment elsewhere in the file, [runner/src/snes/aot_funcdiff.c:244](../runner/src/snes/aot_funcdiff.c#L244)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `env("SNESRECOMP_FUNCDIFF_SEED"), env("SNESRECOMP_FUNCDIFF_TRIAL"),`
+- Read at: [runner/src/snes/aot_funcdiff.c:247](../runner/src/snes/aot_funcdiff.c#L247)
+
+### `SNESRECOMP_FUNCDIFF_TRIALS`
+
+`SNESRECOMP_FUNCDIFF_TRIALS` / `_SEED` / `_TRIAL`; trials per target (100), seed (1), one trial only
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:55](../docs/FUNC_DIFF.md#L55)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `if (!fd_config_parse(&cfg, env("SNESRECOMP_FUNCDIFF"), env("SNESRECOMP_FUNCDIFF_TRIALS"), env("SNESRECOMP_FUNCDIFF_SEED"), env("SNESRECOMP_FUNCDIFF_TRIAL"), env("SNESRECOMP_FUNCDIFF_RAM"), env("SNESRECOMP_FUNCDIFF_MX") ...`
+- Read at: [runner/src/snes/aot_funcdiff.c:246](../runner/src/snes/aot_funcdiff.c#L246)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
+### `SNESRECOMP_FUNCDIFF_WRAM`
+
+a 128 KiB WRAM dump laid over the machine before the trials
+
+- Description from: first doc mention, [docs/FUNC_DIFF.md:64](../docs/FUNC_DIFF.md#L64)
+- Values (inferred from the read): read through `env(name)`
+- Read as: `const char *dump = env("SNESRECOMP_FUNCDIFF_WRAM");`
+- Read at: [runner/src/snes/aot_funcdiff.c:259](../runner/src/snes/aot_funcdiff.c#L259)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md)
+
 ### `SNESRECOMP_GM14_TRACE_ENTRIES`
 
 SNESRECOMP_GM14_TRACE_ENTRIES=\<n>: GameMode14 tick trace ring size, 2^14..2^22, rounded down to a power of two; default 2^17 entries.
@@ -1023,46 +1238,46 @@ SNESRECOMP_HV_LOG (set): log each H/V counter latch ([hv] h clock, v, h dot, mas
 
 Focused bridge trace: SNESRECOMP_IBRWATCH="lo-hi" (hex pc24). When the bridge entry_pc24 is in range, log every call/ret with sp + the AOT-bounce return value, to localize a tail-dispatch over-pop step by step.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:3166](../runner/src/snes/interp_bridge.c#L3166)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:3179](../runner/src/snes/interp_bridge.c#L3179)
 - Read as: `const char *_e = getenv("SNESRECOMP_IBRWATCH");`
-- Read at: [runner/src/snes/interp_bridge.c:3178](../runner/src/snes/interp_bridge.c#L3178)
+- Read at: [runner/src/snes/interp_bridge.c:3191](../runner/src/snes/interp_bridge.c#L3191)
 - Mentioned in: [docs/validation/bringup-history.md](../docs/validation/bringup-history.md)
 
 ### `SNESRECOMP_IBRWATCH_FRAME`
 
 SNESRECOMP_IBRWATCH_FRAME optionally restricts it to one host frame.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:3169](../runner/src/snes/interp_bridge.c#L3169)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:3182](../runner/src/snes/interp_bridge.c#L3182)
 - Values (inferred from the read): number
 - Read as: `const char *_f = getenv("SNESRECOMP_IBRWATCH_FRAME");`
-- Read at: [runner/src/snes/interp_bridge.c:3179](../runner/src/snes/interp_bridge.c#L3179)
+- Read at: [runner/src/snes/interp_bridge.c:3192](../runner/src/snes/interp_bridge.c#L3192)
 
 ### `SNESRECOMP_IDLE_FF`
 
 Opt-in (interp_bridge.h): SNESRECOMP_IDLE_FF overrides either way.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:1387](../runner/src/snes/interp_bridge.c#L1387)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:1400](../runner/src/snes/interp_bridge.c#L1400)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *e = getenv("SNESRECOMP_IDLE_FF");`
-- Read at: [runner/src/snes/interp_bridge.c:1393](../runner/src/snes/interp_bridge.c#L1393)
+- Read at: [runner/src/snes/interp_bridge.c:1406](../runner/src/snes/interp_bridge.c#L1406)
 - Mentioned in: [docs/PERFORMANCE.md](../docs/PERFORMANCE.md)
 
 ### `SNESRECOMP_INTERP_DTRACE`
 
 SNESRECOMP_INTERP_DTRACE (set): log every interpreted instruction that changes the direct page register ([interp_d] frame, pc, op, D, S).
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3197](../runner/src/snes/interp_bridge.c#L3197)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3210](../runner/src/snes/interp_bridge.c#L3210)
 - Read as: `dtrace = getenv("SNESRECOMP_INTERP_DTRACE") ? 1 : 0;`
-- Read at: [runner/src/snes/interp_bridge.c:3198](../runner/src/snes/interp_bridge.c#L3198)
+- Read at: [runner/src/snes/interp_bridge.c:3211](../runner/src/snes/interp_bridge.c#L3211)
 
 ### `SNESRECOMP_INTERP_MS_PROF`
 
 SNESRECOMP_INTERP_MS_PROF=1: add host milliseconds per sampled PC to the interpreter histogram (SNESRECOMP_INTERP_PROFILE builds).
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3297](../runner/src/snes/interp_bridge.c#L3297)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3310](../runner/src/snes/interp_bridge.c#L3310)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `if (_it_on < 0) { const char *_e = getenv("SNESRECOMP_INTERP_MS_PROF");`
-- Read at: [runner/src/snes/interp_bridge.c:3298](../runner/src/snes/interp_bridge.c#L3298)
+- Read at: [runner/src/snes/interp_bridge.c:3311](../runner/src/snes/interp_bridge.c#L3311)
 
 ### `SNESRECOMP_INTERP_NOAPU`
 
@@ -1085,53 +1300,53 @@ Dump the opcode-cost histogram (SNESRECOMP_INTERP_OPCODE_HIST) sorted by total h
 
 SNESRECOMP_INTERP_PCTRACE=N: print the PC every N steps. For the case the bail-time trace cannot reach -- a run that never bails and never returns, where the question is simply "where is it".
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:3320](../runner/src/snes/interp_bridge.c#L3320)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:3333](../runner/src/snes/interp_bridge.c#L3333)
 - Values (inferred from the read): number
 - Read as: `if (pct < 0) { const char *e = getenv("SNESRECOMP_INTERP_PCTRACE");`
-- Read at: [runner/src/snes/interp_bridge.c:3324](../runner/src/snes/interp_bridge.c#L3324)
+- Read at: [runner/src/snes/interp_bridge.c:3337](../runner/src/snes/interp_bridge.c#L3337)
 
 ### `SNESRECOMP_INTERP_PROFILE_END`
 
 SNESRECOMP_INTERP_PROFILE_END=\<frame>: last frame counted by the per-PC interpreter histogram (SNESRECOMP_INTERP_PROFILE builds); default all.
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3095](../runner/src/snes/interp_bridge.c#L3095)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3108](../runner/src/snes/interp_bridge.c#L3108)
 - Values (inferred from the read): number
 - Read as: `const char *e = getenv("SNESRECOMP_INTERP_PROFILE_END");`
-- Read at: [runner/src/snes/interp_bridge.c:3096](../runner/src/snes/interp_bridge.c#L3096)
+- Read at: [runner/src/snes/interp_bridge.c:3109](../runner/src/snes/interp_bridge.c#L3109)
 
 ### `SNESRECOMP_INTERP_PROFILE_START`
 
 SNESRECOMP_INTERP_PROFILE_START=\<frame>: first frame counted by the per-PC interpreter histogram (SNESRECOMP_INTERP_PROFILE builds); default all.
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3093](../runner/src/snes/interp_bridge.c#L3093)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3106](../runner/src/snes/interp_bridge.c#L3106)
 - Read as: `const char *s = getenv("SNESRECOMP_INTERP_PROFILE_START");`
-- Read at: [runner/src/snes/interp_bridge.c:3094](../runner/src/snes/interp_bridge.c#L3094)
+- Read at: [runner/src/snes/interp_bridge.c:3107](../runner/src/snes/interp_bridge.c#L3107)
 
 ### `SNESRECOMP_INTERP_RATE_LOG`
 
 SNESRECOMP_INTERP_RATE_LOG (set): log host time per 8192 interpreted steps ([rate] ns/step) (SNESRECOMP_INTERP_PROFILE builds).
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:4247](../runner/src/snes/interp_bridge.c#L4247)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:4260](../runner/src/snes/interp_bridge.c#L4260)
 - Read as: `if (_rl_on < 0) _rl_on = getenv("SNESRECOMP_INTERP_RATE_LOG") ? 1 : 0;`
-- Read at: [runner/src/snes/interp_bridge.c:4248](../runner/src/snes/interp_bridge.c#L4248)
+- Read at: [runner/src/snes/interp_bridge.c:4261](../runner/src/snes/interp_bridge.c#L4261)
 
 ### `SNESRECOMP_INTERP_STEP_CAP`
 
 SNESRECOMP_INTERP_STEP_CAP=N: max interpreter steps per uninterrupted run before it bails (default 2000000, minimum 1000).
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:2743](../runner/src/snes/interp_bridge.c#L2743)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:2756](../runner/src/snes/interp_bridge.c#L2756)
 - Values (inferred from the read): number
 - Read as: `const char *e = getenv("SNESRECOMP_INTERP_STEP_CAP");`
-- Read at: [runner/src/snes/interp_bridge.c:2744](../runner/src/snes/interp_bridge.c#L2744)
+- Read at: [runner/src/snes/interp_bridge.c:2757](../runner/src/snes/interp_bridge.c#L2757)
 - Set at: [tests/interp816/bridge_test.c:1629](../tests/interp816/bridge_test.c#L1629), [tests/interp816/bridge_test.c:1631](../tests/interp816/bridge_test.c#L1631)
 
 ### `SNESRECOMP_INTERP_TRACE`
 
 Opt-in diagnostic (SNESRECOMP_INTERP_TRACE=1): on a step-cap BAIL, dump the entry path + the loop the interpreter was stuck in, so we can classify a bail as hardware-wait spin vs wrong-target vs mis-decode. Off by default.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2751](../runner/src/snes/interp_bridge.c#L2751)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2764](../runner/src/snes/interp_bridge.c#L2764)
 - Read as: `if (v < 0) v = getenv("SNESRECOMP_INTERP_TRACE") ? 1 : 0;`
-- Read at: [runner/src/snes/interp_bridge.c:2757](../runner/src/snes/interp_bridge.c#L2757)
+- Read at: [runner/src/snes/interp_bridge.c:2770](../runner/src/snes/interp_bridge.c#L2770)
 
 ### `SNESRECOMP_LAGSTAT`
 
@@ -1176,29 +1391,29 @@ Env override SNESRECOMP_LLE_APU_FLUSH_THRESH is a diagnostic lever: 0 restores t
 
 Env SNESRECOMP_LLE_BOUNCE overrides; the build default comes from SNESRECOMP_LLE_BOUNCE_DEFAULT so an immature variant can ship interpret-everything while its cfg is enriched (Rockman X JP: its auto-discovered compiled bodies have never passed a fixes pass, and the bounced-vs-interpreted differential splits wholesale at cp2 — bounce stays off there until the tier-2 loop matures the cfg).
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2674](../runner/src/snes/interp_bridge.c#L2674)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2687](../runner/src/snes/interp_bridge.c#L2687)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *e = getenv("SNESRECOMP_LLE_BOUNCE");`
-- Read at: [runner/src/snes/interp_bridge.c:2694](../runner/src/snes/interp_bridge.c#L2694)
+- Read at: [runner/src/snes/interp_bridge.c:2707](../runner/src/snes/interp_bridge.c#L2707)
 - Mentioned in: [docs/BENCHMARKING.md](../docs/BENCHMARKING.md), [docs/HLE_FUNC.md](../docs/HLE_FUNC.md), [docs/LLE_SCHEDULER.md](../docs/LLE_SCHEDULER.md), [docs/REGION_PACED_TIMING.md](../docs/REGION_PACED_TIMING.md), [docs/SD3_INTERP_CAP_TRIAGE.md](../docs/SD3_INTERP_CAP_TRIAGE.md)
 
 ### `SNESRECOMP_LLE_INTERP_TARGET`
 
 Target-scoped LLE differential: keep the rich scheduler/AOT bounce enabled globally while forcing one suspect call through the byte interpreter. Value is a hex PC24 (LoROM mirrors compare equal).
 
-- Description from: comment above the reading function, [runner/src/snes/interp_bridge.c:2700](../runner/src/snes/interp_bridge.c#L2700)
+- Description from: comment above the reading function, [runner/src/snes/interp_bridge.c:2713](../runner/src/snes/interp_bridge.c#L2713)
 - Values (inferred from the read): number
 - Read as: `const char *v = getenv("SNESRECOMP_LLE_INTERP_TARGET");`
-- Read at: [runner/src/snes/interp_bridge.c:2707](../runner/src/snes/interp_bridge.c#L2707)
+- Read at: [runner/src/snes/interp_bridge.c:2720](../runner/src/snes/interp_bridge.c#L2720)
 - Mentioned in: [docs/HLE_FUNC.md](../docs/HLE_FUNC.md)
 
 ### `SNESRECOMP_LLE_INTERP_TARGET_FILE`
 
 Lazy-load the SNESRECOMP_LLE_INTERP_TARGET_FILE set (idempotent). Shared by the interp->AOT bounce gate and the AOT body-entry guard (rtl_aot_node_denied), so the set is populated no matter which fires first.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:1829](../runner/src/snes/interp_bridge.c#L1829)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:1842](../runner/src/snes/interp_bridge.c#L1842)
 - Read as: `const char *fp = getenv("SNESRECOMP_LLE_INTERP_TARGET_FILE");`
-- Read at: [runner/src/snes/interp_bridge.c:1836](../runner/src/snes/interp_bridge.c#L1836), [runner/src/snes/interp_bridge.c:2297](../runner/src/snes/interp_bridge.c#L2297)
+- Read at: [runner/src/snes/interp_bridge.c:1849](../runner/src/snes/interp_bridge.c#L1849), [runner/src/snes/interp_bridge.c:2310](../runner/src/snes/interp_bridge.c#L2310)
 
 ### `SNESRECOMP_LUA_PAUSED`
 
@@ -1266,28 +1481,28 @@ SNESRECOMP_NATIVE_PACE_STAT: one stderr line per 60 fields, and a total.
 
 SNESRECOMP_NO_D9FF=1: disable the interpreter fast path for the LDA $D9 / BEQ work-wait loop at $C0:84B2 (same timing, less dispatch). Default on.
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3266](../runner/src/snes/interp_bridge.c#L3266)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3279](../runner/src/snes/interp_bridge.c#L3279)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *_e = getenv("SNESRECOMP_NO_D9FF");`
-- Read at: [runner/src/snes/interp_bridge.c:3267](../runner/src/snes/interp_bridge.c#L3267)
+- Read at: [runner/src/snes/interp_bridge.c:3280](../runner/src/snes/interp_bridge.c#L3280)
 
 ### `SNESRECOMP_NO_POLLGATE`
 
 SNESRECOMP_NO_POLLGATE=1 disables the shape recognizers for diagnostics. The reads happen outside the bus-timing window (s_interp_bus_timing_active), so they never contributed to master_cycles.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:3259](../runner/src/snes/interp_bridge.c#L3259)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:3272](../runner/src/snes/interp_bridge.c#L3272)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *_e = getenv("SNESRECOMP_NO_POLLGATE");`
-- Read at: [runner/src/snes/interp_bridge.c:3271](../runner/src/snes/interp_bridge.c#L3271)
+- Read at: [runner/src/snes/interp_bridge.c:3284](../runner/src/snes/interp_bridge.c#L3284)
 
 ### `SNESRECOMP_NO_VBLANK_FF`
 
 SNESRECOMP_NO_VBLANK_FF=1: disable fast-forwarding the beam through recognized $4212 vblank-wait spin loops.
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3565](../runner/src/snes/interp_bridge.c#L3565)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3578](../runner/src/snes/interp_bridge.c#L3578)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *_e = getenv("SNESRECOMP_NO_VBLANK_FF");`
-- Read at: [runner/src/snes/interp_bridge.c:3566](../runner/src/snes/interp_bridge.c#L3566)
+- Read at: [runner/src/snes/interp_bridge.c:3579](../runner/src/snes/interp_bridge.c#L3579)
 
 ### `SNESRECOMP_OFFRAILS_STDERR`
 
@@ -1305,7 +1520,7 @@ SNESRECOMP_ORACLE (snes/aot_oracle.c): keep the whole machine around a speculati
 - Description from: comment elsewhere in the file, [runner/src/common_rtl.c:1826](../runner/src/common_rtl.c#L1826)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *o = getenv("SNESRECOMP_ORACLE"), *f = getenv("SNESRECOMP_ORACLE_FRAMES");`
-- Read at: [runner/src/common_rtl.c:199](../runner/src/common_rtl.c#L199), [runner/src/snes/aot_oracle.c:435](../runner/src/snes/aot_oracle.c#L435)
+- Read at: [runner/src/common_rtl.c:199](../runner/src/common_rtl.c#L199), [runner/src/snes/aot_oracle.c:436](../runner/src/snes/aot_oracle.c#L436)
 - Mentioned in: [docs/NATIVE_PACE.md](../docs/NATIVE_PACE.md), [docs/ORACLE.md](../docs/ORACLE.md)
 
 ### `SNESRECOMP_ORACLE_CALLS`
@@ -1315,7 +1530,7 @@ Each variant (entry PC, E, M, X) is checked on its first `SNESRECOMP_ORACLE_CALL
 - Description from: first doc mention, [docs/ORACLE.md:46](../docs/ORACLE.md#L46)
 - Values (inferred from the read): number
 - Read as: `const char *n = getenv("SNESRECOMP_ORACLE_CALLS");`
-- Read at: [runner/src/snes/aot_oracle.c:439](../runner/src/snes/aot_oracle.c#L439)
+- Read at: [runner/src/snes/aot_oracle.c:440](../runner/src/snes/aot_oracle.c#L440)
 - Mentioned in: [docs/ORACLE.md](../docs/ORACLE.md)
 
 ### `SNESRECOMP_ORACLE_FRAMES`
@@ -1325,7 +1540,7 @@ Per frame (SNESRECOMP_ORACLE_FRAMES=1): keep the machine, run the frame with eve
 - Description from: comment elsewhere in the file, [runner/src/snes/aot_oracle.c:8](../runner/src/snes/aot_oracle.c#L8)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *o = getenv("SNESRECOMP_ORACLE"), *f = getenv("SNESRECOMP_ORACLE_FRAMES");`
-- Read at: [runner/src/common_rtl.c:199](../runner/src/common_rtl.c#L199), [runner/src/snes/aot_oracle.c:435](../runner/src/snes/aot_oracle.c#L435)
+- Read at: [runner/src/common_rtl.c:199](../runner/src/common_rtl.c#L199), [runner/src/snes/aot_oracle.c:436](../runner/src/snes/aot_oracle.c#L436)
 - Mentioned in: [docs/HLE_FUNC.md](../docs/HLE_FUNC.md), [docs/NATIVE_PACE.md](../docs/NATIVE_PACE.md), [docs/ORACLE.md](../docs/ORACLE.md)
 
 ### `SNESRECOMP_ORACLE_FRAMES_BISECT`
@@ -1335,7 +1550,7 @@ Per frame (SNESRECOMP_ORACLE_FRAMES=1): keep the machine, run the frame with eve
 - Description from: first doc mention, [docs/ORACLE.md:113](../docs/ORACLE.md#L113)
 - Values (inferred from the read): number
 - Read as: `const char *b = getenv("SNESRECOMP_ORACLE_FRAMES_BISECT");`
-- Read at: [runner/src/snes/aot_oracle.c:441](../runner/src/snes/aot_oracle.c#L441)
+- Read at: [runner/src/snes/aot_oracle.c:442](../runner/src/snes/aot_oracle.c#L442)
 - Mentioned in: [docs/ORACLE.md](../docs/ORACLE.md)
 
 ### `SNESRECOMP_ORACLE_OUT`
@@ -1344,16 +1559,16 @@ Per frame (SNESRECOMP_ORACLE_FRAMES=1): keep the machine, run the frame with eve
 
 - Description from: first doc mention, [docs/ORACLE.md:52](../docs/ORACLE.md#L52)
 - Read as: `const char *path = getenv("SNESRECOMP_ORACLE_OUT");`
-- Read at: [runner/src/snes/aot_oracle.c:443](../runner/src/snes/aot_oracle.c#L443)
+- Read at: [runner/src/snes/aot_oracle.c:444](../runner/src/snes/aot_oracle.c#L444)
 - Mentioned in: [docs/ORACLE.md](../docs/ORACLE.md)
 
 ### `SNESRECOMP_PACELOG`
 
 SNESRECOMP_PACELOG: when set, log every paced 8-bit CPU read (frame, bank, address, speed) to stderr.
 
-- Description from: comment above the read, [runner/src/cpu_state.c:806](../runner/src/cpu_state.c#L806)
+- Description from: comment above the read, [runner/src/cpu_state.c:842](../runner/src/cpu_state.c#L842)
 - Read as: `if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;`
-- Read at: [runner/src/cpu_state.c:807](../runner/src/cpu_state.c#L807), [runner/src/cpu_state.c:829](../runner/src/cpu_state.c#L829), [runner/src/cpu_state.c:850](../runner/src/cpu_state.c#L850), [runner/src/cpu_state.c:866](../runner/src/cpu_state.c#L866)
+- Read at: [runner/src/cpu_state.c:843](../runner/src/cpu_state.c#L843), [runner/src/cpu_state.c:865](../runner/src/cpu_state.c#L865), [runner/src/cpu_state.c:886](../runner/src/cpu_state.c#L886), [runner/src/cpu_state.c:902](../runner/src/cpu_state.c#L902)
 
 ### `SNESRECOMP_PHASE_MS`
 
@@ -1599,6 +1814,7 @@ SNESRECOMP_RUNAHEAD=\<frames>: run-ahead frames (0 = off, clamped to 0..4); offl
 - Values (inferred from the read): number
 - Read as: `const char *env = getenv("SNESRECOMP_RUNAHEAD");`
 - Read at: [runner/src/snes_runahead.c:59](../runner/src/snes_runahead.c#L59)
+- Set at: [tools/funcdiff/funcdiff.py:79](../tools/funcdiff/funcdiff.py#L79)
 
 ### `SNESRECOMP_SA1_CYCLE_CHECK`
 
@@ -1776,10 +1992,10 @@ Explicit output names otherwise overwrite the last session's exclusive costs on 
 
 SNESRECOMP_TIER2_VERBOSE=1: print the path of the per-run tier-2 coverage manifest when it is written.
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:5954](../runner/src/snes/interp_bridge.c#L5954)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:5970](../runner/src/snes/interp_bridge.c#L5970)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *value = getenv("SNESRECOMP_TIER2_VERBOSE");`
-- Read at: [runner/src/snes/interp_bridge.c:5955](../runner/src/snes/interp_bridge.c#L5955)
+- Read at: [runner/src/snes/interp_bridge.c:5971](../runner/src/snes/interp_bridge.c#L5971)
 
 ### `SNESRECOMP_TIMING_HORIZON`
 
@@ -1811,9 +2027,9 @@ SNESRECOMP_TRAP_ANCESTOR_FRAMES=\<lo>-\<hi>: limit SNESRECOMP_TRAP_ANCESTOR fram
 
 DIAGNOSTIC (SNESRECOMP_TRAP_BADPB=1): the interpreter must never step into a program bank this cartridge does not have. For a LoROM image the valid exec banks are $00-$3F, their $80-$BF mirrors, and WRAM $7E/$7F; a PB in $40-$7D or $C0-$FF means a control transfer handed us a corrupted target (e.g. an RTL that popped a garbage return-frame bank byte).
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:4357](../runner/src/snes/interp_bridge.c#L4357)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:4370](../runner/src/snes/interp_bridge.c#L4370)
 - Read as: `if (_tbp < 0) _tbp = getenv("SNESRECOMP_TRAP_BADPB") ? 1 : 0;`
-- Read at: [runner/src/snes/interp_bridge.c:4367](../runner/src/snes/interp_bridge.c#L4367)
+- Read at: [runner/src/snes/interp_bridge.c:4380](../runner/src/snes/interp_bridge.c#L4380)
 
 ### `SNESRECOMP_TRAP_NLR`
 
@@ -1836,18 +2052,18 @@ DIAGNOSTIC (SNESRECOMP_TRAP_RTS=\<hex pc24>): real-time stderr dump of ONE RTS/R
 
 DIAGNOSTIC (SNESRECOMP_TRAP_YIELD=\<lo>-\<hi> hex pc24 range): print every LLE yield unwind whose resume PC falls in the range, with the live guest S and the function that yielded. A yield mid-body returns the unwind sentinel, which every caller propagates as `return _r - 1` — so a yield deep in a call chain makes each ancestor exit without its epilogue.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2555](../runner/src/snes/interp_bridge.c#L2555)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:2568](../runner/src/snes/interp_bridge.c#L2568)
 - Read as: `const char *e = getenv("SNESRECOMP_TRAP_YIELD");`
-- Read at: [runner/src/snes/interp_bridge.c:2566](../runner/src/snes/interp_bridge.c#L2566)
+- Read at: [runner/src/snes/interp_bridge.c:2579](../runner/src/snes/interp_bridge.c#L2579)
 
 ### `SNESRECOMP_VFF_LOG`
 
 SNESRECOMP_VFF_LOG=1: log each arrival at a recognized $4212 vblank-wait spin ([VFF] frame, pc, master clock, beam position).
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3568](../runner/src/snes/interp_bridge.c#L3568)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:3581](../runner/src/snes/interp_bridge.c#L3581)
 - Values (inferred from the read): any value not starting with `0` enables
 - Read as: `const char *_l = getenv("SNESRECOMP_VFF_LOG");`
-- Read at: [runner/src/snes/interp_bridge.c:3569](../runner/src/snes/interp_bridge.c#L3569)
+- Read at: [runner/src/snes/interp_bridge.c:3582](../runner/src/snes/interp_bridge.c#L3582)
 
 ### `SNESRECOMP_VRAM_RING_ENTRIES`
 
@@ -1904,10 +2120,10 @@ SNESRECOMP_WLOG_FUNC_PREFIX overrides the historical "vram_payload_handler_M" de
 
 SNESRECOMP_WLOG_INTERP_TARGET=\<hex pc24>: interpreted function whose writes go to the SNESRECOMP_WLOG write log (default BB8CB5).
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:5616](../runner/src/snes/interp_bridge.c#L5616)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:5632](../runner/src/snes/interp_bridge.c#L5632)
 - Values (inferred from the read): number
 - Read as: `const char *wlog_target_env = getenv("SNESRECOMP_WLOG_INTERP_TARGET");`
-- Read at: [runner/src/snes/interp_bridge.c:5617](../runner/src/snes/interp_bridge.c#L5617)
+- Read at: [runner/src/snes/interp_bridge.c:5633](../runner/src/snes/interp_bridge.c#L5633)
 
 ### `SNESRECOMP_WLOG_MAXCALLS`
 
@@ -1924,7 +2140,7 @@ SNESRECOMP_WLOG_STATE: when set, each SNESRECOMP_WLOG_ADDR line also records CPU
 
 - Description from: comment above the read, [runner/src/cpu_state.c:168](../runner/src/cpu_state.c#L168)
 - Read as: `g_wlog_addr_state = getenv("SNESRECOMP_WLOG_STATE") != NULL;`
-- Read at: [runner/src/cpu_state.c:169](../runner/src/cpu_state.c#L169), [runner/src/snes/interp_bridge.c:3155](../runner/src/snes/interp_bridge.c#L3155)
+- Read at: [runner/src/cpu_state.c:169](../runner/src/cpu_state.c#L169), [runner/src/snes/interp_bridge.c:3168](../runner/src/snes/interp_bridge.c#L3168)
 
 ### `SNESRECOMP_WRAM_TRACE_FILE`
 
@@ -1957,35 +2173,35 @@ SNESRECOMP_WRAM_WATCH_LOG=\<path>: output file for the SNESRECOMP_WRAM_WATCH log
 
 SNESRECOMP_WRITE_WATCH=0xADDR. Zero cost when unset.
 
-- Description from: comment elsewhere in the file, [runner/src/cpu_state.c:597](../runner/src/cpu_state.c#L597)
+- Description from: comment elsewhere in the file, [runner/src/cpu_state.c:614](../runner/src/cpu_state.c#L614)
 - Values (inferred from the read): number
 - Read as: `const char *e = getenv("SNESRECOMP_WRITE_WATCH");`
-- Read at: [runner/src/cpu_state.c:603](../runner/src/cpu_state.c#L603), [runner/src/cpu_state.c:699](../runner/src/cpu_state.c#L699)
+- Read at: [runner/src/cpu_state.c:620](../runner/src/cpu_state.c#L620), [runner/src/cpu_state.c:717](../runner/src/cpu_state.c#L717)
 
 ### `SNESRECOMP_WRITE_WATCH_LOG`
 
 SNESRECOMP_WRITE_WATCH_LOG=\<path>: output file for 8-bit SNESRECOMP_WRITE_WATCH hits (co-sim builds); default writewatch.log.
 
-- Description from: comment above the read, [runner/src/cpu_state.c:605](../runner/src/cpu_state.c#L605)
+- Description from: comment above the read, [runner/src/cpu_state.c:622](../runner/src/cpu_state.c#L622)
 - Read as: `if (wa >= 0) { const char *lp = getenv("SNESRECOMP_WRITE_WATCH_LOG");`
-- Read at: [runner/src/cpu_state.c:606](../runner/src/cpu_state.c#L606)
+- Read at: [runner/src/cpu_state.c:623](../runner/src/cpu_state.c#L623)
 
 ### `SNESRECOMP_WRITE_WATCH_LOG16`
 
 SNESRECOMP_WRITE_WATCH_LOG16=\<path>: output file for 16-bit SNESRECOMP_WRITE_WATCH hits (co-sim builds); default writewatch16.log.
 
-- Description from: comment above the read, [runner/src/cpu_state.c:701](../runner/src/cpu_state.c#L701)
+- Description from: comment above the read, [runner/src/cpu_state.c:719](../runner/src/cpu_state.c#L719)
 - Read as: `if (wa >= 0) { const char *lp = getenv("SNESRECOMP_WRITE_WATCH_LOG16");`
-- Read at: [runner/src/cpu_state.c:702](../runner/src/cpu_state.c#L702)
+- Read at: [runner/src/cpu_state.c:720](../runner/src/cpu_state.c#L720)
 
 ### `SNESRECOMP_WRITE_WATCH_MAX`
 
 SNESRECOMP_WRITE_WATCH_MAX=\<n>: maximum 8-bit SNESRECOMP_WRITE_WATCH hits logged; default 400.
 
-- Description from: comment above the read, [runner/src/cpu_state.c:608](../runner/src/cpu_state.c#L608)
+- Description from: comment above the read, [runner/src/cpu_state.c:625](../runner/src/cpu_state.c#L625)
 - Values (inferred from the read): number
 - Read as: `const char *mx = getenv("SNESRECOMP_WRITE_WATCH_MAX");`
-- Read at: [runner/src/cpu_state.c:609](../runner/src/cpu_state.c#L609)
+- Read at: [runner/src/cpu_state.c:626](../runner/src/cpu_state.c#L626)
 
 ### `SNESRECOMP_WS_AUDIT`
 
@@ -2062,9 +2278,9 @@ SNESRECOMP_WS_YLOG=1: log widescreen margin vertical-shift estimates and the app
 
 Focused mode-switch trace (SNESRECOMP_XCE_TRACE=1): every interpreted XCE with pc/frame/e-before — localizes which guest routine leaves the frame in emulation mode when an A/B run splits on the E flag.
 
-- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:4285](../runner/src/snes/interp_bridge.c#L4285)
+- Description from: comment elsewhere in the file, [runner/src/snes/interp_bridge.c:4298](../runner/src/snes/interp_bridge.c#L4298)
 - Read as: `if (_xt < 0) _xt = getenv("SNESRECOMP_XCE_TRACE") ? 1 : 0;`
-- Read at: [runner/src/snes/interp_bridge.c:4290](../runner/src/snes/interp_bridge.c#L4290)
+- Read at: [runner/src/snes/interp_bridge.c:4303](../runner/src/snes/interp_bridge.c#L4303)
 
 ### `SNESRECOMP_YIELD_DIAG`
 
@@ -2078,9 +2294,9 @@ SNESRECOMP_YIELD_DIAG (set): log the interpreter spinning in a yield-flag wait l
 
 SNESRECOMP_YIELD_STACK_DIAG (set): from frame 5390 on, log each consumed yield unwind ([yield_stack] bounce target, SP before/after, resume PC).
 
-- Description from: comment above the read, [runner/src/snes/interp_bridge.c:4797](../runner/src/snes/interp_bridge.c#L4797)
+- Description from: comment above the read, [runner/src/snes/interp_bridge.c:4813](../runner/src/snes/interp_bridge.c#L4813)
 - Read as: `s_yield_stack_diag = getenv("SNESRECOMP_YIELD_STACK_DIAG") != NULL;`
-- Read at: [runner/src/snes/interp_bridge.c:4798](../runner/src/snes/interp_bridge.c#L4798)
+- Read at: [runner/src/snes/interp_bridge.c:4814](../runner/src/snes/interp_bridge.c#L4814)
 
 ### `SNES_COSIM_ACCURATE_APU`
 
@@ -2552,8 +2768,8 @@ A dummy video driver means CI or a screenshot harness: there is no one to answer
 - Description from: comment above the read, [runner/src/desktop/host_main.c:5718](../runner/src/desktop/host_main.c#L5718)
 - Read as: `else if (!getenv("SDL_VIDEODRIVER") && !getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) {`
 - Read at: [runner/src/desktop/headless_capture.c:331](../runner/src/desktop/headless_capture.c#L331), [runner/src/desktop/host_main.c:5723](../runner/src/desktop/host_main.c#L5723)
-- Set at: [runner/src/desktop/headless_capture.c:326](../runner/src/desktop/headless_capture.c#L326), [runner/src/desktop/headless_capture.c:333](../runner/src/desktop/headless_capture.c#L333), [runner/tests/diagnostics/run_session_test.py:15](../runner/tests/diagnostics/run_session_test.py#L15), [runner/tests/diagnostics/run_writer_test.py:9](../runner/tests/diagnostics/run_writer_test.py#L9), [tools/replay_diagnostic.py:250](../tools/replay_diagnostic.py#L250)
-- Mentioned in: [docs/ORACLE.md](../docs/ORACLE.md)
+- Set at: [runner/src/desktop/headless_capture.c:326](../runner/src/desktop/headless_capture.c#L326), [runner/src/desktop/headless_capture.c:333](../runner/src/desktop/headless_capture.c#L333), [runner/tests/diagnostics/run_session_test.py:15](../runner/tests/diagnostics/run_session_test.py#L15), [runner/tests/diagnostics/run_writer_test.py:9](../runner/tests/diagnostics/run_writer_test.py#L9), [tools/funcdiff/funcdiff.py:79](../tools/funcdiff/funcdiff.py#L79), [tools/replay_diagnostic.py:250](../tools/replay_diagnostic.py#L250)
+- Mentioned in: [docs/FUNC_DIFF.md](../docs/FUNC_DIFF.md), [docs/ORACLE.md](../docs/ORACLE.md)
 
 ### `SNESRECOMP_BUILD_DIR`
 
@@ -3270,7 +3486,7 @@ The compiler is `$CC`, else the retcomm clang toolchain, else clang/gcc on `PATH
 
 - Description from: first doc mention, [docs/INSN_FUZZ.md:15](../docs/INSN_FUZZ.md#L15)
 - Read as: `cc = os.environ.get('CC')`
-- Read at: [fuzz/insnfuzz/run.py:34](../fuzz/insnfuzz/run.py#L34), [tests/audio/run_dsp_mix_test.py:11](../tests/audio/run_dsp_mix_test.py#L11), [tests/ppu/run_legacy_mode7.py:17](../tests/ppu/run_legacy_mode7.py#L17), [tests/ppu/test_world_provider.py:14](../tests/ppu/test_world_provider.py#L14), [tests/superfx/run_idle_span.py:9](../tests/superfx/run_idle_span.py#L9), [tests/test_apu_ram_dsp_timing.py:12](../tests/test_apu_ram_dsp_timing.py#L12), [tests/test_audio_producer_pacing.py:24](../tests/test_audio_producer_pacing.py#L24), [tests/test_debug_screenshot.py:17](../tests/test_debug_screenshot.py#L17), [tests/test_dsp_capture.py:14](../tests/test_dsp_capture.py#L14), [tests/test_dsp_clock_snapshot.py:15](../tests/test_dsp_clock_snapshot.py#L15), [tests/test_dsp_clock_voice.py:13](../tests/test_dsp_clock_voice.py#L13), [tests/test_gl_context_log.py:14](../tests/test_gl_context_log.py#L14), and 23 more
+- Read at: [fuzz/insnfuzz/run.py:34](../fuzz/insnfuzz/run.py#L34), [tests/audio/run_dsp_mix_test.py:11](../tests/audio/run_dsp_mix_test.py#L11), [tests/ppu/run_legacy_mode7.py:17](../tests/ppu/run_legacy_mode7.py#L17), [tests/ppu/test_world_provider.py:14](../tests/ppu/test_world_provider.py#L14), [tests/superfx/run_idle_span.py:9](../tests/superfx/run_idle_span.py#L9), [tests/test_apu_ram_dsp_timing.py:12](../tests/test_apu_ram_dsp_timing.py#L12), [tests/test_audio_producer_pacing.py:24](../tests/test_audio_producer_pacing.py#L24), [tests/test_debug_screenshot.py:17](../tests/test_debug_screenshot.py#L17), [tests/test_dsp_capture.py:14](../tests/test_dsp_capture.py#L14), [tests/test_dsp_clock_snapshot.py:15](../tests/test_dsp_clock_snapshot.py#L15), [tests/test_dsp_clock_voice.py:13](../tests/test_dsp_clock_voice.py#L13), [tests/test_funcdiff.py:22](../tests/test_funcdiff.py#L22), and 25 more
 - Mentioned in: [docs/INSN_FUZZ.md](../docs/INSN_FUZZ.md), [docs/ci/README.md](../docs/ci/README.md)
 
 ### `MMX_SELFTEST`
@@ -3612,7 +3828,7 @@ Exercise the same dependency walk as the real setup pack, including Windows OS i
 SDL_AUDIO_DRIVER: set to dummy (with SDL_AUDIODRIVER, the SDL2 spelling; SDL_AUDIO_DRIVER is SDL3's) to mute the child.
 
 - Description from: comment above where it is set, [tools/replay_diagnostic.py:246](../tools/replay_diagnostic.py#L246)
-- Set at: [runner/tests/diagnostics/run_session_test.py:15](../runner/tests/diagnostics/run_session_test.py#L15), [runner/tests/diagnostics/run_writer_test.py:9](../runner/tests/diagnostics/run_writer_test.py#L9), [tools/replay_diagnostic.py:247](../tools/replay_diagnostic.py#L247)
+- Set at: [runner/tests/diagnostics/run_session_test.py:15](../runner/tests/diagnostics/run_session_test.py#L15), [runner/tests/diagnostics/run_writer_test.py:9](../runner/tests/diagnostics/run_writer_test.py#L9), [tools/funcdiff/funcdiff.py:79](../tools/funcdiff/funcdiff.py#L79), [tools/replay_diagnostic.py:247](../tools/replay_diagnostic.py#L247)
 - Mentioned in: [docs/BENCHMARKING.md](../docs/BENCHMARKING.md), [docs/ORACLE.md](../docs/ORACLE.md)
 
 ### `SNESRECOMP_AUDIO_TRACE_TEST_FOPEN_FAIL`

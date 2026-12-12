@@ -415,6 +415,21 @@ static void cpu_hw_log(uint16 addr, int is_read, uint16 val) {
 #define cpu_hw_log(addr, is_read, val) ((void)0)
 #endif
 
+void (*g_cpu_bus_observer)(uint8 bank, uint16 addr, uint8 value, int write) = NULL;
+#define BUS_OBSERVE(bank, addr, value, write) \
+    do { if (g_cpu_bus_observer) g_cpu_bus_observer((bank), (addr), (uint8)(value), (write)); } while (0)
+static uint8 cpu_observed_read8(uint8 bank, uint16 addr, uint8 value) {
+    BUS_OBSERVE(bank, addr, value, 0);
+    return value;
+}
+static uint16 cpu_observed_read16(uint8 bank, uint16 addr, uint16 value) {
+    if (g_cpu_bus_observer) {
+        g_cpu_bus_observer(bank, addr, (uint8)value, 0);
+        g_cpu_bus_observer(bank, (uint16)(addr + 1), (uint8)(value >> 8), 0);
+    }
+    return value;
+}
+
 static uint8 cpu_latch_read8(CpuState *cpu, uint8 value) {
     cpu->open_bus = value;
     return value;
@@ -459,27 +474,29 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
     if (is_hw_reg(bank, addr)) {
         cpu_pace_cycles(addr);
         cpu_hw_log(addr, 1, 0);
-        return cpu_latch_read8(cpu, ReadRegOpenBus(addr, cpu->open_bus));
+        return cpu_observed_read8(bank, addr, cpu_latch_read8(cpu, ReadRegOpenBus(addr, cpu->open_bus)));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX)
-        return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
+        return cpu_observed_read8(bank, addr, cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr)));
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SA1)
-        return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
+        return cpu_observed_read8(bank, addr, cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr)));
     /* Cx4 coprocessor window ($00-$3F/$80-$BF:$6000-$7FFF). is_hw_reg stops at
      * $6000 and there is no SRAM here, so without this the read would fall
      * through to RomPtr and trip the off-rails detector. */
     if (g_snes && cart_is_cx4_window(g_snes->cart, bank, addr))
-        return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
+        return cpu_observed_read8(bank, addr, cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr)));
     if (g_snes && cart_is_dsp1_window(g_snes->cart, bank, addr))
-        return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
+        return cpu_observed_read8(bank, addr, cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr)));
     int sram = cpu_sram_offset(bank, addr);
     if (sram >= 0) return cpu_latch_read8(cpu, g_sram[sram]);
     /* Plain LoROM and HiROM carts leave $00-$3F/$80-$BF:$6000-$7FFF
      * unmapped when no SRAM claimed it above. Data reads there observe open
      * bus; they are not invalid ROM pointers. Keep RomPtr's pointer guard
      * intact. */
-    if (cpu_cart_open_bus_window(bank, addr))
+    if (cpu_cart_open_bus_window(bank, addr)) {
+        BUS_OBSERVE(bank, addr, cpu->open_bus, 2);
         return cpu->open_bus;
+    }
     /* ROM read. RomPtr requires the global g_rom pointer to be live. */
     return cpu_latch_read8(cpu, *RomPtr(((uint32)bank << 16) | addr));
 }
@@ -508,42 +525,42 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
         cpu_pace_cycles_word(addr);
         cpu_hw_log(addr, 1, 0);
         if (addr >= 0x2140 && addr <= 0x217F)
-            return cpu_latch_read16(cpu, ReadRegWord(addr));
+            return cpu_observed_read16(bank, addr, cpu_latch_read16(cpu, ReadRegWord(addr)));
         lo = ReadRegOpenBus(addr, cpu->open_bus);
         cpu->open_bus = lo;
         hi = ReadRegOpenBus((uint16)(addr + 1), cpu->open_bus);
-        return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
+        return cpu_observed_read16(bank, addr, cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8)));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX) {
         uint8 lo = cart_read(g_snes->cart, bank, addr);
         cpu->open_bus = lo;
         uint8 hi = cart_read(g_snes->cart, bank, (uint16)(addr + 1));
-        return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
+        return cpu_observed_read16(bank, addr, cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8)));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SA1) {
         uint8 lo = cart_read(g_snes->cart, bank, addr);
         cpu->open_bus = lo;
         uint8 hi = cart_read(g_snes->cart, bank, (uint16)(addr + 1));
-        return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
+        return cpu_observed_read16(bank, addr, cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8)));
     }
     /* Cx4 window. Compose from two byte reads; if the high byte leaves the
      * window (word read at $7FFF) route it through cpu_read8 so the boundary
      * uses the same logic as everything else. */
     if (g_snes && cart_is_cx4_window(g_snes->cart, bank, addr)) {
         uint16 hi_addr = (uint16)(addr + 1);
-        uint8 lo = cart_read(g_snes->cart, bank, addr);
+        uint8 lo = cpu_observed_read8(bank, addr, cart_read(g_snes->cart, bank, addr));
         cpu->open_bus = lo;
         uint8 hi = cart_is_cx4_window(g_snes->cart, bank, hi_addr)
-            ? cart_read(g_snes->cart, bank, hi_addr)
+            ? cpu_observed_read8(bank, hi_addr, cart_read(g_snes->cart, bank, hi_addr))
             : cpu_read8(cpu, bank, hi_addr);
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
     }
     if (g_snes && cart_is_dsp1_window(g_snes->cart, bank, addr)) {
         uint16 hi_addr = (uint16)(addr + 1);
-        uint8 lo = cart_read(g_snes->cart, bank, addr);
+        uint8 lo = cpu_observed_read8(bank, addr, cart_read(g_snes->cart, bank, addr));
         cpu->open_bus = lo;
         uint8 hi = cart_is_dsp1_window(g_snes->cart, bank, hi_addr)
-            ? cart_read(g_snes->cart, bank, hi_addr)
+            ? cpu_observed_read8(bank, hi_addr, cart_read(g_snes->cart, bank, hi_addr))
             : cpu_read8(cpu, bank, hi_addr);
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
     }
@@ -632,6 +649,7 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
 #endif
         return;
     }
+    BUS_OBSERVE(bank, addr, v, 1);   /* everything below is outside WRAM */
     if (is_hw_reg(bank, addr)) { cpu_pace_cycles(addr); cpu_hw_log(addr, 0, v); WriteReg(addr, v); return; }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX) {
         cart_write(g_snes->cart, bank, addr, v); return;
@@ -721,17 +739,23 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
     if (is_hw_reg(bank, addr)) {
         cpu_pace_cycles_word(addr);
         cpu_hw_log(addr, 0, v);
+        BUS_OBSERVE(bank, addr, v, 1);
+        BUS_OBSERVE(bank, (uint16)(addr + 1), v >> 8, 1);
         WriteRegWord(addr, v);
         cpu->open_bus = (uint8)(v >> 8);
         return;
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX) {
+        BUS_OBSERVE(bank, addr, v, 1);
+        BUS_OBSERVE(bank, (uint16)(addr + 1), v >> 8, 1);
         cart_write(g_snes->cart, bank, addr, (uint8)v);
         cart_write(g_snes->cart, bank, (uint16)(addr + 1), (uint8)(v >> 8));
         cpu->open_bus = (uint8)(v >> 8);
         return;
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SA1) {
+        BUS_OBSERVE(bank, addr, v, 1);
+        BUS_OBSERVE(bank, (uint16)(addr + 1), v >> 8, 1);
         cart_write(g_snes->cart, bank, addr, (uint8)v);
         cart_write(g_snes->cart, bank, (uint16)(addr + 1), (uint8)(v >> 8));
         cpu->open_bus = (uint8)(v >> 8);
@@ -741,20 +765,26 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
      * both games set up a 16-bit operand then poke the command register with a
      * separate 8-bit store, so ordering here is observable. */
     if (g_snes && cart_is_cx4_window(g_snes->cart, bank, addr)) {
+        BUS_OBSERVE(bank, addr, v, 1);
         cart_write(g_snes->cart, bank, addr, (uint8)v);
         uint16 hi_addr = (uint16)(addr + 1);
-        if (cart_is_cx4_window(g_snes->cart, bank, hi_addr))
+        if (cart_is_cx4_window(g_snes->cart, bank, hi_addr)) {
+            BUS_OBSERVE(bank, hi_addr, v >> 8, 1);
             cart_write(g_snes->cart, bank, hi_addr, (uint8)(v >> 8));
+        }
         else
             cpu_write8(cpu, bank, hi_addr, (uint8)(v >> 8));
         cpu->open_bus = (uint8)(v >> 8);
         return;
     }
     if (g_snes && cart_is_dsp1_window(g_snes->cart, bank, addr)) {
+        BUS_OBSERVE(bank, addr, v, 1);
         cart_write(g_snes->cart, bank, addr, (uint8)v);
         uint16 hi_addr = (uint16)(addr + 1);
-        if (cart_is_dsp1_window(g_snes->cart, bank, hi_addr))
+        if (cart_is_dsp1_window(g_snes->cart, bank, hi_addr)) {
+            BUS_OBSERVE(bank, hi_addr, v >> 8, 1);
             cart_write(g_snes->cart, bank, hi_addr, (uint8)(v >> 8));
+        }
         else
             cpu_write8(cpu, bank, hi_addr, (uint8)(v >> 8));
         cpu->open_bus = (uint8)(v >> 8);
@@ -762,14 +792,20 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
     }
     int sram_lo = cpu_sram_offset(bank, addr);
     if (sram_lo >= 0) {
+        BUS_OBSERVE(bank, addr, v, 1);
         g_sram[sram_lo] = (uint8)(v & 0xFF);
         int sram_hi = cpu_sram_offset(bank, (uint16)(addr + 1));
-        if (sram_hi >= 0) g_sram[sram_hi] = (uint8)(v >> 8);
+        if (sram_hi >= 0) {
+            BUS_OBSERVE(bank, (uint16)(addr + 1), v >> 8, 1);
+            g_sram[sram_hi] = (uint8)(v >> 8);
+        }
         else cpu_write8(cpu, bank, (uint16)(addr + 1), (uint8)(v >> 8));
         cpu->open_bus = (uint8)(v >> 8);
         return;
     }
     /* ROM / unmapped write: drop. */
+    BUS_OBSERVE(bank, addr, v, 1);
+    BUS_OBSERVE(bank, (uint16)(addr + 1), v >> 8, 1);
     cpu->open_bus = (uint8)(v >> 8);
 }
 
