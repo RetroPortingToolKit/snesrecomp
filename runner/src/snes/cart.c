@@ -220,6 +220,7 @@ case CART_CX4: {
           if (off != UINT32_MAX) {
 #if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
             static int gpr_trace_on = -1;
+            /* SNESRECOMP_ROM_PTR_TRACE (set, trace builds): log S-DD1 MMC bank $C0-$FF ROM pointer lookups landing in ROM $5E0000-$5FFFFF ([romptr]). */
             if (gpr_trace_on < 0) gpr_trace_on = getenv("SNESRECOMP_ROM_PTR_TRACE") ? 1 : 0;
             if (gpr_trace_on && off >= 0x5E0000 && off < 0x600000) {
               static unsigned long n;

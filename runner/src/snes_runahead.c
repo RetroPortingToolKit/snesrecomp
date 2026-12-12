@@ -54,6 +54,8 @@ void snes_runahead_set_capture(SnesRunaheadCapture fn, void *context)
 
 void snes_runahead_configure(void)
 {
+    /* SNESRECOMP_RUNAHEAD=<frames>: run-ahead frames (0 = off, clamped to 0..4); offline
+     * only. */
     const char *env = getenv("SNESRECOMP_RUNAHEAD");
     if (env && *env)
         snes_runahead_set_frames(atoi(env));

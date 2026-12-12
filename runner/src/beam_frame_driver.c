@@ -373,6 +373,7 @@ static void run_interrupt(uint32_t vector, uint64_t deadline) {
 bool snes_beam_frame_driver_exact(void) {
   static int env = -2;
   if (env == -2) {
+    /* SNESRECOMP_BEAM_EXACT=1/0: force the beam driver's exact MesenCE interrupt and field rules on or off (default: on when the APU runs on the master clock). */
     const char *e = getenv("SNESRECOMP_BEAM_EXACT");
     env = e ? e[0] != '0' : -1;
   }

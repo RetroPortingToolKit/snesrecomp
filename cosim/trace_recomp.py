@@ -32,6 +32,7 @@ if dspreg_out:
     env["SNESRECOMP_DSPREG_TRACE_FILE"] = dspreg_out
 if dspout_out:
     env["SNESRECOMP_DSPOUT"] = dspout_out
+# TRACE_RECOMP_STDERR: file path; when set, the recomp child's stdout and stderr are written there (default: inherited).
 _errlog = os.environ.get("TRACE_RECOMP_STDERR")
 _errf = open(_errlog, "w") if _errlog else None
 p = subprocess.Popen([exe, rom], env=env,

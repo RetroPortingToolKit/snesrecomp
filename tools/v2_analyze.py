@@ -22,6 +22,7 @@ import tempfile
 
 
 REPO = pathlib.Path(
+    # SNESRECOMP_ROOT=path: repository root holding recompiler/ and recompiler-rs/ (default: the parent of tools/).
     os.environ.get("SNESRECOMP_ROOT", pathlib.Path(__file__).resolve().parent.parent)
 ).resolve()
 sys.path.insert(0, str(REPO / "recompiler"))
@@ -38,6 +39,7 @@ _BANK_CFG_RE = re.compile(r"bank([0-9a-fA-F]+)\.cfg$")
 
 def native_analyzer_path() -> pathlib.Path:
     """Return the configured/default release native-analyzer executable."""
+    # SNESRECOMP_NATIVE_ANALYZER: path to the native analyzer executable (default: the release build under Cargo's target dir).
     configured = os.environ.get("SNESRECOMP_NATIVE_ANALYZER")
     if configured:
         return pathlib.Path(configured).expanduser().resolve()

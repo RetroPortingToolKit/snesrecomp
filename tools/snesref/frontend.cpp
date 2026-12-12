@@ -215,6 +215,7 @@ static bool load_input_file(const char* path) {
 }
 
 static bool initialize_system_ram() {
+    // SNESREF_WRAM_FILL: byte 0..255 (decimal, 0x hex or octal) to fill WRAM with after load; unset leaves the core's init.
     const char* value = getenv("SNESREF_WRAM_FILL");
     if (!value || !value[0]) return true;
 
@@ -241,6 +242,7 @@ static bool initialize_system_ram() {
 }
 
 static bool dump_system_ram() {
+    // SNESREF_WRAM_DUMP: file path; on exit the full WRAM is written there as raw bytes.
     const char* path = getenv("SNESREF_WRAM_DUMP");
     if (!path || !path[0]) return true;
     void* ram = p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
@@ -314,6 +316,7 @@ static int     g_apu_enabled = -1;
 
 static void apuram_trace_tick() {
     if (g_apu_enabled < 0) {
+        // SNESREF_APURAM_TRACE_FILE=path: append per-frame changes of bsnes's 64 KiB SPC RAM to this file as JSON lines.
         const char* p = getenv("SNESREF_APURAM_TRACE_FILE");
         g_apu_enabled = (p && p[0]) ? 1 : 0;
     }
@@ -352,6 +355,7 @@ static int     g_dsp_enabled = -1;
 
 static void dspreg_trace_tick() {
     if (g_dsp_enabled < 0) {
+        // SNESREF_DSPREG_TRACE_FILE=path: append per-frame changes of bsnes's 128 S-DSP registers to this file as JSON lines.
         const char* p = getenv("SNESREF_DSPREG_TRACE_FILE");
         g_dsp_enabled = (p && p[0]) ? 1 : 0;
     }
@@ -561,7 +565,9 @@ static void maybe_dump_frame(const void* data, unsigned w, unsigned h, size_t pi
         inited = 1;
         dir = getenv("SNESREF_FRAME_DUMP_DIR");
         const char* f = getenv("SNESREF_FRAME_DUMP_FROM"); if (f && f[0]) from = atol(f);
+        // SNESREF_FRAME_DUMP_TO: last frame number to dump, inclusive; must be set or no frame is dumped.
         const char* t = getenv("SNESREF_FRAME_DUMP_TO");   if (t && t[0]) to   = atol(t);
+        // SNESREF_FRAME_DUMP_STEP: dump every Nth frame counted from SNESREF_FRAME_DUMP_FROM (default 1).
         const char* s = getenv("SNESREF_FRAME_DUMP_STEP"); if (s && s[0]) step = atol(s);
         if (step < 1) step = 1;
     }
@@ -1177,6 +1183,7 @@ static uint16_t script_tick() {
 }
 
 static bool load_sram_in() {
+    // SNESREF_SRAM_IN: file path of a save RAM image loaded into the core's SAVE_RAM at start.
     const char* path = getenv("SNESREF_SRAM_IN");
     if (!path || !path[0]) return true;
     void* p = p_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
@@ -1228,6 +1235,7 @@ int main(int argc, char** argv) {
     }
     const char* corePath = argv[1];
     const char* romPath  = argv[2];
+    // SNESREF_HEADLESS: non-0 runs without SDL video or live input, unpaced; scripted input and captures still work.
     const char* headless_value = getenv("SNESREF_HEADLESS");
     const bool headless = headless_value && headless_value[0] &&
                           headless_value[0] != '0';
@@ -1322,12 +1330,15 @@ int main(int argc, char** argv) {
     if(vh<=0)vh=224;
 
     printf("core timing: fps=%.4f sample_rate=%.2f\n", av.timing.fps, av.timing.sample_rate);
+    // SNESREF_WAV: output path for the recorded audio WAV (default: snesref_audio.wav).
     { const char* wp = getenv("SNESREF_WAV");
       wav_open(wp && wp[0] ? wp : "snesref_audio.wav",
                av.timing.sample_rate > 0 ? av.timing.sample_rate : 32040.0); }
     long quit_frames = 0;
+    // SNESREF_QUIT_FRAMES: quit once this many frames have run (default 0: no limit).
     { const char* qf = getenv("SNESREF_QUIT_FRAMES");
       if (qf && qf[0]) quit_frames = atol(qf); }
+    // SNESREF_FAST: non-0 hides the window and disables the 60 fps frame pacing.
     const char* fast_value = getenv("SNESREF_FAST");
     bool fast = fast_value && fast_value[0] && fast_value[0] != '0';
 

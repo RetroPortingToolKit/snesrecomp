@@ -357,6 +357,8 @@ static void ftring_dump_atexit(void) {
 
 void snes_foreign_trace_init_dump(void) {
     if (s_ftring_dump_path) return;
+    /* SNESRECOMP_FTRING_DUMP=<path>: write the foreign-controller trace ring as CSV to this
+     * file at exit. */
     s_ftring_dump_path = getenv("SNESRECOMP_FTRING_DUMP");
     if (s_ftring_dump_path && s_ftring_dump_path[0])
         atexit(ftring_dump_atexit);

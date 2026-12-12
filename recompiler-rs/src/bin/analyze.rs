@@ -1512,6 +1512,7 @@ fn analyze_certified(
             NodeSummary,
         ),
     > = HashMap::new();
+    // SNESRECOMP_NATIVE_ROUND_LOG: file path; when set, one JSON line of per-round analysis counts (nodes, poisoned, helpers, changes) is written there.
     let mut round_log = std::env::var("SNESRECOMP_NATIVE_ROUND_LOG")
         .ok()
         .map(|path| fs::File::create(path).expect("create analysis round log"));
@@ -2045,7 +2046,9 @@ fn analyze_certified(
         active_sets = next_sets;
         if stable {
             if let (Ok(path), Ok(target_text)) = (
+                // SNESRECOMP_NATIVE_ANALYSIS_SNAPSHOT: output JSON path for a debug snapshot of the target variant's exit equation once analysis is stable.
                 std::env::var("SNESRECOMP_NATIVE_ANALYSIS_SNAPSHOT"),
+                // SNESRECOMP_NATIVE_ANALYSIS_SNAPSHOT_TARGET: variant to snapshot, as PC24:M:X; both snapshot variables must be set.
                 std::env::var("SNESRECOMP_NATIVE_ANALYSIS_SNAPSHOT_TARGET"),
             ) {
                 if let Ok(target) = parse_root(&target_text) {

@@ -269,6 +269,8 @@ void snes_rb_probe_after_frame(uint32_t inputs)
                                                    : "guest blob",
                                 volatile_n);
                 }
+                /* SNESRECOMP_RB_PROBE_VERBOSE (any value): also log frames whose
+                 * save/restore round trip is symmetric, not only asymmetric ones. */
                 if (hits == 0 && getenv("SNESRECOMP_RB_PROBE_VERBOSE"))
                     fprintf(stderr, "rb_probe: symmetric frame=%d (%zu "
                             "volatile bytes excluded)\n",

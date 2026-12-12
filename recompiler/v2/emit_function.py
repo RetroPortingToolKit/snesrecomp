@@ -1108,6 +1108,7 @@ def emit_function(rom: bytes, bank: int, start: int,
     # so the emit loop can preserve setup ops, skip just the PLAs, and
     # set _pending_skip before the terminator.
     import os, sys as _sys
+    # SNESRECOMP_NLR_DEBUG: set to 1 to print why each block is accepted or rejected as a non-local-return pattern to stderr.
     _NLR_DEBUG = os.environ.get('SNESRECOMP_NLR_DEBUG') == '1'
     def _detect_nlr(key: DecodeKey):
         def _dbg(msg):

@@ -182,6 +182,8 @@ static unsigned long session_log_pid(const char *name) {
 }
 
 static int console_override(const char *prefix, int fallback) {
+  /* SNESRECOMP_LOG_CONSOLE=0|1 (or <port prefix>_LOG_CONSOLE, which wins): turn console log
+   * output off or on; unset keeps the caller's default. */
   const char *value = getenv("SNESRECOMP_LOG_CONSOLE");
   char key[128];
   if (prefix && *prefix && snprintf(key, sizeof(key), "%s_LOG_CONSOLE", prefix) < (int)sizeof(key)) {

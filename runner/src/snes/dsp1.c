@@ -389,6 +389,7 @@ static int dsp1_timing_trace_enabled(void) {
   static int initialized;
   static int enabled;
   if (!initialized) {
+    /* SNESRECOMP_DSP1_TIMING_TRACE=1: log DSP-1 LLE cycles per command stage ([dsp1-timing]) and per full command with its inputs ([dsp1-compute]). */
     const char *value = getenv("SNESRECOMP_DSP1_TIMING_TRACE");
     enabled = value && value[0] == '1';
     initialized = 1;
@@ -956,6 +957,7 @@ int dsp1_load_variant_firmware(Dsp1 *d, int variant, const char *rom_path) {
 
   char env_name[24], file[16], bin[16], alt[24];
   snprintf(env_name, sizeof env_name, "SNESRECOMP_DSP%d_ROM", variant);
+  /* SNESRECOMP_DSP<n>_ROM=<path> (n = 1-4, e.g. SNESRECOMP_DSP1_ROM): firmware file for DSP-n, tried before the default dsp<n>.rom/.bin names. LLE only. */
   const char *env = getenv(env_name);
   if (env && env[0] && dsp1_load_firmware_file(d, env)) return 1;
 

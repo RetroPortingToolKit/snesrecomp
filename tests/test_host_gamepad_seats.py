@@ -203,6 +203,7 @@ int main(void) {
 def test_saved_guid_routes_real_config_to_virtual_gamepad(tmp_path):
     """Exercise the actual INI parser and allocator, without a launcher window."""
     cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
+    # PKG_CONFIG: pkg-config executable used to find SDL3 flags; falls back to pkg-config on PATH.
     pkg = os.environ.get('PKG_CONFIG') or shutil.which('pkg-config')
     if not cc or not pkg:
         pytest.skip('C compiler and SDL3 development package required')

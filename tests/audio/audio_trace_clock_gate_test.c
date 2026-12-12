@@ -20,6 +20,7 @@ uint64_t audio_trace_test_wall_ms(void) {
 
 FILE *audio_trace_test_fopen(const char *path, const char *mode) {
   g_fopen_calls++;
+  /* SNESRECOMP_AUDIO_TRACE_TEST_FOPEN_FAIL: when set (any value), the test's fopen hook returns NULL to simulate a failed open. */
   if (getenv("SNESRECOMP_AUDIO_TRACE_TEST_FOPEN_FAIL"))
     return NULL;
   return fopen(path, mode);

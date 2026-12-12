@@ -186,7 +186,9 @@ static void AuditInitFromEnv(void) {
   s_audit.init = true;
   const char *on = getenv("SNESRECOMP_WS_AUDIT");
   if (!on || !*on || !strcmp(on, "0")) return;
+  /* SNESRECOMP_WS_AUDIT_WINDOW=<frames>: how long a margin prediction stays checkable against the game's tile (default 120). Needs SNESRECOMP_WS_AUDIT. */
   const char *w = getenv("SNESRECOMP_WS_AUDIT_WINDOW");
+  /* SNESRECOMP_WS_AUDIT_LOG=<n>: max [ws_audit] mismatch lines to print (default 200; <=0 prints none). Needs SNESRECOMP_WS_AUDIT. */
   const char *n = getenv("SNESRECOMP_WS_AUDIT_LOG");
   s_audit.logLeft = n ? atoi(n) : 200;
   if (s_audit.logLeft <= 0) s_audit.logLeft = -1; /* -1: no lines */
@@ -1332,6 +1334,7 @@ void WsShadowFrame(const struct Ppu *ppu) {
 
       {
         static int ylog;
+        /* SNESRECOMP_WS_YLOG=1: log widescreen margin vertical-shift estimates and the applied shift ([ws_ylog]), up to 200 lines. */
         const char *e = getenv("SNESRECOMP_WS_YLOG");
         if (e && e[0] == '1' && ylog < 200 &&
             (apply != 0 || dy_est != 0 || dy_deck != 0 || dy_mass != 0 ||

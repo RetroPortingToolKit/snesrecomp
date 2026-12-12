@@ -17,6 +17,7 @@ def recorder(tmp_path_factory):
     if not cc:
         pytest.skip("C compiler unavailable")
     out = tmp_path_factory.mktemp("dsp-capture")
+    # SNESRECOMP_TEST_DSP_CAPTURE_SOURCE: C source to extract the DSP capture code from (default: runner/src/common_rtl.c).
     source_path = Path(os.environ.get("SNESRECOMP_TEST_DSP_CAPTURE_SOURCE", ROOT / "runner/src/common_rtl.c"))
     source = source_path.read_text(encoding="utf-8")
     begin = source.index("static int s_dspout_enabled")
