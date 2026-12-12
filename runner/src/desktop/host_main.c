@@ -69,6 +69,7 @@
 
 #include "types.h"
 #include "common_rtl.h"
+#include "beam_frame_driver.h"
 #include "diagnostics/replay_session.h"
 #include "cpu_state.h"
 #include "cpu_trace.h"
@@ -5299,6 +5300,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   if (!snesrecomp_host_args_reject_unknown(argc, argv, program_path, NULL))
     return 2;
   argc--, argv++;
+  /* Native Pace changes guest timing: a recording made without it does not
+   * replay with it. A replay keeps it off unless SNESRECOMP_NATIVE_PACE says
+   * otherwise (docs/NATIVE_PACE.md). */
+  snes_beam_frame_driver_set_native_pace_replay(args.input_script != NULL ||
+                                                SnesReplaySessionPlaying());
   const int force_launcher = args.force_launcher;
   /* Prepare unattended outputs before SDL and skip the launcher. */
   const bool capture_mode = HeadlessCapture_Configure(&args);

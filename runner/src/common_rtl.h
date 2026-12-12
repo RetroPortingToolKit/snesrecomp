@@ -545,6 +545,13 @@ void RtlApuUseMasterClock(bool on, uint32_t lead);
 typedef uint64_t (*RtlCpuAccessClockHook)(uint64_t start, uint32_t lead);
 void RtlSetCpuAccessClockHook(RtlCpuAccessClockHook hook);
 bool rtl_apu_master_clock(void);
+/* Native Pace (docs/NATIVE_PACE.md): while on, every CPU access to the APU
+ * ports is timed at master clock `at`, so CPU time spent in a hold is not SPC
+ * time. Only the beam frame driver calls it, and only inside one frame. */
+void rtl_apu_hold_clock(bool on, uint64_t at);
+/* Why Native Pace must stay off right now (netplay, rollback probe, the
+ * compiled-code oracle, the frame-quantized APU), or NULL. */
+const char *rtl_native_pace_blocked(void);
 void RtlApuWrite(uint16 adr, uint8 val);
 
 /* APU port write observers: called for every guest write to $2140-$217F
