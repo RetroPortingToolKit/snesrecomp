@@ -5812,6 +5812,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   double next_display_check = 0;
   bool last_turbo = false;
   double last_turbo_present = 0.0;
+  bool guest_stalled = false;  /* the last frame was a guest stall (guest_stall hook) */
   int last_vsync_interval = -2;
   double next_vsync_check = 0.0;
 
@@ -6431,8 +6432,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
     if (game->before_run_frame) game->before_run_frame();
     /* Turbo keeps only the newest PCM that fits the delivery cushion, so its
-     * backlog never becomes latency once it ends. */
-    RtlAudioSetFastForward(g_turbo && !prepare_frame && !capture_mode);
+     * backlog never becomes latency once it ends. A skipped guest stall's
+     * backlog goes the same way while the frame after it runs. */
+    RtlAudioSetFastForward((g_turbo || guest_stalled) && !prepare_frame && !capture_mode);
     g_audio_producer_active = paced_realtime && g_audio_device != 0;
     /* Run-ahead owns the whole frame when it is on: it advances the guest
      * once and speculates N further, so calling RtlRunFrame as well would
@@ -6526,7 +6528,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
               g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB, g_cpu.P);
     ProfileEnd(kProfileTrace, profile_start);
     RecordFrameTiming(runahead_captured);
-    if (paced_realtime) {
+    guest_stalled = paced_realtime && game->guest_stall && game->guest_stall() != 0;
+    if (paced_realtime && !guest_stalled) {
       bool keep_debt = game->keep_pacing_debt && game->keep_pacing_debt();
       snes_host_clock_simulation_done_from_start(&video_clock, guest_start,
                                       MonotonicSeconds(), keep_debt,
@@ -6534,7 +6537,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
     else
       snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
-    if (!g_snes->disableRender &&
+    if (!g_snes->disableRender && !guest_stalled &&
         (!paced_custom || snes_host_clock_presentation_due(&video_clock, MonotonicSeconds()) ||
          (run_frames && frameCtr >= run_frames))) {
       double presented_at = MonotonicSeconds();
