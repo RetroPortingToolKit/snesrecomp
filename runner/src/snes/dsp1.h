@@ -29,6 +29,15 @@ uint8_t dsp1_read_data_ram(Dsp1 *d, uint16_t addr);
 void dsp1_write_data_ram(Dsp1 *d, uint16_t addr, uint8_t value);
 
 int dsp1_load_firmware(Dsp1 *d, const char *rom_path);
+/* Variant-aware loader. variant is a NecDspVariant (cart.h): 1..4 for
+ * DSP-1..DSP-4. DSP-1 searches SNESRECOMP_DSP1_ROM, dsp1b.rom, dsp1.rom,
+ * dsp1.bin, firmware/...; DSP-2/3/4 search SNESRECOMP_DSPn_ROM, dspn.rom,
+ * dspn.bin, firmware/dspn.rom (then the ROM's directory). Only DSP-1 may be
+ * an HLE build; DSP-2/3/4 always run firmware on the low-level core. Missing
+ * firmware prints one message naming the file and variable and leaves the
+ * chip idle. dsp1_load_firmware is the DSP-1 case. */
+int dsp1_load_variant_firmware(Dsp1 *d, int variant, const char *rom_path);
+int dsp1_variant(const Dsp1 *d);
 /* Identifies the fixed build choice, independent of firmware availability.
  * dsp1_load_firmware returns firmware-loaded, not backend-ready; an HLE build
  * ignores firmware inputs and therefore returns zero, as before. */
