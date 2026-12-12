@@ -391,7 +391,8 @@ int main(int argc, char **argv) {
              * models E only for boot-time XCE (docs/INSN_FUZZ.md). */
             int emu = c->e || r.e || i.e;
             if (d) {
-                if (emu) bad_e++; else bad++;
+                /* pinned regression cases (regressions.py) always count */
+                if (emu && c->id < 1000000) bad_e++; else bad++;
                 snprintf(key, sizeof key, "%s%s %s [%s]", emu ? "E=1 " : "", c->mnem, c->mode, sig);
                 Group *g = group(key);
                 g->n++;
