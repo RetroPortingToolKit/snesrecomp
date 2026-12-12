@@ -14,6 +14,7 @@
 #include "../dma/hdma_timing_test.c"
 #undef main
 #include "../../runner/src/beam_frame_driver.c"
+#include "beam_driver_unlinked_stubs.h"
 #include <assert.h>
 #include <stdlib.h>
 #include "snes_cycles.h"

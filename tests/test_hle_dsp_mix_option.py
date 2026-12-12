@@ -16,8 +16,11 @@ class HleDspMixOptionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='snes-hle-dsp-mix-') as folder:
             work = Path(folder)
             profile = (ROOT / 'cmake/SnesBuildProfile.cmake').as_posix()
+            # On Windows the profile requires MinGW, which CMake only knows
+            # once it has detected a compiler.
+            languages = 'C' if os.name == 'nt' else 'NONE'
             (work / 'CMakeLists.txt').write_text(
-                'cmake_minimum_required(VERSION 3.20)\nproject(profile NONE)\n'
+                f'cmake_minimum_required(VERSION 3.20)\nproject(profile {languages})\n'
                 f'include("{profile}")\nsnesrecomp_configure_build_profile()\n'
                 'file(WRITE "${CMAKE_BINARY_DIR}/selected.txt" '
                 '"${SNESRECOMP_DSP_MIX_IMPL};${SNESRECOMP_EXECUTION_DEFAULT};'

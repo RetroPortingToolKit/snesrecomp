@@ -10,6 +10,10 @@ from tools import build_game
 from tools.native_modules import declarations
 
 def test_module_profile_forwarded(tmp_path,monkeypatch):
+    # build() refuses build and cache folders on C: under Windows; on a machine
+    # whose only drive is C:, the fixture cannot satisfy that rule.
+    if sys.platform=='win32' and tmp_path.drive.lower()=='c:':
+        pytest.skip('build_game refuses build/cache folders on C: and tmp_path is on C:')
     title=tmp_path/'title';title.mkdir();cfg=title/'recomp';cfg.mkdir()
     bank=cfg/'bank00.cfg';bank.write_text('func Start 8000\n')
     observations=title/'bs.json';observations.write_text('{}')
