@@ -356,8 +356,29 @@ static bool s_apu_access_write;
  * low byte. The interpreter already reports each byte's own lead, so this only
  * applies where the lead is the instruction-wide s_apu_lead. */
 static uint32_t s_apu_access_after;
+/* Native Pace hold: every port access sees this clock. */
+static bool s_apu_clock_held;
+static uint64_t s_apu_clock_held_at;
+void rtl_apu_hold_clock(bool on, uint64_t at) {
+  s_apu_clock_held = on;
+  s_apu_clock_held_at = at;
+}
+/* Native Pace changes guest timing, so it stays off where two machines must
+ * agree on it, and it needs the master-clock APU: only there is the SPC's time
+ * a function of the CPU clock that a hold can pin. */
+const char *rtl_native_pace_blocked(void) {
+  if (!rtl_apu_master_clock()) return "the frame-quantized APU timeline is in use";
+#if defined(SNESRECOMP_NET_ROLLBACK)
+  if (snes_rb_probe_armed()) return "a rollback probe is armed";
+#endif
+#if defined(SNESRECOMP_NET)
+  if (snes_netplay_active()) return "netplay is active";
+#endif
+  return NULL;
+}
 static uint64_t rtl_apu_access_master(void) {
   extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+  if (s_apu_clock_held) return s_apu_clock_held_at;
   uint32_t lead = s_apu_lead;
   if (s_apu_access_adr) {
     const uint32_t own = interp_bridge_access_lead(s_apu_access_adr, 0xffffffffu);
@@ -449,9 +470,10 @@ static uint64_t rtl_apu_read_last(void) {
 }
 
 static uint64_t rtl_apu_guest_cycle(void) {
+  const uint64_t now = s_apu_clock_held ? s_apu_clock_held_at : g_cpu.master_cycles;
   if (g_extended_frame_timing)
-    return rtl_apu_clock_now(&g_apu_frame_clock, g_cpu.master_cycles);
-  uint64_t within = g_cpu.master_cycles - g_apu_frame_start_master;
+    return rtl_apu_clock_now(&g_apu_frame_clock, now);
+  uint64_t within = now - g_apu_frame_start_master;
   if (within >= RTL_MASTER_CYCLES_PER_FRAME)
     within = RTL_MASTER_CYCLES_PER_FRAME - 1;
   return (uint64_t)snes_frame_counter * RTL_APU_CYCLES_PER_FRAME +

@@ -378,7 +378,7 @@ echo "=== \$4212 at the access, the automatic joypad read's decision, refresh po
 "$OUT/hvbjoy_refresh_test"
 
 echo "=== beam frame driver: IRQ approach and DMA subtraction ==="
-for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test nested_irq_test late_nmi_event_test; do
+for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test nested_irq_test late_nmi_event_test native_pace_test; do
 "$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -389,6 +389,7 @@ for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test n
 "$OUT/$t"
 done
 "$OUT/nested_irq_test" plain
+for m in off blocked coproc again wai writes limit; do "$OUT/native_pace_test" "$m"; done
 echo "=== H/V IRQ match clock against the bsnes irqPoll reference ==="
 "$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
