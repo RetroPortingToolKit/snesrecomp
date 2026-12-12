@@ -1087,6 +1087,37 @@ function(snesrecomp_target_glsl_shader target)
     endif()
 endfunction()
 
+# RetroArch slang presets (.slangp) through librashader, loaded at run time
+# (docs/SLANG_SHADERS.md). OFF: a .slangp choice reports that this build has
+# no support and the plain picture is drawn. ON: needs only librashader's MIT
+# C headers in third_party/librashader/include (no import library, no link):
+# librashader.dll / .so / .dylib is found at run time or the host says so.
+option(SNESRECOMP_LIBRASHADER
+    "Run RetroArch .slangp presets through librashader, loaded at run time" OFF)
+function(snesrecomp_target_slang_shader target)
+    target_sources(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/slang_preset.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/slang_shader.c)
+    target_include_directories(${target} PRIVATE
+        ${SNESRECOMP_RUNNER_ROOT}/src/desktop
+        ${SNESRECOMP_FRAMEWORK_ROOT}/third_party/gl_core)
+    if(SNESRECOMP_LIBRASHADER)
+        set(_ra_include "${SNESRECOMP_FRAMEWORK_ROOT}/third_party/librashader/include")
+        if(NOT EXISTS "${_ra_include}/librashader_ld.h" OR
+           NOT EXISTS "${_ra_include}/librashader.h")
+            message(FATAL_ERROR
+                "SNESRECOMP_LIBRASHADER=ON needs librashader.h and librashader_ld.h "
+                "in ${_ra_include} (see docs/SLANG_SHADERS.md).")
+        endif()
+        set_property(SOURCE ${SNESRECOMP_RUNNER_ROOT}/src/desktop/slang_shader.c
+            APPEND PROPERTY COMPILE_DEFINITIONS SNESRECOMP_LIBRASHADER=1)
+        set_property(SOURCE ${SNESRECOMP_RUNNER_ROOT}/src/desktop/slang_shader.c
+            APPEND PROPERTY INCLUDE_DIRECTORIES "${_ra_include}")
+        target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
+        message(STATUS "${target}: slang presets via librashader (loaded at run time)")
+    endif()
+endfunction()
+
 # Shared desktop OpenGL presenter: the GL 3.1 loader, the GLSL preset
 # renderer, and the presenter that ties them to the window.
 #
@@ -1101,6 +1132,7 @@ endfunction()
 # enabled together.
 function(snesrecomp_target_opengl target)
     snesrecomp_target_glsl_shader(${target})
+    snesrecomp_target_slang_shader(${target})
     include(${SNESRECOMP_RUNNER_ROOT}/hd_gpu.cmake)
     snesrecomp_target_hd_gpu(${target} EXTERNAL_GL_LOADER)
     target_sources(${target} PRIVATE
