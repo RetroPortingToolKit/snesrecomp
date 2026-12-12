@@ -24,6 +24,10 @@ No shaders ship with the host, and no librashader binary is committed.
 librashader is MPL-2.0. Its binary must be distributed under MPL-2.0 terms if
 you ship it with a game; the host only loads it.
 
+The Windows release zip (v0.12.0) holds `librashader.dll` plus `.lib`, `.pdb`
+and a header, but no license text: only the DLL is needed, and anyone shipping
+it adds the MPL-2.0 text and a pointer to the source themselves.
+
 | Platform | File | Where the host looks |
 |---|---|---|
 | Windows x64 | `librashader.dll` from the `librashader-x86_64-windows-vX.Y.Z-optimized.zip` GitHub release asset | beside the game `.exe` |
@@ -115,6 +119,15 @@ parameters when the preset loads and wins over the file (it is not saved).
   compile, or a frame that fails — leaves the plain picture, logs the
   librashader error on stderr and shows one OSD line. A failed preset is not
   retried until a different shader is chosen.
+
+## Verified
+
+2026-12-12, Super Mario World, Windows, NVIDIA (GL 4.0 context), librashader
+0.12.0, hidden window + capture: crt-easymode and zfast-crt render upright;
+parameters from `slang_params.txt` and `SNESRECOMP_SLANG_PARAMS` give the same
+picture; DLL removed or a missing preset gives a picture byte-identical to no
+shader; the plain and `.glslp` paths are byte-identical to the build before
+this feature.
 
 ## For maintainers
 
