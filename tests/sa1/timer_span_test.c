@@ -9,6 +9,7 @@
 /* sa1.c reads the savestate version (snes.c); these tests save none. */
 uint32_t snes_saveload_get_version(void) { return 13; }
 #include <stdio.h>
+#include "../posix_env_compat.h"
 
 static uint32_t seed = 0x5a108166u;
 static uint64_t cases;

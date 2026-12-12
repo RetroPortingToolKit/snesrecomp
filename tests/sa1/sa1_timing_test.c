@@ -4,6 +4,7 @@
 #include "../../runner/src/snes/sa1.c"
 
 #include <stdio.h>
+#include "../posix_env_compat.h"
 
 /* sa1.c reads the savestate version (snes.c). */
 uint32_t snes_saveload_get_version(void) { return 13; }
