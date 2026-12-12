@@ -14,4 +14,8 @@ def cases():
     def add(**kw):
         out.append(spec(BASE + len(out), **kw))
 
+    # XCE into emulation must pin S to page 1 (S high = $01). The trailing
+    # RTS then pops from $0182/$0183, not $0A82/$0A83.
+    add(code=[0xFB], m=0, x=0, s=0x0A81, flags='C')
+
     return out

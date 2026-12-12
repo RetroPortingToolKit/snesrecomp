@@ -1055,6 +1055,8 @@ def _emit_sepflags(op: SepFlags) -> List[str]:
 
 
 def _emit_xce(op: XCE) -> List[str]:
+    # Entering emulation forces M=X=1, clears the index high bytes and pins
+    # the stack to page 1 (S high = $01). W65C816S datasheet, emulation mode.
     return [
         "{",
         "  uint8 _old_p = cpu->P;",
@@ -1062,6 +1064,7 @@ def _emit_xce(op: XCE) -> List[str]:
         "  cpu->emulation = cpu->_flag_C;",
         "  cpu->_flag_C = _t;",
         "  if (cpu->emulation) { cpu->m_flag = 1; cpu->x_flag = 1; cpu->X &= 0xFFu; cpu->Y &= 0xFFu;",
+        "                        cpu->S = (uint16)(0x0100u | (cpu->S & 0xFFu));",
         "                        cpu_mirrors_to_p(cpu); }",
         "  cpu_trace_px_record(cpu, 0, 7 /*XCE*/, _old_p, cpu->P);",
         "}",
