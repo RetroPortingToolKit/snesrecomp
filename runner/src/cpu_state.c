@@ -162,8 +162,10 @@ static void wlog_addr_lazy(void) {
         if (g_wlog_addr_fp) setvbuf(g_wlog_addr_fp, NULL, _IONBF, 0);
     }
     g_wlog_addr_enabled = g_wlog_addr_fp != NULL ? 1 : 0;
+    /* SNESRECOMP_WLOG_ADDR_CAP=<n>: maximum lines the SNESRECOMP_WLOG_ADDR write log records; default 2000000. */
     const char *c = getenv("SNESRECOMP_WLOG_ADDR_CAP");
     if (c && c[0]) g_wlog_addr_cap = strtol(c, NULL, 0);
+    /* SNESRECOMP_WLOG_STATE: when set, each SNESRECOMP_WLOG_ADDR line also records CPU registers and selected direct-page bytes. */
     g_wlog_addr_state = getenv("SNESRECOMP_WLOG_STATE") != NULL;
     const char *h = getenv("SNESRECOMP_WLOG_ADDR_HALT");
     if (h && h[0]) {
@@ -600,8 +602,10 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
             if (wa == -2) {
                 const char *e = getenv("SNESRECOMP_WRITE_WATCH");
                 wa = (e && e[0]) ? strtol(e, NULL, 0) : -1;
+                /* SNESRECOMP_WRITE_WATCH_LOG=<path>: output file for 8-bit SNESRECOMP_WRITE_WATCH hits (co-sim builds); default writewatch.log. */
                 if (wa >= 0) { const char *lp = getenv("SNESRECOMP_WRITE_WATCH_LOG");
                                wf = fopen(lp && lp[0] ? lp : "writewatch.log", "w");
+                               /* SNESRECOMP_WRITE_WATCH_MAX=<n>: maximum 8-bit SNESRECOMP_WRITE_WATCH hits logged; default 400. */
                                const char *mx = getenv("SNESRECOMP_WRITE_WATCH_MAX");
                                if (mx && mx[0]) wmax = strtol(mx, NULL, 0); }
             }
@@ -694,6 +698,7 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
             if (wa == -2) {
                 const char *e = getenv("SNESRECOMP_WRITE_WATCH");
                 wa = (e && e[0]) ? strtol(e, NULL, 0) : -1;
+                /* SNESRECOMP_WRITE_WATCH_LOG16=<path>: output file for 16-bit SNESRECOMP_WRITE_WATCH hits (co-sim builds); default writewatch16.log. */
                 if (wa >= 0) { const char *lp = getenv("SNESRECOMP_WRITE_WATCH_LOG16");
                                wf = fopen(lp && lp[0] ? lp : "writewatch16.log", "w"); }
             }
@@ -798,6 +803,7 @@ uint8_t cpu_read8_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
     cpu_add_aot_master_cycles(cpu, _sp);
     {
         static int _pl = -1;
+        /* SNESRECOMP_PACELOG: when set, log every paced 8-bit CPU read (frame, bank, address, speed) to stderr. */
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;
         if (_pl) {
             extern int snes_frame_counter;

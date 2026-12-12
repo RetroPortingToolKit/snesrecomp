@@ -155,6 +155,8 @@ static int starv_runway_ok(void)
 {
   int lead = snes_netplay_remote_lead();
   int delay = snes_netplay_input_delay();
+  /* SNES_NET_STARVATION_EXIT_HR_LEAD=<frames> (0..64, default 0): delay-sync remote lead
+   * needed beyond the input delay before a starvation latch counts toward clearing. */
   int hr_lead = starv_env_int("SNES_NET_STARVATION_EXIT_HR_LEAD",
                               SNES_STARVATION_EXIT_HR_LEAD_DEFAULT);
 
@@ -223,6 +225,8 @@ static int barrier_poll_admit(int enter_need)
   if (snes_netplay_poll_admit()) {
     g_starv.enter_run = 0;
     if (g_starv.just_cleared) {
+      /* SNES_NET_STARVATION_RECOVERY_BURST=<frames> (0..64, default 0): one catch-up burst
+       * after delay-sync starvation clears (capped by SNES_NET_CATCHUP_CAP); 0 resumes 1:1. */
       int burst = starv_env_int("SNES_NET_STARVATION_RECOVERY_BURST",
                                 SNES_STARVATION_RECOVERY_BURST_DEFAULT);
       g_starv.just_cleared = 0;
@@ -414,8 +418,12 @@ int snes_host_barrier_admit(int from_lobby, int *running,
 
   {
     uint32_t sim = snes_netplay_sim_tick();
+    /* SNES_NET_STARVATION_ENTER_FRAMES=<n> (0..64, default 4): consecutive ticks without
+     * admitted input before delay-sync starvation latches. */
     int enter_need = starv_env_int("SNES_NET_STARVATION_ENTER_FRAMES",
                                    SNES_STARVATION_ENTER_DEFAULT);
+    /* SNES_NET_STARVATION_EXIT_FRAMES=<n> (0..64, default 3): consecutive ticks with enough
+     * remote lead before the delay-sync starvation latch clears. */
     int exit_need = starv_env_int("SNES_NET_STARVATION_EXIT_FRAMES",
                                   SNES_STARVATION_EXIT_DEFAULT);
 
@@ -472,6 +480,8 @@ int snes_host_catchup_budget(void)
    * and a burst here would race it. */
   if (snes_netplay_rollback_active())
     return 0;
+  /* SNES_NET_CATCHUP_CAP=<frames> (0..64, default 0 = off): most extra frames per delay-sync
+   * catch-up burst, spending remote lead above the input delay. */
   cap = starv_env_int("SNES_NET_CATCHUP_CAP", SNES_CATCHUP_CAP_DEFAULT);
   if (cap <= 0 && g_starv.recovery_amount <= 0)
     return 0;

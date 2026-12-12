@@ -327,6 +327,7 @@ static void snes_latch_position(uint16_t *h_dot, uint16_t *v_out) {
   *h_dot = (uint16_t)(short_line || h <= 1292 ? h >> 2 : h <= 1310 ? (h - 2) >> 2 : (h - 4) >> 2);
   *v_out = (uint16_t)v;
   static int hv_log = -1;
+  /* SNESRECOMP_HV_LOG (set): log each H/V counter latch ([hv] h clock, v, h dot, master clock). */
   if (hv_log < 0) hv_log = getenv("SNESRECOMP_HV_LOG") != NULL;
   if (hv_log) fprintf(stderr, "[hv] h=%lld v=%d dot=%u at=%llu\n", (long long)h, v, *h_dot, (unsigned long long)at);
 }
@@ -1648,7 +1649,9 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
         if (dma_align < 0) {
           const char *e = getenv("SNESRECOMP_DMA_ALIGN");
           dma_align = !(e && e[0] == '0');
+          /* SNESRECOMP_DMA_LEAD=N: override the master clocks from instruction start to the end of the bus cycle after the $420B write. */
           if ((e = getenv("SNESRECOMP_DMA_LEAD"))) dma_lead_env = atoi(e);
+          /* SNESRECOMP_DMA_END_SPEED=N: override the speed (master clocks) of the bus cycle the DMA preempts. */
           if ((e = getenv("SNESRECOMP_DMA_END_SPEED"))) dma_end_speed_env = atoi(e);
         }
         uint64_t body = 0;

@@ -9401,6 +9401,7 @@ int debug_server_init(int port) {
     }
 #endif
 
+    /* SNESRECOMP_RASTER_INSPECTION=1: allocate the per-scanline raster inspection history the debug server uses to list and redraw past frames; default off. */
     const char *inspection = getenv("SNESRECOMP_RASTER_INSPECTION");
     if (inspection && !strcmp(inspection, "1")) {
         s_raster_inspection = SnesRasterInspectionCreate();

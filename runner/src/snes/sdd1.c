@@ -765,6 +765,7 @@ uint32_t sdd1_mmc_offset(Sdd1* sdd1, uint32_t addr24) {
     {
         static int _mmc_map = -1;
         if (_mmc_map < 0) {
+            /* SNESRECOMP_MMC_MAP=1: log S-DD1 MMC bank-to-ROM-offset mappings for a few fixed address ranges to stderr. */
             const char *_e = getenv("SNESRECOMP_MMC_MAP");
             _mmc_map = (_e && _e[0] && _e[0] != '0') ? 1 : 0;
         }

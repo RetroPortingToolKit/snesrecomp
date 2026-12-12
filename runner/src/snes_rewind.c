@@ -96,11 +96,16 @@ void snes_rewind_configure(void) {
     s_configured = 1;
 
     if (s_host_enabled == 0) { s_enabled = 0; return; }
+    /* SNESRECOMP_REWIND=0: disable rewind (other values leave it on). */
     off = getenv("SNESRECOMP_REWIND");
     if (off && off[0] == '0') { s_enabled = 0; return; }
 
+    /* SNESRECOMP_REWIND_DEPTH=<n>: number of rewind snapshots kept (clamped 4..240; default
+     * 60 or the host's setting). */
     s_depth = env_int("SNESRECOMP_REWIND_DEPTH", def_depth,
                       RW_DEPTH_MIN, RW_DEPTH_MAX);
+    /* SNESRECOMP_REWIND_INTERVAL=<frames>: frames between rewind snapshots (clamped 1..60;
+     * default 6 or the host's setting). */
     s_interval = env_int("SNESRECOMP_REWIND_INTERVAL", def_interval,
                          RW_INTERVAL_MIN, RW_INTERVAL_MAX);
 

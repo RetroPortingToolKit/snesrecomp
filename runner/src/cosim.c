@@ -109,11 +109,14 @@ static int recv_line(char *out, int cap) {
 /* ── init: listen + accept the single coordinator client ────────────────── */
 void cosim_init(void) {
     const char *sp = getenv("SNES_COSIM_STRIDE");
+    /* SNES_COSIM_PORT=<n>: TCP port the co-sim build listens on for its coordinator client (default 4500). */
     const char *pp = getenv("SNES_COSIM_PORT");
+    /* SNES_COSIM_AUDIT=<n>: every n checkpoints, recompute the state hash from a fresh snapshot and report AUDIT-FAIL on mismatch; default 0 = off. */
     const char *ap = getenv("SNES_COSIM_AUDIT");
     if (sp && atoi(sp) > 0) s_stride = (uint64_t)atoll(sp);
     if (ap && atoi(ap) > 0) s_audit_period = atoi(ap);
     const char *syp = getenv("SNES_COSIM_SYNC_PC");
+    /* SNES_COSIM_ISTRIDE=<n>: after SNES_COSIM_SYNC_PC is reached, checkpoint every n interpreted opcodes; default 1. */
     const char *isp = getenv("SNES_COSIM_ISTRIDE");
     if (syp && syp[0]) s_sync_pc16 = (uint32_t)(strtoul(syp, NULL, 0) & 0xFFFFu);
     if (isp && atoi(isp) > 0) s_istride = (uint64_t)atoll(isp);
@@ -294,6 +297,7 @@ void cosim_insn(uint32_t pc24) {
     if (!s_insn_armed) {
         if ((pc24 & 0xFFFFu) != s_sync_pc16) return;  /* bank-agnostic (LoROM $00/$80 mirror) */
         s_insn_armed = 1;
+        /* SNES_COSIM_INSNDBG (any value): log when instruction-mode co-sim arms at the sync PC, then every 256th opcode, to stderr. */
         if (getenv("SNES_COSIM_INSNDBG"))
             fprintf(stderr, "[cosim] ARMED at pc=%06X\n", pc24);
     }

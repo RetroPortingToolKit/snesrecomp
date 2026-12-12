@@ -555,6 +555,7 @@ int cpu_resolve_ancestor_skip(uint16_t ret_s) {
     static int s_lo = 0, s_hi = 0;
     if (s_ta == (const char *)-1) {
       s_ta = getenv("SNESRECOMP_TRAP_ANCESTOR");
+      /* SNESRECOMP_TRAP_ANCESTOR_FRAMES=<lo>-<hi>: limit SNESRECOMP_TRAP_ANCESTOR frame-array dumps to this inclusive frame range; unset or malformed = every frame. */
       const char *r = getenv("SNESRECOMP_TRAP_ANCESTOR_FRAMES");
       if (r && sscanf(r, "%d-%d", &s_lo, &s_hi) != 2) s_lo = s_hi = 0;
     }
@@ -698,6 +699,7 @@ static void aotprof_latch_env(void) {
   g_aotprof_on = (e && e[0] && e[0] != '0') ? 1 : 0;
   const char *f = getenv("SNESRECOMP_AOT_PROF_FROM");
   g_aotprof_from = f ? atol(f) : 0;
+  /* SNESRECOMP_AOT_PROF_TO=<n>: last frame (inclusive) the AOT profiler counts; default 100000000. */
   const char *t = getenv("SNESRECOMP_AOT_PROF_TO");
   g_aotprof_to = t ? atol(t) : 100000000L;
   g_aotprof_last_t = clock();
@@ -1447,6 +1449,7 @@ SNESRECOMP_NOINLINE void WatchdogCheck(void) {
       const char *e = getenv("SNESRECOMP_WRAM_WATCH");
       watch = (e && e[0]) ? (int)strtol(e, NULL, 0) : -1;
       if (watch >= 0) {
+        /* SNESRECOMP_WRAM_WATCH_LOG=<path>: output file for the SNESRECOMP_WRAM_WATCH log (co-sim builds); default wramwatch.log. */
         const char *lp = getenv("SNESRECOMP_WRAM_WATCH_LOG");
         wlog = fopen(lp && lp[0] ? lp : "wramwatch.log", "w");
         if (wlog) { fprintf(wlog, "[wramwatch] armed on $%04x\n", watch); fflush(wlog); }

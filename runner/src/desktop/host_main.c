@@ -1434,6 +1434,8 @@ static bool ScriptCondHolds(const ScriptEntry *e) {
 }
 
 static void ScriptDump(const char *tag, unsigned frame) {
+  /* SNESRECOMP_DUMP_DIR=<dir>: directory for the files written by the input script's dump
+   * <tag> command; unset writes them to the current directory. */
   const char *dir = getenv("SNESRECOMP_DUMP_DIR");
   const int pitch = (g_game->native_widescreen ? g_snes_width : 256) * 4;
   int rc = snes_state_dump(dir ? dir : "", tag, g_my_pixels, pitch, g_ws_extra,
@@ -2864,6 +2866,9 @@ static void OverlaySelftestPadMainTick(unsigned frame) {
       g_selftest_pad_phase = 0;
       SelftestPadReleaseAll();
     } else if (offset == 12) {
+      /* SNESRECOMP_STATE_MENU_PAD_EXPECT_REWIND (any value): the state-menu pad self-test
+       * expects the bound pad gesture to open the rewind modal instead of the save-state
+       * browser. */
       g_selftest_pad_phase = HostGetenv("STATE_MENU_PAD_EXPECT_REWIND") ? 2 : 1;
       SelftestPadBinding(g_config.state_menu_pad_binding);
     } else if (offset == 35) {
@@ -4383,6 +4388,7 @@ static int HostVerifiedRomChanged(const char *path) {
 
 /* Self-test evidence: the menu panel this peer shows, as a BMP. */
 static void NetplayMenuSelftestShot(const char *who, int serial) {
+  /* SNES_NET_MENU_SELFTEST_SHOTS=dir: during the netplay menu self-test, save each shown menu panel as a BMP in this directory. */
   const char *dir = getenv("SNES_NET_MENU_SELFTEST_SHOTS");
   const uint32_t *px = NULL;
   int w = 0, h = 0;
@@ -5193,6 +5199,7 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
     *exit_reason = "player quit from the in-game launcher";
   } else if (act == RECOMP_LAUNCHER_RESULT_LAUNCH) {
     const char *why = RestartReason(&before, rom, mods_before, mods_before_len);
+    /* SNESRECOMP_INGAME_LAUNCHER_SELFTEST_RESTART (non-empty): make Play in the in-game launcher restart the process even when nothing changed; cleared for the child. */
     if (!why && HostGetenv("INGAME_LAUNCHER_SELFTEST_RESTART")) {
       why = "the self-test";
       /* The restarted process inherits this environment; it must resume,
@@ -5723,6 +5730,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 
 #if defined(RECOMP_LAUNCHER)
     {
+      /* SNESRECOMP_NO_LAUNCHER (non-empty): never open the launcher GUI at startup, like the no-launcher command-line option. */
       const char *env_no_launcher = getenv("SNESRECOMP_NO_LAUNCHER");
       int want_launcher = !headless && !no_launcher && !(env_no_launcher && *env_no_launcher) &&
                           (force_launcher || !have_positional);
@@ -5949,6 +5957,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   /* RecompLauncher's Big Picture mode (a controller on the couch) starts the
    * game full screen for this run; its desktop mode keeps the player's choice. */
   {
+    /* RECOMPLAUNCHER_MODE=bigpicture (set by RecompLauncher): start this run in desktop full
+     * screen when fullscreen is configured off. */
     const char *rl_mode = getenv("RECOMPLAUNCHER_MODE");
     if (rl_mode && strcmp(rl_mode, "bigpicture") == 0 && g_config.fullscreen == 0)
       g_config.fullscreen = 1;
@@ -6386,9 +6396,13 @@ error_reading:;
   /* Run-ahead rasterises the speculated frame itself; it needs the number the
    * iteration is about to reach, which is this counter plus one. */
   snes_runahead_set_capture(&RunaheadCapture, &frameCtr);
+  /* SNESRECOMP_RUN_FRAMES=<n>: exit after n frames (headless gates); unset or 0 runs until
+   * quit. */
   const char *run_frames_env = HostGetenv("RUN_FRAMES");
   unsigned run_frames = run_frames_env ? (unsigned)strtoul(run_frames_env, NULL, 10) : 0;
   if (HeadlessCapture_ExitFrame()) run_frames = HeadlessCapture_ExitFrame();
+  /* SNESRECOMP_STATE_TRACE=<path>: write one CSV line per frame (frame, WRAM CRC32, CPU
+   * registers) to this file. */
   const char *trace_path = HostGetenv("STATE_TRACE");
   FILE *state_trace = trace_path ? fopen(trace_path, "w") : NULL;
   /* Keep a final-state correctness check without timing a full-WRAM CRC
@@ -6476,12 +6490,18 @@ error_reading:;
       profile_window_start = MonotonicSeconds();
 #if SNESRECOMP_PRIVATE_REVIEW
       if (g_snes && g_snes->cart && g_snes->cart->cx4) {
+        /* SNESRECOMP_CX4_SHADOW=1 (private-review builds): the original Cx4 graphics path
+         * drives output while the native result is checked against it. */
         const char *shadow = HostGetenv("CX4_SHADOW");
         cx4_set_graphics_shadow(g_snes->cart->cx4, shadow && strcmp(shadow, "1") == 0);
         if (shadow && strcmp(shadow, "1") == 0)
           host_report_breadcrumb("Cx4 graphics output shadow: original drives; native private output checked at completion");
       }
+      /* SNESRECOMP_CX4_HOST_COSTS=0 (private-review builds): turn off Cx4 per-entry host
+       * cost clocks while frame timing is recorded; on by default. */
       const char *cx4_costs = HostGetenv("CX4_HOST_COSTS");
+      /* SNESRECOMP_SUPERFX_HOST_COSTS=0 (private-review builds): turn off Super FX per-entry
+       * host cost clocks while frame timing is recorded; on by default. */
       const char *sfx_costs = HostGetenv("SUPERFX_HOST_COSTS");
       const bool time_cx4 = g_frame_timings && g_snes && g_snes->cart &&
           g_snes->cart->cx4 && (!cx4_costs || strcmp(cx4_costs, "0") != 0);
@@ -6585,6 +6605,8 @@ error_reading:;
     /* Match the existing frozen-overlay headless qualification route. */
     static long raster_selftest_frame = -2;
     if (raster_selftest_frame == -2) {
+      /* SNESRECOMP_RASTER_INSPECTOR_SELFTEST=<frame> (trace builds): open the raster
+       * inspector at that frame, step to newest and oldest, dump PPMs, then close it. */
       const char *setting = HostGetenv("RASTER_INSPECTOR_SELFTEST");
       raster_selftest_frame = setting ? strtol(setting, NULL, 0) : -1;
     }
@@ -6840,6 +6862,8 @@ error_reading:;
     {
       static long load_frame = -2;
       if (load_frame == -2) {
+        /* SNESRECOMP_OVERLAY_SELFTEST_LOADAT=<frame>: at that frame, load the selected save
+         * state through the save-state browser (overlay self-test). */
         const char *v = HostGetenv("OVERLAY_SELFTEST_LOADAT");
         load_frame = v ? strtol(v, NULL, 0) : -1;
       }
@@ -6892,6 +6916,8 @@ error_reading:;
             snes_savestate_menu_poll_nav(SNES_PAD_X, t);
             snes_savestate_menu_poll_nav(0, t + 1);
           }
+          /* SNESRECOMP_OVERLAY_SELFTEST_SAVELOAD (any value): in the overlay self-test,
+           * press X (save) then A (load) while the browser is open. */
           if (HostGetenv("OVERLAY_SELFTEST_SAVELOAD")) {
             uint32_t t = SDL_GetTicks();
             fprintf(stderr, "[overlay_selftest] pad X (save)...\n");
