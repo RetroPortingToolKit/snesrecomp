@@ -358,6 +358,16 @@ echo "=== WAI wake clock (6-clock idle grid, IRQ and NMI phases) ==="
 "$OUT/wai_wake_test" exact
 "$OUT/wai_wake_test" plain
 "$OUT/wai_wake_test" refresh
+echo "=== Native Pace: hold to the main loop's wait, cap, off unchanged ==="
+"$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/frame_driver/native_pace_test.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/native_pace_test"
+for m in off hostoff env0 on wai flag noflag cap plain; do
+  "$OUT/native_pace_test" "$m"
+done
 echo "=== last bus cycle of an instruction (widths, straddles, branches, stack) ==="
 "$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \

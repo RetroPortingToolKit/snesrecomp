@@ -146,6 +146,10 @@ these. A host adds its own work through `SnesBeamFrameHooks` (field start,
 interrupt entry, NMI taken, a field NMI it takes itself, slice end) and reads
 the running slice's deadlines with `snes_beam_frame_driver_deadlines`.
 
+Opt-in lag-frame removal (`SNESRECOMP_NATIVE_PACE`, off by default) and the
+field-end load counter (`SNESRECOMP_LAGSTAT`) live in the same driver; see
+[NATIVE_PACE.md](NATIVE_PACE.md).
+
 ## APU Pacing
 
 Whole-program hosts using the beam driver must wire its `state_save`,
