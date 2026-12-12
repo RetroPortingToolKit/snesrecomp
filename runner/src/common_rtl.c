@@ -205,6 +205,7 @@ const char *rtl_native_pace_blocked(void) {
 static int rtl_fps_heartbeat_enabled(void) {
   static int s_enabled = -1;
   if (s_enabled < 0) {
+    /* SNESRECOMP_FPS (any value): print frames completed per wall-clock second to stderr once per second. */
     const char *env = getenv("SNESRECOMP_FPS");
     s_enabled = env != NULL;
   }
@@ -362,8 +363,10 @@ bool rtl_apu_master_clock(void) {
   if (s_apu_master < 0) {
     const char *e = getenv("SNESRECOMP_APU_MASTER_CLOCK");
     s_apu_master = !(e && e[0] == '0');
+    /* SNESRECOMP_APU_LEAD=<n>: master clocks from instruction start to its APU port access; overrides the lead the game passes to RtlApuUseMasterClock. */
     if ((e = getenv("SNESRECOMP_APU_LEAD"))) s_apu_lead = (uint32_t)atoi(e);
     s_apu_kr = (e = getenv("SNESRECOMP_APU_KR")) ? atoi(e) : 0;
+    /* SNESRECOMP_APU_KW=<n>: experimental offset, in SPC half-cycles, moving the CPU port-read edge earlier when deciding which SPC writes it sees; default 0. */
     s_apu_kw = (e = getenv("SNESRECOMP_APU_KW")) ? atoi(e) : 0;
   }
   return s_apu_master;
@@ -798,6 +801,7 @@ static void recomp_wram_trace_tick(void) {
     static int primed = 0;
     static unsigned frame = 0;
     if (enabled < 0) {
+        /* SNESRECOMP_WRAM_TRACE_FILE=<path>: append per-frame WRAM $0000-$1FFF changes as snesref-format jsonl to this file; unset = off. */
         const char *p = getenv("SNESRECOMP_WRAM_TRACE_FILE");
         enabled = (p && p[0]) ? 1 : 0;
     }
@@ -888,6 +892,7 @@ static void recomp_dspreg_trace_tick(void) {
     static unsigned frame = 0;
     extern Snes *g_snes;
     if (enabled < 0) {
+        /* SNESRECOMP_DSPREG_TRACE_FILE=path: append per-frame changes of the 128 S-DSP registers to this file as JSON lines. */
         const char *p = getenv("SNESRECOMP_DSPREG_TRACE_FILE");
         enabled = (p && p[0]) ? 1 : 0;
     }
@@ -929,6 +934,7 @@ static bool s_dspout_primed;
 static void recomp_dspout_begin_frame(void) {
   if (g_rtl_speculative_frame) return;
   if (s_dspout_enabled < 0) {
+    /* SNESRECOMP_DSPOUT=path: write every S-DSP output sample to this file as raw 16-bit stereo PCM (~32040 Hz). */
     const char *p = getenv("SNESRECOMP_DSPOUT");
     s_dspout_enabled = p && p[0];
   }
@@ -1141,6 +1147,7 @@ bool RtlRunFrame(uint32 inputs) {
    * here makes the co-sim model the full production frame; the per-frame trace/
    * hash below then capture post-IRQ state, matching bsnes's frame boundary. */
   { static int s_draw = -1;
+    /* SNES_COSIM_DRAW_PPU=0: in co-sim builds, skip the per-frame draw_ppu_frame() call (PPU render, HDMA, raster IRQ); default on. */
     if (s_draw < 0) { const char *e = getenv("SNES_COSIM_DRAW_PPU");
                       /* Default ON (faithful full production frame); opt-out with =0. */
                       s_draw = (e && e[0] == '0') ? 0 : 1; }
@@ -2232,6 +2239,7 @@ uint8 *RomPtr(uint32_t addr) {
       ? cart_getRomPtr(g_snes->cart, bank, lo) : NULL;
   if (bank == 0x7e || bank == 0x7f || !mapped) {
     if (!g_fail) {
+      /* SNESRECOMP_OFFRAILS_STDERR=1: print one stderr line (address, PB/DB/S, function) on the first off-rails ROM-pointer access; unset or 0 = silent. */
       const char *verbose = getenv("SNESRECOMP_OFFRAILS_STDERR");
       if (verbose && verbose[0] && verbose[0] != '0') {
         extern const char *g_last_recomp_func;
@@ -2759,6 +2767,7 @@ static bool rtl_run_apu_to_guest_cycle_locked(uint64_t target) {
  * runs the SPC through the last cycle whose writes it sees. */
 static void rtl_apu_master_sync_locked(void) {
   { static long long watch = -2;
+    /* SNESRECOMP_SYNC_WATCH=N: log APU master-clock syncs within 200 master clocks of CPU master cycle N to stderr. */
     if (watch == -2) { const char *e = getenv("SNESRECOMP_SYNC_WATCH"); watch = e ? atoll(e) : -1; }
     if (watch >= 0 && (long long)g_cpu.master_cycles >= watch - 200 && (long long)g_cpu.master_cycles <= watch + 200)
       fprintf(stderr, "[sync] master=%llu portClock=%llu last=%llu out0=%02X pc=%04X\n",

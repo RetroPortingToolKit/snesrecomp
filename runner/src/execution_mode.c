@@ -90,7 +90,10 @@ SnesrecompExecutionMode snesrecomp_execution_mode(
   if (resolved)
     return mode;
 
+  /* SNESRECOMP_EXECUTION_MODE: retired; any non-empty value makes startup exit with an error (choose the engine path at build time). */
   const char *value = getenv("SNESRECOMP_EXECUTION_MODE");
+  /* SNESRECOMP_FORCE_FLOOR: retired; any value not starting with 0 makes startup exit with
+   * an error (build the LLE engine path instead). */
   const char *floor_env = getenv("SNESRECOMP_FORCE_FLOOR");
   if ((value && value[0]) ||
       (floor_env && floor_env[0] && floor_env[0] != '0')) {

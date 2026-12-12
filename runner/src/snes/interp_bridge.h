@@ -233,6 +233,10 @@ extern void (*g_interp_bridge_oracle_collect)(uint32_t key);
 uint32_t interp_bridge_oracle_key(const CpuState *cpu, uint32_t target);  /* pc24 << 3 | E M X */
 void interp_bridge_oracle_interp_only(int on);
 void interp_bridge_oracle_exclude(uint32_t key);
+/* While on, only the listed variants bounce compiled (SNESRECOMP_FUNCDIFF);
+ * the candidate hook sees every call that has a compiled variant. */
+void interp_bridge_oracle_allow(const uint32_t *keys, unsigned n, int on);
+extern void (*g_interp_bridge_oracle_candidate)(uint32_t key);
 int interp_bridge_oracle_paused(void);           /* compiled bodies paused for resume */
 void *interp_bridge_oracle_keep(void);           /* malloc'd; free() it */
 void interp_bridge_oracle_restore(const void *keep);

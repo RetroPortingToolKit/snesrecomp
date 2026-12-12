@@ -785,6 +785,8 @@ void recomp_post_mortem_dump(const char *reason, void *fault_info) {
      * window without a rebuild. */
     {
         int trace_n = 256;
+        /* SNESRECOMP_POSTMORTEM_TRACE_N=<n>: number of recent trace events written to the
+         * post-mortem report (1..2000000, default 256). */
         const char *tn = getenv("SNESRECOMP_POSTMORTEM_TRACE_N");
         if (tn && *tn) {
             long v = strtol(tn, NULL, 0);

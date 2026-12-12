@@ -247,7 +247,9 @@ void SnesMetatileConfigureMargins(Snes *snes, Ppu *ppu, uint8_t *ram,
   s_profile = profile;
   static int on = -1, debug = -1;
   if (on < 0) {
+    /* SNESRECOMP_WS_BG_MARGINS=0: disable filling widescreen BG margins from the game's metatile world map (default on). */
     const char *e=getenv("SNESRECOMP_WS_BG_MARGINS"); on=!e || e[0]!='0';
+    /* SNESRECOMP_WS_BG_MARGINS_DEBUG=1: every 120 calls, log whether the metatile margin scene and its two layers are active ([metatile-bg]). */
     e=getenv("SNESRECOMP_WS_BG_MARGINS_DEBUG"); debug=e && e[0]!='0';
   }
   s_snes=snes; s_ppu=ppu; s_ram=ram;

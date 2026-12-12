@@ -8,6 +8,9 @@
 
 #include "spc.h"
 #include "apu.h"
+#if SNESRECOMP_SPC_RECOMP
+#include "spc_recomp.h"
+#endif
 
 /* Physical execution totals, excluded from guest snapshots. */
 static uint64_t s_spc_instructions, s_spc_probe_instructions;
@@ -204,6 +207,12 @@ static int s_spc_trace_on = -1;
 /* Port reads and writes both land on their hardware cycle (spc_hwCycle). */
 int spc_probePortCycle(Spc* spc) {
   if (spc->stopped) return -1;
+#if SNESRECOMP_SPC_RECOMP
+  if (g_spcr_enabled > 0) {
+    int r = spcr_probe(spc);
+    if (r != SPCR_PROBE_UNKNOWN) return r;
+  }
+#endif
   Spc saved = *spc;
   spc->dry = true;
   spc->busIdx = 0;
@@ -225,8 +234,22 @@ int spc_runOpcode(Spc* spc) {
   spc->busIdx = 0;
   spc->accessCycle = 0;
   if(spc->stopped) return 1;
+#if SNESRECOMP_SPC_RECOMP
+  /* Compiled driver code (spc_recomp.h); the interpreter below stays the
+   * reference and runs every instruction without a matching compiled case. */
+  if (g_spcr_enabled < 0) spcr_init();
+  if (s_spc_trace_on < 0)
+    s_spc_trace_on = getenv("SNESRECOMP_SPC_TRACE") ? 1 : 0;
+  if (g_spcr_enabled > 0 && !s_spc_trace_on) {
+    int cycles = spcr_run(spc);
+    if (cycles) return cycles;
+  }
+#endif
   spc->opPc = spc->pc;
   spc->op = apu_cpuRead(spc->apu, spc->pc);  /* plain memory: spc_hwCycle needs it first */
+#if SNESRECOMP_SPC_RECOMP
+  if (g_spcr_capture) spcr_note_exec(spc, spc->pc, spc->op);
+#endif
   uint8_t opcode = spc_readOpcode(spc);
   if (s_spc_trace_on < 0)
     s_spc_trace_on = getenv("SNESRECOMP_SPC_TRACE") ? 1 : 0;

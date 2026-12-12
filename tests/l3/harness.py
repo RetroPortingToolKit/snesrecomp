@@ -150,6 +150,7 @@ def snapshot(client: DebugClient) -> Dict[str, bytes]:
             f'dump_vram returned {len(vram)} bytes, expected 65536 — response keys: {list(r.keys())}'
         )
     out['vram'] = vram
+    # L3_DEBUG: when set, print the first bytes of each snapshot's VRAM and WRAM to stderr.
     if os.environ.get('L3_DEBUG'):
         print(f'[L3] port {client.port} VRAM[0:16] = {vram[:16].hex(" ")}', file=sys.stderr)
         print(f'[L3] port {client.port} WRAM[0:16] = {out["wram"][:16].hex(" ")}', file=sys.stderr)

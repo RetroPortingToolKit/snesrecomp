@@ -405,6 +405,7 @@ static inline void PpuResetLayerPolicies(Ppu *ppu) {
 int PpuWsExtraOverride(void) {
   static int s_ov = -2;
   if (s_ov == -2) {
+    /* SNESRECOMP_WS_EXTRA=<px>: pin the widescreen margin per side for games that consult it (0 = 4:3; clamped to 272); unset = follow the window. */
     const char *e = getenv("SNESRECOMP_WS_EXTRA");
     s_ov = (e && e[0]) ? atoi(e) : -1;
     if (s_ov > kPpuMaxFrameExtra)
@@ -3548,6 +3549,7 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
              * one is hinted and keeps its margin pixels. */
             static int ws_edge_clip_on = -1;
             if (ws_edge_clip_on < 0) {
+              /* SNESRECOMP_WS_OBJ_EDGE_CLIP=0: stop clipping unhinted, non-moving sprites per pixel at the screen's left edge in widescreen (default on). */
               const char *e = getenv("SNESRECOMP_WS_OBJ_EDGE_CLIP");
               ws_edge_clip_on = (e && *e) ? (*e != '0') : 1;
             }
@@ -3694,6 +3696,7 @@ static bool ppu_switchOn(const char *name, int *cache) {
 
 static bool ppu_cgram15On(void) {
   static int on = -1;
+  /* SNESRECOMP_CGRAM_15BIT (default on; "0..." disables): drop bit 7 of CGRAM high-byte writes so $213B read-back sees open bus there. */
   return ppu_switchOn("SNESRECOMP_CGRAM_15BIT", &on);
 }
 

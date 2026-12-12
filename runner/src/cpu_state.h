@@ -464,6 +464,12 @@ void cpu_aot_instruction_boundary(CpuState *cpu);
 /* SNESRECOMP_WLOG_ADDR hook for direct-WRAM stores that bypass cpu_write8/16
  * (DMA A-bus writes in snes_write, WMDATA $2180). wa = g_ram offset. */
 void wlog_addr_note_direct(uint32_t wa, uint8_t v, const char *via);
+/* Observer of every CPU bus access outside WRAM (hardware registers,
+ * coprocessor windows, cartridge RAM), one byte at a time in bus order; a word
+ * access reports its low byte, then its high byte. NULL unless a tool installs
+ * it (SNESRECOMP_FUNCDIFF, docs/FUNC_DIFF.md). write: 0 read, 1 write, 2 read of
+ * an unmapped cartridge window (open bus). */
+extern void (*g_cpu_bus_observer)(uint8 bank, uint16 addr, uint8 value, int write);
 /* Optional interp step-ring dump used by the WLOG_ADDR_HALT path; installed
  * by interp_bridge.c at load when that TU is linked, NULL otherwise. */
 #include <stdio.h>

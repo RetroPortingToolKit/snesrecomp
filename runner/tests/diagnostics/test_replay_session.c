@@ -55,6 +55,7 @@ int snesrecomp_abspath(const char *p, char *o, size_t n) { return test_abspath(p
 int snesrecomp_exe_dir_path(const char *leaf, char *o, size_t n) { return snesrecomp_abspath(leaf, o, n); }
 /* The effective gameplay mod set names the recording's MODS identity. */
 int snes_mod_runtime_effective_set_c(char *out, uint32_t cap) {
+  /* TEST_MODS=set: replace the stubbed effective gameplay mod set, so a test can play a recording under a different mod identity. */
   const char *set = getenv("TEST_MODS") ? getenv("TEST_MODS") : "test.gameplay@1/feature level=2\n";
   return snprintf(out, cap, "%s", set);
 }

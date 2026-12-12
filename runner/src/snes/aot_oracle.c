@@ -15,6 +15,7 @@
  * on exactly as it would without the oracle.
  */
 #include "aot_oracle.h"
+#include "aot_funcdiff.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -457,6 +458,7 @@ static void start(void) {
 }
 
 bool aot_oracle_frame(const AotOracleFrameOps *ops) {
+    aot_funcdiff_frame();                 /* SNESRECOMP_FUNCDIFF: runs its trials and exits */
     if (!s_started) start();
     if (!s_frames_on) return false;
     check_frame(ops);

@@ -51,6 +51,7 @@ class BuildError(RuntimeError):
 
 
 def _vcvars_path() -> str:
+    # SNESRECOMP_VCVARS64: path to vcvars64.bat used to set up MSVC for cl.exe builds (default: VS 2022 Community path).
     return os.environ.get('SNESRECOMP_VCVARS64', DEFAULT_VCVARS64)
 
 

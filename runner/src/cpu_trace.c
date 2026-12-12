@@ -33,6 +33,7 @@ static uint64_t round_pow2_down(uint64_t v) {
 
 uint64_t cpu_trace_init(void) {
     uint64_t cap = CPU_TRACE_RING_DEFAULT_ENTRIES;
+    /* SNESRECOMP_CPU_TRACE_RING_ENTRIES=<n>: CPU trace ring size, 2^16..2^28, rounded down to a power of two; default 16M entries. */
     const char *env = getenv("SNESRECOMP_CPU_TRACE_RING_ENTRIES");
     if (env && *env) {
         unsigned long long v = strtoull(env, NULL, 0);
@@ -156,6 +157,7 @@ void cpu_trace_mark_nlr_exit(uint8_t kind) {
 
 uint64_t boundary_audit_init(void) {
     uint64_t cap = BOUNDARY_RING_DEFAULT_ENTRIES;
+    /* SNESRECOMP_BOUNDARY_RING_ENTRIES=<n>: boundary-audit ring size, 2^14..2^24, rounded down to a power of two; default 2^20 entries. */
     const char *env = getenv("SNESRECOMP_BOUNDARY_RING_ENTRIES");
     if (env && *env) {
         unsigned long long v = strtoull(env, NULL, 0);
@@ -292,6 +294,7 @@ static const char *g_gm14_cached_ptr = NULL;
 
 uint64_t cpu_trace_gm14_init(void) {
     uint64_t cap = GM14_TRACE_DEFAULT_ENTRIES;
+    /* SNESRECOMP_GM14_TRACE_ENTRIES=<n>: GameMode14 tick trace ring size, 2^14..2^22, rounded down to a power of two; default 2^17 entries. */
     const char *env = getenv("SNESRECOMP_GM14_TRACE_ENTRIES");
     if (env && *env) {
         unsigned long long v = strtoull(env, NULL, 0);
@@ -1269,6 +1272,7 @@ void cpu_trace_block(CpuState *cpu, uint32_t pc24) {
         static uint32_t dbs_prev_pc = 0;
         if (!dbs_init) {
             dbs_init = 1;
+            /* SNESRECOMP_DBTRACE=lo-hi: within frames lo..hi, log data-bank (DB) changes and DB/PB at function entries to stderr. */
             const char *_e = getenv("SNESRECOMP_DBTRACE");
             if (_e) sscanf(_e, "%d-%d", &dbs_lo, &dbs_hi);
         }
@@ -2389,6 +2393,7 @@ void cpu_trace_arm_default_watches(void) {
      * FIRST sane→$C0 transition with full boundary-event history. */
     {
         uint8_t trip_target = 0xC0;
+        /* SNESRECOMP_DB_TRIP_TARGET=<hex>: DB value whose first transition arms the DB tripwire; default C0. */
         const char *v = getenv("SNESRECOMP_DB_TRIP_TARGET");
         if (v && v[0]) {
             char *endp = NULL;

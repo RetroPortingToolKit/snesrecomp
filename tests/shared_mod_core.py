@@ -12,6 +12,7 @@ CORE = ROOT / 'external/shared-cores/recomp-mod-core'
 
 @lru_cache(maxsize=1)
 def link_flags():
+    # CXX: C++17 compiler used to build recomp-mod-core for the tests; falls back to g++ then clang++ on PATH.
     compiler = os.environ.get('CXX') or shutil.which('g++') or shutil.which('clang++')
     if not compiler:
         raise RuntimeError('A C++17 compiler is required by recomp-mod-core')

@@ -114,6 +114,7 @@ int main(void) {
   uint64_t wav_count = 99;
 
   if (!tmp_dir || !tmp_dir[0])
+    /* TMP: temp directory for the test WAV when TMPDIR is unset; falls back to TEMP, then the current directory. */
     tmp_dir = getenv("TMP");
   if (!tmp_dir || !tmp_dir[0])
     tmp_dir = getenv("TEMP");

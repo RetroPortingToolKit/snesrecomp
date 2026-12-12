@@ -144,6 +144,7 @@ static int bridge_is_apu_port(uint32_t adr) {
 static int bridge_apu_port_diag_enabled(void) {
     static int enabled = -1;
     if (enabled < 0)
+        /* SNESRECOMP_APU_PORT_DIAG (any value): log interpreter writes to APU ports $2140-$217F and changes in $2140 reads to stderr. */
         enabled = getenv("SNESRECOMP_APU_PORT_DIAG") != NULL;
     return enabled;
 }
@@ -562,6 +563,7 @@ static uint8_t bridge_peek8(CpuState *cpu, uint32_t adr) {
  * short-circuits the port comparison behind it. */
 static int bridge_yield_diag(void) {
     static int v = -1;
+    /* SNESRECOMP_YIELD_DIAG (set): log the interpreter spinning in a yield-flag wait loop without the wanted flag ([yield_diag] pc, flag, regs), up to 64 lines. */
     if (v < 0) v = getenv("SNESRECOMP_YIELD_DIAG") ? 1 : 0;
     return v;
 }
@@ -1249,6 +1251,19 @@ INTERP_HZ_COLD static void interp_hz_check(const CpuState *cpu, uint32_t pc) {
  * variant interpreted. The hooks are NULL unless the oracle is on. */
 static int s_oracle_interp_only;
 static uint32_t s_oracle_exclude;
+/* SNESRECOMP_FUNCDIFF localisation (snes/aot_funcdiff.c): while an allow
+ * list is set, a call bounces into compiled code only if its variant is on
+ * the list, and every call that could have bounced is reported. */
+static const uint32_t *s_oracle_allow;
+static unsigned s_oracle_allow_n;
+static int s_oracle_allow_on;
+void (*g_interp_bridge_oracle_candidate)(uint32_t key) = 0;
+static int oracle_allowed(uint32_t key) {
+    if (!s_oracle_allow_on) return 1;
+    for (unsigned i = 0; i < s_oracle_allow_n; i++)
+        if (s_oracle_allow[i] == key) return 1;
+    return 0;
+}
 void (*g_interp_bridge_oracle_call)(CpuState *cpu, uint32_t target, uint8_t frame_size) = 0;
 
 /* hle_func PCs, registered by the generated hle_funcs_v2.c of a program that
@@ -2738,6 +2753,7 @@ static int lle_bounce_target_excluded(uint32_t target_pc24) {
 static long interp_step_cap(void) {
     static long v = 0;
     if (v == 0) {
+        /* SNESRECOMP_INTERP_STEP_CAP=N: max interpreter steps per uninterrupted run before it bails (default 2000000, minimum 1000). */
         const char *e = getenv("SNESRECOMP_INTERP_STEP_CAP");
         v = e ? atol(e) : 2000000L;
         if (v < 1000) v = 1000;
@@ -3087,7 +3103,9 @@ static void interp_hist_init(void) {
     static int _done = 0;
     if (!_done) {
         _done = 1;
+        /* SNESRECOMP_INTERP_PROFILE_START=<frame>: first frame counted by the per-PC interpreter histogram (SNESRECOMP_INTERP_PROFILE builds); default all. */
         const char *s = getenv("SNESRECOMP_INTERP_PROFILE_START");
+        /* SNESRECOMP_INTERP_PROFILE_END=<frame>: last frame counted by the per-PC interpreter histogram (SNESRECOMP_INTERP_PROFILE builds); default all. */
         const char *e = getenv("SNESRECOMP_INTERP_PROFILE_END");
         if (s && *s) s_interp_prof_start = strtol(s, NULL, 0);
         if (e && *e) s_interp_prof_end = strtol(e, NULL, 0);
@@ -3189,6 +3207,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     const int trace = itrace_enabled();
     static int dtrace = -1;
     if (dtrace < 0)
+        /* SNESRECOMP_INTERP_DTRACE (set): log every interpreted instruction that changes the direct page register ([interp_d] frame, pc, op, D, S). */
         dtrace = getenv("SNESRECOMP_INTERP_DTRACE") ? 1 : 0;
     ITraceEnt head[8], ring[256];
     long itn = 0;
@@ -3257,6 +3276,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     static int s_poll_gate = -1;
     static int s_d9ff = -1;
     if (s_d9ff < 0) {
+        /* SNESRECOMP_NO_D9FF=1: disable the interpreter fast path for the LDA $D9 / BEQ work-wait loop at $C0:84B2 (same timing, less dispatch). Default on. */
         const char *_e = getenv("SNESRECOMP_NO_D9FF");
         s_d9ff = (_e && _e[0] && _e[0] != '0') ? 0 : 1;
     }
@@ -3287,6 +3307,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         interp_hist_init();
         if ((steps & 255u) == 0) {
             static int _it_on = -1;
+            /* SNESRECOMP_INTERP_MS_PROF=1: add host milliseconds per sampled PC to the interpreter histogram (SNESRECOMP_INTERP_PROFILE builds). */
             if (_it_on < 0) { const char *_e = getenv("SNESRECOMP_INTERP_MS_PROF");
                               _it_on = (_e && _e[0] && _e[0] != '0') ? 1 : 0; }
             if (_it_on == 1) {
@@ -3554,8 +3575,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             static int s_vff_ok = -1;
             static int s_vff_log = -1;
             if (s_vff_ok < 0) {
+                /* SNESRECOMP_NO_VBLANK_FF=1: disable fast-forwarding the beam through recognized $4212 vblank-wait spin loops. */
                 const char *_e = getenv("SNESRECOMP_NO_VBLANK_FF");
                 s_vff_ok = (_e && _e[0] && _e[0] != '0') ? 0 : 1;
+                /* SNESRECOMP_VFF_LOG=1: log each arrival at a recognized $4212 vblank-wait spin ([VFF] frame, pc, master clock, beam position). */
                 const char *_l = getenv("SNESRECOMP_VFF_LOG");
                 s_vff_log = (_l && _l[0] && _l[0] != '0') ? 1 : 0;
             }
@@ -4234,6 +4257,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             static clock_t _rl_last = 0;
             static uint32_t _rl_start_step = 0;
             static int _rl_on = -1;
+            /* SNESRECOMP_INTERP_RATE_LOG (set): log host time per 8192 interpreted steps ([rate] ns/step) (SNESRECOMP_INTERP_PROFILE builds). */
             if (_rl_on < 0) _rl_on = getenv("SNESRECOMP_INTERP_RATE_LOG") ? 1 : 0;
             if (_rl_on == 1) {
                 clock_t _now = clock();
@@ -4670,8 +4694,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             const int bounce_ok =
                 (!yield_pc || lle_yield_bounce_enabled()) &&
                 !lle_bounce_target_excluded(target) && !s_oracle_interp_only &&
-                !(s_oracle_exclude && s_oracle_exclude == interp_bridge_oracle_key(cpu, target));
+                !(s_oracle_exclude && s_oracle_exclude == interp_bridge_oracle_key(cpu, target)) &&
+                oracle_allowed(interp_bridge_oracle_key(cpu, target));
             const int has_body  = cpu_dispatch_has_entry(cpu, target);
+            if (has_body && g_interp_bridge_oracle_candidate)
+                g_interp_bridge_oracle_candidate(interp_bridge_oracle_key(cpu, target));
             if (bounce_ok && has_body) {
                 /* Paired-call ABI: the interp already pushed the return frame, so
                  * run the target with hrv=frame_size and let its RTS/RTL
@@ -4783,6 +4810,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         if (s_lle_unwind_owner_depth == s_interp_bridge_depth) {
                             static int s_yield_stack_diag = -1;   /* read once: every yield unwind passes here */
                             if (s_yield_stack_diag < 0)
+                                /* SNESRECOMP_YIELD_STACK_DIAG (set): from frame 5390 on, log each consumed yield unwind ([yield_stack] bounce target, SP before/after, resume PC). */
                                 s_yield_stack_diag = getenv("SNESRECOMP_YIELD_STACK_DIAG") != NULL;
                             if (s_yield_stack_diag &&
                                 snes_frame_counter >= 5390) {
@@ -5601,6 +5629,7 @@ RecompReturn interp_tier_dispatch_balanced(CpuState *cpu, uint32_t target_pc24,
     static int wlog_target_init = 0;
     static uint32_t wlog_target_pc24 = 0xBB8CB5u;
     if (!wlog_target_init) {
+        /* SNESRECOMP_WLOG_INTERP_TARGET=<hex pc24>: interpreted function whose writes go to the SNESRECOMP_WLOG write log (default BB8CB5). */
         const char *wlog_target_env = getenv("SNESRECOMP_WLOG_INTERP_TARGET");
         if (wlog_target_env && *wlog_target_env)
             wlog_target_pc24 = (uint32_t)strtoul(
@@ -5938,6 +5967,7 @@ static int tier2_verbose(void) {
     static int checked;
     static int verbose;
     if (!checked) {
+        /* SNESRECOMP_TIER2_VERBOSE=1: print the path of the per-run tier-2 coverage manifest when it is written. */
         const char *value = getenv("SNESRECOMP_TIER2_VERBOSE");
         verbose = value && *value && *value != '0';
         checked = 1;
@@ -6193,6 +6223,11 @@ void interp_bridge_speculation_restore(const void *in) {
  * source and pre-opcode redirects. */
 void interp_bridge_oracle_interp_only(int on) { s_oracle_interp_only = on; }
 void interp_bridge_oracle_exclude(uint32_t key) { s_oracle_exclude = key; }
+void interp_bridge_oracle_allow(const uint32_t *keys, unsigned n, int on) {
+    s_oracle_allow = keys;
+    s_oracle_allow_n = n;
+    s_oracle_allow_on = on;
+}
 int interp_bridge_oracle_paused(void) { return s_aot_resume_n; }
 
 typedef struct OracleBridgeKeep {
@@ -6249,7 +6284,10 @@ int interp_bridge_oracle_run_call(CpuState *cpu, uint32_t target, uint8_t frame_
     s_irq_next_latch = 0;
     snes_timing_horizon_invalidate();
     if (interpreted) {
-        s_oracle_interp_only = 1;
+        /* 1: every instruction interpreted. 2: the target interpreted, its
+         * calls bounce into compiled bodies as usual (filtered by the allow
+         * list, if one is set). */
+        s_oracle_interp_only = interpreted == 1;
         const int ok = interp_bridge_run(cpu, target);
         s_oracle_interp_only = 0;
         return ok;

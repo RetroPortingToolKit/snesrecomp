@@ -57,6 +57,8 @@ static bool identifier(const char *text) {
 }
 bool SnesCoverageBundleStart(const char *title, const char *prefix) {
   if (s_title || !identifier(title) || !identifier(prefix)) return false;
+  /* SNESRECOMP_COVERAGE_BUNDLE_DIR=<dir>: parent directory for normal-play coverage bundles;
+   * default coverage_bundles. */
   const char *root = getenv("SNESRECOMP_COVERAGE_BUNDLE_DIR");
   if (!root || !*root) root = "coverage_bundles";
   if (bundle_mkdir(root) != 0 && errno != EEXIST) return false;
@@ -76,6 +78,8 @@ bool SnesCoverageBundleStart(const char *title, const char *prefix) {
   snprintf(s_manifest, sizeof(s_manifest), "%s/tier2_%s.json", s_directory, title);
   snprintf(s_journal, sizeof(s_journal), "%s/tier2_%s.jsonl", s_directory, title);
   for (unsigned i = 0; i < 3; ++i) {
+    /* SNESRECOMP_COVERAGE_PROOF_DIR: set to the open coverage bundle's directory for the
+     * session; any earlier value is saved here and restored when the bundle ends. */
     const char *previous = getenv(s_env_names[i]);
     if (previous) {
       s_previous_env[i] = malloc(strlen(previous) + 1);

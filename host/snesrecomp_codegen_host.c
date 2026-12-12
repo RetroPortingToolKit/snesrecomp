@@ -296,6 +296,7 @@ static int find_on_path(const char* name, char* out, size_t cap) {
 }
 
 static int find_python(char* out, size_t cap) {
+    /* PYTHON: path to the Python interpreter used for codegen, if it is an existing file; otherwise python/python3/py is found on PATH. */
     const char* env = getenv("PYTHON");
     if (env && env[0] && path_is_file(env)) {
         snprintf(out, cap, "%s", env);
@@ -314,6 +315,7 @@ static int find_python(char* out, size_t cap) {
 }
 
 static int find_cmake(char* out, size_t cap) {
+    /* CMAKE: path to the cmake executable, if it is an existing file; otherwise cmake is found on PATH. */
     const char* env = getenv("CMAKE");
     if (env && env[0] && path_is_file(env)) {
         snprintf(out, cap, "%s", env);
@@ -506,23 +508,28 @@ static int resolve_pack_under(const char* dir, char* out, size_t cap) {
 /* Cache roots, first is where a download goes. Same set psxrecomp uses. */
 static int collect_cache_bases(char bases[][1400], int max_n) {
     int n = 0;
+    /* RETCOMM_TOOLCHAIN_CACHE: first toolchain cache root (downloads go here), used as-is. */
     const char* cache = getenv("RETCOMM_TOOLCHAIN_CACHE");
     if (cache && cache[0] && n < max_n)
         snprintf(bases[n++], 1400, "%s", cache);
+    /* RETCOMM_DATA_HOME: RetComM data root; <dir>/toolchains/<pack> is searched for the toolchain pack. */
     const char* data = getenv("RETCOMM_DATA_HOME");
     if (data && data[0] && n < max_n &&
         join_path(bases[n], 1400, data, "toolchains/" SNESRECOMP_TC_PACK))
         ++n;
 #if defined(_WIN32)
+    /* LOCALAPPDATA (Windows): %LOCALAPPDATA%/retcomm/toolchains/<pack> is searched for the toolchain pack. */
     const char* local = getenv("LOCALAPPDATA");
     if (local && local[0] && n < max_n &&
         join_path(bases[n], 1400, local, "retcomm/toolchains/" SNESRECOMP_TC_PACK))
         ++n;
 #endif
+    /* XDG_DATA_HOME: if set, $XDG_DATA_HOME/retcomm/toolchains is searched for the compiler toolchain pack. */
     const char* xdg = getenv("XDG_DATA_HOME");
     if (xdg && xdg[0] && n < max_n &&
         join_path(bases[n], 1400, xdg, "retcomm/toolchains/" SNESRECOMP_TC_PACK))
         ++n;
+    /* HOME: ~/.local/share/retcomm/toolchains/<pack> is searched for the toolchain pack. */
     const char* home = getenv("HOME");
     if (home && home[0] && n < max_n &&
         join_path(bases[n], 1400, home,
@@ -563,6 +570,7 @@ static int resolve_toolchain_root(char* out, size_t cap) {
 
 static void env_prepend_path(const char* dir) {
     if (!dir || !dir[0]) return;
+    /* PATH: the toolchain directory is prepended to it for this process and its child compiler processes. */
     const char* cur = getenv("PATH");
     char merged[8192];
 #if defined(_WIN32)

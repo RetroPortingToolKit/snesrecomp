@@ -16,6 +16,9 @@ typedef struct SnesHdGpuStats {
 /* Requires a current desktop OpenGL3.3 context. Missing GPU support returns
  * NULL; all platforms retain the portable frame/ROI consumer. */
 SnesHdGpu *SnesHdGpuCreate(void);
+/* Draw once with every program so deferred driver compiles happen now, not on
+ * the first Mode 7 frame. Returns the number of programs drawn. */
+unsigned SnesHdGpuWarm(SnesHdGpu *gpu);
 /* Camera rows draw on GL3.3; register jobs too. */
 bool SnesHdGpuSupportsAffine(const SnesHdGpu *gpu);
 /* Camera rows match the portable consumer exactly only in double precision

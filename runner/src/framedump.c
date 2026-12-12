@@ -142,10 +142,13 @@ static void framedump_callback(uint32_t frame, const uint8_t *wram) {
 }
 
 void FrameDump_Init(const char *dir) {
+  /* SNESRECOMP_FRAMEDUMP_PIXELS=1: also write each dumped frame's presented image as frame_NNNNNN.bmp; default off. */
   const char *pixels = getenv("SNESRECOMP_FRAMEDUMP_PIXELS");
   g_framedump_pixels = pixels && strcmp(pixels, "1") == 0;
   strncpy(g_framedump_dir, dir, sizeof(g_framedump_dir) - 1);
+  /* SNESRECOMP_FRAMEDUMP_START=<n>: first frame to dump; default 0. */
   const char *start = getenv("SNESRECOMP_FRAMEDUMP_START");
+  /* SNESRECOMP_FRAMEDUMP_END=<n>: last frame to dump (inclusive); default no limit. */
   const char *end = getenv("SNESRECOMP_FRAMEDUMP_END");
   g_framedump_start = start && *start ? (uint32_t)strtoul(start, NULL, 0) : 0;
   g_framedump_end = end && *end ? (uint32_t)strtoul(end, NULL, 0) : UINT32_MAX;

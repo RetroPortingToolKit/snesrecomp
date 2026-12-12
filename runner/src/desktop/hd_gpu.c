@@ -8,6 +8,7 @@
 #include "gl_core_3_1.h"
 #include "sdl_compat.h"
 #include "snes/ppu_brightness.h"
+#include "shader_warmup.h"
 #ifndef GL_TIMESTAMP
 #define GL_TIMESTAMP 0x8e28
 #endif
@@ -173,10 +174,17 @@ static const char *const kHdPrefix[3] = {"#version 330 core\n",
     "#version 330 core\n#define HD_AFFINE 1\n",
     "#version 400 core\n#define HD_AFFINE 1\n#define HD_FP64 1\n"};
 static GLuint hd_shader(GLenum kind, const char *source, int variant) {
-  const char *parts[2] = {kHdPrefix[variant], source};
+  /* The cache-bust line (shader_warmup.h; empty unless asked for) must follow
+   * #version: the vertex source carries its own, the fragment prefix has it. */
+  const char *bust = SnesShaderCacheBust();
+  const GLint vlen = (GLint)SnesShaderVersionLineLength(source);
+  const char *vertex[3] = {source, bust, source + vlen};
+  const GLint vertex_len[3] = {vlen, (GLint)strlen(bust), (GLint)strlen(source + vlen)};
+  const char *parts[3] = {kHdPrefix[variant], bust, source};
   GLuint shader = glCreateShader(kind);
-  glShaderSource(shader, kind == GL_VERTEX_SHADER ? 1 : 2,
-      kind == GL_VERTEX_SHADER ? &source : parts, NULL); glCompileShader(shader);
+  if (kind == GL_VERTEX_SHADER) glShaderSource(shader, 3, vertex, vertex_len);
+  else glShaderSource(shader, 3, parts, NULL);
+  glCompileShader(shader);
   GLint ok = 0; glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
   if (!ok) { char log[2048]; glGetShaderInfoLog(shader, sizeof(log), NULL, log);
     fprintf(stderr, "SNES HD GPU shader: %s\n", log); glDeleteShader(shader); return 0; }
@@ -656,9 +664,59 @@ bool SnesHdGpuRender(SnesHdGpu *g,const SnesHdFrame *f,unsigned scale,
   g->output_width=w;g->output_height=h;g->logged_scale=scale;g->logged_visible=visible;
   *image=(SnesHdGpuImage){g->output_texture,w,h,visible};return true;
 }
+/* One 1x1 off-screen draw with every program, bound as its real draw binds it
+ * (sampler units, colour format), so a driver that defers compilation to first
+ * use does it now. Also builds the supersample resolve program, which was
+ * otherwise created on the first supersampled frame. Returns programs drawn. */
+unsigned SnesHdGpuWarm(SnesHdGpu *g) {
+  if (!g) return 0;
+  if (!g->sample_program) g->sample_program = hd_program_source(sample_resolve_source, 0);
+  HdState saved; hd_save(&saved);
+  GLuint fbo = 0, target[2] = {0, 0};
+  glGenFramebuffers(1, &fbo); glGenTextures(2, target);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, target[0]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  glBindTexture(GL_TEXTURE_2D, target[1]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32I, 1, 1, 0, GL_RGBA_INTEGER, GL_INT, NULL);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+  glBindVertexArray(g->vao); glViewport(0, 0, 1, 1);
+  glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST);
+  glDisable(GL_CULL_FACE); glDisable(GL_FRAMEBUFFER_SRGB);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  static const char *const names[kHdTextures] = {"native_plane", "object_plane",
+      "palette_plane", "metadata", "picture", "tilemaps", "affine_plane",
+      "overlay_plane", "coordinate_plane"};
+  /* The coordinate program writes ivec4 into an RGBA32I target. */
+  const GLuint programs[4] = {g->program, g->affine_program, g->sample_program,
+                              g->coordinate_program};
+  unsigned drawn = 0;
+  for (unsigned i = 0; i < 4; ++i) {
+    if (!programs[i]) continue;
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           target[i == 3], 0);
+    if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) continue;
+    glUseProgram(programs[i]);
+    for (unsigned u = 0; u < kHdTextures; ++u) {
+      hd_bind(g, u);
+      GLint at = glGetUniformLocation(programs[i], names[u]);
+      if (at >= 0) glUniform1i(at, (GLint)u);
+    }
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    ++drawn;
+  }
+  hd_restore(&saved);
+  glDeleteFramebuffers(1, &fbo); glDeleteTextures(2, target);
+  /* Nothing here may leave an error behind for the first real frame's checks. */
+  unsigned errors = 0;
+  while (glGetError() != GL_NO_ERROR && errors < 16) ++errors;
+  if (errors) fprintf(stderr, "SNES HD GPU warm-up: %u GL error(s) cleared\n", errors);
+  return drawn;
+}
 #else
 struct SnesHdGpu { int unused; };
 SnesHdGpu *SnesHdGpuCreate(void) { return NULL; }
+unsigned SnesHdGpuWarm(SnesHdGpu *g) { (void)g; return 0; }
 bool SnesHdGpuSupportsAffine(const SnesHdGpu *g) { (void)g; return false; }
 bool SnesHdGpuAffineExact(const SnesHdGpu *g) { (void)g; return false; }
 void SnesHdGpuDestroy(SnesHdGpu *g) { (void)g; }

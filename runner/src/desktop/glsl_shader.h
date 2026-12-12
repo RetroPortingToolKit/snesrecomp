@@ -101,6 +101,9 @@ typedef struct GlslShader {
 GlslShader *GlslShader_CreateFromFile(const char *filename);
 void GlslShader_Destroy(GlslShader *gs);
 void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height);
+/* Draw each pass once into the bound framebuffer (see glsl_shader.c). */
+void GlslShader_Warm(GlslShader *gs, int viewport_width, int viewport_height);
+int GlslShader_PassCount(const GlslShader *gs);
 
 
 #endif  // SNESRECOMP_DESKTOP_GLSL_SHADER_H_
