@@ -33,4 +33,8 @@ def cases():
         (0x7E, 0x0011, 0xFF), (0x7E, 0x0012, 0x7E)])                   # LDA [dp]
     add(code=[0x0C, 0xFF, 0xFF], m=0, db=0x7E, a=0x0101, pokes=data)  # TSB abs
 
+    # XCE into emulation must pin S to page 1 (S high = $01). The trailing
+    # RTS then pops from $0182/$0183, not $0A82/$0A83.
+    add(code=[0xFB], m=0, x=0, s=0x0A81, flags='C')
+
     return out
