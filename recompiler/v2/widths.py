@@ -186,11 +186,17 @@ def low_byte(field: str) -> str:
 # `"cpu_write8"` / `"cpu_write16"` C-string emissions outside this
 # module. New emitters must call `widths.read_fn(width)` etc.
 
-def read_fn(width: int) -> str:
-    """C function name for a width-bound memory read."""
-    return "cpu_read8" if width == 1 else "cpu_read16"
+def read_fn(width: int, carry: bool = False) -> str:
+    """C function name for a width-bound memory read. carry: the address is
+    a 24-bit data-bank/long address, so a word at $FFFF continues in the next
+    bank (cpu_read16_carry) instead of wrapping inside it."""
+    if width == 1:
+        return "cpu_read8"
+    return "cpu_read16_carry" if carry else "cpu_read16"
 
 
-def write_fn(width: int) -> str:
-    """C function name for a width-bound memory write."""
-    return "cpu_write8" if width == 1 else "cpu_write16"
+def write_fn(width: int, carry: bool = False) -> str:
+    """C function name for a width-bound memory write (carry: see read_fn)."""
+    if width == 1:
+        return "cpu_write8"
+    return "cpu_write16_carry" if carry else "cpu_write16"

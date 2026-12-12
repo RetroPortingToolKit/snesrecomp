@@ -424,6 +424,24 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr);
 void   cpu_write8 (CpuState *cpu, uint8 bank, uint16 addr, uint8  v);
 void   cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v);
 
+/* Word access through a data-bank or long effective address (absolute,
+ * absolute long, indexed and every indirect form that ends in DB or a
+ * pointer bank). The 65816 forms such an address in 24 bits, so a word at
+ * bank:$FFFF takes its high byte from (bank+1):$0000 (W65C816S datasheet,
+ * addressing modes; bsnes and interp816 agree). cpu_read16/cpu_write16 wrap
+ * the high byte inside the bank, which is right for direct page and stack;
+ * generated code calls these instead wherever the bank can carry. */
+static inline uint16 cpu_read16_carry(CpuState *cpu, uint8 bank, uint16 addr) {
+    if (addr != 0xFFFF) return cpu_read16(cpu, bank, addr);
+    uint8 lo = cpu_read8(cpu, bank, 0xFFFF);
+    return (uint16)(lo | ((uint16)cpu_read8(cpu, (uint8)(bank + 1), 0x0000) << 8));
+}
+static inline void cpu_write16_carry(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
+    if (addr != 0xFFFF) { cpu_write16(cpu, bank, addr, v); return; }
+    cpu_write8(cpu, bank, 0xFFFF, (uint8)v);
+    cpu_write8(cpu, (uint8)(bank + 1), 0x0000, (uint8)(v >> 8));
+}
+
 /* Region-paced AOT bus: opt-in region-paced emission accounts for fetch and
  * internal clocks separately, and uses these helpers for supported data/stack
  * accesses. Unsupported instructions retain interpreter ownership. Default
