@@ -20,9 +20,14 @@ external/ and lib/ are skipped):
   when it is an SDL_* variable.
 
 The description of a variable is, in order of preference: the comment on the
-read line, the comment block directly above it, the comment above the small
-function that reads it, another comment in the same file that names it, or
-the first line of docs/**/*.md or README.md that names it. The entry says which.
+read line or directly above it; the comment above the small function that
+reads it, if it names the variable; another comment in the same file that
+names it; the comment above that function even if it does not; the comment at
+a place that sets it; the first doc paragraph that names it (docs/*.md and
+README.md before docs/<subfolder>/). A comment that names only other
+variables is skipped. The entry says where its description came from.
+To describe a variable, start a comment on the line above the read with its
+name, e.g. /* SNESRECOMP_X=<n>: what it does. */
 Shell, PowerShell and CMake reads are not scanned.
 
 --check ignores source line numbers, so the committed file only goes stale when
@@ -232,14 +237,15 @@ class CFile:
         return [c for c in self.comments if c[0] <= last and c[1] >= first]
 
     def block_above(self, line):
-        """Comment block ending on the line directly above `line`."""
+        """Comment block ending on the line directly above `line`: (first line, [text per line])."""
         k = line - 1
         if k not in self.comment_only:
-            return ""
+            return None
         first = k
         while first - 1 in self.comment_only:
             first -= 1
-        return " ".join(c[2] for c in self.comments_on(first, k))
+        cs = self.comments_on(first, k)
+        return (cs[0][0], [x for c in cs for x in c[3]]) if cs else None
 
     def same_line(self, line):
         """Comments that start on `line` when it also holds code."""
@@ -473,6 +479,7 @@ class Scanner:
                     if lits and re.fullmatch(r'\s*(?:"(?:[^"\\\n]|\\.)*"\s*)+', mac["body"]):
                         self.str_macros.setdefault(mac["name"], "".join(lits))
         self._call_rx = {}
+        self.objs = {}        # rel -> CFile / PyFile, for set-site comments
         self.reads = []       # dicts: name|pattern, rel, line, ...
         self.sets = []        # (name, rel, line)
         self.unresolved = []  # (rel, line, expr, why)
@@ -670,6 +677,7 @@ class Scanner:
             if cf.rust:
                 self.scan_rust(rel, cf)
                 continue
+            self.objs[rel] = cf
             for name, open_paren, args, site in self.calls(cf, self.readers):
                 encl = cf.enclosing(site)
                 w_self = encl and self.wrappers.get((rel, encl["name"]))
@@ -735,13 +743,14 @@ class Scanner:
                 continue
             lines = text.split("\n")
             pf = PyFile(rel, text)
+            self.objs[rel] = pf
             for i, ln in enumerate(lines, 1):
                 code = pf.code_line(i)
                 for rx in self.PY_READ:
                     for m in rx.finditer(code):
                         self.reads.append({"rel": rel, "line": i, "name": m.group(2), "via": None,
                                            "call": ln.strip(), "lang": "py", "pf": pf, "aliases": []})
-                for m in self.PY_NONLIT.finditer(code):
+                for m in self.PY_NONLIT.finditer(re.sub(r"(?<![A-Za-z])(['\"]).*?\1", "\"\"", code)):
                     self.unresolved.append((rel, i, m.group(0) + ")", "name not a literal"))
                 # writes
                 for m in re.finditer(r"\b(?:os\.)?environ\[\s*['\"]([A-Za-z_]\w*)['\"]\s*\]\s*=(?!=)", code):
@@ -773,6 +782,7 @@ class PyFile:
         self.comments = {}  # line -> text
         self.comment_only = set()
         self.str_spans = []
+        self.str_tail = {}  # last line of a multi-line string -> column after it
         try:
             for tok in tokenize.generate_tokens(io.StringIO(text).readline):
                 if tok.type == tokenize.COMMENT:
@@ -782,6 +792,7 @@ class PyFile:
                         self.comment_only.add(ln)
                 elif tok.type == tokenize.STRING and tok.start[0] != tok.end[0]:
                     self.str_spans.append((tok.start[0], tok.end[0]))
+                    self.str_tail[tok.end[0]] = tok.end[1]
         except (tokenize.TokenError, IndentationError, SyntaxError):
             for k, ln in enumerate(self.lines, 1):
                 s = ln.strip()
@@ -807,6 +818,8 @@ class PyFile:
         if i in self.in_string or i in self.comment_only:
             return ""
         ln = self.lines[i - 1]
+        if i in self.str_tail:
+            ln = " " * self.str_tail[i] + ln[self.str_tail[i]:]
         if i in self.comments:
             k = ln.rfind("#")
             ln = ln[:k] if k >= 0 else ln
@@ -818,11 +831,11 @@ class PyFile:
     def block_above(self, i):
         k = i - 1
         if k not in self.comment_only:
-            return ""
+            return None
         out = []
         while k in self.comment_only:
             out.append(self.comments[k]); k -= 1
-        return " ".join(reversed(out))
+        return (k + 1, list(reversed(out)))
 
 
 # --------------------------------------------------------------------------
@@ -839,9 +852,10 @@ class Docs:
                     rel = os.path.relpath(os.path.join(dp, f), root).replace(os.sep, "/")
                     if rel != OUT_REL:
                         md.append(rel)
-        md.sort()
         if os.path.isfile(os.path.join(root, "README.md")):
             md.append("README.md")
+        # docs/*.md and README first; dated logs in docs/<subfolder>/ last
+        md.sort(key=lambda r: (r.count("/") > 1, r))
         self.files = md
         self.text = {rel: read_text(os.path.join(root, rel)).split("\n") for rel in md}
         self.index = {}  # identifier -> [(rel, line index)] in file order
@@ -897,7 +911,7 @@ class Docs:
             while a > 0 and not item.match(lines[a]) and lines[a - 1].strip() and not lines[a - 1].lstrip().startswith(("#", "|", "```")):
                 a -= 1
             j = i + 1
-            while j < len(lines) and lines[j].strip() and not item.match(lines[j]) and j - a < 30:
+            while j < len(lines) and lines[j].strip() and not item.match(lines[j]) and j - i < 30:
                 j += 1
             l = " ".join(x.strip() for x in lines[a:j])
             if l.rstrip().endswith(":") and j + 1 < len(lines) and not lines[j].strip():
@@ -915,41 +929,69 @@ class Docs:
 KNOWN = set()  # every variable name found, filled in by build()
 
 
-def about(t, name):
-    """A nearby comment that names other variables but not this one is about them."""
-    if not t:
-        return ""
-    others = {w for w in re.findall(r"[A-Z][A-Z0-9_]{3,}", t) if w in KNOWN and w != name}
-    if others and not word_re(name).search(t):
-        return ""
-    return t
+def names_others(t, name):
+    return any(w in KNOWN and w != name for w in re.findall(r"[A-Z][A-Z0-9_]{3,}", t))
 
 
-def describe_site(r, name):
-    """(text, kind, rel, line) from the source around one read, or None."""
-    rel, line = r["rel"], r["line"]
-    if r["lang"] == "py":
-        pf = r["pf"]
-        t = about(useful_comment(pf.same_line(line)), name)
-        if t:
-            return (t, "comment on the read", rel, line)
-        t = about(useful_comment(pf.block_above(line)), name)
-        if t:
-            return (t, "comment above the read", rel, line - 1)
+def starts_other(line, name):
+    m = re.match(r"\W*([A-Z][A-Z0-9_]{3,})", line)
+    return bool(m and m.group(1) in KNOWN and m.group(1) != name)
+
+
+def focus(block, name):
+    """(text, line) from a comment block for this variable, or None.
+
+    A block that names the variable gives the lines from the first that names
+    it up to the next line about another variable. A block that names only
+    other variables is about them."""
+    if not block:
         return None
-    cf = r["cf"]
-    t = about(useful_comment(cf.same_line(line)), name)
-    if t:
-        return (t, "comment on the read", rel, line)
-    t = about(useful_comment(cf.block_above(line)), name)
-    if t:
-        return (t, "comment above the read", rel, line - 1)
+    first, per_line = block
+    rx = word_re(name)
+    hit = next((i for i, x in enumerate(per_line) if rx.search(x)), None)
+    if hit is None:
+        t = clean_text(" ".join(per_line))
+        return None if names_others(t, name) else (t, first)
+    # a mention in the middle of a sentence: back up to where the sentence starts
+    start = hit
+    if re.match(r"\s*[a-z(]", per_line[hit]):
+        while start > 0 and hit - start < 3 and per_line[start - 1].strip() \
+                and not re.search(r"[.!?:]$", per_line[start - 1].strip()) \
+                and not starts_other(per_line[start - 1], name):
+            start -= 1
+    out = per_line[start:hit + 1]
+    for x in per_line[hit + 1:]:
+        if starts_other(x, name):
+            break  # the next entry of a list of variables
+        out.append(x)
+    return (sentences_with(clean_text(" ".join(out)), rx), first + hit)
+
+
+def describe_site(r, name, tier):
+    """(text, kind, rel, line) from the source around one read, or None.
+
+    tier "near": the comment on or directly above the read.
+    tier "header": the comment above a short reading function, when it names
+    the variable; tier "header_any": the same comment even when it does not."""
+    rel, line = r["rel"], r["line"]
+    obj = r.get("pf") or r.get("cf")
+    if tier == "near":
+        same = obj.same_line(line)
+        t = focus((line, [same]), name) if same else None
+        if t and useful_comment(t[0]):
+            return (cap(useful_comment(t[0])), "comment on the read", rel, line)
+        t = focus(obj.block_above(line), name)
+        if t and useful_comment(t[0]):
+            return (cap(useful_comment(t[0])), "comment above the read", rel, t[1])
+        return None
     encl = r.get("encl")
-    if encl and encl.get("kind") == "func" and line - encl["line"] <= 8 and encl["end_line"] - encl["line"] <= 25:
-        h = cf.header_line(encl)
-        t = about(useful_comment(cf.block_above(h)), name)
-        if t:
-            return (t, "comment above the reading function", rel, h - 1)
+    if r["lang"] == "c" and encl and encl.get("kind") == "func" and line - encl["line"] <= 8 \
+            and encl["end_line"] - encl["line"] <= 25:
+        block = obj.block_above(obj.header_line(encl))
+        if block and (tier == "header_any" or any(word_re(name).search(x) for x in block[1])):
+            t = focus(block, name)
+            if t and useful_comment(t[0]):
+                return (cap(useful_comment(t[0])), "comment above the reading function", rel, t[1])
     return None
 
 
@@ -971,12 +1013,15 @@ def describe_in_file(r, name, short=None):
         return None
     before = [h for h in hits if h[0] <= r["line"]]
     ln, pl, rx = (max(before, key=lambda h: h[0]) if before else min(hits, key=lambda h: h[0]))
-    k = next(i for i, x in enumerate(pl) if rx.search(x))
-    t = useful_comment(cap(sentences_with(clean_text(" ".join(pl[k:])), rx)))
-    ln += k
-    if not t:
+    if rx.pattern != word_re(name).pattern:
+        # matched the short helper argument: refocus on it
+        k = next(i for i, x in enumerate(pl) if rx.search(x))
+        t = (sentences_with(clean_text(" ".join(pl[k:])), rx), ln + k)
+    else:
+        t = focus((ln, pl), name)
+    if not t or not useful_comment(t[0]):
         return None
-    return (t, "comment elsewhere in the file", r["rel"], ln)
+    return (cap(useful_comment(t[0])), "comment elsewhere in the file", r["rel"], t[1])
 
 
 # --------------------------------------------------------------------------
@@ -1014,8 +1059,14 @@ def infer_values(r):
         return hints
     cf = r["cf"]
     first = r["line"]
-    ctx = "\n".join(cf._nc_line(k) for k in range(first, min(first + 5, len(cf.lines) + 1)))
     m = re.search(r"([A-Za-z_]\w*)\s*=\s*(?:\([^()]*\)\s*)?(?:std::)?(?:SDL_)?getenv\s*\(", cf._nc_line(first))
+    ctx_lines = [cf._nc_line(first)]
+    for k in range(first + 1, min(first + 5, len(cf.lines) + 1)):
+        ln = cf._nc_line(k)
+        if "getenv" in ln or (m and re.search(r"(?<![=!<>])\b" + re.escape(m.group(1)) + r"\s*=(?!=)", ln)):
+            break  # the next read, or the variable reused for something else
+        ctx_lines.append(ln)
+    ctx = "\n".join(ctx_lines)
     vs = [re.escape(m.group(1))] if m else []
     vs.append(r"(?:std::)?(?:SDL_)?getenv\s*\(\s*\"" + re.escape(r.get("name", "")) + r"\"\s*\)")
     v = "(?:%s)" % "|".join(vs)
@@ -1068,18 +1119,31 @@ def build(root):
         set_sites = sorted(sets.get(key, set()))
         area = area_of(reads[0]["rel"]) if reads else area_of(set_sites[0][0])
         desc = None
-        for r in reads:
-            desc = describe_site(r, key)
+        for tier in ("near", "header", "file", "header_any"):
+            for r in reads:
+                if tier == "file":
+                    short = None
+                    if r.get("via") and r.get("args"):
+                        lits = STR_LIT.findall(r["args"][0])
+                        short = lits[0] if lits else None
+                    desc = describe_in_file(r, key, short)
+                else:
+                    desc = describe_site(r, key, tier)
+                if desc:
+                    break
             if desc:
                 break
         if not desc:
-            for r in reads:
-                short = None
-                if r.get("via") and r.get("args"):
-                    lits = STR_LIT.findall(r["args"][0])
-                    short = lits[0] if lits else None
-                desc = describe_in_file(r, key, short)
+            for rel, line in set_sites:
+                obj = sc.objs.get(rel)
+                if obj is None:
+                    continue
+                site = {"rel": rel, "line": line, "encl": None,
+                        "lang": "py" if isinstance(obj, PyFile) else "c",
+                        "pf" if isinstance(obj, PyFile) else "cf": obj}
+                desc = describe_site(site, key, "near")
                 if desc:
+                    desc = (desc[0], desc[1].replace("the read", "where it is set"), desc[2], desc[3])
                     break
         if not desc and not is_pattern:
             desc = docs.describe(key)
@@ -1169,7 +1233,9 @@ def render(root=ROOT):
         "<!-- GENERATED by tools/envvars.py from the code. Do not edit by hand. -->",
         "",
         "Regenerate with `python tools/envvars.py`; `python tools/envvars.py --check` (also run by",
-        "`tests/test_envvars.py`) fails when this file is stale. Search with `python tools/envvars.py WORD ...`.",
+        "`tests/test_envvars.py`) fails when this file is stale; `git config core.hooksPath .githooks` adds a",
+        "pre-commit check. Search with `python tools/envvars.py WORD ...`. To describe a variable, put a comment",
+        "starting with its name on the line above the read, e.g. `/* SNESRECOMP_X=<n>: what it does. */`.",
         "",
         "Every variable the toolkit's C/C++, Rust and Python sources read, found from the reads",
         "themselves (`getenv`, the repo's getenv helpers, `os.environ`). A description is the code comment",
@@ -1242,7 +1308,7 @@ def main(argv=None):
         blocks = re.split(r"\n(?=### )", text)
         hits = [b for b in blocks if b.startswith("### ") and all(w in b.lower() for w in words)]
         for b in hits:
-            print(b.split("\n- Read at")[0].strip()[:700])
+            print(b.split("\n- Read at")[0].strip())
             print()
         print("-- %d hit(s)" % len(hits))
         return 0

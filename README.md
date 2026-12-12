@@ -324,6 +324,7 @@ as needed:
 - [Released CLI](https://github.com/RetroPortingToolKit/snesrecomp/releases)
   and [headless code-generation SDK](docs/LOCAL_CODEGEN_SDK.md).
 - [SDL3 default and SDL2 compatibility builds](docs/SDL_BACKENDS.md).
+- [Environment variable reference](docs/ENV_VARS.md), generated from the code.
 - [Writing mods](docs/MOD_AUTHORING.md) and [content-variant internals](docs/CONTENT_VARIANTS.md).
 
 A content variant is a title-integrated program/content selection with
