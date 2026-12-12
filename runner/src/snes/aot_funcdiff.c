@@ -88,6 +88,8 @@ static void capture(FdResult *r, uint64_t clock0) {
 typedef struct RunCtx {
     uint32_t target;
     uint8_t frame;
+    uint8_t ret_bank;
+    uint16_t s_call;                      /* S before the return frame was pushed */
     int interpreted;
     uint64_t clocks;
     FdResult *r;
@@ -102,6 +104,10 @@ static bool run_cb(void *p) {
     s_log_into = ctx->r;
     const int ok = interp_bridge_oracle_run_call(&g_cpu, ctx->target, ctx->frame, ctx->interpreted, ctx->clocks);
     s_log_into = NULL;
+    /* A compiled RTL that host-returns leaves PB to its caller, which sets
+     * it to the return bank (the JSL envelope, the bridge after a bounce):
+     * do as they do. */
+    if (!ctx->interpreted && ctx->frame == 3 && g_cpu.S == ctx->s_call) g_cpu.PB = ctx->ret_bank;
     ctx->r->status = ok ? FD_RETURNED : FD_NO_RETURN;
     capture(ctx->r, clock0);
     if (ctx->machine_out) *ctx->machine_out = RtlOracleSave();
@@ -128,13 +134,14 @@ static void run_side(const void *machine, const void *bridge, const FdConfig *c,
     cpu_p_to_mirrors(&g_cpu);
     g_cpu.emulation = 0;
     fd_fill_ram(c, target, trial, g_ram);
+    const uint16_t s_call = g_cpu.S;
     const uint32_t ret = (c->ret_set ? c->ret : ((target & 0xFF0000u) | 0x8000u)) - 1u;
     if (frame == 3) { cpu_write8(&g_cpu, 0, g_cpu.S, (uint8_t)(ret >> 16)); g_cpu.S--; }
     cpu_write8(&g_cpu, 0, g_cpu.S, (uint8_t)(ret >> 8)); g_cpu.S--;
     cpu_write8(&g_cpu, 0, g_cpu.S, (uint8_t)ret); g_cpu.S--;
     result_reset(r);
     if (machine_out) *machine_out = NULL;
-    RunCtx ctx = {target, frame, interpreted, s_clocks, r, machine_out, 0, 0};
+    RunCtx ctx = {target, frame, (uint8_t)(ret >> 16), s_call, interpreted, s_clocks, r, machine_out, 0, 0};
     g_cpu_bus_observer = observe;
     const bool ran = RtlGuestScopeRun(run_cb, &ctx, s_budget);
     (void)ran;

@@ -83,7 +83,10 @@ exits; nothing of the trials reaches the game, SRAM or the settings.
    returns. No call bounces into compiled code; `hle_func` PCs run their ROM
    bytes.
 4. The machine is restored and the compiled side calls the target's compiled
-   body through the paired-call ABI, as the bridge does.
+   body through the paired-call ABI, as the bridge does. A compiled RTL that
+   returns to its host caller leaves PB to that caller (the JSL envelope and
+   the bridge both set it to the return bank), so after a JSL frame that was
+   popped whole the tester does the same.
 5. Each side runs inside a budgeted guest scope (`RtlGuestScopeRun`): a run
    that does not return is stopped and reported, and the machine is restored
    either way.
