@@ -193,7 +193,7 @@ def c_table_row(case):
     bb = list(blk[2]) + [0] * (4 - len(blk[2]))
     fn = f"c{case['id']}_M{case['m']}X{case['x']}"
     pokes = case.get('pokes', [])
-    assert len(pokes) <= 4
+    assert len(pokes) <= 6
     poke = ', '.join('{0x%02X, 0x%04X, 0x%02X}' % pk for pk in pokes) or '{0}'
     return ("{%d, 0x%02X, \"%s\", \"%s\", 0x%02X, 0x%04X, {%s}, %d, "
             "0x%02X, 0x%04X, {%s}, %d, %d, %d, %d, "

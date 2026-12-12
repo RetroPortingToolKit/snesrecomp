@@ -27,7 +27,7 @@ typedef struct {
     uint8_t p;            /* N V - - D I Z C (M/X/E come from m, x, e) */
     RecompReturn (*fn)(CpuState *);
     uint8_t npoke;        /* regression cases: fixed memory bytes */
-    struct { uint8_t bank; uint16_t addr; uint8_t v; } poke[4];
+    struct { uint8_t bank; uint16_t addr; uint8_t v; } poke[6];
 } FuzzCase;
 
 extern const FuzzCase g_cases[];
