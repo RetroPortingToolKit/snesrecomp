@@ -40,8 +40,8 @@ int main(void) {
   assert(snes_readReg(&s,0x4210)==0x82 && snes_readReg(&s,0x4210)==2);
   static Buffer b;
   b.base.func=transfer;
-  /* Both supported layouts carry the RDNMI latch. */
-  for(unsigned version=19;version<=20;++version) {
+  /* Only the current-build snapshot layout is supported. */
+  for(unsigned version=20;version<=20;++version) {
     for(unsigned pending=0;pending<2;++pending) {
       snes_saveload_set_version(version);s.rdnmiPending=pending;
       b.pos=0;b.reading=false;snes_saveload(&s,&b.base);
@@ -79,9 +79,6 @@ int main(void) {
   assert(!mask && ram[0x1000]==0x5a && dma.channel[6].size==0);
   snes_grant_dma(&s);
   assert(s.ramAdr==0x1001);
-  /* The v19 layout ends before the pending-grant fields. */
-  snes_saveload_set_version(19);b.pos=0;snes_saveload(&s,&b.base);
-  assert(b.pos<pending_size && !mask && !s.dmaGrantClock && !s.dmaMaster);
   s.rdnmiPending=true;snes_reset(&s,false);assert(!s.rdnmiPending);
   puts("RDNMI: disabled/enabled NMI, read-clear, field expiry, instance isolation, host compatibility, current snapshots and reset PASS");
   return 0;

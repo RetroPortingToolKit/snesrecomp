@@ -486,16 +486,11 @@ void snes_saveload(Snes *snes, SaveLoadInfo *sli) {
   sli->func(sli, &ports, sizeof ports);
   ppu_rb_residue_set(snes->ppu, &ports);
   uint8_t mask = snes->cpuDmaRequest ? *snes->cpuDmaRequest : 0;
-  if (s_saveload_version >= 20u) {
-    sli->func(sli, &mask, sizeof mask);
-    sli->func(sli, &snes->dmaGrantClock, sizeof snes->dmaGrantClock);
-    sli->func(sli, &snes->dmaStartup, sizeof snes->dmaStartup);
-    sli->func(sli, &snes->dmaTail, sizeof snes->dmaTail);
-    sli->func(sli, &snes->dmaMaster, sizeof snes->dmaMaster);
-  } else {
-    mask = 0;
-    snes->dmaGrantClock = snes->dmaStartup = snes->dmaTail = snes->dmaMaster = 0;
-  }
+  sli->func(sli, &mask, sizeof mask);
+  sli->func(sli, &snes->dmaGrantClock, sizeof snes->dmaGrantClock);
+  sli->func(sli, &snes->dmaStartup, sizeof snes->dmaStartup);
+  sli->func(sli, &snes->dmaTail, sizeof snes->dmaTail);
+  sli->func(sli, &snes->dmaMaster, sizeof snes->dmaMaster);
   if (snes->cpuDmaRequest) *snes->cpuDmaRequest = mask;
   snes->cpu->e = 0;
 }
