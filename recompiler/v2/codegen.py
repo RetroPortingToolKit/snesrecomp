@@ -600,20 +600,11 @@ def _segref_addr_expr(seg: SegRef, pointer_expr: Optional[str] = None) -> tuple:
         eff24 = f"(((uint32)cpu->DB << 16) + (uint32){pointer}{idx})"
         return (f"(uint8)({eff24} >> 16)", f"(uint16){eff24}")
     if k == SegKind.DP_INDIRECT_LONG:
-        # ((D + dp) long) (+ Y).  The indexed form adds Y to the full
-        # 24-bit pointer, including carry into the bank.  Keeping the pointer's
-        # bank byte while truncating only (word + Y) misreads every exact bank
-        # crossing.  DKC2's decompressor exposed this with [$34],Y where
-        # $DF:D537 + $2AC9 must read $E0:0000, not $DF:0000.
-        ptr_addr = f"(uint16)(cpu->D + {seg.offset:#06x})"
-        bank_expr = f"cpu_read8(cpu, 0x00, (uint16)({ptr_addr} + 2))"
-        if seg.index is None:
-            return (bank_expr, f"cpu_read16(cpu, 0x00, {ptr_addr})")
-        idx_reg = "cpu->X" if seg.index == Reg.X else "cpu->Y"
-        base24 = (f"(((uint32){bank_expr} << 16) | "
-                  f"(uint32)cpu_read16(cpu, 0x00, {ptr_addr}))")
-        eff24 = f"({base24} + (uint32){idx_reg})"
-        return (f"(uint8)(({eff24}) >> 16)", f"(uint16)({eff24})")
+        # The pointer bytes are fetched in order by _cached_segref_addr;
+        # adding Y and splitting the effective address must not reread them.
+        assert pointer_expr is not None
+        effective = f"({pointer_expr}{idx})"
+        return (f"(uint8)({effective} >> 16)", f"(uint16){effective}")
     if k == SegKind.ABS_INDIRECT:
         return ("cpu->PB",
                 f"cpu_read16(cpu, cpu->PB, (uint16){seg.offset:#06x})")
@@ -645,32 +636,41 @@ def _cached_segref_addr(seg: SegRef, name: str) -> tuple:
         prefix = [f"uint16 {name} = cpu_read16(cpu, 0x00, "
                   f"(uint16)({base} + {seg.offset:#06x}));"]
         return prefix, *_segref_addr_expr(seg, name)
+    if seg.kind == SegKind.DP_INDIRECT_LONG:
+        ptr_addr = f"(uint16)(cpu->D + {seg.offset:#06x})"
+        prefix = [f"uint32 {name} = cpu_read16(cpu, 0x00, {ptr_addr});",
+                  f"{name} |= (uint32)cpu_read8(cpu, 0x00, (uint16)({ptr_addr} + 2)) << 16;"]
+        return prefix, *_segref_addr_expr(seg, name)
     return [], *_segref_addr_expr(seg)
+
+
+def _linear_data_word(seg: SegRef, width: int) -> bool:
+    if width != 2:
+        return False
+    if seg.kind in (SegKind.LONG, SegKind.ABS_BANK):
+        return seg.index is not None or seg.offset == 0xffff
+    return seg.kind in (SegKind.DP_INDIRECT, SegKind.DP_INDIRECT_X,
+                        SegKind.DP_INDIRECT_LONG, SegKind.STACK_REL_INDIRECT_Y)
+
+
+def _data_read_fn(seg: SegRef, width: int) -> str:
+    return "cpu_read16_linear" if _linear_data_word(seg, width) else widths.read_fn(width)
+
+
+def _data_write_fn(seg: SegRef, width: int) -> str:
+    return "cpu_write16_linear" if _linear_data_word(seg, width) else widths.write_fn(width)
 
 
 def _emit_read(op: Read) -> List[str]:
     prefix, bank, addr = _cached_segref_addr(op.seg, f"_ptr{op.out.vid}")
-    if prefix and op.width == 2:
-        # The high data byte also carries at xx:FFFF. cpu_read16's generic
-        # API intentionally wraps within a bank, as required by pointer reads.
-        return prefix + [f"uint16 {_v(op.out)};", f"if ({addr} == 0xffff) {{",
-            f"  uint8 _lo = cpu_read8(cpu, {bank}, 0xffff);",
-            f"  {_v(op.out)} = (uint16)(_lo | ((uint16)cpu_read8(cpu, "
-            f"(uint8)({bank} + 1), 0) << 8));", "} else {",
-            f"  {_v(op.out)} = cpu_read16(cpu, {bank}, {addr});", "}"]
-    return prefix + [f"{widths.ctype(op.width)} {_v(op.out)} = "
-            f"{widths.read_fn(op.width)}(cpu, {bank}, {addr});"]
+    fn = _data_read_fn(op.seg, op.width)
+    return prefix + [f"{widths.ctype(op.width)} {_v(op.out)} = {fn}(cpu, {bank}, {addr});"]
 
 
 def _emit_write(op: Write) -> List[str]:
     prefix, bank, addr = _cached_segref_addr(op.seg, "_ptr")
-    line = f"{widths.write_fn(op.width)}(cpu, {bank}, {addr}, {_v(op.src)});"
-    if prefix and op.width == 2:
-        return ["{"] + ["  " + s for s in prefix] + [
-            f"  if ({addr} == 0xffff) {{",
-            f"    cpu_write8(cpu, {bank}, 0xffff, (uint8){_v(op.src)});",
-            f"    cpu_write8(cpu, (uint8)({bank} + 1), 0, (uint8)({_v(op.src)} >> 8));",
-            "  } else {", "    " + line, "  }", "}"]
+    fn = _data_write_fn(op.seg, op.width)
+    line = f"{fn}(cpu, {bank}, {addr}, {_v(op.src)});"
     if prefix:
         return ["{"] + ["  " + s for s in prefix + [line]] + ["}"]
     return [line]
@@ -961,9 +961,9 @@ def _emit_incmem(op: IncMem) -> List[str]:
     ctype = widths.ctype(op.width)
     lines = [
         "{",
-        f"  {ctype} _im = {widths.read_fn(op.width)}(cpu, {bank}, {addr});",
+        f"  {ctype} _im = {_data_read_fn(op.seg, op.width)}(cpu, {bank}, {addr});",
         f"  _im = ({ctype})(_im {delta});",
-        f"  {widths.write_fn(op.width)}(cpu, {bank}, {addr}, _im);",
+        f"  {_data_write_fn(op.seg, op.width)}(cpu, {bank}, {addr}, _im);",
     ]
     lines.extend(f"  {s}" for s in widths.set_nz_no_p("_im", op.width))
     lines.append("}")
@@ -1002,9 +1002,9 @@ def _emit_bitsetmem(op: BitSetMem) -> List[str]:
     ctype = widths.ctype(op.width)
     return [
         "{",
-        f"  {ctype} _m = {widths.read_fn(op.width)}(cpu, {bank}, {addr});",
+        f"  {ctype} _m = {_data_read_fn(op.seg, op.width)}(cpu, {bank}, {addr});",
         f"  cpu->_flag_Z = ((_m & cpu->A) == 0) ? 1 : 0;",
-        f"  {widths.write_fn(op.width)}(cpu, {bank}, {addr}, ({ctype})(_m | cpu->A));",
+        f"  {_data_write_fn(op.seg, op.width)}(cpu, {bank}, {addr}, ({ctype})(_m | cpu->A));",
         "}",
     ]
 
@@ -1014,9 +1014,9 @@ def _emit_bitclearmem(op: BitClearMem) -> List[str]:
     ctype = widths.ctype(op.width)
     return [
         "{",
-        f"  {ctype} _m = {widths.read_fn(op.width)}(cpu, {bank}, {addr});",
+        f"  {ctype} _m = {_data_read_fn(op.seg, op.width)}(cpu, {bank}, {addr});",
         f"  cpu->_flag_Z = ((_m & cpu->A) == 0) ? 1 : 0;",
-        f"  {widths.write_fn(op.width)}(cpu, {bank}, {addr}, ({ctype})(_m & ~cpu->A));",
+        f"  {_data_write_fn(op.seg, op.width)}(cpu, {bank}, {addr}, ({ctype})(_m & ~cpu->A));",
         "}",
     ]
 

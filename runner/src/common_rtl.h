@@ -346,6 +346,8 @@ void RtlSetQuickSaveRoot(const char *root);
 /* Current RTLS guest prefix, including its header but excluding title extras.
  * For opt-in preflight of states written by this exact guest schema. */
 size_t RtlSnapshotGuestSize(uint32 *version_out);
+/* Guest prefix of a supported input snapshot; zero for other versions. */
+size_t RtlSnapshotGuestSizeForVersion(uint32 version);
 /* Same nonmutating current-schema query, also locating the serialized 128 KiB
  * WRAM range via the actual serializer. The offset is relative to the RTLS
  * header (not a guard envelope). Returns zero on failure; callers must still

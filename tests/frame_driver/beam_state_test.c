@@ -3,6 +3,7 @@
 #include <string.h>
 #include "../../runner/src/beam_frame_driver_state.c"
 
+Snes *g_snes;
 static uint32_t resume;
 static bool halted, staged, failed;
 static uint64_t execution = 0x12345678, loaded;
@@ -14,7 +15,7 @@ bool ppu_rasterStateValid(const void *in,size_t size) {
 }
 bool ppu_rasterStateSave(SaveLoadInfo *s) {s->func(s,&raster,sizeof raster);return true;}
 bool ppu_rasterStateLoad(SaveLoadInfo *s) {s->func(s,&raster,sizeof raster);return true;}
-size_t RtlSnapshotGuestSize(uint32 *version) { *version = 10; return 8; }
+size_t RtlSnapshotGuestSizeForVersion(uint32 version) { return version == 10 ? 8 : 0; }
 static uint64_t wai_done, wai_rise;
 void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai) { *pc=resume; *wai=halted; }
 void snes_beam_frame_driver_get_wai_clocks(uint64_t *d, uint64_t *r) { *d=wai_done; *r=wai_rise; }
@@ -69,6 +70,17 @@ int main(void) {
     assert(!snes_beam_frame_driver_state_preflight(bad.bytes,sizeof bad.bytes));
     assert(execution==0x12345678 && resume==0xc04e43 && halted);
   }
+  Cart cart = {0};
+  Snes snes = {0};
+  g_snes = &snes;
+  snes.cart = &cart;
+  BeamFrameState high = {BEAM_STATE_MAGIC, sizeof high, 0x80ffe0, 0};
+  cart.type = CART_HIROM;
+  assert(!beam_state_valid(&high));
+  cart.type = CART_EXHIROM;
+  assert(beam_state_valid(&high));
+  high.resume_pc = 0xffe0;
+  assert(!beam_state_valid(&high));
   puts("beam states: cursor and existing execution context restore; malformed chunks reject PASS");
   return 0;
 }

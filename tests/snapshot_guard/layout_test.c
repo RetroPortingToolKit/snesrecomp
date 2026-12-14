@@ -18,14 +18,17 @@ void RtlApuUnlock(void) {assert(locks==1);--locks;}
 void snes_saveload_set_version(uint32_t value) {version=value;}
 uint32_t snes_saveload_get_version(void) {return version;}
 void snes_saveload(Snes *snes,SaveLoadInfo *sli) {
-    assert(locks==1 && version==10);
+    assert(locks==1 && (version==8 || version==10));
     sli->func(sli,decoy,sizeof(decoy));
     sli->func(sli,&prefix,prefix);
     if(!omit_ram)sli->func(sli,snes->ram,sizeof(ram));
     sli->func(sli,&suffix,overflow?SIZE_MAX:suffix);
+    if(version==10)sli->func(sli,&version,sizeof(version));
+    if(version==8 && snes->cpuDmaRequest)*snes->cpuDmaRequest=0;
     snes->cpu->e=false; /* actual serializer normalizes this mirror */
 }
 int main(void) {
+    uint8_t pending=1;machine.cpuDmaRequest=&pending;
     machine.ram=ram;machine.cpu=&cpu;
     memset(ram,0x5a,sizeof(ram));
     const size_t prefixes[]={0,7,4097},suffixes[]={1,69,8192};
@@ -35,7 +38,9 @@ int main(void) {
         size_t size=RtlSnapshotGuestLayout(&reported,&offset);
         assert(reported==10 && version==9 && cpu.e && !locks);
         assert(offset==8+sizeof(decoy)+prefix);
-        assert(size==offset+sizeof(ram)+suffix);
+        assert(size==offset+sizeof(ram)+suffix+sizeof(version));
+        assert(RtlSnapshotGuestSizeForVersion(8)==size-sizeof(version));
+        assert(RtlSnapshotGuestSizeForVersion(7)==0 && pending==1);
         assert(RtlSnapshotGuestSize(NULL)==size);
         for(size_t k=0;k<sizeof(ram);++k)assert(ram[k]==0x5a);
     }
