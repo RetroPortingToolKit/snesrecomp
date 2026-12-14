@@ -255,6 +255,21 @@ static void bridge_note_access(uint32_t adrl, int word) {
     s_access_speed_lo = sl;
     s_access_speed_hi = sh;
 }
+/* The ROM byte a Super FX board maps at `bank`:`a` for the S-CPU (cart_read's ROM view: LoROM below $40, linear
+ * from $40), without the access and without the bus ownership override: cart_getRomPtr has no Super FX case and
+ * answers NULL for every address, which made the replay of a compiled instruction read zeros (a BRK) and refuse to
+ * place an HDMA or IRQ inside it. NULL for the GSU registers and the Game Pak RAM views. */
+static const uint8_t *bridge_superfx_code_ptr(const Cart *cart, uint8_t bank, uint16_t a) {
+    if (!cart->rom || !cart->romSize) return NULL;
+    const bool system = bank < 0x40 || (bank >= 0x80 && bank < 0xc0);
+    if (system && a >= 0x3000 && a <= 0x32ff) return NULL;
+    if (bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1) return NULL;
+    if (cart_is_superfx_ram_window(cart, bank, a)) return NULL;
+    if (a < 0x8000 && (bank & 0x7f) < 0x40) return NULL;
+    const uint8_t b = bank & 0x7f;
+    const uint32_t off = b < 0x40 ? ((uint32_t)b << 15) | (a & 0x7fffu) : ((uint32_t)(b - 0x40) << 16) | a;
+    return &cart->rom[off % cart->romSize];
+}
 /* An instruction byte for timing only: ROM or WRAM, read without a bus
  * access. False elsewhere (I/O, cartridge RAM), where the bytes are not
  * needed to be known exactly. */
@@ -266,6 +281,7 @@ static bool bridge_code_byte(uint32_t adr, uint8_t *out) {
     if (bank == 0x7e || bank == 0x7f) { *out = g_snes->ram[((uint32_t)(bank & 1) << 16) | a]; return true; }
     if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) && a < 0x2000) { *out = g_snes->ram[a]; return true; }
     const uint8_t *rom = g_snes->cart ? cart_getRomPtr(g_snes->cart, bank, a) : NULL;
+    if (!rom && g_snes->cart && g_snes->cart->type == CART_SUPERFX) rom = bridge_superfx_code_ptr(g_snes->cart, bank, a);
     if (!rom) return false;
     *out = *rom;
     return true;
@@ -327,37 +343,143 @@ static uint64_t bridge_step_clock(uint64_t i0, uint32_t offset, uint64_t refresh
     return at;
 }
 
-/* g_snes_hdma_edge_hook: a line's HDMA request at `trigger` inside the
- * instruction that just ran. bsnes checks the request after each step: a
- * write's or internal cycle's end, and 4 clocks before and at a read's end; a
- * DRAM refresh point reached at such a check stalls 40 clocks first. The
- * request is seen by the next bus cycle, which runs whole; the HDMA takes the
- * bus at its end, before the cycle after it (either may be the next
- * instruction's opcode fetch or its second cycle). */
-static bool bridge_hdma_edge(uint64_t trigger, uint64_t *start, uint32_t *preempted) {
-    if (!s_last_insn.valid || !g_snes || trigger <= s_last_insn.start) return false;
-    const uint64_t i0 = s_last_insn.start;
+/* Where a line's HDMA requested at `trigger` takes the bus, inside the
+ * instruction that started at `i0` with these cycles and continues at
+ * `next_pc`. bsnes checks the request after each step: a write's or internal
+ * cycle's end, and 4 clocks before and at a read's end; a DRAM refresh point
+ * reached at such a check stalls 40 clocks first. The request is seen by the
+ * next bus cycle, which runs whole; the HDMA takes the bus at its end, before
+ * the cycle after it (either may be the next instruction's opcode fetch or its
+ * second cycle). The one rule for interpreted and compiled instructions. */
+static bool bridge_hdma_place(uint64_t i0, const BridgeCycle *cycles, unsigned n,
+                              uint32_t next_pc, uint64_t trigger,
+                              uint64_t *start, uint32_t *preempted) {
+    if (!n || trigger <= i0) return false;
     const uint64_t refresh = snes_refresh_at_beam() ? snes_next_refresh(g_snes, i0 - 1u) : UINT64_MAX;
     uint64_t shift = 0;
-    const unsigned n = s_last_insn.n;
     unsigned seen = n;  /* the cycle whose check sees the request */
     for (unsigned j = 0; j < n && seen == n; j++) {
-        const BridgeCycle *c = &s_last_insn.cycles[j];
+        const BridgeCycle *c = &cycles[j];
         if (c->read && c->speed > 4u && bridge_step_clock(i0, c->end - 4u, refresh, &shift) >= trigger) seen = j;
         else if (bridge_step_clock(i0, c->end, refresh, &shift) >= trigger) seen = j;
     }
     if (seen == n) return false;  /* after this instruction: not ours to place */
     /* The cycles after the one that saw it: the rest of this instruction, then
      * the next instruction's opcode fetch and second cycle. */
-    const uint32_t pc = s_last_insn.next_pc;
+    const uint32_t pc = next_pc;
     const unsigned next_fetch = bridge_region_speed(pc);
-    uint64_t end = i0 + s_last_insn.cycles[n - 1].end + shift;
-    if (seen + 1u < n) end = bridge_step_clock(i0, s_last_insn.cycles[seen + 1u].end, refresh, &shift);
+    uint64_t end = i0 + cycles[n - 1].end + shift;
+    if (seen + 1u < n) end = bridge_step_clock(i0, cycles[seen + 1u].end, refresh, &shift);
     else { const uint64_t e = end + next_fetch; end = !shift && refresh <= e ? e + 40u : e; }
     *start = end;
-    *preempted = seen + 2u < n ? s_last_insn.cycles[seen + 2u].speed
+    *preempted = seen + 2u < n ? cycles[seen + 2u].speed
                : seen + 2u == n ? next_fetch : bridge_second_cycle_speed(pc);
     return true;
+}
+
+/* The compiled (region-paced) instruction that started last, as
+ * cpu_aot_insn_begin reports it: where it is, its start clock and the CPU it
+ * runs on. Set (`cpu` non-null) while it is the latest instruction: an
+ * interpreted step clears it, and it supersedes the interpreter's s_last_insn.
+ * Every compiled instruction pays these three stores; the beam walk that
+ * places an event in it rebuilds its cycles (bridge_aot_cycles). */
+static struct {
+    uint32_t pc24;
+    uint64_t start;
+    const CpuState *cpu;
+} s_aot_insn;
+
+static void sync_cpu_to_interp(const CpuState *c, Interp816 *in);
+
+/* A timing-only bus for replaying a compiled instruction through interp816:
+ * reads peek ROM and WRAM (an operand, a pointer, a return address) without a
+ * device access, writes go nowhere; every cycle is recorded as the
+ * interpreted path records it (bridge_timing_bus, bridge_idle). */
+typedef struct { BridgeCycle cycles[kBridgeCycleMax]; unsigned n; uint32_t clock; } BridgeReplay;
+static void bridge_replay_cycle(BridgeReplay *r, unsigned speed, bool read) {
+    r->clock += speed;
+    if (r->n < kBridgeCycleMax) r->cycles[r->n] = (BridgeCycle){(uint16_t)r->clock, (uint8_t)speed, read};
+    r->n++;
+}
+static uint8_t bridge_replay_read(void *mem, uint32_t adr) {
+    bridge_replay_cycle((BridgeReplay *)mem, bridge_region_speed(adr), true);
+    uint8_t v = 0;
+    return bridge_code_byte(adr, &v) ? v : 0;
+}
+static void bridge_replay_write(void *mem, uint32_t adr, uint8_t val) {
+    (void)val;
+    bridge_replay_cycle((BridgeReplay *)mem, bridge_region_speed(adr), false);
+}
+static void bridge_replay_idle(void *mem) { bridge_replay_cycle((BridgeReplay *)mem, 6u, false); }
+
+/* Run the instruction at pc24 once on a scratch interp816 with timing-only
+ * handlers, from these registers and stack pointer. */
+static void bridge_replay_once(const CpuState *c, uint32_t pc24, uint16_t sp,
+                               BridgeReplay *r, Interp816 *in) {
+    memset(in, 0, sizeof *in);
+    memset(r, 0, sizeof *r);
+    in->mem = r;
+    in->read = bridge_replay_read;
+    in->write = bridge_replay_write;
+    in->idle = bridge_replay_idle;
+    sync_cpu_to_interp(c, in);
+    in->sp = sp;
+    in->pc = (uint16_t)pc24; in->k = (uint8_t)(pc24 >> 16);
+    in->brkHookEnabled = true;
+    (void)interp816_replayOpcode(in);
+}
+
+/* The cycles of the compiled instruction s_aot_insn names, in bus order, and
+ * the PC after it, by running it again with the registers it left. What
+ * decides an instruction's cycles (its index register, D, DB, the widths it
+ * runs with, the flags a branch tests, a pointer it reads) is never changed by
+ * that instruction itself: the instructions that change M, X or E (REP, SEP,
+ * PLP, RTI, XCE) take the same cycles at any width. The stack pointer it
+ * started with is the one it left less its own push or pull, which a first
+ * run measures; a return then pulls its own return address. False unless the
+ * replay accounts for exactly the clocks the compiled instruction charged up
+ * to `now` (with the refresh stall a point inside it added), which also
+ * rejects a walk in the middle of the instruction. */
+static bool bridge_aot_cycles(uint64_t now, BridgeReplay *r, uint32_t *next_pc) {
+    const CpuState *c = s_aot_insn.cpu;
+    if (!c || !g_snes || now <= s_aot_insn.start) return false;
+    Interp816 in;
+    bridge_replay_once(c, s_aot_insn.pc24, c->S, r, &in);
+    const uint16_t moved = (uint16_t)(in.sp - c->S);
+    if (moved) {
+        uint16_t sp = (uint16_t)(c->S - moved);
+        if (c->emulation) sp = (uint16_t)(0x100u | (sp & 0xffu));
+        bridge_replay_once(c, s_aot_insn.pc24, sp, r, &in);
+    }
+    if (!r->n || r->n > kBridgeCycleMax) return false;
+    const uint64_t i0 = s_aot_insn.start, charged = now - i0;
+    if (charged != r->clock) {
+        const bool refresh = snes_refresh_at_beam() &&
+            snes_next_refresh(g_snes, i0 - 1u) <= i0 + r->clock;
+        if (!refresh || charged != r->clock + 40u) return false;
+    }
+    *next_pc = ((uint32_t)in.k << 16) | in.pc;
+    return true;
+}
+
+/* The compiled instruction's master clock, for the beam walk's request: the
+ * clock the walk is taking the CPU to. */
+static uint64_t bridge_aot_now(void) { return s_aot_insn.cpu->master_cycles; }
+
+/* g_snes_hdma_edge_hook: a line's HDMA request at `trigger` inside the
+ * instruction that just ran, interpreted (its recorded cycles) or compiled
+ * (its replayed cycles). */
+static bool bridge_hdma_edge(uint64_t trigger, uint64_t *start, uint32_t *preempted) {
+    if (!g_snes) return false;
+    if (s_aot_insn.cpu) {
+        BridgeReplay r;
+        uint32_t next_pc;
+        if (!bridge_aot_cycles(bridge_aot_now(), &r, &next_pc)) return false;
+        return bridge_hdma_place(s_aot_insn.start, r.cycles, r.n, next_pc, trigger, start, preempted);
+    }
+    if (!s_last_insn.valid) return false;
+    return bridge_hdma_place(s_last_insn.start, s_last_insn.cycles, s_last_insn.n,
+                             s_last_insn.next_pc, trigger, start, preempted);
 }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
     if (!s_interp_bus_timing_active || !s_access_adr) return fallback;
@@ -1649,6 +1771,10 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
  * `start=`). */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     const uint32_t pc24 = ((uint32_t)cpu->PB << 16) | (pc16 & 0xFFFF);
+    /* The latest instruction now, for an event the next beam walk places. */
+    s_aot_insn.pc24 = pc24;
+    s_aot_insn.start = cpu->master_cycles;
+    s_aot_insn.cpu = cpu;
     if (g_interp_bridge_pc_hook)
         g_interp_bridge_pc_hook(pc24, cpu->m_flag ? 1 : 0, cpu->x_flag ? 1 : 0);
     static int on = -1;
@@ -3492,6 +3618,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         s_interp_idle_master=0;
         s_ncycles=0;
         s_last_insn.valid=false;
+        s_aot_insn.cpu=NULL;
         s_interp_bus_timing_active=1;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only
