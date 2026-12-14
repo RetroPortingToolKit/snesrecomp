@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../posix_env_compat.h"
 #include "../../runner/src/common_rtl.c"
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
@@ -36,6 +37,9 @@ void apu_runCycles(Apu *apu, uint32_t clocks) { (void)apu; (void)clocks; }
 bool apu_enqueuePortWriteAt(Apu *apu, uint8_t port, uint8_t val, uint64_t at) { (void)apu; (void)port; (void)val; (void)at; return true; }
 bool apu_runThroughCycle(Apu *apu, uint64_t cycle, uint32_t cap) { (void)apu; (void)cycle; (void)cap; return true; }
 void apu_writePortNow(Apu *apu, uint8_t port, uint8_t val) { (void)apu; (void)port; (void)val; }
+/* Reached only from paths this does not take; the PE linker keeps them. */
+bool apu_reference_mesen(void) { abort(); }
+bool ppu_reg_drives_bus(uint8_t adr) { (void)adr; abort(); }
 
 int main(void) {
   setenv("SNESRECOMP_REFRESH_AT_BEAM", "1", 1);

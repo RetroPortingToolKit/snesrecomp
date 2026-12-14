@@ -10,6 +10,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../posix_env_compat.h"
 #include "../../runner/src/common_rtl.c"
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}

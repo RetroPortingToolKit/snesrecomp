@@ -34,6 +34,14 @@ void cpu_arm_aot_resume(uint32_t pc, uint16_t s, uint8_t hrv) {
 uint32_t cpu_take_aot_resume(uint16_t *s, uint8_t *hrv) {
     (void)s; (void)hrv; abort();
 }
+/* cpu_dispatch_pc_from's interpreter paths (interp816.c, not linked here);
+ * the PE linker keeps their caller. */
+RecompReturn interp_tier_dispatch_rewritten_return(CpuState *cpu,
+                                                    uint32 target_pc24,
+                                                    uint32 site_pc24) {
+    (void)cpu; (void)target_pc24; (void)site_pc24; abort();
+}
+int interp_bridge_has_direct_paired_bounce(void) { abort(); }
 
 uint8 ReadReg(uint16 reg) { (void)reg; return 0; }
 uint16 ReadRegWord(uint16 reg) { (void)reg; return 0; }
