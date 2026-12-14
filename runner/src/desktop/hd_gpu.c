@@ -7,6 +7,7 @@
 #if defined(SNESRECOMP_HD_GPU) && SNESRECOMP_HD_GPU
 #include "gl_core_3_1.h"
 #include "sdl_compat.h"
+#include "snes/ppu_brightness.h"
 #ifndef GL_TIMESTAMP
 #define GL_TIMESTAMP 0x8e28
 #endif
@@ -92,7 +93,7 @@ static const char *fragment_source =
   "uniform usampler2D native_plane,object_plane,palette_plane;\n"
   "uniform isampler2D metadata;uniform usampler2DArray picture,tilemaps;\n"
   "uniform usampler2D affine_plane,overlay_plane;uniform isampler2D coordinate_plane;\n"
-  "uniform ivec2 requested,output_size;uniform int scale,sampling;out vec4 result;\n"
+  "uniform ivec2 requested,output_size;uniform int scale,sampling,brightness_truncate;out vec4 result;\n"
   "int fd(int n,int d){return n>=0?int(uint(n)/uint(d)):-1-int(uint(-(n+1))/uint(d));}\n"
   "int coord(int o,int step,int row,int x,int sx,int sy){int q=o+x*step;int b=fd(q,256);"
   "return b+fd((q-b*256)*scale+sx*step+sy*row,256*scale);}\n"
@@ -143,7 +144,7 @@ static const char *fragment_source =
   "if(math&&(c.z&2)!=0){if((sub&255u)!=0u)other=color(sub,object,n.y);else halve_color=false;}"
   "uvec3 outc=uvec3(0);for(int channel=0;channel<3;++channel){int q=clip?0:int((v>>(5*channel))&31u);"
   "if(math){int s=int((other>>(5*channel))&31u);q=max(0,q+((c.w&128)!=0?-s:s));if(halve_color)q/=2;q=min(q,31);}"
-  "int lv=(2*q*cfg.w+15)/30;outc[channel]=uint((lv<<3)|(lv>>2));}"
+  "int lv=brightness_truncate!=0?q*cfg.w/15:(2*q*cfg.w+15)/30;outc[channel]=uint((lv<<3)|(lv>>2));}"
   "uint over=texelFetch(overlay_plane,n,0).r,alpha=over>>24;"
   "uvec3 fg=uvec3((over>>16)&255u,(over>>8)&255u,over&255u);"
   "outc=min(uvec3(255),(outc*(255u-alpha)+fg*255u+127u)/255u);"
@@ -549,6 +550,7 @@ static bool HdDrawSamples(SnesHdGpu *g, const SnesHdFrame *frame, unsigned scale
   glUniform2i(glGetUniformLocation(program, "output_size"), width, height);
   glUniform1i(glGetUniformLocation(program, "scale"), scale);
   glUniform1i(glGetUniformLocation(program, "sampling"), sampling);
+  glUniform1i(glGetUniformLocation(program, "brightness_truncate"), g_ppu_brightness_truncate != 0);
   glViewport(0, 0, width, height); glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND);
   glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_FRAMEBUFFER_SRGB);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); glDrawArrays(GL_TRIANGLES, 0, 3);
