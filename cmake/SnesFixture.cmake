@@ -11,7 +11,12 @@ function(snesrecomp_add_fixture target game)
     endforeach()
     add_executable(${target} EXCLUDE_FROM_ALL ${FIX_SOURCES} ${_sources}
         "${SNESRECOMP_FRAMEWORK_ROOT}/runner/tests/host_fixture.c")
-    foreach(_property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS)
+    # The game identity is generated after this source list is copied.
+    get_target_property(_netplay ${game} SNESRECOMP_NETPLAY_IDENTITY)
+    if(_netplay)
+        snesrecomp_register_build_identity(${target} NETPLAY)
+    endif()
+    foreach(_property COMPILE_FEATURES INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS)
         get_target_property(_value ${game} ${_property})
         if(_value)
             set_property(TARGET ${target} PROPERTY ${_property} "${_value}")
