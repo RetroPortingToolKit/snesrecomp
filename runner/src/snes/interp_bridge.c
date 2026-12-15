@@ -3522,8 +3522,27 @@ idle_replay_step_cap:
      * the next frame — creating an infinite loop of NMI→step-cap→NMI.
      * Interrupt handlers must complete (RTI) or be discarded entirely;
      * the caller (so_rtl.c) saves/restores the CPU stack to handle bail. */
-    if (!stop_on_rti)
-        lle_resume_set(((uint32_t)in.k << 16) | in.pc, INTERP_RESUME_SITE_STEP_CAP, in.sp);
+    /* A nested frame that hits the step cap has not finished: it is a
+     * cooperative yield inside a call (a wait loop that outlasted the step
+     * budget). Publishing a resume PC and returning NORMAL let the caller
+     * treat it as a completed call and continue at its return address --
+     * for FF6's item-option handler that is the handler's own RTS, so the
+     * routine returned without its epilogue and the menu state never
+     * advanced. Arm an unwind toward the owning frame instead, as
+     * bridge_cooperative_yield does for a poll-gate yield, so the nested
+     * frame is resumed on its own stack next frame. */
+    if (!stop_on_rti) {
+        const uint32_t sc_pc = ((uint32_t)in.k << 16) | in.pc;
+        if (yield_pc || s_interp_bridge_depth <= 1)
+            lle_resume_set(sc_pc, INTERP_RESUME_SITE_STEP_CAP, in.sp);
+        else {
+            lle_unwind_arm(sc_pc, s_interp_bridge_depth - 1, 0,
+                           INTERP_RESUME_SITE_STEP_CAP, in.sp);
+            sync_interp_to_cpu(&in, cpu);
+            bridge_apu_flush(cpu);
+            return 1;
+        }
+    }
     sync_interp_to_cpu(&in, cpu);
     bridge_apu_flush(cpu);
     /* Post-sync diagnostic: decode the instruction at step-cap PC */
