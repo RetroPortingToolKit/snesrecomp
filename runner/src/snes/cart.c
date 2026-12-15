@@ -104,7 +104,15 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   }
   if (type == CART_DSP1 || type == CART_DSP1_HIROM) {
     cart->dsp1 = dsp1_create();
-    (void)dsp1_load_firmware(cart->dsp1, NULL);
+    /* The firmware variant comes from the image's own header. HiROM boards
+     * carry DSP-1 only. */
+    NecDspVariant variant = NEC_DSP_1;
+    if (type == CART_DSP1 && cart->romSize >= 0x8000) {
+      NecDspVariant v = cart_nec_dsp_variant(cart->rom[0x7fd5], cart->rom[0x7fd6],
+                                             cart->rom[0x7fda]);
+      if (v != NEC_DSP_NONE) variant = v;
+    }
+    (void)dsp1_load_variant_firmware(cart->dsp1, (int)variant, NULL);
   }
   if (type == CART_SDD1)
     cart->sdd1 = sdd1_create(cart->rom, cart->romSize, cart->ram, cart->ramSize);
@@ -212,6 +220,7 @@ case CART_CX4: {
           if (off != UINT32_MAX) {
 #if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
             static int gpr_trace_on = -1;
+            /* SNESRECOMP_ROM_PTR_TRACE (set, trace builds): log S-DD1 MMC bank $C0-$FF ROM pointer lookups landing in ROM $5E0000-$5FFFFF ([romptr]). */
             if (gpr_trace_on < 0) gpr_trace_on = getenv("SNESRECOMP_ROM_PTR_TRACE") ? 1 : 0;
             if (gpr_trace_on && off >= 0x5E0000 && off < 0x600000) {
               static unsigned long n;

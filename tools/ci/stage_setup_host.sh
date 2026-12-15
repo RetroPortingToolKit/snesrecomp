@@ -7,11 +7,21 @@
 #   assets/            launcher fonts and images, from beside the built exe
 #   <runtime dirs>     e.g. mods/, translations/ -- whatever the game loads
 #                      exe-relative, from beside the built exe (--runtime-dir)
+#   <runtime files>    single files from beside the built exe, e.g. a helper
+#                      script the player runs (--runtime-file, same relative path)
 #   <source tree>      every git-tracked file, submodules included: the
 #                      launcher's Generate & rebuild recompiles THIS tree
 #   toolchain/         optional (--embed-toolchain): the cmake-clang-v1 pack,
 #                      so nothing is downloaded on first run
-#   README.txt, VERSION
+#   README.txt, VERSION  (--readme-extra FILE appends the game's own notes)
+#   <extra files>      --extra-file SRC=REL copies any file to REL in the pack
+#                      (e.g. a forwarder exe at the top for older updaters)
+#
+# --exe-subdir DIR puts the setup host, its assets/ and its shared libraries in
+# DIR/ instead of the top of the pack (runtime dirs/files stay at the top). A
+# release whose front door is a companion launcher uses it so the player sees
+# one program to start, not two. The setup host finds the source tree by
+# walking up from its own folder, so it builds the same from there.
 #
 # What never goes in: the ROM, src/gen/*.c, recomp/funcs.h, or anything else
 # derived from ROM bytes. That is enforced below, not assumed.
@@ -20,9 +30,10 @@
 #   snesrecomp/tools/ci/stage_setup_host.sh \
 #       --build-dir build-ci --artifact linux-x64 \
 #       --exe-name MyGameSNESRecomp --zip-prefix mygame --display-name "My Game" \
-#       [--runtime-dir NAME]... [--rom-hint "My Game (USA).sfc"] \
+#       [--runtime-dir NAME]... [--runtime-file PATH]... \
+#       [--readme-extra FILE] [--rom-hint "My Game (USA).sfc"] \
 #       [--rom-sha256 HEX] [--rom-crc32 HEX] \
-#       [--embed-toolchain] [--toolchain-dir DIR] [--root DIR]
+#       [--embed-toolchain] [--toolchain-dir DIR] [--root DIR] [--exe-subdir DIR]
 #
 # Env: RELEASE_VERSION overrides the VERSION file. RETCOMM_TOOLCHAIN_DIR /
 # TOOLCHAIN_DIR name the pack for --embed-toolchain when --toolchain-dir is
@@ -48,10 +59,14 @@ ROM_CRC32=""
 EMBED_TOOLCHAIN=0
 TOOLCHAIN_DIR_ARG=""
 RUNTIME_DIRS=()
+RUNTIME_FILES=()
+README_EXTRA=""
+EXE_SUBDIR=""
+EXTRA_FILES=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --build-dir) BUILD_DIR="${2:?}"; shift 2 ;;
     --artifact) ARTIFACT="${2:?}"; shift 2 ;;
     --exe-name) EXE_NAME="${2:?}"; shift 2 ;;
@@ -61,10 +76,14 @@ while [[ $# -gt 0 ]]; do
     --rom-sha256) ROM_SHA256="${2:?}"; shift 2 ;;
     --rom-crc32) ROM_CRC32="${2:?}"; shift 2 ;;
     --runtime-dir) RUNTIME_DIRS+=("${2:?}"); shift 2 ;;
+    --runtime-file) RUNTIME_FILES+=("${2:?}"); shift 2 ;;
+    --readme-extra) README_EXTRA="${2:?}"; shift 2 ;;
     --embed-toolchain) EMBED_TOOLCHAIN=1; shift ;;
     --no-embed-toolchain) EMBED_TOOLCHAIN=0; shift ;;
     --toolchain-dir) TOOLCHAIN_DIR_ARG="${2:?}"; shift 2 ;;
     --root) ROOT="${2:?}"; shift 2 ;;
+    --exe-subdir) EXE_SUBDIR="${2:?}"; shift 2 ;;
+    --extra-file) EXTRA_FILES+=("${2:?}"); shift 2 ;;
     *) echo "error: unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -78,6 +97,10 @@ done
 
 ROOT="$(cd "${ROOT}" && pwd)"
 cd "${ROOT}"
+if [[ -n "${README_EXTRA}" && ! -f "${ROOT}/${README_EXTRA}" ]]; then
+  echo "error: --readme-extra ${README_EXTRA}: no such file under ${ROOT}" >&2
+  exit 2
+fi
 VERSION="${RELEASE_VERSION:-$(tr -d '[:space:]' < VERSION)}"
 if [[ -z "${VERSION}" ]]; then
   echo "error: VERSION is empty" >&2
@@ -118,13 +141,18 @@ fi
 
 rm -rf "${STAGE}"
 mkdir -p "${STAGE}"
-cp -a "${EXE}" "${STAGE}/"
-STAGE_EXE="${STAGE}/$(basename "${EXE}")"
+case "${EXE_SUBDIR}" in
+  /*|*..*) echo "error: --exe-subdir ${EXE_SUBDIR}: give a plain relative folder name" >&2; exit 2 ;;
+esac
+EXE_STAGE="${STAGE}${EXE_SUBDIR:+/${EXE_SUBDIR}}"
+mkdir -p "${EXE_STAGE}"
+cp -a "${EXE}" "${EXE_STAGE}/"
+STAGE_EXE="${EXE_STAGE}/$(basename "${EXE}")"
 
 # ── launcher assets + exe-relative runtime dirs ─────────────────────────────
 if [[ -d "${EXE_DIR}/assets/fonts" ]]; then
-  mkdir -p "${STAGE}/assets"
-  cp -a "${EXE_DIR}/assets/." "${STAGE}/assets/"
+  mkdir -p "${EXE_STAGE}/assets"
+  cp -a "${EXE_DIR}/assets/." "${EXE_STAGE}/assets/"
 else
   echo "error: ${EXE_DIR}/assets/fonts missing — the launcher would open with no text." >&2
   echo "  recomp_ui.cmake stages it POST_BUILD; rebuild ${EXE_NAME}." >&2
@@ -140,6 +168,34 @@ for d in "${RUNTIME_DIRS[@]+"${RUNTIME_DIRS[@]}"}"; do
   cp -a "${EXE_DIR}/${d}/." "${STAGE}/${d}/"
   # Per-machine mod state never ships.
   rm -f "${STAGE}/${d}/state.toml" "${STAGE}/${d}/state.toml.tmp"
+done
+# Single files the build stages beside the exe (a sign-in script, ...). Taken
+# from the build, not the source tree, so anything the build fills in
+# (configure_file) ships filled in.
+for f in "${RUNTIME_FILES[@]+"${RUNTIME_FILES[@]}"}"; do
+  [[ -n "${f}" ]] || continue
+  case "${f}" in
+    /*|*..*) echo "error: --runtime-file ${f}: give a path relative to the exe, without .." >&2; exit 1 ;;
+  esac
+  if [[ ! -f "${EXE_DIR}/${f}" ]]; then
+    echo "error: --runtime-file ${f}: ${EXE_DIR}/${f} missing — build the target that stages it" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "${STAGE}/${f}")"
+  cp -a "${EXE_DIR}/${f}" "${STAGE}/${f}"
+done
+
+for x in "${EXTRA_FILES[@]+"${EXTRA_FILES[@]}"}"; do
+  src="${x%%=*}"; rel="${x#*=}"
+  case "${rel}" in
+    ""|/*|*..*) echo "error: --extra-file ${x}: give SRC=REL with REL relative, without .." >&2; exit 1 ;;
+  esac
+  if [[ "${src}" == "${x}" || ! -f "${src}" ]]; then
+    echo "error: --extra-file ${x}: ${src} missing" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "${STAGE}/${rel}")"
+  cp "${src}" "${STAGE}/${rel}"
 done
 
 # ── the source tree the player's rebuild compiles ───────────────────────────
@@ -214,22 +270,30 @@ printf '%s\n' "${VERSION}" > "${STAGE}/VERSION"
   echo "recompiler, and the source code, and it builds the game on your machine"
   echo "from your own copy of the ROM. No ROM data is included or downloaded."
   echo
-  echo "First run:"
-  echo "  1. Start $(basename "${EXE}")."
-  if [[ "${EMBED_TOOLCHAIN}" -eq 1 ]]; then
-    echo "  2. The build tools are included (toolchain/); nothing to download."
-  else
-    echo "  2. Let it download the portable build tools (cmake-clang-v1, one time"
-    echo "     per machine, shared with other recompiled games), or point it at a"
-    echo "     cmake-clang-v1 zip you downloaded yourself."
+  # With --exe-subdir the setup host is not what the player starts (the
+  # companion launcher is), so the game's own notes carry the instructions.
+  if [[ -z "${EXE_SUBDIR}" ]]; then
+    echo "First run:"
+    echo "  1. Start $(basename "${EXE}")."
+    if [[ "${EMBED_TOOLCHAIN}" -eq 1 ]]; then
+      echo "  2. The build tools are included (toolchain/); nothing to download."
+    else
+      echo "  2. Let it download the portable build tools (cmake-clang-v1, one time"
+      echo "     per machine, shared with other recompiled games), or point it at a"
+      echo "     cmake-clang-v1 zip you downloaded yourself."
+    fi
+    echo "  3. Pick your ROM: ${ROM_HINT}"
+    if [[ -n "${ROM_CRC32}${ROM_SHA256}" ]]; then
+      [[ -n "${ROM_CRC32}"  ]] && echo "       CRC32   ${ROM_CRC32}"
+      [[ -n "${ROM_SHA256}" ]] && echo "       SHA-256 ${ROM_SHA256}"
+    fi
+    echo "  4. Generate & rebuild. The playable game is written to build/ and"
+    echo "     started for you; run it from there afterwards."
   fi
-  echo "  3. Pick your ROM: ${ROM_HINT}"
-  if [[ -n "${ROM_CRC32}${ROM_SHA256}" ]]; then
-    [[ -n "${ROM_CRC32}"  ]] && echo "       CRC32   ${ROM_CRC32}"
-    [[ -n "${ROM_SHA256}" ]] && echo "       SHA-256 ${ROM_SHA256}"
+  if [[ -n "${README_EXTRA}" ]]; then
+    echo
+    cat "${ROOT}/${README_EXTRA}"
   fi
-  echo "  4. Generate & rebuild. The playable game is written to build/ and"
-  echo "     started for you; run it from there afterwards."
   echo
   echo "Requirements: about 2 GB of disk during the build."
   case "${ARTIFACT}" in

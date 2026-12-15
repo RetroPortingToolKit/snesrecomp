@@ -3,6 +3,8 @@
 The exit line, `interp_stats` (debug server) and the post-mortem
 `execution_share` section report the same counters
 (`InterpExecutionShareGet`, `runner/src/snes/interp_bridge.c`).
+How much of the game's *code* is native, and why the rest is not, is the
+gap bracket ([GAP_BRACKET.md](GAP_BRACKET.md)).
 
 ```
 {"snesrecomp_execution":{"event":"exit","frame":N,"native_dispatches":..,
@@ -21,7 +23,7 @@ Every observed physical cycle charged to the S-CPU clock is one of three kinds:
 | Counter | Kind |
 |---|---|
 | `scpu_interpreted_cycles` / `scpu_interpreted_instructions` | Charged per opcode by the bridge's interpreter loop. |
-| `scpu_idle_replayed_cycles` | Charged without running an opcode: a declared idle poll replayed to the master deadline ([IDLE_POLL.md](IDLE_POLL.md)), and the synthesized wait loop in the bridge. Not interpreted and not compiled. |
+| `scpu_idle_replayed_cycles` | Charged without running an opcode: a declared idle poll replayed to the master deadline ([IDLE_POLL.md](IDLE_POLL.md)), table-loop skips (same document), and the synthesized wait loop in the bridge. Not interpreted and not compiled. |
 | `scpu_native_cycles` | The rest: accumulated physical S-CPU cycles minus interpreted and replayed work. This is a labeled modeled-cycle remainder, not an instruction or time count. |
 
 `native_resumes` counts compiled resumes taken from a resume record (the

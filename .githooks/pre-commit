@@ -1,0 +1,8 @@
+#!/bin/sh
+# Sample pre-commit hook: refuse a commit while docs/ENV_VARS.md is stale.
+# Install (opt-in, per clone): git config core.hooksPath .githooks
+PY=$(command -v python3 || command -v python)
+if ! "$PY" tools/envvars.py --check; then
+    echo "pre-commit: run 'python tools/envvars.py' and stage docs/ENV_VARS.md" >&2
+    exit 1
+fi

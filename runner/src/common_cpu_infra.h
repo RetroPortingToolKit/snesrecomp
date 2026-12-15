@@ -123,6 +123,8 @@ void cpu_guest_scope_unwind(void);
 void cpu_with_host_context(CpuState *cpu, void (*host)(void *), void *argument);
 #include <setjmp.h>
 extern jmp_buf g_watchdog_jmp;
+/* Called once just before the watchdog longjmps out of a hung frame. */
+extern void (*g_watchdog_pre_jump_hook)(void);
 extern int g_watchdog_tripped;
 
 struct SaveLoadInfo;

@@ -128,6 +128,7 @@ def test_short_line(tmp_path, mode):
     ('dma/irq_match_test.c', []),
     ('dma/last_cycle_test.c', ['runner/src/snes/last_cycle.c']),
     ('frame_driver/exact_rules_test.c', []),
+    ('frame_driver/event_deadline_test.c', []),
     ('frame_driver/irq_approach_test.c', []),
     ('frame_driver/irq_halt_test.c', []),
 ])

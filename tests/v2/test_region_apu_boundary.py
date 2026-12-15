@@ -27,8 +27,12 @@ def test_region_boundary_runs_after_refresh_before_deadline():
     # bridge return sites must finalize refresh and observe the boundary
     # before another interpreted opcode can add its own clocks.
     bridge = (REPO / "runner/src/snes/interp_bridge.c").read_text()
+    # The two live call sites, the interpreter's hle_func arrival on a jump,
+    # branch or fall-through, and the compiled-code oracle's speculative run
+    # of a call (interp_bridge_oracle_run_call), which must leave the same
+    # exit state as the live site.
     paired_calls = list(re.finditer(r"cpu_dispatch_pc_paired\([^;]+;", bridge))
-    assert len(paired_calls) == 2
+    assert len(paired_calls) == 4
     for call in paired_calls:
         assert re.match(r"\s*if \(s_apu_pending_master\) \{\s*snes_refresh_charge\(\);\s*cpu_aot_instruction_boundary\(cpu\);",
                         bridge[call.end():])
@@ -84,6 +88,7 @@ void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
 '''
     source += timeline
     source += _c_function(bridge, "bridge_apu_flush")
+    source += _c_function(bridge, "bridge_apu_accumulates")   # credit_master's predicate
     source += _c_function(bridge, "bridge_aot_credit_master")
     source += _c_function(bridge, "bridge_aot_instruction_boundary")
     source += _c_function(runtime, "cpu_add_aot_master_cycles")

@@ -22,6 +22,15 @@
 
 /* ---- Shared resolution policy ---- */
 
+/* Whether a human can answer a dialog. Cleared by a host that knows it is
+ * running unattended (a dummy video driver, a capture run): a native file
+ * picker or message box there blocks forever with no one to dismiss it. */
+static int g_rom_prompts_allowed = 1;
+
+void snesrecomp_launcher_set_interactive(int interactive) {
+    g_rom_prompts_allowed = interactive != 0;
+}
+
 typedef int (*RomCandidateValidator)(const char *path, int positional,
                                      const void *context);
 
@@ -61,6 +70,19 @@ static int resolve_rom_common(int argc, char **argv,
     if (pos) {
         if (!snesrecomp_abspath(argv[pos], out_path, max_len))
             copy_path_fallback(argv[pos], out_path, max_len);
+        /* A named ROM that cannot be opened is not an override to warn about
+         * and run anyway: nothing can boot from it, and caching it would send
+         * the next launch to the same missing file. This is the answer an
+         * external launcher gets for a stale path: a message and a failed
+         * exit, never a picker it did not ask for. */
+        if (!snesrecomp_rom_is_readable(out_path)) {
+            fprintf(stderr,
+                    "[Launcher] Cannot open the ROM named on the command "
+                    "line: '%s'\n"
+                    "[Launcher] Check that the file exists and that this "
+                    "account can read it.\n", out_path);
+            return 0;
+        }
         /* Positional validators preserve the historical warning-and-continue
          * behavior for explicit command-line overrides. */
         if (!validate(out_path, 1, context)) return 0;
@@ -72,11 +94,28 @@ static int resolve_rom_common(int argc, char **argv,
     snesrecomp_rom_cache_read(out_path, max_len);
     for (;;) {
         if (out_path[0] == '\0') {
+            if (!g_rom_prompts_allowed) {
+                fprintf(stderr,
+                        "[Launcher] No usable ROM found, and this run cannot show a "
+                        "file picker.\n"
+                        "[Launcher] Pass --rom <path>, place the ROM beside "
+                        "the executable, or put its path in rom.cfg.\n");
+                return 0;
+            }
             if (!snesrecomp_pick_rom_file(out_path, max_len)) {
                 fprintf(stderr, "[Launcher] No ROM selected - exiting.\n");
                 out_path[0] = '\0';
                 return 0;
             }
+        }
+        /* A cached (or picked) path that cannot be opened is never usable,
+         * even under a policy that verifies nothing (NULL hash, empty hash
+         * list): accepting it would boot a file that is not there. */
+        if (!snesrecomp_rom_is_readable(out_path)) {
+            fprintf(stderr, "[Launcher] Cannot open '%s'; it may have been "
+                            "moved or deleted.\n", out_path);
+            out_path[0] = '\0';
+            continue;
         }
         if (validate(out_path, 0, context)) {
             snesrecomp_rom_cache_write(out_path);
@@ -138,9 +177,11 @@ static int validate_identity(const char *path, int positional,
         return 1;
     }
 #ifdef _WIN32
-    char box[1700];
-    snprintf(box, sizeof(box), "%s\n\nPlease select the correct ROM file.", why);
-    MessageBoxA(NULL, box, verdict_title(verdict), MB_ICONWARNING | MB_OK);
+    if (g_rom_prompts_allowed) {
+        char box[1700];
+        snprintf(box, sizeof(box), "%s\n\nPlease select the correct ROM file.", why);
+        MessageBoxA(NULL, box, verdict_title(verdict), MB_ICONWARNING | MB_OK);
+    }
 #endif
     return 0;
 }

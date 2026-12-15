@@ -156,6 +156,157 @@ bitwise reference. It adds 8 KiB of read-only tables in place of the byte path's
 1 KiB writable table. Per-game qualification, not component throughput, decides
 adoption.
 
+`SNESRECOMP_LTO` controls link-time optimization for the game target, ThinLTO
+with Clang. `AUTO`, the default, turns it on for Release, RelWithDebInfo and
+MinSizeRel builds made with Clang's GNU driver and `ld.lld` on Windows or Linux,
+the combination measured below; Debug builds, other compilers and other linkers
+stay off, and so does CMake older than 3.29, which cannot tell which linker it
+has. `ON` forces it for every configuration and stops configure if the
+toolchain cannot do it; `OFF` turns it off. A build directory configured before
+`AUTO` existed keeps the `OFF` it cached until configured once with
+`-DSNESRECOMP_LTO=AUTO`. The per-instruction timing path is a chain of small
+functions in separate files: refresh charging, beam points, APU clock checks
+and deadline predicates. Without LTO each is a call; a sampling profile of FFMQ
+put about a quarter of the main thread in that machinery, spread over some
+thirty functions of 0.3-2% each. With LTO they inline: `bridge_aot_credit_master`
+makes no calls, and `snes_refresh_charge` absorbs the refresh-point helpers.
+On FFMQ (Clang 22, MinGW, `ld.lld`; compiled resume and the late-NMI event
+stop; two bridged 3,000-frame points, three runs each) main-thread CPU time
+fell 7.6% and 10.1% (medians), and WRAM was byte-identical every frame at three
+points. The FFMQ build took 32-45 s either way. Five more titles, each a fresh
+`setup_project.sh` port built both ways and run 6,000 frames from boot on one
+input script (main-thread CPU, interleaved runs, medians): Chrono Trigger -14%
+(3 runs each), Mega Man X -12% (3), Super Mario Kart with DSP-1 -8% (4), Super
+Mario World -6% (8) and Kirby Super Star with SA-1 -6% (4). Every pair was
+faster but one SMW run, and every title's WRAM trace was byte-identical every
+frame. LTO added 2-14 s to those ports' fresh builds (13-22 s without). With
+`ld.lld` the build keeps a ThinLTO cache in `<build>/thinlto-cache`, capped at
+1 GB with entries unused for a week pruned. Without it every link redoes every
+module's backend: after a one-file edit FFMQ relinked in 9.4 s, against 0.7 s
+without LTO. With it, the same edit took 0.7-0.8 s, and editing one large
+generated bank rebuilt in 1.9-2.6 s against 3.7-4.1 s without LTO; the cache
+held 33 MB. GCC and MSVC are unmeasured, so `AUTO` leaves them off.
+
+`SNESRECOMP_PGO` adds profile-guided optimization on top, opt-in and Clang
+only, for release packaging. Configure one build folder with
+`-DSNESRECOMP_PGO=GENERATE` and play or replay that instrumented build; every
+run adds counts to `<build>/pgo-raw/*.profraw`. Merge them with
+`llvm-profdata merge -o game.profdata <build>/pgo-raw/*.profraw` and configure
+the release folder with `-DSNESRECOMP_PGO=<path>/game.profdata`. A profile
+belongs to one game and one regen: regenerate and you train again (Clang warns
+about out-of-date functions). Measured on six titles with ThinLTO and the
+timing horizon on (Clang 22, MinGW, `ld.lld`), each trained on input it was
+not timed on: Chrono Trigger, Kirby Super Star, Mega Man X, Super Mario Kart
+and Super Mario World on a seeded 6,000-frame random-button script, then timed
+on the 3,000-frame boot script; FFMQ on its point 10000 and 100000 runs, then
+timed on point 110000. Main-thread CPU, 12 interleaved runs each, medians: Kirby
+Super Star -22%, Super Mario Kart -16%, Chrono Trigger -16%, Super Mario World
+-16%, FFMQ -15% and Mega Man X -14%. PGO was faster in all 72 pairs, and WRAM
+and the end-of-run state matched the non-PGO build in every title. Trained on
+the timed input itself the results were similar (-10% to -20%), so the gain did
+not depend on the training matching the play. Code the training never ran is
+optimized as cold, so train on play that reaches the parts of the game that
+matter.
+
+Run-ahead saves and loads a whole-machine snapshot every displayed frame, and
+rewind saves one every six. On a beam-frame-driver title 921,720 of the
+snapshot's 1,246,799 bytes (FFMQ) are the PPU raster journal: two fields of
+65,536 entries, almost all unused, kept at full capacity so a state is one
+size. The journal used to build that state in a fresh block, copy it, clear the
+unused entries and copy it again, on both save and load. It now streams the used
+entries and zeros straight into the snapshot and loads through one kept staging
+buffer; the bytes are unchanged. Sampling FFMQ at run-ahead 1, memory copying
+and fresh-page work in the C runtime and `ntdll` fell from 643 to 260 samples
+(about 10% to 4.5% of the main thread); the rest is copying the fixed-size
+snapshot itself. Rewind alone, at one snapshot in six frames, gained under 0.5%,
+inside run-to-run noise.
+
+`SNESRECOMP_TIMING_HORIZON` (CMake, default `ON` since 2026-12-07; `OFF`
+compiles it out) compiles in a timing horizon: per-instruction timing work
+that provably does nothing is skipped or reduced to the stores it would make.
+Compiled out, every path is the reference one. Compiled in, the environment
+variable of the same name selects `0` (the reference path), `1` (the
+default) or `verify`, which runs the full path at every skip
+as well and aborts with `[timing_horizon] VERIFY MISMATCH` if it would have
+left anything different. A build folder configured while it was opt-in has
+`OFF` cached, which would outrank the new default; the first configure on the
+new source moves such a folder to `ON` once and says so (ninja's own rerun of
+CMake after a repin counts). That configure leaves an explicit
+`-DSNESRECOMP_TIMING_HORIZON=OFF` alone, and the choice sticks from then on.
+The pieces, all host accounting that is never saved:
+
+- a DRAM refresh charge at the clock the last one settled at is skipped, and
+  one that crosses no refresh point (or whole line of phase) only moves the
+  watermark;
+- after an interpreted opcode that ends before the current line's end, its
+  HDMA point and its IRQ match, the beam sync is `hPos` and `beamMasterLast`
+  moving along the line; the coprocessor sync and the APU batch stay as they
+  are;
+- compiled code's per-instruction beam point and next H/V IRQ latch are cached
+  while the beam has not moved, and the APU batch rule until the frame
+  timeline or cart changes.
+
+Every register access, beam setter, reset, load, rollback load and bridge
+entry drops what the horizon knows; the interpreter's path also requires the
+clock and the beam to be where it left them.
+
+Measured 2026-12-07 on six titles (Chrono Trigger, Kirby Super Star, Mega Man
+X, Super Mario Kart, Super Mario World: 3,000 unpaced frames each; Final
+Fantasy Mystic Quest: 3,121), main-thread CPU, six interleaved repetitions,
+median of per-repetition ratios against the same engine without it: `1` is
+5.4%, 7.2%, 4.7%, 5.4% and 5.7% faster on CT, MMX, SMK, SMW and FFMQ (spread
+under 2.5%) and about 2% faster on KSS (noisy). About half the refresh charges
+are skipped and 57-91% of interpreted opcodes take the short path; compiled
+code's caches serve titles that sync at every instruction, as FFMQ does. `0`
+in a build with the horizon compiled in ran 1-5% slower than a build without
+it, so A/B comparisons against today's engine belong against a build without
+it. With `1`, `0` and `verify`, low WRAM every frame, the last frame's whole
+state and every exit execution counter match the engine without it on all six
+titles and FFMQ's 17 boss fights (also at run-ahead 1); with the DRAM refresh
+forced to its other rule, `1` and `verify` match `0`.
+
+Before it became the default, the same check ran on five coprocessor titles:
+Super Mario RPG (SA-1), Mega Man X2 (Cx4), Star Fox Super Weekend (Super FX),
+Yoshi's Island (Super FX 2) and Pilotwings (DSP-1). Each was an
+interpreter-only build of the shared beam frame driver, run for 3,000 unpaced
+frames of attract and opening play. With `1`, `0` and `verify`, low WRAM every
+frame, the last frame's state (including the GSU run log) and every exit
+counter matched the build without it. Pilotwings ran its DSP-1 for 1,359
+frames before the DSP-1 HLE stopped on command `0a`, which it does not
+implement; the build without the horizon stops at the same point. SMK (DSP-1)
+and Kirby Super Star (SA-1) were already in the six-title set.
+
+Three more per-instruction costs are cut in every build, with the horizon or
+without it. The work done is the same, so there is no switch:
+
+- The interpreter's idle detector packs each record's 65816 registers into two
+  words and compares those, and buckets records by a multiply-xor hash of the
+  packed words and the two epochs it already compares. A bucket is only an
+  index (equal states always share one), so the same candidates match in the
+  same order.
+- An interpreted bus access charges its cycles and master clocks and records
+  its access lead in one helper (`bridge_bus_access`), which looks the region
+  speed up once instead of twice.
+- Compiled code's per-instruction calls (`WatchdogCheck`, the boundary hook,
+  the deadline poll, `cpu_aot_insn_begin` and the frame driver's pc record)
+  keep their rare work out of line in cold helpers: diagnostics, the
+  watchdog's clock reads and timeout, the chained pc record, the APU rule
+  report and `SNESRECOMP_CYC_WATCH`. The common call then saves no registers.
+  With the horizon at `1`, a boundary where the refresh has settled at the
+  current clock, the cached beam point is still ahead and the APU's pending
+  time is under its read threshold only marks the boundary.
+
+Measured 2026-12-07 the same way, against the same engine without them, with
+the horizon at `1` on both sides: 5.9%, 6.4%, 6.3%, 6.1%, 6.3% and 4.6% faster
+on CT, KSS, MMX, SMK, SMW and FFMQ (spread under 4.5%). With the horizon
+compiled out, all six were again faster by median, 4.2-9.6% paired, but that
+run shared the machine with another title's gate (spreads up to 40%), so
+those figures are indicative only. With the horizon at `1`, `0` and `verify`,
+and compiled out, low WRAM every frame, the last frame's state and every exit
+counter match on all six titles and FFMQ's 17 boss fights. With
+`SNESRECOMP_IDLE_FF=1` forced on, the idle-loop skips, their counters and the
+end state are identical with and without the cuts.
+
 For shared-host measurements, `STATE_TRACE_START_FRAME` (with the title's
 environment prefix, e.g. `SM_STATE_TRACE_START_FRAME`) can limit an existing
 state trace to the final frame. Default behavior still traces every frame.

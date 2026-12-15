@@ -1,10 +1,12 @@
 /*
  * snes_rewind.c — a ring of whole-machine snapshots, and a filmstrip.
  *
- * A snapshot is RtlSaveSnapshotToMemory() -- the SAME thing a save-state file
- * holds, minus the file. Deliberately not a hand-rolled snes_saveload() sink:
- * that would capture the machine but skip everything the real path wraps
- * around it -- the magic/version header, the APU lock, and the game's own
+ * A snapshot is RtlSaveSnapshotToMemoryLocal() -- the SAME thing a save-state
+ * file holds, minus the file and the CRC, which guards blobs that cross the
+ * process boundary and only cost time here. Deliberately not a hand-rolled
+ * snes_saveload() sink: that would capture the machine but skip everything
+ * the real path wraps around it -- the magic/version header, the APU lock,
+ * and the game's own
  * state_save_extra, which on a widescreen port is where fields that sit
  * outside ppu_saveload live. A rewind that restored 99% of the machine would
  * be worse than no rewind, because the missing 1% would look like a game bug.
@@ -94,11 +96,16 @@ void snes_rewind_configure(void) {
     s_configured = 1;
 
     if (s_host_enabled == 0) { s_enabled = 0; return; }
+    /* SNESRECOMP_REWIND=0: disable rewind (other values leave it on). */
     off = getenv("SNESRECOMP_REWIND");
     if (off && off[0] == '0') { s_enabled = 0; return; }
 
+    /* SNESRECOMP_REWIND_DEPTH=<n>: number of rewind snapshots kept (clamped 4..240; default
+     * 60 or the host's setting). */
     s_depth = env_int("SNESRECOMP_REWIND_DEPTH", def_depth,
                       RW_DEPTH_MIN, RW_DEPTH_MAX);
+    /* SNESRECOMP_REWIND_INTERVAL=<frames>: frames between rewind snapshots (clamped 1..60;
+     * default 6 or the host's setting). */
     s_interval = env_int("SNESRECOMP_REWIND_INTERVAL", def_interval,
                          RW_INTERVAL_MIN, RW_INTERVAL_MAX);
 
@@ -145,7 +152,7 @@ static void capture(void) {
     if (!s_blob_size) {
         uint8_t *probe = (uint8_t *)malloc(RW_PROBE_CAP);
         if (!probe) return;
-        n = RtlSaveSnapshotToMemory(probe, RW_PROBE_CAP);
+        n = RtlSaveSnapshotToMemoryLocal(probe, RW_PROBE_CAP);
         free(probe);
         if (!n) return;                /* machine not ready yet; try later */
         s_blob_size = n;
@@ -164,7 +171,7 @@ static void capture(void) {
         if (!slot->blob) { slot->cap = 0; return; }
     }
 
-    n = RtlSaveSnapshotToMemory(slot->blob, slot->cap);
+    n = RtlSaveSnapshotToMemoryLocal(slot->blob, slot->cap);
     if (!n) {
         /* Did not fit, or the machine refused. Record nothing rather than a
          * partial snapshot: restoring one would put the machine into a state
@@ -251,7 +258,7 @@ void snes_rewind_commit(void) {
     if (!s_open) return;
     s_open = 0;
     if (!slot || !slot->valid) return;
-    if (!RtlLoadSnapshotFromMemory(slot->blob, slot->len)) {
+    if (!RtlLoadSnapshotFromMemoryLocal(slot->blob, slot->len)) {
         /* Refused (bad magic, version drift, short read). The machine is
          * untouched -- the loader validates before it writes anything -- so
          * the honest move is to leave the player where they were. */

@@ -729,6 +729,13 @@ render_templates() {
     fill generate.toml.in    recomp/generate.toml
     fill package_release.sh.in scripts/package_release.sh
     fill symbols_readme.md.in  recomp/README.md
+    # Where coding agents look first. A framework pinned from before it
+    # shipped this template renders none: the docs it links may not exist.
+    if [ -f "$TEMPLATE_DIR/AGENTS.md.in" ]; then
+        fill AGENTS.md.in    AGENTS.md
+    else
+        rm -f "$ROOT/AGENTS.md"
+    fi
     chmod +x tools/regen.sh scripts/package_release.sh
     if [ "$ENABLE_CI" -eq 1 ]; then
         fill release.yml.in .github/workflows/release.yml

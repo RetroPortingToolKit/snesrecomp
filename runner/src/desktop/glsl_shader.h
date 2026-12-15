@@ -88,7 +88,10 @@ typedef struct GlslShader {
   GlslPass *pass;
   GlslParam *first_param;
   GlslTexture *first_texture;
-  uint *gl_vao;
+  /* The shader's own vertex array: its passes point attributes at gl_vbo
+   * and disable them afterwards, which must not touch the presenter's VAO
+   * (the blurred-borders pass draws with it). */
+  uint gl_vao;
   uint gl_vbo;
   uint frame_count;
   int max_prev_frame;
@@ -98,6 +101,9 @@ typedef struct GlslShader {
 GlslShader *GlslShader_CreateFromFile(const char *filename);
 void GlslShader_Destroy(GlslShader *gs);
 void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height);
+/* Draw each pass once into the bound framebuffer (see glsl_shader.c). */
+void GlslShader_Warm(GlslShader *gs, int viewport_width, int viewport_height);
+int GlslShader_PassCount(const GlslShader *gs);
 
 
 #endif  // SNESRECOMP_DESKTOP_GLSL_SHADER_H_

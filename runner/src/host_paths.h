@@ -15,15 +15,29 @@ extern "C" {
 int snesrecomp_abspath(const char *path, char *out, size_t max_len);
 
 /*
- * Build an absolute path for `leaf` inside the executable's directory
- * (Android: SNESRECOMP_DATA_DIR, set by the activity's native entry point),
- * independent of the current working directory. Returns 0 when the executable
- * directory cannot be determined.
+ * Build an absolute path for `leaf` inside the writable per-user folder,
+ * independent of the current working directory. That folder is the one set
+ * with snesrecomp_set_data_dir() (--data-dir) when there is one, otherwise the
+ * executable's directory (Android: SNESRECOMP_DATA_DIR, set by the activity's
+ * native entry point). Returns 0 when the folder cannot be determined.
  */
 int snesrecomp_exe_dir_path(const char *leaf, char *out, size_t max_len);
-/* Read-only installed assets: inside an AppImage mount, rather than beside
- * its user-visible file. Android uses the activity's extracted data folder. */
+/* Read-only installed assets: beside the executable even under --data-dir,
+ * and inside an AppImage mount rather than beside its user-visible file.
+ * Android uses the activity's extracted data folder. */
 int snesrecomp_install_dir_path(const char *leaf, char *out, size_t max_len);
+
+/*
+ * Send every writable per-user file (config, keybinds, rom.cfg, saves, mod
+ * state, logs, run reports) to `dir` instead of the executable's folder, so a
+ * launcher can replace the install without losing them. `dir` is made
+ * absolute against the current directory and created if missing. Returns 0,
+ * changing nothing, when it cannot be created or written; NULL clears it.
+ * Call before anything opens a file.
+ */
+int snesrecomp_set_data_dir(const char *dir);
+/* The folder set above, with a trailing separator, or NULL when unset. */
+const char *snesrecomp_data_dir(void);
 
 /*
  * Full path of the running executable -- inside an AppImage, the .AppImage
@@ -42,7 +56,8 @@ int snesrecomp_exe_path(char *out, size_t max_len);
 int snesrecomp_exe_basename(char *out, size_t max_len);
 
 /*
- * Change the working directory to the executable's writable directory so
+ * Change the working directory to the writable per-user folder (--data-dir,
+ * else the executable's directory) so
  * relative config and save paths remain stable regardless of launch context.
  * Call this before opening files. If the directory cannot be determined or is
  * not writable, the current working directory remains unchanged. Returns 1

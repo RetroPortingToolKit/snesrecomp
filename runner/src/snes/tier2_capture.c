@@ -78,6 +78,7 @@ static void refresh(void) {
     s_source = s_selection ? "mod" : "default";
     if (s_config >= 0) { enabled = s_config; s_source = "config"; }
     const char *v = getenv("SNESRECOMP_TIER2_CAPTURE");
+    /* SNESRECOMP_TIER2: fallback for SNESRECOMP_TIER2_CAPTURE when unset; 1/true/on/yes or 0/false/off/no forces tier-2 capture on or off. */
     if (!v || !*v) v = getenv("SNESRECOMP_TIER2");
     int env = parse_bool(v);
     if (env >= 0) { enabled = env; s_source = "environment"; }
@@ -231,9 +232,11 @@ static void init_paths(const char *title) {
             snprintf(root, sizeof root, "%s%s", base && *base ? base : ".",
                      "/snesrecomp-coverage");
 #else
+            /* XDG_STATE_HOME: non-Windows root for tier-2 coverage output ($XDG_STATE_HOME/snesrecomp-coverage) when SNESRECOMP_COVERAGE_DIR is unset. */
             base = getenv("XDG_STATE_HOME");
             if (base && *base) snprintf(root, sizeof root, "%s/snesrecomp-coverage", base);
             else {
+                /* HOME: fallback coverage root ($HOME/.snesrecomp-coverage) when neither SNESRECOMP_COVERAGE_DIR nor XDG_STATE_HOME is set; "." if empty. */
                 base = getenv("HOME");
                 snprintf(root, sizeof root, "%s/.snesrecomp-coverage", base && *base ? base : ".");
             }

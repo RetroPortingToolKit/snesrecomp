@@ -58,6 +58,11 @@ typedef struct {
  * file if one doesn't exist. exe_path may be NULL or argv[0]. */
 void keybinds_init(const char *exe_path);
 
+/* keybinds_init for an explicit file instead of one beside the executable
+ * (the host's --data-dir). A path too long to keep falls back to
+ * "keybinds.ini" in the working directory. */
+void keybinds_init_file(const char *ini_path);
+
 /* Get current keybind configuration (read-only view). */
 const KeyBinds *keybinds_get(void);
 

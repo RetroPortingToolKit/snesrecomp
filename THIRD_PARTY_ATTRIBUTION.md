@@ -513,3 +513,28 @@ Vendored here for the same reason as the GL loader above: eight repositories
 in this workspace carried byte-identical copies, because the include in
 glsl_shader.c was spelled relative to a game repo's layout and so compiled
 nowhere else.
+
+## third_party/librashader — librashader C headers
+
+`third_party/librashader/include/librashader.h` and `librashader_ld.h` are the
+C API headers of [librashader](https://github.com/SnowflakePowered/librashader)
+at tag `librashader-v0.12.0` (C ABI 2, API 5; identical in v0.12.1),
+unmodified. The headers, unlike the library, are MIT licensed (copyright 2022
+chyyran; the notice is at the top of each file). They are compiled only when
+`SNESRECOMP_LIBRASHADER=ON`, by `runner/src/desktop/slang_shader.c`, to run
+RetroArch `.slangp` presets (docs/SLANG_SHADERS.md).
+
+Nothing of librashader's implementation is vendored or linked. The library
+(`librashader.dll` / `.so` / `.dylib`, MPL-2.0) is loaded at run time if the
+player provides it; a distribution that ships it must do so under MPL-2.0.
+
+## third_party/rcheevos — RetroAchievements client
+
+`third_party/rcheevos/` is [rcheevos](https://github.com/RetroAchievements/rcheevos)
+v12.5.0 (commit recorded in `third_party/rcheevos/UPSTREAM_COMMIT`), the
+official RetroAchievements client library, Copyright (c) 2018
+RetroAchievements.org, under the **MIT** licence in
+[`third_party/rcheevos/LICENSE`](third_party/rcheevos/LICENSE). It is compiled
+into builds with RetroAchievements (`runner/src/achievements/`, Casual/softcore
+only) and is absent from builds made with `SNESRECOMP_DISABLE_RETROACHIEVEMENTS`.
+Packages carry the licence beside this file.

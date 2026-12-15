@@ -49,13 +49,18 @@ void RtlWidescreenPresent(uint8_t *dst, size_t pitch, const uint8_t *src,
   if (!dump_checked) {
     dump_checked = 1;
     dump_path = getenv("SNESRECOMP_FRAME_BMP");
+    /* SNESRECOMP_FRAME_BMP_FRAME=<n>: write SNESRECOMP_FRAME_BMP once, at the first present at or after frame n, instead of every 60 presents. */
     const char *frame = getenv("SNESRECOMP_FRAME_BMP_FRAME");
     if (frame && *frame)
       dump_frame = atoi(frame);
+    /* SNESRECOMP_FRAME_BMP_DIR=<dir>: write composed frames as frame_NNNNNN.bmp into this directory over a frame range (see _START/_END/_STEP). */
     dump_dir = getenv("SNESRECOMP_FRAME_BMP_DIR");
     if (dump_dir && *dump_dir) {
+      /* SNESRECOMP_FRAME_BMP_START=<n>: first frame written to SNESRECOMP_FRAME_BMP_DIR; default 0. */
       const char *start = getenv("SNESRECOMP_FRAME_BMP_START");
+      /* SNESRECOMP_FRAME_BMP_END=<n>: last frame written to SNESRECOMP_FRAME_BMP_DIR (inclusive); default no limit. */
       const char *end = getenv("SNESRECOMP_FRAME_BMP_END");
+      /* SNESRECOMP_FRAME_BMP_STEP=<n>: frame interval between SNESRECOMP_FRAME_BMP_DIR captures; default 60, values <= 0 also mean 60. */
       const char *step = getenv("SNESRECOMP_FRAME_BMP_STEP");
       dump_dir_next = start && *start ? atoi(start) : 0;
       dump_dir_end = end && *end ? atoi(end) : 0x7fffffff;

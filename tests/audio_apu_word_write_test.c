@@ -23,6 +23,7 @@ uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
   (void)snes; (void)start; (void)lead; return 0;
 }
 void snes_refresh_charge(void) {}
+void snes_refresh_rule_changed(void) {}
 void ppu_write(Ppu *ppu, uint8_t adr, uint8_t val) {
   (void)ppu; (void)adr; (void)val;
   assert(!"APU-only fixture reached a PPU write");

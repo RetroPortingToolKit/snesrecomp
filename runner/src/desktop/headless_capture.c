@@ -267,7 +267,11 @@ bool HeadlessCapture_Configure(const struct SnesrecompHostArgs *args) {
   const char *out = args ? args->capture_out : NULL;
   const char *wav = args ? args->capture_wav : NULL;
   const char *in = args ? args->input_script : NULL;
+  /* SNESRECOMP_CAPTURE_OUT=<dir>: headless capture frame directory, used when --capture-out
+   * is not given; enables capture mode. */
   const char *env_out = getenv("SNESRECOMP_CAPTURE_OUT");
+  /* SNESRECOMP_CAPTURE_WAV=<path>: headless capture audio WAV file, used when --capture-wav
+   * is not given; enables capture mode. */
   const char *env_wav = getenv("SNESRECOMP_CAPTURE_WAV");
   if (!out && env_out && *env_out) out = env_out;
   if (!wav && env_wav && *env_wav) wav = env_wav;
@@ -322,6 +326,8 @@ void HeadlessCapture_SelectVideoDriver(bool opengl) {
     HC_SETENV("SDL_VIDEODRIVER", "dummy");
   }
 #if defined(__linux__) && !defined(__ANDROID__)
+  /* DISPLAY / WAYLAND_DISPLAY (Linux): when both are unset and no video driver is forced,
+   * OpenGL headless capture uses SDL's offscreen driver. */
   else if (!getenv("SDL_VIDEODRIVER") && !getenv("DISPLAY") &&
            !getenv("WAYLAND_DISPLAY")) {
     HC_SETENV("SDL_VIDEODRIVER", "offscreen");

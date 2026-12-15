@@ -62,6 +62,17 @@ class NameDecl:
     name: str
 
 
+def is_wram_pc24(pc24: int) -> bool:
+    """WRAM as the CPU addresses it: banks $7E/$7F, or $0000-$1FFF of a system
+    bank ($00-$3F, $80-$BF), which mirrors $7E:0000-$1FFF. A game that runs a
+    routine copied to low RAM usually calls it through the mirror
+    (`JSL $00:014F`), so the `ram_routine` must be declared at that address.
+    Peer: is_wram_pc24 in recompiler-rs/src/cfg.rs."""
+    bank = (pc24 >> 16) & 0xFF
+    addr = pc24 & 0xFFFF
+    return bank in (0x7E, 0x7F) or ((bank & 0x40) == 0 and addr < 0x2000)
+
+
 @dataclass
 class RamRoutine:
     """A `ram_routine <pc24> <MmXn> <hexbytes>` line: a deterministic
@@ -71,7 +82,7 @@ class RamRoutine:
     path decodes it unchanged; runtime dispatch is guarded by a live byte-match
     (g_ram_routine_guards). Source of truth: tier2_coverage.json ram_routines[]
     (deterministic, terminated entries only)."""
-    pc24: int          # absolute 24-bit WRAM entry (bank $7E/$7F)
+    pc24: int          # absolute 24-bit WRAM entry (see is_wram_pc24)
     entry_m: int       # entry M flag to emit + gate on
     entry_x: int       # entry X flag to emit + gate on
     data: bytes        # captured snapshot (length = routine length)
@@ -89,6 +100,10 @@ class BankCfg:
     # rely on behavior (for example return-stack rewriting) that the native
     # callable ABI cannot represent.
     force_lle: set = field(default_factory=set)
+    # `expect_bytes <pc16> <byte>...`: ROM bytes a hook, patch or mod relies
+    # on at that address of this bank. Generation stops if the ROM differs
+    # (verify_expected_bytes), so they cannot land on a shifted routine.
+    expect_bytes: List[Tuple[int, bytes]] = field(default_factory=list)
     exclude_ranges: List[Tuple[int, int]] = field(default_factory=list)
     authority_insns: dict[int, bytes] = field(default_factory=dict)
     authority_data: List[Tuple[int, int]] = field(default_factory=list)
@@ -114,6 +129,11 @@ class BankCfg:
     exit_mx_at_per_variant: List[Tuple[int, int, int, int, int, int]] = field(default_factory=list)
     # Keep authored facts separate from auto-derived exits during regen refresh.
     declared_exit_mx_at_per_variant: List[Tuple[int, int, int, int, int, int]] = field(default_factory=list)
+    # `longjmp_slot <abs16>`: an absolute slot that only ever holds a stack
+    # pointer saved by `TSC; STA slot` in an enclosing frame. A TCS that
+    # reloads it in a function that did not save it leaves for that frame.
+    # Peer: BankCfg::longjmp_slots in recompiler-rs/src/cfg.rs.
+    longjmp_slots: List[int] = field(default_factory=list)
 
     # `exit_mx_set` directives: (bank, addr16, entry_m, entry_x, frozenset of
     # (exit_m, exit_x)). Declares that a callee entered at one variant returns
@@ -236,6 +256,11 @@ class BankCfg:
     # declares another exit. Map: pc16 -> c_function_name. Full contract:
     # docs/HLE_FUNC.md.
     hle_func: dict = field(default_factory=dict)
+    # `hle_func <pc16> <name> max_master:N` -- the helper's worst-case cost in
+    # master clocks. The stub runs the ROM bytes instead of the helper when a
+    # bridge stop (deadline, IRQ) falls within N clocks (docs/HLE_FUNC.md,
+    # "Deadlines"). Map: pc16 -> N.
+    hle_func_max_master: dict = field(default_factory=dict)
     # `hle_dispatch <site_pc16> <c_function_name>` — at the named indirect
     # JMP/JML/JSR site, replace the unresolved-dispatch trap with a
     # tail-call to the named C helper. Used when the asm dispatcher at
@@ -329,6 +354,41 @@ def _validate_mod_hooks(cfg: 'BankCfg', path) -> None:
                         f"{path}: {what} ${pc16:04X} lies in the routine at "
                         f"${start:04X} replaced by {directive}; no compiled "
                         "instruction runs there (change the helper instead)")
+
+
+def verify_expected_bytes(parsed, rom: bytes) -> None:
+    """Check every `expect_bytes` against the ROM image.
+
+    ``parsed`` is the list of (bank, path, BankCfg) the generator loaded; the
+    active cartridge mapping must already be set (snes65816.load_rom). Raises
+    ValueError naming every mismatch, so a hook, patch or mod written for
+    another revision, or for a routine that moved, never attaches silently.
+    """
+    from snes65816 import rom_offset
+
+    problems = []
+    seen = set()
+    for bank, path, cfg in parsed:
+        for pc16, data in getattr(cfg, "expect_bytes", ()):
+            key = (bank, pc16, data)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                offset = rom_offset(bank, pc16)
+            except AssertionError as e:
+                problems.append(f"{path}: expect_bytes ${bank:02X}:{pc16:04X} "
+                                f"is not a ROM address ({e})")
+                continue
+            found = rom[offset:offset + len(data)]
+            if found != data:
+                want = " ".join(f"{b:02X}" for b in data)
+                have = " ".join(f"{b:02X}" for b in found) or "(past the end of the ROM)"
+                problems.append(f"{path}: expect_bytes ${bank:02X}:{pc16:04X} "
+                                f"expects {want}, the ROM has {have}")
+    if problems:
+        raise ValueError("ROM bytes differ from what the cfg relies on:\n  "
+                         + "\n  ".join(problems))
 
 
 def load_bank_cfg(path: str) -> BankCfg:
@@ -470,10 +530,10 @@ def load_bank_cfg(path: str) -> BankCfg:
             # <pc> with a forwarding stub per (m,x) variant (all four).
             # See BankCfg.hle_func and docs/HLE_FUNC.md.
             if head == 'hle_func':
-                if len(tokens) != 3:
+                if len(tokens) not in (3, 4):
                     raise ValueError(
-                        f"{path}: hle_func needs <pc> <c_function_name>, "
-                        f"got: {stripped!r}")
+                        f"{path}: hle_func needs <pc> <c_function_name> "
+                        f"[max_master:N], got: {stripped!r}")
                 try:
                     pc16 = _parse_hex(tokens[1]) & 0xFFFF
                 except ValueError as e:
@@ -485,6 +545,13 @@ def load_bank_cfg(path: str) -> BankCfg:
                         f"{path}: hle_func c_function_name must be a valid "
                         f"C identifier, got: {c_name!r}")
                 cfg.hle_func[pc16] = c_name
+                if len(tokens) == 4:
+                    key, _, value = tokens[3].partition(':')
+                    if key != 'max_master' or not value.isdigit() or int(value) <= 0:
+                        raise ValueError(
+                            f"{path}: hle_func option must be max_master:N "
+                            f"(N > 0 master clocks), got: {tokens[3]!r}")
+                    cfg.hle_func_max_master[pc16] = int(value)
                 continue
 
             # force_lle <pc24> — retain this executable function boundary on
@@ -684,6 +751,36 @@ def load_bank_cfg(path: str) -> BankCfg:
                         f"{path}: mod_hook duplicate pc ${pc16:04X} "
                         f"({cfg.mod_hook[pc16]} and {c_name})")
                 cfg.mod_hook[pc16] = c_name
+                continue
+
+            # expect_bytes <pc16> <byte> [<byte> ...] — ROM bytes relied on.
+            if head == 'expect_bytes':
+                if len(tokens) < 3 or len(tokens) > 66:
+                    raise ValueError(
+                        f"{path}: expect_bytes needs <pc16> and 1-64 hex "
+                        f"bytes, got: {stripped!r}")
+                try:
+                    pc16 = _parse_hex(tokens[1])
+                except ValueError as e:
+                    raise ValueError(
+                        f"{path}: expect_bytes bad pc {tokens[1]!r}: {e}")
+                if not 0 <= pc16 <= 0xFFFF:
+                    raise ValueError(
+                        f"{path}: expect_bytes needs a 16-bit PC in this "
+                        f"cfg's bank, got {tokens[1]!r}")
+                data = bytearray()
+                for token in tokens[2:]:
+                    text = token[1:] if token.startswith('$') else token
+                    if len(text) != 2 or any(c not in '0123456789abcdefABCDEF' for c in text):
+                        raise ValueError(
+                            f"{path}: expect_bytes byte must be two hex "
+                            f"digits, got {token!r}")
+                    data.append(int(text, 16))
+                if pc16 + len(data) > 0x10000:
+                    raise ValueError(
+                        f"{path}: expect_bytes at ${pc16:04X} runs past the "
+                        f"end of the bank")
+                cfg.expect_bytes.append((pc16, bytes(data)))
                 continue
 
             # mod_hook_target <hook_pc16> <target_pc16> — a redirect target.
@@ -1050,6 +1147,18 @@ def load_bank_cfg(path: str) -> BankCfg:
                 cfg.exit_mx_at.append((bank_id, addr16, m_val, x_val))
                 continue
 
+            # longjmp_slot <abs16>
+            if head == 'longjmp_slot':
+                if len(tokens) != 2:
+                    raise ValueError(f"{path}: longjmp_slot needs <abs16>")
+                slot = _parse_hex(tokens[1])
+                if not 0 <= slot <= 0xFFFF:
+                    raise ValueError(
+                        f"{path}: longjmp_slot needs a 16-bit absolute address")
+                if slot not in cfg.longjmp_slots:
+                    cfg.longjmp_slots.append(slot)
+                continue
+
             # exit_mx_variant <addr24> <entry_m> <entry_x> <exit_m> <exit_x>
             if head == 'exit_mx_variant':
                 if len(tokens) != 6:
@@ -1138,11 +1247,15 @@ def load_bank_cfg(path: str) -> BankCfg:
                 if not data:
                     raise ValueError(
                         f"{path}: ram_routine {pc24:06X} has empty byte blob")
-                bank = (pc24 >> 16) & 0xFF
-                if bank not in (0x7E, 0x7F):
+                if not is_wram_pc24(pc24):
                     raise ValueError(
-                        f"{path}: ram_routine {pc24:06X} not in WRAM bank "
-                        f"$7E/$7F")
+                        f"{path}: ram_routine {pc24:06X} not in WRAM ($7E/$7F, "
+                        f"or the $0000-$1FFF low-RAM mirror of a system bank)")
+                window = 0x10000 if ((pc24 >> 16) & 0xFF) in (0x7E, 0x7F) else 0x2000
+                if (pc24 & 0xFFFF) + len(data) > window:
+                    raise ValueError(
+                        f"{path}: ram_routine {pc24:06X} runs past the end of "
+                        f"its WRAM window")
                 cfg.ram_routines.append(
                     RamRoutine(pc24=pc24, entry_m=mx[0], entry_x=mx[1],
                                data=data))

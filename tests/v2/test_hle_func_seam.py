@@ -77,7 +77,7 @@ _CALLERS = {
 }
 
 
-def _emit_shapes(tmp_path, declare_func):
+def _emit_shapes(tmp_path, declare_func, long_option=""):
     (tmp_path / "game.sfc").write_bytes(_shapes_rom())
     cfg_dir = tmp_path / "recomp"
     cfg_dir.mkdir()
@@ -102,7 +102,7 @@ def _emit_shapes(tmp_path, declare_func):
         "indirect_dispatch 8600 1 ptrtail targets:9000",
         "indirect_dispatch 8a00 2 rtsstack targets:9000,9201",
         "hle_func 9000 HleShort",
-        "hle_func 9100 HleLong",
+        ("hle_func 9100 HleLong " + long_option).rstrip(),
     ]
     if declare_func:
         lines += ["func Short 9000 end:9003 entry_mx:1,1",
@@ -178,6 +178,46 @@ def test_every_generated_transfer_reaches_the_hle_stub(tmp_path, declare_func):
                 assert "cpu_take_tailcall_return_context(NULL, NULL);" in body
         slots = ", ".join(f"{base}_M{m}X{x}" for m in (0, 1) for x in (0, 1))
         assert slots in dispatch
+
+
+def test_max_master_stub_runs_the_rom_near_a_stop(tmp_path):
+    """`max_master:N` (docs/HLE_FUNC.md, "Deadlines"): the stub asks the
+    bridge whether a stop falls within N master clocks, and then runs the ROM
+    bytes at the live bank instead of the helper. Stubs without it are
+    unchanged."""
+    out_dir = _emit_shapes(tmp_path, True, "max_master:1500")
+    bank00 = (out_dir / "bank00_v2.c").read_text(encoding="utf-8")
+    for m in (0, 1):
+        for x in (0, 1):
+            body = _function_body(bank00, f"Long_M{m}X{x}")
+            check = body.index("if (interp_bridge_hle_deadline_within(cpu, 1500u)) {")
+            # The ROM run starts in the bank the caller entered, when that is
+            # a mirror of the stub's own (a JML $80:9100, say).
+            assert "const uint32 _pc24 = ((uint32)cpu->PB << 16) | 0x9100u;" in body
+            rom = body.index("_r = interp_tier_run_hle_rom(cpu, "
+                             "cpu_dispatch_pc_matches(0x009100u, _pc24) ? _pc24 : 0x009100u);")
+            helper = body.index("_r = HleLong(cpu);")
+            assert check < rom < helper < body.index("RecompStackPop();"), body
+            assert "cpu->S" not in body and "cycles" not in body
+    for m in (0, 1):
+        for x in (0, 1):
+            body = _function_body(bank00, f"Short_M{m}X{x}")
+            assert "RecompReturn _r = HleShort(cpu);" in body
+            assert "interp_bridge_hle_deadline_within" not in body
+
+
+@pytest.mark.parametrize("option", ["max_master:0", "max_master:", "max_master:2k",
+                                    "frame:3", "max_master:1 extra"])
+def test_hle_func_rejects_options_other_than_max_master(tmp_path, option):
+    from v2.cfg_loader import load_bank_cfg
+    path = tmp_path / "bank00.cfg"
+    path.write_text(f"bank = 00\nhle_func 9100 HleLong {option}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="hle_func"):
+        load_bank_cfg(str(path))
+    path.write_text("bank = 00\nhle_func 9100 HleLong max_master:1500\n", encoding="utf-8")
+    cfg = load_bank_cfg(str(path))
+    assert cfg.hle_func == {0x9100: "HleLong"}
+    assert cfg.hle_func_max_master == {0x9100: 1500}
 
 
 @pytest.mark.parametrize("declare_func", [True, False],

@@ -81,7 +81,7 @@ int main(void) {
   PpuWlogEntry entries[128]; int lost;
   int real_writes = ppu_wlog_collect((uint32_t)snes_frame_counter, entries, 128, &lost);
   size_t size = ppu_rasterStateSize(); uint8_t *saved = malloc(size); CHECK(saved);
-  JournalStream stream = {{&journal_transfer}, saved, size, true};
+  JournalStream stream = {{&journal_transfer, NULL}, saved, size, 0, true};
   CHECK(ppu_rasterStateSave(&stream.base) && ppu_rasterStateValid(saved, size));
   check_picture();
   CHECK(logged_vram == writes && shadow_writes == shadows);
@@ -94,7 +94,7 @@ int main(void) {
   ppu_rb_residue_get(&p, &actual); ppu_rb_residue_get(&expected_reads, &expected);
   CHECK(memcmp(&actual, &expected, offsetof(PpuRollbackResidue, wsOamMotionLastLine)) == 0);
   /* Rewind both normal device state and the existing field journal. */
-  ppu_rasterReset(); p = cpu_final; stream.save = false;
+  ppu_rasterReset(); p = cpu_final; stream.save = false; stream.position = 0;
   CHECK(ppu_rasterStateLoad(&stream.base)); check_picture();
   uint8_t *unaligned = malloc(size + 1); CHECK(unaligned);
   memcpy(unaligned + 1, saved, size); CHECK(ppu_rasterStateValid(unaligned + 1, size));
@@ -112,7 +112,7 @@ int main(void) {
    * a supposedly complete field or emitting a restorable incomplete state. */
   ppu_rasterReset(); s_snes.vPos = 225; ppu_rasterBeginPicture(&p);
   for (unsigned i = 0; i < 65537; ++i) ppu_write(&p, 0x18, (uint8_t)i);
-  CHECK(!ppu_rasterReplayReady()); stream.save = true;
+  CHECK(!ppu_rasterReplayReady()); stream.save = true; stream.position = 0;
   CHECK(!ppu_rasterStateSave(&stream.base));
   free(saved);
   puts("PPU picture journal: PASS colors/pixels, VRAM/OAM/CGRAM read-write latches, final CPU reads, no duplicate writes, state restore and capacity gates");

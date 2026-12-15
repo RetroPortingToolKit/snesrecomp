@@ -148,6 +148,7 @@ typedef struct SnesDesktopHostGame {
   int state_menu_hotkeys;
   int display_aspect_supported; /* expose the three SNES pixel-aspect choices */
   int shader_supported;        /* expose GLSL presets (OpenGL presenter) */
+  int blur_borders_supported;  /* BLURRED BORDERS row (OpenGL presenter) */
 
   /* ── Hooks. Every one is optional. ────────────────────────────────────── */
 
@@ -187,6 +188,15 @@ typedef struct SnesDesktopHostGame {
   /* Return nonzero while the guest is in a phase whose wall-time debt the
    * pacing clock should PRESERVE (see host_clock.h). Default: never. */
   int (*keep_pacing_debt)(void);
+  /* Return nonzero when the frame just simulated was a guest stall the
+   * player should not sit through: the guest spun on a device with
+   * interrupts off and drew nothing new (FFMQ's song upload). The host does
+   * not present that frame, runs the next one at once instead of waiting
+   * for its wall-clock slot, and trims the audio the stall queued (as after
+   * turbo). Guest state is untouched: the same frames run with the same
+   * inputs. Only consulted in paced real-time play (not netplay, turbo,
+   * capture or unpaced script runs). Default: never. */
+  int (*guest_stall)(void);
 
   /* ── Presenter. All optional; the defaults present the PPU field as is. ── */
 
@@ -365,6 +375,13 @@ typedef struct SnesDesktopHostGame {
   int content_preparation_reports_progress;
   /* App battery/state base; NULL derives it from sram_path, then saves. */
   const char *save_root;
+  /* Nonzero: the in-game settings menu (snes_settings_menu.h) over the
+   * frozen game, opened by [KeyMap] SettingsMenu (default Escape) or
+   * [Controller] SettingsGesture (default Select+L). The host lists its own
+   * display, audio, RetroAchievements and system items; the title adds its
+   * own from on_machine_ready (between audio and achievements). Zero keeps
+   * existing hosts exactly as they were. */
+  int settings_menu;
 } SnesDesktopHostGame;
 
 /* The whole program. Returns the process exit code. */

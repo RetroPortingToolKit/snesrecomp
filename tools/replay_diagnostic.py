@@ -243,8 +243,10 @@ def main():
     # The execution path belongs to the exact recorded build. Old MODE
     # metadata must not become a retired runtime execution override.
     if args.headless or args.mute:
+        # SDL_AUDIO_DRIVER: set to dummy (with SDL_AUDIODRIVER, the SDL2 spelling; SDL_AUDIO_DRIVER is SDL3's) to mute the child.
         env["SDL_AUDIODRIVER"] = env["SDL_AUDIO_DRIVER"] = "dummy"
     if args.headless:
+        # SDL_VIDEO_DRIVER: set to dummy (with SDL_VIDEODRIVER, the SDL2 spelling; SDL_VIDEO_DRIVER is SDL3's) so the child opens no window.
         env["SDL_VIDEODRIVER"] = env["SDL_VIDEO_DRIVER"] = "dummy"
     # Portable packages may keep SDL beside the executable.
     env["LD_LIBRARY_PATH"] = str(exe.parent) + os.pathsep + env.get("LD_LIBRARY_PATH", "")

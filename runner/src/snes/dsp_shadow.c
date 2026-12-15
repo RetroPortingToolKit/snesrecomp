@@ -9,6 +9,7 @@
 #include "../audio_trace.h"
 
 DspShadow* dsp_shadow_create(void) {
+  // SNESRECOMP_AUDIO_SHADOW (set, not "0"): enable the cubic-interpolation S-DSP shadow mixer, verified against the hardware mix.
   const char* e = getenv("SNESRECOMP_AUDIO_SHADOW");
   int enabled = (e && !(e[0] == '0' && e[1] == '\0')) ? 1 : 0;
 #if !SNESRECOMP_DSP_FORENSICS

@@ -163,6 +163,10 @@ uint8_t snes_readRegOpenBus(Snes* snes, uint16_t adr, uint8_t open_bus);
 /* Combine the driven register bits with the CPU's open bus. */
 uint8_t snes_regOpenBus(uint16_t adr, uint8_t driven, uint8_t open_bus);
 void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
+/* Called by a $4200 write that raises NMITIMEN.7 while RDNMI is still set
+ * (the NMI follows the next instruction). NULL: nobody watches. The exact
+ * beam driver sets it for its late-NMI event stop (beam_frame_driver.h). */
+extern void (*g_snes_late_nmi_hook)(void);
 uint16_t SwapInputBits(uint16_t x);
 
 
@@ -300,11 +304,72 @@ uint64_t snes_next_beam_point(const Snes *snes);
  * or the beam runs no HDMA). A walk to an earlier clock charges nothing. */
 uint64_t snes_next_beam_stall(const Snes *snes);
 
+/* Timing horizon (runner/src/timing_horizon.h). Host accounting only, never
+ * saved. CMake SNESRECOMP_TIMING_HORIZON defaults to ON for every
+ * runner.cmake build (=OFF compiles it out). A build outside runner.cmake
+ * (unit tests compiling a few sources directly, cosim) has it out unless it
+ * defines it: those source lists need not carry its state. */
+#ifndef SNESRECOMP_TIMING_HORIZON
+#define SNESRECOMP_TIMING_HORIZON 0
+#endif
+#if defined(SNES_COSIM) && SNESRECOMP_TIMING_HORIZON
+#undef SNESRECOMP_TIMING_HORIZON
+#define SNESRECOMP_TIMING_HORIZON 0
+#endif
+typedef struct SnesTimingHorizon {
+  /* The interpreter's post-opcode timing work (refresh, beam, coprocessor
+   * clock, APU batch) is pure counter arithmetic for an opcode that ends
+   * below `interp`, provided the clock before it is still `base` and the
+   * beam is still anchored at `beam_base`. 0 = always run it in full. */
+  uint64_t interp;
+  uint64_t base;
+  uint64_t beam_base;
+  /* A DRAM refresh charge from the watermark up to a clock below `refresh`
+   * only moves the watermark (common_cpu_infra.c); 0 = unknown. Kept by the
+   * refresh code, unchanged by such moves. */
+  uint64_t refresh;
+  /* snes_next_beam_point and the host's next H/V IRQ latch, each computed
+   * with the beam anchored at its _base clock; UINT64_MAX = not cached. */
+  uint64_t beam_point, beam_point_base;
+  uint64_t irq_latch, irq_latch_base;
+  bool refresh_at_beam;   /* the refresh rule `refresh` is for */
+  bool apu_accum;         /* the opcode's clocks join the APU batch */
+  /* The batch rule for both tiers: 0 = not known, 1 = clocks join the batch,
+   * 2 = they do not. It follows the APU frame timeline and the cart. */
+  uint8_t apu_rule;
+  bool cart_sync;         /* a coprocessor follows every instruction */
+  /* Verify mode only: interpreted opcodes the fast path would have taken
+   * (each checked against the full path) and those it would not; compiled
+   * boundaries whose refresh charge, beam point or IRQ latch came from the
+   * horizon (each checked too). */
+  uint64_t verify_fast, verify_slow;
+  uint64_t verify_refresh, verify_beam_point, verify_irq_latch;
+} SnesTimingHorizon;
+extern SnesTimingHorizon g_snes_hz;
+/* Something the horizon was computed from changed: recompute before the next
+ * fast path. */
+static inline void snes_timing_horizon_invalidate(void) {
+#if SNESRECOMP_TIMING_HORIZON
+  g_snes_hz.interp = 0;
+  g_snes_hz.beam_point_base = UINT64_MAX;
+  g_snes_hz.irq_latch_base = UINT64_MAX;
+  g_snes_hz.apu_rule = 0;
+#endif
+}
+/* The first master clock at which syncing the beam could do more than move
+ * hPos and beamMasterLast along the current line: its end, its HDMA point,
+ * its IRQ match. 0 when even the next clock might (beam held, at a line
+ * start, auto-joypad timer running, an overshoot not yet recorded). */
+uint64_t snes_beam_quiet_until(const Snes *snes);
+
 /* DRAM refresh at the beam (SNESRECOMP_REFRESH_AT_BEAM): 40 master clocks at
  * a fixed H of every line, charged per point the CPU crosses. */
 bool snes_refresh_at_beam(void);
 /* The first refresh point after master clock `after`. */
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after);
+/* The first HDMA run point (H=1104, V<225) after master clock `after`. */
+uint64_t snes_next_hdma_master(const Snes *snes, uint64_t after);
+
 /* 40 when a refresh point lies from `start` to `start + lead` (an access
  * `lead` clocks into the instruction that began at `start` follows its stall,
  * which the clock only pays at the instruction's end), else 0. */

@@ -13,13 +13,26 @@
  * Cases: the V+H IRQ comparator at four H targets (rise phases 0, 4, 2, 0
  * against the grid), with I set and clear; the field's NMI after WAIs at three
  * offsets into the field; a line already up when the WAI runs; a state saved while halted and loaded
- * into a driver that has forgotten the halt. Mode "refresh" (the exact driver with DRAM refresh on):
- * each line's refresh point stretches the idle cycle it falls in by 40 clocks, which moves the grid
- * by 4 clocks a line, so a WAI halted across a field wakes up to 4 clocks off without it. */
+ * into a driver that has forgotten the halt; a state loaded back after a speculative field (run-ahead).
+ * Mode "refresh" (the exact driver with DRAM refresh on): each line's refresh point stretches the idle
+ * cycle it falls in by 40 clocks, which moves the grid by 4 clocks a line, so a WAI halted across a
+ * field wakes up to 4 clocks off without it. */
 #define main hdma_harness_main
 #include "../dma/hdma_timing_test.c"
 #undef main
 #include "../../runner/src/beam_frame_driver.c"
+/* The compiled-code oracle (snes/aot_oracle.c) is not linked here: off. */
+bool aot_oracle_frame(const AotOracleFrameOps *ops) { (void)ops; return false; }
+/* The bridge's event deadline (interp_bridge.c): this scripted CPU has none. */
+void interp_bridge_set_event_deadline(uint64_t master_clock) { (void)master_clock; }
+/* The interrupt entry pricing and poll (#389, #417): live I, slow region. */
+uint32_t cpu_region_speed(uint32_t adr) { (void)adr; return 8; }
+uint8 interp_bridge_irq_poll_i(const CpuState *cpu) { return cpu->_flag_I; }
+void interp_bridge_irq_poll_reset(void) {}
+/* The one instruction whose last cycle reads the next opcode (0: none), which
+ * makes an interrupt taken after it 2 clocks longer at this region speed. */
+static uint32_t s_reads_pc;
+bool snes_idle_cycle_reads_for_interrupt(uint32_t pc24) { return s_reads_pc && pc24 == s_reads_pc; }
 #include "../../runner/src/beam_frame_driver_state.c"
 #include <assert.h>
 #include <stdlib.h>
@@ -44,10 +57,6 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
 void snes_refresh_charge(void) {}
 void snes_refresh_exempt(void) {}
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
-bool snes_idle_cycle_reads_for_interrupt(uint32_t pc24) { (void)pc24; return false; }
-uint32_t cpu_region_speed(uint32_t addr24) { (void)addr24; return 6; }
-uint8 interp_bridge_irq_poll_i(const CpuState *cpu) { return cpu->_flag_I; }
-void interp_bridge_irq_poll_reset(void) {}
 bool PpuPixelsRequested(void) { return false; }
 /* The driver's own state chunk is linked in (beam_frame_driver_state.c); what
  * it wraps besides the driver's cursor is not exercised here. */
@@ -75,10 +84,13 @@ static int s_pre;
 static uint64_t s_fetch_end;     /* the clock the WAI's opcode fetch ended */
 static uint64_t s_resume_at;     /* first instruction after the wake, 0 until it runs */
 static uint64_t s_int_at;        /* interrupt sequence start, 0 until taken */
+static bool s_in_entry;          /* an interrupt sequence started: its handler runs next */
+static uint64_t s_handler_at;    /* the handler's first instruction, after the sequence */
 void interp_bridge_set_master_deadline(uint64_t master_clock) { s_bridge_deadline = master_clock; }
 void interp_bridge_set_irq_deadline(uint64_t (*hook)(void)) { (void)hook; }
 int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
   if (entry_pc24 == 0) return 0;
+  if (s_in_entry) { s_in_entry = false; s_handler_at = cpu->master_cycles; }
   s_pc = entry_pc24;
   if (s_wai) {
     s_wai = false;
@@ -108,7 +120,7 @@ uint32_t interp_bridge_lle_resume_pc(void) { return s_pc; }
 int interp_bridge_lle_took_wai(void) { const int v = s_took_wai; s_took_wai = false; return v; }
 
 /* The exact driver's interrupt sequence starts where this hook runs. */
-static void on_entry(bool nmi) { (void)nmi; if (!s_int_at) s_int_at = g_cpu.master_cycles; }
+static void on_entry(bool nmi) { (void)nmi; if (!s_int_at) s_int_at = g_cpu.master_cycles; s_in_entry = true; }
 static const SnesBeamFrameHooks s_test_hooks = { .interrupt_entry = on_entry };
 
 /* WDC65816::instructionWait on the 6-clock idle grid: the line is seen when it
@@ -146,6 +158,7 @@ static void new_field(uint64_t f) {
   g_snes->inIrq = false; g_snes->rdnmiPending = false;
   g_snes->hIrqEnabled = g_snes->vIrqEnabled = false; g_snes->nmiEnabled = false;
   s_resume_at = s_int_at = 0;
+  s_in_entry = false;
   snes_beam_frame_driver_set_position(0x808000, false);
 }
 
@@ -254,6 +267,59 @@ static void save_load_case(int pre) {
   s_clock = f1 + 357368;
 }
 
+/* Run-ahead: a state taken at a field boundary after the CPU ran, loaded after
+ * a speculative field has run on from it. The next field's NMI is priced from
+ * the last instruction before the state was taken (take_interrupt), so the
+ * handler must start where the continuous run's does. Only that instruction
+ * reads the next opcode here; a load that kept the speculative field's last
+ * instruction started the handler 2 clocks early (SMW, run-ahead 1). The exact
+ * driver only: the plain one parks out this script's field tail, which leaves
+ * no last instruction to carry. A field is about 44,700 of these instructions,
+ * one PC each: start in a HiROM bank so the PC never reaches the MMIO window. */
+static void rollback_case(void) {
+  new_field(s_clock);
+  snes_beam_frame_driver_set_position(0xc08000, false);
+  s_wai = false;
+  snes_beam_frame_driver_run_frame();            /* the field the state follows */
+  const uint64_t f1 = s_clock + 357368;
+  uint64_t dma;
+  snes_beam_frame_driver_get_last_instruction(&s_reads_pc, &dma);
+  assert(s_reads_pc);
+
+  Stream st = {0};
+  st.base.func = transfer; st.save = true;
+  uint32_t header[2] = {0x534c5452, 10};
+  memcpy(st.bytes, header, sizeof header); st.position = sizeof header;
+  snes_beam_frame_driver_state_save(&st.base);
+  assert(snes_beam_frame_driver_state_preflight(st.bytes, st.position));
+  const Snes snes_saved = *g_snes;
+  const CpuState cpu_saved = g_cpu;
+  const uint32_t pc_saved = s_pc;
+
+  g_snes->nmiEnabled = true;                     /* continuous, and the speculative field */
+  s_handler_at = 0;
+  snes_beam_frame_driver_run_frame();
+  const uint64_t continuous = s_handler_at;
+  uint32_t speculative_last;
+  snes_beam_frame_driver_get_last_instruction(&speculative_last, &dma);
+  assert(continuous && speculative_last != s_reads_pc);
+
+  *g_snes = snes_saved; g_cpu = cpu_saved; s_pc = pc_saved;   /* the generic loader */
+  st.save = false; st.position = sizeof header;
+  snes_beam_frame_driver_state_load(&st.base, 10);
+  snes_beam_frame_driver_state_loaded(10);
+  g_snes->nmiEnabled = true;
+  s_handler_at = 0;
+  snes_beam_frame_driver_run_frame();
+  fflush(stdout);
+  printf("%s rollback: continuous handler at %llu, after the speculative field %llu\n",
+         s_refresh ? "refresh" : "exact", (unsigned long long)continuous,
+         (unsigned long long)s_handler_at);
+  assert(s_handler_at == continuous);
+  s_reads_pc = 0;
+  s_clock = f1 + 357368;
+}
+
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "exact";
   s_refresh = strcmp(mode, "refresh") == 0;
@@ -281,6 +347,7 @@ int main(int argc, char **argv) {
   /* Long halts across many lines' refresh points, at every phase of the grid. */
   if (s_refresh) for (int pre = 3; pre < 9; pre++) nmi_case(pre);
   for (int pre = 0; pre < 3; pre++) save_load_case(pre);
+  if (s_exact) rollback_case();
 
   printf("WAI wake (%s): the 6-clock idle grid, one cycle to see the line, one after PASS\n", mode);
   return 0;

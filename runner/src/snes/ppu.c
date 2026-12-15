@@ -74,6 +74,10 @@ static __declspec(thread) unsigned s_detached_line_depth;
 #else
 static _Thread_local unsigned s_detached_line_depth;
 #endif
+/* Detached lines normally skip the global WS shadow; a title that draws extra
+ * rows of its own field from a detached copy (FFMQ's zoomed-out view) turns
+ * it on around those lines (PpuSetDetachedWsShadow). Host thread only. */
+static bool s_detached_ws_shadow;
 
 #ifdef SNESRECOMP_INTERP_PROFILE
 static double g_ppu_sec_eval_ms = 0;
@@ -391,6 +395,9 @@ static inline void PpuResetLayerPolicies(Ppu *ppu) {
   memset(ppu->wsViewportInsetR, 0, sizeof(ppu->wsViewportInsetR));
   ppu->wsWindowExpandLayers = 0;
   ppu->wsWindowExpandWindows = 0;
+  ppu->wsWindowScaleLayers = 0;
+  ppu->wsWindowScaleWindows = 0;
+  ppu->wsWindowOpenLayers = 0;
   ppu->wsViewAnchor = 0;
   ppu->wsOamFullXOn = 0;
 }
@@ -398,6 +405,7 @@ static inline void PpuResetLayerPolicies(Ppu *ppu) {
 int PpuWsExtraOverride(void) {
   static int s_ov = -2;
   if (s_ov == -2) {
+    /* SNESRECOMP_WS_EXTRA=<px>: pin the widescreen margin per side for games that consult it (0 = 4:3; clamped to 272); unset = follow the window. */
     const char *e = getenv("SNESRECOMP_WS_EXTRA");
     s_ov = (e && e[0]) ? atoi(e) : -1;
     if (s_ov > kPpuMaxFrameExtra)
@@ -581,6 +589,16 @@ void PpuSetWidescreenWindowExpansion(Ppu *ppu, uint8_t layer_mask,
                                      uint8_t window_mask) {
   ppu->wsWindowExpandLayers = layer_mask & 0x3f;
   ppu->wsWindowExpandWindows = window_mask & 0x03;
+}
+
+void PpuSetWidescreenWindowScale(Ppu *ppu, uint8_t layer_mask,
+                                 uint8_t window_mask) {
+  ppu->wsWindowScaleLayers = layer_mask & 0x3f;
+  ppu->wsWindowScaleWindows = window_mask & 0x03;
+}
+
+void PpuSetWidescreenWindowOpen(Ppu *ppu, uint8_t layer_mask) {
+  ppu->wsWindowOpenLayers = layer_mask & 0x3f;
 }
 
 void PpuSetWidescreenLayerMirror(Ppu *ppu, uint8_t mask) {
@@ -1051,6 +1069,8 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
     SnesHdCaptureLine(ppu->hdCapture, ppu, (unsigned)line);
 }
 
+void PpuSetDetachedWsShadow(bool on) { s_detached_ws_shadow = on; }
+
 void PpuDrawDetachedLine(Ppu *ppu, int line) {
   if (!s_pixels_requested) return;
   if (!ppu || (g_snes && ppu == g_snes->ppu) || line < 0 || line > 240)
@@ -1238,6 +1258,21 @@ static void PpuWindows_Clear(PpuWindows *win, Ppu *ppu, uint layer, int y) {
   win->bits = 0;
 }
 
+// Window [l, r] of the native screen, scaled across the widened frame
+// [lo, hi) about its own centre c: [0, c] maps onto [lo, c] and [c, 256] onto
+// [c, hi]. A full-screen window becomes the full frame, and a box closing on
+// a point (an iris on the hero) still closes on that point.
+static void PpuWidescreenScaleWindow(int l, int r, int lo, int hi,
+                                     int edge_lo, int edge_hi, int *out_l,
+                                     int *out_r) {
+  const int c2 = l + r + 1;  // twice the centre
+  int nl = l, nr1 = r + 1;
+  if (c2 > 0) nl = lo + l * (c2 - 2 * lo) / c2;
+  if (c2 < 512) nr1 = (c2 + (2 * (r + 1) - c2) * (2 * hi - c2) / (512 - c2)) / 2;
+  *out_l = IntMax(nl, edge_lo);
+  *out_r = IntMin(nr1 - 1, edge_hi - 1);
+}
+
 static void PpuWindows_CalcWithExtra(PpuWindows *win, Ppu *ppu, uint layer,
                                      int y, int extra_left, int extra_right) {
   // Evaluate which spans to render based on the window settings.
@@ -1269,6 +1304,23 @@ static void PpuWindows_CalcWithExtra(PpuWindows *win, Ppu *ppu, uint layer,
       w2l = IntMax(w2l - extra_left, win->edges[0]);
       w2r = IntMin(w2r + extra_right, window_right - 1);
     }
+  }
+  if ((ppu->wsWindowScaleLayers & (1u << layer)) &&
+      (ppu->extraLeftCur || ppu->extraRightCur)) {
+    const int lo = -(int)ppu->extraLeftCur;
+    const int hi = 256 + ppu->extraRightCur;
+    if ((ppu->wsWindowScaleWindows & 1u) &&
+        ppu->window1left <= ppu->window1right)
+      PpuWidescreenScaleWindow(ppu->window1left, ppu->window1right, lo, hi,
+                               win->edges[0], window_right, &w1l, &w1r);
+    if ((ppu->wsWindowScaleWindows & 2u) &&
+        ppu->window2left <= ppu->window2right)
+      PpuWidescreenScaleWindow(ppu->window2left, ppu->window2right, lo, hi,
+                               win->edges[0], window_right, &w2l, &w2r);
+  }
+  if (ppu->wsWindowOpenLayers & (1u << layer)) {
+    w1l = win->edges[0];
+    w1r = window_right - 1;
   }
   bool w1_ena = (winflags & kWindow1Enabled) && w1l <= w1r;
   if (w1_ena) {
@@ -1477,7 +1529,7 @@ static void PpuDrawBackground_4bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf,
   int tileadr = PPU_bgTileAdr(ppu, layer), pixel;
   int tileadr1 = tileadr + 7 - (y & 0x7), tileadr0 = tileadr + (y & 0x7);
   const uint16 *addr;
-  bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive(layer);
+  bool ws_shadow = (!s_detached_line_depth || s_detached_ws_shadow) && WsShadowLayerActive(layer);
 #define WS_TILE(t, sx) (ws_shadow ? WsShadowTile(layer, (sx), y, (uint16_t)ppu->hScroll[layer], (uint16_t)(tp - PpuRenderVram(ppu)), (uint16_t)(t)) : (uint32)(t))
   for (size_t windex = 0; windex < win.nr; windex++) {
     if (win.bits & (1 << windex))
@@ -1677,7 +1729,7 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
     const int left = win.edges[windex];
     const int right = win.edges[windex + 1];
     PpuZbufType *dstz = dstbuf->data + left + kPpuLineBorder;
-    const bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive((int)layer);
+    const bool ws_shadow = (!s_detached_line_depth || s_detached_ws_shadow) && WsShadowLayerActive((int)layer);
     for (int screen_x = left; screen_x < right; screen_x++, dstz++) {
       const int mx = mosaic ? PpuMosaicAt(ppu, screen_x) : screen_x;
       const int sx = mx + ppu->hScroll[layer];
@@ -1846,7 +1898,7 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
   const int opt_hrow = (opt_vscroll & opt_coord_mask) >> opt_shift;
   const int opt_vrow = ((opt_vscroll + 8) & opt_coord_mask) >> opt_shift;
   const uint16 enable = (uint16)(0x2000u << layer);
-  const bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive((int)layer);
+  const bool ws_shadow = (!s_detached_line_depth || s_detached_ws_shadow) && WsShadowLayerActive((int)layer);
 
   for (size_t windex = 0; windex < win.nr; windex++) {
     if (win.bits & (1 << windex))
@@ -2117,7 +2169,7 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu,
   int tileadr = PPU_bgTileAdr(ppu, layer), pixel;
   int tileadr1 = tileadr + 7 - (y & 0x7), tileadr0 = tileadr + (y & 0x7);
   const uint16 *addr;
-  bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive(layer);
+  bool ws_shadow = (!s_detached_line_depth || s_detached_ws_shadow) && WsShadowLayerActive(layer);
 #define WS_TILE(t, sx) (ws_shadow ? WsShadowTile(layer, (sx), y, (uint16_t)ppu->hScroll[layer], (uint16_t)(tp - PpuRenderVram(ppu)), (uint16_t)(t)) : (uint32)(t))
   for (size_t windex = 0; windex < win.nr; windex++) {
     if (win.bits & (1 << windex))
@@ -2151,7 +2203,12 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu,
       }
       dstz += w, x += mosaic_size, ws_sx += mosaic_size;
       for (; x >= 8; x -= 8)
-        tp = (tp != tp_last) ? tp + 1 : tp_next;
+        /* Swap pages at every crossing, not just the first: a widened
+         * line crosses twice, and staying on the second page's row ran on
+         * into the next tilemap row (the map's left edge drawn as a bar at
+         * the native right edge during FFMQ's mosaic zoom-in, 2026-12-12). */
+        if (tp != tp_last) tp += 1;
+        else tp = tp_next, tp_next = tp_last - 31, tp_last = tp + 31;
       w = mosaic_size;
     } while (dstz_end - dstz != 0);
   }
@@ -2465,7 +2522,12 @@ static void PpuDrawBackground_2bpp_mosaic(Ppu *ppu, PpuPixelPrioBufs *dstbuf, in
       }
       dstz += w, x += mosaic_size;
       for (; x >= 8; x -= 8)
-        tp = (tp != tp_last) ? tp + 1 : tp_next;
+        /* Swap pages at every crossing, not just the first: a widened
+         * line crosses twice, and staying on the second page's row ran on
+         * into the next tilemap row (the map's left edge drawn as a bar at
+         * the native right edge during FFMQ's mosaic zoom-in, 2026-12-12). */
+        if (tp != tp_last) tp += 1;
+        else tp = tp_next, tp_next = tp_last - 31, tp_last = tp + 31;
       w = mosaic_size;
     } while (dstz_end - dstz != 0);
   }
@@ -3487,6 +3549,7 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
              * one is hinted and keeps its margin pixels. */
             static int ws_edge_clip_on = -1;
             if (ws_edge_clip_on < 0) {
+              /* SNESRECOMP_WS_OBJ_EDGE_CLIP=0: stop clipping unhinted, non-moving sprites per pixel at the screen's left edge in widescreen (default on). */
               const char *e = getenv("SNESRECOMP_WS_OBJ_EDGE_CLIP");
               ws_edge_clip_on = (e && *e) ? (*e != '0') : 1;
             }
@@ -3633,6 +3696,7 @@ static bool ppu_switchOn(const char *name, int *cache) {
 
 static bool ppu_cgram15On(void) {
   static int on = -1;
+  /* SNESRECOMP_CGRAM_15BIT (default on; "0..." disables): drop bit 7 of CGRAM high-byte writes so $213B read-back sees open bus there. */
   return ppu_switchOn("SNESRECOMP_CGRAM_15BIT", &on);
 }
 
@@ -3888,6 +3952,7 @@ bool ppu_reg_drives_bus(uint8_t adr) {
  * duplicate guest bus callbacks. Hosts restore the field before drawing,
  * apply entries through the preceding line, and finish with RenderEnd. */
 int g_ppu_scanout_latch_bypass = 0;
+int g_ppu_brightness_truncate = 0;
 
 static PpuVramWriteLogHook s_vram_write_log_hook;
 
@@ -4198,42 +4263,71 @@ bool ppu_rasterStateValid(const void *data, size_t size) {
   return true;
 }
 
+_Static_assert(sizeof(PpuRasterState) ==
+               offsetof(PpuRasterState, field) + 2 * sizeof(PpuRasterField),
+               "the raster state is its header and two fields, nothing after");
+
+/* The state keeps its full capacity on disk, but a field's entries past its
+ * count are zeros, so they are streamed rather than built in memory. */
+static void raster_state_write_zeros(SaveLoadInfo *sli, size_t size) {
+  static const uint8_t zeros[16384];
+  while (size) {
+    const size_t n = size < sizeof zeros ? size : sizeof zeros;
+    sli->func(sli, (void *)zeros, n);
+    size -= n;
+  }
+}
+
+/* Written straight from the journal, in PpuRasterState's layout and with the
+ * same bytes as building one: the header, then per field the used part (the
+ * picture, counts and entries[0..count)) and zeros for the rest. Building it
+ * cost a fresh 920 KB block, two copies and a clear per snapshot, and
+ * run-ahead takes one every displayed frame. */
 bool ppu_rasterStateSave(SaveLoadInfo *sli) {
   if (s_raster_rendering) return false;
   if (s_raster_memory && (s_field[s_raster_cur].dropped ||
       (s_raster_have_completed && s_field[s_raster_cur ^ 1].dropped))) return false;
-  /* The complete bus-access bound exceeds a normal Windows stack. */
-  PpuRasterState *state = calloc(1, sizeof(*state));
-  if (!state) return false;
-  state->magic = PPU_RASTER_STATE_MAGIC;
-  state->size = sizeof(*state);
-  state->current = s_raster_armed ? s_raster_cur : 0;
-  state->armed = s_raster_armed;
-  state->completed = s_raster_armed ? s_raster_have_completed : 0;
-  state->memory = s_raster_memory;
-  if (s_raster_armed) for (unsigned f = 0; f < 2; ++f) {
-    if (!s_raster_have_completed && f != (unsigned)s_raster_cur) continue;
-    state->field[f] = s_field[f];
+  uint8_t head[offsetof(PpuRasterState, field)];
+  const uint32_t header[6] = {
+    PPU_RASTER_STATE_MAGIC, sizeof(PpuRasterState),
+    s_raster_armed ? (uint32_t)s_raster_cur : 0, (uint32_t)s_raster_armed,
+    s_raster_armed ? (uint32_t)s_raster_have_completed : 0, (uint32_t)s_raster_memory,
+  };
+  _Static_assert(sizeof header <= sizeof head, "raster state header");
+  memset(head, 0, sizeof head);
+  memcpy(head, header, sizeof header);
+  sli->func(sli, head, sizeof head);
+  for (unsigned f = 0; f < 2; ++f) {
+    size_t used = 0;
     /* Unused entries belong to discarded fields, not this snapshot. */
-    memset(state->field[f].e + state->field[f].count, 0,
-           (PPU_RASTER_MAX - state->field[f].count) * sizeof(PpuRasterEntry));
+    if (s_raster_armed && (s_raster_have_completed || f == (unsigned)s_raster_cur)) {
+      used = offsetof(PpuRasterField, e) + (size_t)s_field[f].count * sizeof(PpuRasterEntry);
+      sli->func(sli, &s_field[f], used);
+    }
+    raster_state_write_zeros(sli, sizeof(PpuRasterField) - used);
   }
-  sli->func(sli, state, sizeof(*state));
-  free(state);
   return true;
 }
 
 bool ppu_rasterStateLoad(SaveLoadInfo *sli) {
-  PpuRasterState *state = calloc(1, sizeof(*state));
-  if (!state) return false;
-  sli->func(sli, state, sizeof(*state));
-  if (!ppu_rasterStateValid(state, sizeof(*state))) { free(state); return false; }
-  memcpy(s_field, state->field, sizeof s_field);
-  s_raster_cur = state->current;
-  s_raster_armed = state->armed;
-  s_raster_have_completed = state->completed;
-  s_raster_memory = state->memory;
-  free(state);
+  /* Staged whole, because a state is validated before it replaces anything.
+   * The buffer is kept: run-ahead loads every displayed frame, and a fresh
+   * block each time came as new pages. The header is cleared first so that a
+   * stream which fills nothing reads as invalid, as a cleared block did. */
+  static PpuRasterState *staging;
+  if (!staging && !(staging = malloc(sizeof *staging))) return false;
+  memset(staging, 0, offsetof(PpuRasterState, field));
+  sli->func(sli, staging, sizeof *staging);
+  if (!ppu_rasterStateValid(staging, sizeof *staging)) return false;
+  /* Entries past a field's count are never read (journal appends, replay and
+   * the debug dump all stop at it), so only the used part is copied. */
+  for (unsigned f = 0; f < 2; ++f)
+    memcpy(&s_field[f], &staging->field[f],
+           offsetof(PpuRasterField, e) + (size_t)staging->field[f].count * sizeof(PpuRasterEntry));
+  s_raster_cur = (int)staging->current;
+  s_raster_armed = (int)staging->armed;
+  s_raster_have_completed = (int)staging->completed;
+  s_raster_memory = (int)staging->memory;
   s_raster_rendering = s_raster_next = s_raster_hdmaen_pending = 0;
   s_raster_render = NULL;
   return true;

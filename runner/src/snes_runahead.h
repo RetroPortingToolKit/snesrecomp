@@ -25,6 +25,22 @@
  * snapshot is a few hundred KB, so N=1 roughly doubles emulation time and
  * still leaves most of a 16.6 ms budget. N is deliberately capped low.
  *
+ * PORT HOOKS. A speculative frame is a real RtlRunFrame: it calls the game's
+ * run_frame, and every per-frame hook the port installed, N extra times per
+ * displayed frame, and the rewind restores only the machine. A hook with a
+ * host side effect -- writing a file, recording input, changing a host
+ * setting -- must skip it while RtlSpeculativeFrame() is true. Found on FFMQ:
+ * its playtest recorder wrote 1,914 resume saves in a 30-second run, and its
+ * hold-to-run mod could leave the run speed set at the end of a step.
+ *
+ * Compiled code keeps running across the rewind: the bridge's records of
+ * frames a deadline suspended in compiled code are kept with the snapshot and
+ * restored after the load (interp_bridge_speculation_keep). Dropped, as any
+ * other rollback load drops them, every displayed frame started interpreted:
+ * FFMQ's boss fights interpreted 29% more per emulated frame at N=1. The
+ * bridge's execution-share counters go back with them, so the exit report's
+ * compiled share describes the real frames, as the frame counter does.
+ *
  * Why the ROLLBACK snapshot pair and not the ordinary savestate one: an
  * ordinary load re-anchors host clocks that do not rewind (the beam anchor,
  * the APU catch-up accumulators) because a one-off load can get away with it.

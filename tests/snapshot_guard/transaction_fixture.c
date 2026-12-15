@@ -12,6 +12,10 @@
 #include "snes/cx4.h"
 #include "snes/superfx.h"
 #include "snapshot_identity.h"
+#include "snes/msu1.h"
+
+/* MSU-1 is off here: no trailer is written, and a file load notes its absence. */
+bool msu1_enabled(void) { return false; }
 
 static Snes machine;
 static Cpu cpu;
@@ -39,7 +43,6 @@ static unsigned audio_observations;
 static void rtl_reset_audio_delivery(void) { ++audio_resets; }
 void snes_mod_audio_stop_all(void) {}
 /* This transaction fixture runs with no optional MSU-1 pack. */
-bool msu1_enabled(void) { return false; }
 void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) { memset(out, 0, MSU1_STATE_SIZE); }
 bool msu1_state_valid(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
 bool msu1_load_state(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }

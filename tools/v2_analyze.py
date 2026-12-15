@@ -22,6 +22,7 @@ import tempfile
 
 
 REPO = pathlib.Path(
+    # SNESRECOMP_ROOT=path: repository root holding recompiler/ and recompiler-rs/ (default: the parent of tools/).
     os.environ.get("SNESRECOMP_ROOT", pathlib.Path(__file__).resolve().parent.parent)
 ).resolve()
 sys.path.insert(0, str(REPO / "recompiler"))
@@ -38,6 +39,7 @@ _BANK_CFG_RE = re.compile(r"bank([0-9a-fA-F]+)\.cfg$")
 
 def native_analyzer_path() -> pathlib.Path:
     """Return the configured/default release native-analyzer executable."""
+    # SNESRECOMP_NATIVE_ANALYZER: path to the native analyzer executable (default: the release build under Cargo's target dir).
     configured = os.environ.get("SNESRECOMP_NATIVE_ANALYZER")
     if configured:
         return pathlib.Path(configured).expanduser().resolve()
@@ -102,8 +104,12 @@ def ensure_native_analyzer(executable=None) -> pathlib.Path:
 def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
                           additional_roots=(), executable=None,
                           max_insns=4096, max_nodes=100_000,
-                          force_lle=(), rom_data=None, collect_source_reads=False):
-    """Run the compiled analyzer and load its stable manifest contract."""
+                          force_lle=(), rom_data=None, collect_source_reads=False,
+                          coverage_out=None):
+    """Run the compiled analyzer and load its stable manifest contract.
+
+    coverage_out, when set, also writes the analyzer's per-variant decoded
+    instructions there (docs/GAP_BRACKET.md); the manifest is unchanged."""
     executable = ensure_native_analyzer(executable)
     fd, temporary = tempfile.mkstemp(
         prefix="snesrecomp-native-analysis-", suffix=".json")
@@ -136,6 +142,8 @@ def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
         command.extend(("--source-reads-out", certificate_path))
     if all_cfg_roots:
         command.append("--all-cfg-roots")
+    if coverage_out is not None:
+        command.extend(("--coverage-out", str(pathlib.Path(coverage_out).resolve())))
     if rom_data is not None:
         command.append("--rom-stdin")
     root_values = [
@@ -203,8 +211,11 @@ def _load_cfgs(cfg_dir: pathlib.Path):
         raise ValueError(f"no bank*.cfg under {cfg_dir}")
     from v2.hirom_cfg import expand_hirom_cfgs
     parsed = expand_hirom_cfgs(parsed)
-    from v2.decoder import set_instruction_authority
+    from v2.decoder import set_instruction_authority, set_active_longjmp_slots
     set_instruction_authority(parsed)
+    set_active_longjmp_slots(
+        slot for _bank, _path, cfg in parsed
+        for slot in getattr(cfg, 'longjmp_slots', ()))
     return parsed
 
 

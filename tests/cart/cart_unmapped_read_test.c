@@ -34,6 +34,14 @@ void cpu_arm_aot_resume(uint32_t pc, uint16_t s, uint8_t hrv) {
 uint32_t cpu_take_aot_resume(uint16_t *s, uint8_t *hrv) {
     (void)s; (void)hrv; abort();
 }
+/* cpu_dispatch_pc_from reaches these on a dispatch miss; this bus fixture
+ * dispatches nothing. MinGW's lld resolves them even under --gc-sections. */
+int interp_bridge_has_direct_paired_bounce(void) { return 0; }
+RecompReturn interp_tier_dispatch_rewritten_return(CpuState *cpu,
+                                                    uint32 target_pc24,
+                                                    uint32 site_pc24) {
+    (void)cpu; (void)target_pc24; (void)site_pc24; abort();
+}
 
 uint8 ReadReg(uint16 reg) { (void)reg; return 0; }
 uint16 ReadRegWord(uint16 reg) { (void)reg; return 0; }
@@ -43,17 +51,6 @@ void WriteRegWord(uint16 reg, uint16 value) { (void)reg; (void)value; }
 uint8 *RomPtr(uint32 addr) {
     return cart_getRomPtr(g_snes->cart, (uint8)(addr >> 16), (uint16)addr);
 }
-uint32_t snes_saveload_get_version(void) { return 0; }
-void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli) { (void)fx; (void)sli; }
-void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) { (void)c; (void)sli; }
-void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *sli) { (void)d; (void)sli; }
-void sdd1_saveload(Sdd1 *s, struct SaveLoadInfo *sli) { (void)s; (void)sli; }
-void sa1_saveload(Sa1 *s, struct SaveLoadInfo *sli) { (void)s; (void)sli; }
-void sa1_reset(Sa1 *s) { (void)s; }
-void cx4_reset(Cx4 *c) { (void)c; }
-void dsp1_reset(Dsp1 *d) { (void)d; }
-void sdd1_reset(Sdd1 *s) { (void)s; }
-void superfx_reset(SuperFx *f) { (void)f; }
 void cpu_trace_offrails(const char *what, uint32_t addr) { (void)what; (void)addr; }
 void debug_on_wram_write_byte(uint32 addr, uint8 old_value, uint8 new_value) {
     (void)addr; (void)old_value; (void)new_value;

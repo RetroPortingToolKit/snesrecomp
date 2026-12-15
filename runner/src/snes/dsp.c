@@ -618,6 +618,7 @@ static bool dsp_rateFires(const Dsp* dsp, int period) {
  * 0 restores immediate key-on playback. */
 static int dsp_endxAt(void) {
   static int at = -2;
+  /* SNESRECOMP_DSP_ENDX_AT=<n>: sample index within the end block at which the voice's ENDX bit is set (default 4); -1 sets it when the next block starts. */
   if (at == -2) { const char *e = getenv("SNESRECOMP_DSP_ENDX_AT"); at = e ? atoi(e) : 4; }
   /* The decoder works 4 samples at a time, 8 ahead of playback: it finishes
    * an end block when playback reaches its sample 4. -1: when the next block

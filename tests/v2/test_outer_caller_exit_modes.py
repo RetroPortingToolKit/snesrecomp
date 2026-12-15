@@ -33,7 +33,15 @@ def test_unknown_stack_height_remains_unproven():
 
 
 def test_internal_stack_dispatch_remains_unproven():
-    assert exits([0xF4, 0xFF, 0x8F, 0x60]) is None
+    # PEA $1FFF; RTS: the popped continuation $2000 is not ROM, so the RTS is
+    # not a provable local goto and still reads as an unbalanced return.
+    assert exits([0xF4, 0xFF, 0x1F, 0x60]) is None
+
+
+def test_pea_continuation_rts_is_a_local_goto():
+    # PEA $8003; RTS goes to $8004 (REP #$20; RTS) inside this function: the
+    # pushed word is the function's own, so only the final RTS is an exit.
+    assert exits([0xF4, 0x03, 0x80, 0x60, 0xC2, 0x20, 0x60]) == {(0, 0)}
 
 
 def test_pha_tail_dispatch_consumes_synthetic_frame():

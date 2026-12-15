@@ -63,6 +63,7 @@ def write_stamp(binary: pathlib.Path, digest: str) -> None:
 def target_dir(crate: pathlib.Path) -> pathlib.Path:
     """Resolve Cargo's configured output exactly as Cargo does from the crate."""
     crate=pathlib.Path(crate).resolve()
+    # CARGO_TARGET_DIR: Cargo output directory, resolved as Cargo does (relative to the crate); default <crate>/target.
     configured=os.environ.get('CARGO_TARGET_DIR')
     target=pathlib.Path(configured).expanduser() if configured else crate/'target'
     return target.resolve() if target.is_absolute() else (crate/target).resolve()

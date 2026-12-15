@@ -1760,6 +1760,7 @@ int cx4_load_firmware(Cx4 *c, const char *rom_path) {
   cx4_synthesize_data_rom(c);
 
   char buf[1024];
+  /* SNESRECOMP_CX4_ROM=<path>: Cx4 data ROM dump to cross-check the synthesized tables against; tried before cx4.rom next to the game. Optional. */
   const char *env = getenv("SNESRECOMP_CX4_ROM");
   if (env && env[0] && cx4_verify_against_file(c, env)) return 1;
   if (cx4_verify_against_file(c, "cx4.rom")) return 1;

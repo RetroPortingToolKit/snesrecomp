@@ -276,8 +276,22 @@ static void load_ini(const char *path) {
 
 /* ── Public API ───────────────────────────────────────────────────────────── */
 
+static void load_or_create(void);
+
 void keybinds_init(const char *exe_path) {
     derive_ini_path(exe_path);
+    load_or_create();
+}
+
+void keybinds_init_file(const char *ini_path) {
+    if (ini_path && *ini_path && strlen(ini_path) < sizeof(s_ini_path))
+        strcpy(s_ini_path, ini_path);
+    else
+        strcpy(s_ini_path, "keybinds.ini");
+    load_or_create();
+}
+
+static void load_or_create(void) {
     /* Re-callable: the host reloads after an in-game launcher edited the file,
      * and a binding the file no longer names must not survive from before. */
     s_binds = s_default_binds;

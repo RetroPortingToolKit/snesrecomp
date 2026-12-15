@@ -89,6 +89,7 @@ static int apu_accessCycles(void) {
     s_access_cycles = !(e && e[0] == '0');
     e = getenv("SNESRECOMP_SPC_READ_BIAS");
     s_read_bias = e ? atoi(e) : 0;
+    /* SNESRECOMP_SPC_WRITE_BIAS=<n>: SPC-cycle bias for port writes (default 0); the larger of the read/write bias delays the opcode-hold check. */
     e = getenv("SNESRECOMP_SPC_WRITE_BIAS");
     s_write_bias = e ? atoi(e) : 0;
   }
@@ -417,6 +418,7 @@ void apu_cycle(Apu* apu) {
   if(apu->cpuCyclesLeft == 0) {
     if (apu_holdOpcode(apu)) { apu->held = true; return; }
     { static long long lo = -2, hi = 0;
+      /* SNESRECOMP_SPC_EXEC_LOG=<lo>-<hi>: log each SPC700 opcode ([sx] pc, clock, bytes, A, Y) to stderr while the APU port clock is in lo..hi. */
       if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
       if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
         fprintf(stderr, "[sx] %04X %llu %02X %02X %02X a=%02X y=%02X\n", apu->spc->pc, (unsigned long long)apu->portClock,
@@ -516,7 +518,10 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
       apu_portLog(apu, 'R', v, adr - 0xf4u);
       audio_trace_on_spc_port_read((uint8_t)(adr - 0xf4), v);
 #if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
-      if (getenv("SNESRECOMP_SPC_PORT_TRACE")) {
+      static int s_port_trace = -1;   /* read once: every SPC port read passes here */
+      /* SNESRECOMP_SPC_PORT_TRACE (set, trace builds): log SPC reads of ports $F4-$F7 ([spcport] pc, port, value, clock, queue depth), up to 2M lines. */
+      if (s_port_trace < 0) s_port_trace = getenv("SNESRECOMP_SPC_PORT_TRACE") != NULL;
+      if (s_port_trace) {
         static unsigned long n;
         if (n++ < 2000000)
           fprintf(stderr, "[spcport] pc=%04X port=%d val=%02X clock=%llu q=%u\n",
@@ -645,7 +650,10 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
   }
 #if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
   if ((adr >= 0x0200 && adr < 0x02c0) || (adr >= 0x3900 && adr < 0x3c00)) {
-    if (getenv("SNESRECOMP_RAMWRITE_TRACE")) {
+    static int s_ramwrite_trace = -1;   /* read once: SPC RAM writes in range pass here */
+    /* SNESRECOMP_RAMWRITE_TRACE (set, trace builds): log SPC RAM writes to $0200-$02BF and $3900-$3BFF ([ramw] pc, addr, value), up to 4M lines. */
+    if (s_ramwrite_trace < 0) s_ramwrite_trace = getenv("SNESRECOMP_RAMWRITE_TRACE") != NULL;
+    if (s_ramwrite_trace) {
       static unsigned long n;
       if (n++ < 4000000)
         fprintf(stderr, "[ramw] pc=%04X adr=%04X val=%02X\n", apu->spc->pc, adr, val);

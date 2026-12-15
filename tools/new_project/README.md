@@ -97,6 +97,7 @@ packager).
 ```text
 <Title>SNESRecomp/
 ├── CMakeLists.txt          runner + generated C + host, netplay/multitap wired
+├── AGENTS.md               rules and the gate guide, for coding agents
 ├── VERSION                 release pin used for lobby version matching
 ├── framework_pins.txt      exact framework SHAs this project was cut against
 ├── recomp/                 bank*.cfg, symbols.toml — analysis input you own

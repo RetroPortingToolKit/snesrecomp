@@ -69,6 +69,8 @@ static const char *env(const char *suffix) {
 }
 static int env_choice(void) {
   if (env_record < 0) {
+    /* SNESRECOMP_REPLAY_RECORD=0|1 (or <port prefix>_REPLAY_RECORD): force replay recording
+     * off or on; unset follows the game's Gameplay Diagnostics setting. */
     const char *v = env("RECORD");
     env_record = !v || !*v ? 2 : *v == '0' ? 0 : 1;
   }
@@ -151,10 +153,14 @@ static bool open_directory(const char *folder) {
 static bool init_stem(void) {
   if (stem[0]) return true;
   char folder[1024], stamp[32], absolute[1024];
+  /* SNESRECOMP_REPLAY_DIR=<dir> (or <port prefix>_REPLAY_DIR): folder for replay recordings;
+   * default is the logs folder beside the executable. */
   const char *override = env("DIR");
   if (override && *override) {
     if (snprintf(folder, sizeof(folder), "%s", override) >= (int)sizeof(folder) || !open_directory(folder)) return false;
   } else if (!(snesrecomp_exe_dir_path("logs", folder, sizeof(folder)) && open_directory(folder))) {
+    /* TEMP, then TMPDIR: base for <tmp>/<game folder>/logs when the executable's logs folder
+     * is not writable and no replay dir is set; '.' if neither is set. */
     const char *tmp = getenv("TEMP"); if (!tmp || !*tmp) tmp = getenv("TMPDIR"); if (!tmp || !*tmp) tmp = ".";
     const char *leaf = game && game->fallback_folder ? game->fallback_folder : "SNESRecomp";
     if (snprintf(folder, sizeof(folder), "%s/%s", tmp, leaf) >= (int)sizeof(folder)) return false;
@@ -174,6 +180,8 @@ static size_t history_limit(void) {
   static size_t limit;
   if (!limit) {
     limit = HISTORY_LIMIT;
+    /* SNESRECOMP_REPLAY_HISTORY_MIB=<MiB> (or <port prefix>_REPLAY_HISTORY_MIB): replay
+     * history size before the oldest segments are evicted (2..256, default 256). */
     const char *value = env("HISTORY_MIB"); char *end;
     if (value && *value) {
       unsigned long mib = strtoul(value, &end, 10);

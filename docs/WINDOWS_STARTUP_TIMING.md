@@ -115,6 +115,117 @@ it does not grow without bound. Exit-time CSV I/O is excluded from the reported
 run/profile duration. The older pixel-checksum `PRESENT_LOG` flushes per frame
 and should not be used to measure subtle timing differences.
 
+## GPU program warm-up and the controller thread (2026-12-12)
+
+Two desktop-host smoothness measures, prompted by a Mega Drive recompilation
+that saw an 18.5 s first-use shader stall (cold Mesa cache, Steam Deck) and
+an 8 ms main-thread stall every 3.4 s inside SDL's HIDAPI Steam Deck driver.
+
+### GPU programs are built and drawn before they are needed
+
+The OpenGL presenter's programs are the base and screenshot-flash programs,
+the `.glslp` preset passes, and the HD Mode 7 programs (register, affine
+double or single precision, coordinate, supersample resolve). Before this
+change the base programs and the preset were compiled at renderer start-up,
+but never drawn. The HD Mode 7 programs were created on the **first Mode 7
+frame**, which can come in the middle of play (HD Mode 7 is on by default, and
+the `auto` renderer then selects OpenGL). Choosing a preset in the in-game
+settings menu changed `g_config.shader` only: the compile ran at the next
+`Reconfigure`, which could be a turbo toggle or VSync change during play.
+
+Now (`runner/src/desktop/shader_warmup.h`, `opengl.c` `WarmPrograms`):
+
+- At start-up, every program the current settings can use is built. Each one
+  is drawn once off-screen with its real bindings (sampler units, colour
+  format; the HD coordinate program into an `RGBA32I` target), the back
+  buffer is cleared, and the host calls `glFinish`. A driver that defers
+  compilation to first use (Mesa compiles state variants at draw time) does
+  that work here. The preset draw runs at the real viewport size, so the
+  pass targets also get their storage. It leaves the frame history and
+  `FrameCount` untouched, so the first real frame renders as it did before.
+- The settings menu's shader row calls `Reconfigure` when the preset
+  changes. The new preset is built and warmed while the menu is open, and
+  the menu's own frames preview it. A preset change or HD Mode 7 switched on
+  in the launcher is warmed at the same point. If nothing changed,
+  `Reconfigure` does no warm-up work.
+- The log records each warm-up:
+  `video warm-up (start-up): base=2 preset_passes=3 hd_programs=4 build_ms=…
+  hd_build_ms=… draw_ms=…`. The first presentation also logs
+  `video first frame presented`.
+
+Options: `[Graphics] ShaderWarmup = 1` (default). Set `0` to go back to
+building on first use. `SNESRECOMP_SHADER_WARMUP=0|1` overrides the key.
+This setting only changes presentation timing: it does not touch guest
+state or pixel output. For measurement, `SNESRECOMP_SHADER_CACHE_BUST=1`
+adds a `#define` unique to the process after `#version` in every host GLSL
+source. A driver's persistent shader cache then misses, so compiles are
+measured cold. NVIDIA on Windows ignores `__GL_SHADER_DISK_CACHE`.
+
+Measured on an RTX 5070 (driver 621.24), Windows 11, hidden window,
+`[Graphics] Shader = HQ4x.glslp` (3 passes). The machine was busy with a game
+and other builds, so the table uses only uncontended pairs. A spike of 100 ms
+or more anywhere in a run marks it as contended:
+
+| Run | Warm-up off (old behaviour) | Warm-up on |
+| --- | ---: | ---: |
+| SMK attract demo, first Mode 7 frame (1,984), cold cache | 68.3 / 91.8 ms | 1.9 / 2.3 ms |
+| same frame, warm driver cache (one quiet run before the change) | 184.2 ms | 2.0–2.9 ms |
+| SMW renderer start-up (window → renderer ready), cold cache | 75–83 ms | 132–142 ms |
+| SMW first frame presented | 0.73–0.86 ms | 0.71–1.30 ms |
+| Warm-up cost itself, cold: build / HD build / draws | — | 63–66 / 50–58 / 6.5–7.3 ms |
+
+The HD Mode 7 build (about 50 ms cold here, hundreds of ms on slower drivers)
+moves from the first Mode 7 frame to start-up. The cost is moved, not added.
+On this NVIDIA driver the preset was already compiled at start-up and its
+first draw costs under 1 ms, so the preset part of the warm-up matters on
+drivers that defer compilation (Mesa, the reported Steam Deck case). That is
+not measured here.
+
+### Opt-in controller polling thread
+
+By default SDL updates joysticks inside `SDL_PollEvent`, on the main thread,
+when the host drains events at the top of each frame. With
+`[General] ControllerThread = 1` or `SNESRECOMP_CONTROLLER_THREAD=1`, the
+host sets `SDL_HINT_AUTO_UPDATE_JOYSTICKS=0` before `SDL_Init`, and a thread
+calls `SDL_UpdateJoysticks` at 500 Hz. SDL3 documents that function as safe
+to call from any thread. `SDL_HINT_JOYSTICK_THREAD` is not a substitute: it
+only moves Windows device-change and raw-input messages, and is already on
+by default. Notes:
+
+- **Input timing for the guest is unchanged.** SDL still posts the resulting
+  controller events to its queue. The main loop drains them at the same
+  fixed point of each frame, through the same `HandleDeviceEvent`, and the
+  guest reads one input word per frame, assembled where it always was.
+  Replays, run-ahead, rollback, netplay and RetroAchievements consume that
+  word. Events can be accepted up to one poll period earlier than the next
+  frame boundary. Which frame an event lands in already depends on USB and
+  driver timing today. Check: a 3,000-frame scripted SMW run (dummy video and
+  audio, a real Xbox 360 pad connected) produced byte-identical end-state
+  dumps (WRAM, VRAM, CGRAM, OAM, SRAM, APU, DMA, registers, framebuffer) and
+  an identical per-frame WRAM trace with the thread off and on.
+- The two host features that read device state directly (title action
+  bindings and the state-menu controller chord) go through `SeatPadRead`.
+  With the thread on, they read a snapshot the poller publishes after each
+  update (`pad_poller.h`, a triple buffer: neither side waits). The main
+  loop latches it after each event drain, so every reader in a frame sees
+  the same one, and the main thread never waits on SDL's joystick lock
+  while an update is slow.
+- Availability: SDL3 desktop builds only, and not on macOS (IOKit joystick
+  input runs on the thread's own run loop). SDL2 builds and capture mode
+  ignore the option and log that. On exit the host logs
+  `controller thread: polls=… update_max_ms=… updates_over_4ms=…`, so a
+  slow driver shows up in an ordinary log.
+
+The stall was **not reproduced on this machine**. With an Xbox 360 pad
+(XInput, not HIDAPI), a standalone SDL 3.4.10 probe drained events in at most
+0.80 ms over 3 minutes at 60 Hz (p99.9 0.24 ms). In paced 3-minute SMW runs
+with the pad connected, per-frame `events_ms` was p50 0.026 / p99 0.875 ms
+with the thread off, and 0.017 / 0.296 ms with it on. The p99.9 and maximum
+(17–37 ms) were the same either way, which is machine load, not the
+controller. The option stays off by default until someone measures it on a
+device that stalls, such as a Steam Deck. To measure: set
+`SNESRECOMP_FRAME_TIMING` and compare `events_ms` with the thread off and on.
+
 ## Two-player scripted movement
 
 The desktop `--script` driver accepts `p1:` and `p2:` prefixes on individual

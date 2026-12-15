@@ -81,6 +81,13 @@ void rtl_sync_apu_to_cpu_locked(void) {}
 void rtl_sync_apu_for_access_locked(uint16_t adr) { (void)adr; }
 void rtl_port_log_cpu(uint16_t adr, char rw, uint8_t v) { (void)adr; (void)rw; (void)v; }
 bool rtl_apu_master_clock(void) { return false; }
+#ifndef SNESRECOMP_TEST_OWN_NATIVE_PACE
+/* Native Pace (beam_frame_driver.c, common_rtl.c): never on in these builds;
+ * the driver hashes WRAM only while it is or SNESRECOMP_LAGSTAT is. */
+uint8_t g_ram[0x20000];
+const char *rtl_native_pace_blocked(void) { return "not linked in this test"; }
+void rtl_apu_hold_clock(bool on, uint64_t at) { (void)on; (void)at; }
+#endif
 uint64_t rtl_cpu_master_now(void) {
 #ifdef SNES_TEST_CPU_MASTER_NOW
     return g_cpu.master_cycles;

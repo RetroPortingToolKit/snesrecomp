@@ -43,7 +43,7 @@ def test_interp816_and_bridge_contract():
             flags = [str(compiler), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                      '-DSNESRECOMP_TIER2_TEST=1', '-Wall', '-Wextra',
                      '-Wno-unused-parameter', '-O1', '-I', 'runner/src',
-                     '-I', 'runner/src/snes']
+                     '-I', 'runner/src/snes', '-I', 'external/shared-cores/recomp-mod-core/include']
             groups = [
                 ['tests/interp816/interp816_test.c', 'runner/src/snes/interp816.c'],
             ]

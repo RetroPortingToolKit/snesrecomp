@@ -188,6 +188,7 @@ struct PatchRow {
 
 struct Package {
     bool builtin_diagnostic = false; /* only constructed by the executable */
+    bool shipped = false; /* from the read-only shipped root; never removed */
     uint32_t format_version = 0;
     std::string id;
     std::string version;
@@ -290,6 +291,9 @@ uint32_t& synthetic_sram_size() {
 
 struct Runtime {
     fs::path root;
+    /* snes_mod_runtime_set_shipped_root_c: read-only packages/ listed with
+     * root's. Empty when root is the only catalog. */
+    fs::path shipped_root;
     std::string game_id;
     std::string rom_sha256;
     std::map<std::string, std::map<std::string, Package>> packages;
@@ -319,6 +323,12 @@ struct Runtime {
 
 Runtime& state() {
     static Runtime value;
+    return value;
+}
+
+/* Set before initialize, which resets Runtime, so it lives outside it. */
+fs::path& pending_shipped_root() {
+    static fs::path value;
     return value;
 }
 
@@ -1697,14 +1707,11 @@ Validation validate(Runtime& runtime) {
     return result;
 }
 
-bool scan(Runtime& runtime, std::string* error) {
-    runtime.packages.clear();
-    const fs::path packages_root = runtime.root / "packages";
+/* Add every package under <root>/packages. The shipped root is scanned
+ * first, so a copy the player installed in root replaces it. */
+bool scan_packages(Runtime& runtime, const fs::path& packages_root, bool shipped,
+                   std::string* error) {
     std::error_code ec;
-    if (!ModPaths::create_directories(packages_root, ec)) {
-        set_error(error, "cannot create mods directory: " + ec.message());
-        return false;
-    }
     const auto package_dirs = ModPaths::entries(packages_root, ec);
     for (const fs::path& package_dir : package_dirs) {
         if (ec) break;
@@ -1728,6 +1735,7 @@ bool scan(Runtime& runtime, std::string* error) {
                 return false;
             }
             package.root = version_dir;
+            package.shipped = shipped;
             runtime.packages[package.id][package.version] = std::move(package);
         }
         if (ec) break;
@@ -1736,6 +1744,25 @@ bool scan(Runtime& runtime, std::string* error) {
         set_error(error, "cannot scan mods directory: " + ec.message());
         return false;
     }
+    return true;
+}
+
+bool scan(Runtime& runtime, std::string* error) {
+    runtime.packages.clear();
+    const fs::path packages_root = runtime.root / "packages";
+    std::error_code ec;
+    if (!ModPaths::create_directories(packages_root, ec)) {
+        set_error(error, "cannot create mods directory: " + ec.message());
+        return false;
+    }
+    if (!runtime.shipped_root.empty()) {
+        const fs::path shipped = runtime.shipped_root / "packages";
+        /* Absent is an empty catalog, as root's would be; never created. */
+        if (ModPaths::is_directory(shipped) &&
+            !scan_packages(runtime, shipped, true, error))
+            return false;
+    }
+    if (!scan_packages(runtime, packages_root, false, error)) return false;
     Package diagnostic;
     diagnostic.builtin_diagnostic = true;
     diagnostic.id = kCoveragePackage;
@@ -2448,6 +2475,16 @@ int provider_remove(void*, const char* package_id,
         state().error = "Disable this package's features before removing it.";
         return 0;
     }
+    {
+        const auto by_id = state().packages.find(package_id);
+        if (by_id != state().packages.end()) {
+            const auto by_ver = by_id->second.find(version);
+            if (by_ver != by_id->second.end() && by_ver->second.shipped) {
+                state().error = "This package ships with the game and cannot be removed.";
+                return 0;
+            }
+        }
+    }
     std::error_code ec;
     const fs::path path =
         state().root / "packages" / package_id / version;
@@ -2911,6 +2948,8 @@ bool mod_runtime_initialize(const fs::path& root,
     Runtime& runtime = state();
     runtime = {};
     runtime.root = root;
+    if (!pending_shipped_root().empty() && pending_shipped_root() != root)
+        runtime.shipped_root = pending_shipped_root();
     runtime.game_id = game_id;
     runtime.rom_sha256 = rom_sha256;
     if (game_id.empty() || !valid_sha256(rom_sha256)) {
@@ -3114,6 +3153,13 @@ extern "C" int snes_mod_runtime_initialize_c(
         game_id ? game_id : "",
         rom_sha256 ? rom_sha256 : "", &error) ? 1 : 0;
     SNES_MOD_C_END(0)
+}
+
+extern "C" void snes_mod_runtime_set_shipped_root_c(const char* shipped_root) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::pending_shipped_root() =
+        shipped_root && *shipped_root ? fs::u8path(shipped_root) : fs::path();
+    SNES_MOD_C_END()
 }
 
 extern "C" int snes_mod_runtime_commit_c(const char* rom_path) {
@@ -4120,6 +4166,143 @@ extern "C" int snes_mod_runtime_resource_path_c(const char* package_id,
         SNESRecomp::resource_path(runtime, *package, *feature, *resource);
     if (path.empty() || path.size() >= cap) return 0;
     std::snprintf(out, cap, "%s", path.c_str());
+    return 1;
+    SNES_MOD_C_END(0)
+}
+
+/* ---- in-game settings (see mod_runtime.h) -------------------------------- */
+namespace SNESRecomp {
+namespace {
+
+struct InGameFeature {
+    const Package* package = nullptr;
+    const Feature* feature = nullptr;
+};
+
+/* Selected packages in catalog order, without the packages a player never
+ * sees (the engine's own diagnostics). */
+std::vector<InGameFeature> in_game_features(Runtime& runtime) {
+    std::vector<InGameFeature> out;
+    for (const auto& [id, versions] : runtime.packages) {
+        (void)versions;
+        const Package* package = selected_package(runtime, id);
+        if (!package || package->builtin_diagnostic) continue;
+        for (const Feature& feature : package->features)
+            out.push_back({package, &feature});
+    }
+    return out;
+}
+
+void copy_out(char* dst, size_t cap, const std::string& src) {
+    if (dst && cap) std::snprintf(dst, cap, "%s", src.c_str());
+}
+
+}  // namespace
+}  // namespace SNESRecomp
+
+extern "C" int snes_mod_runtime_feature_count_c(void) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!runtime.initialized) return 0;
+    return (int)SNESRecomp::in_game_features(runtime).size();
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_feature_info_c(int index, SnesModFeatureInfo* out) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!out || index < 0 || !runtime.initialized) return 0;
+    const auto features = SNESRecomp::in_game_features(runtime);
+    if ((size_t)index >= features.size()) return 0;
+    const SNESRecomp::Package& package = *features[(size_t)index].package;
+    const SNESRecomp::Feature& feature = *features[(size_t)index].feature;
+    std::memset(out, 0, sizeof(*out));
+    SNESRecomp::copy_out(out->package_id, sizeof(out->package_id), package.id);
+    SNESRecomp::copy_out(out->package_name, sizeof(out->package_name),
+                         package.name.empty() ? package.id : package.name);
+    SNESRecomp::copy_out(out->feature_id, sizeof(out->feature_id), feature.id);
+    SNESRecomp::copy_out(out->name, sizeof(out->name),
+                         feature.name.empty() ? feature.id : feature.name);
+    SNESRecomp::copy_out(out->group, sizeof(out->group), feature.group);
+    SNESRecomp::copy_out(out->description, sizeof(out->description), feature.description);
+    out->enabled = SNESRecomp::feature_enabled(runtime, package, feature) ? 1 : 0;
+    out->option_count = (int)std::count_if(
+        package.options.begin(), package.options.end(),
+        [&](const SNESRecomp::Option& option) { return option.feature_id == feature.id; });
+    return 1;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_option_info_c(const char* package_id, const char* feature_id,
+                                              int index, SnesModOptionInfo* out) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!package_id || !feature_id || !out || index < 0 || !runtime.initialized) return 0;
+    const SNESRecomp::Package* package = SNESRecomp::selected_package(runtime, package_id);
+    const SNESRecomp::Feature* feature =
+        package ? SNESRecomp::find_feature(*package, feature_id) : nullptr;
+    if (!feature) return 0;
+    int n = 0;
+    for (const SNESRecomp::Option& option : package->options) {
+        if (option.feature_id != feature->id || n++ != index) continue;
+        std::memset(out, 0, sizeof(*out));
+        SNESRecomp::copy_out(out->id, sizeof(out->id), option.id);
+        SNESRecomp::copy_out(out->label, sizeof(out->label),
+                             option.label.empty() ? option.id : option.label);
+        SNESRecomp::copy_out(out->description, sizeof(out->description), option.description);
+        SNESRecomp::copy_out(out->value, sizeof(out->value),
+                             SNESRecomp::option_value(runtime, *package, *feature, option));
+        out->type = option.type == SNESRecomp::OptionType::Boolean ? SNES_MOD_OPTION_TYPE_BOOLEAN
+                  : option.type == SNESRecomp::OptionType::Choice ? SNES_MOD_OPTION_TYPE_CHOICE
+                                                                  : SNES_MOD_OPTION_TYPE_INTEGER;
+        out->min_value = option.min_value;
+        out->max_value = option.max_value;
+        out->step = option.step;
+        out->choice_count = (int)option.choices.size();
+        return 1;
+    }
+    return 0;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_option_choice_c(const char* package_id, const char* feature_id,
+                                                const char* option_id, int index,
+                                                char* value, uint32_t value_cap,
+                                                char* label, uint32_t label_cap) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!package_id || !feature_id || !option_id || index < 0 || !runtime.initialized) return 0;
+    const SNESRecomp::Package* package = SNESRecomp::selected_package(runtime, package_id);
+    const SNESRecomp::Option* option =
+        package ? SNESRecomp::find_option(*package, feature_id, option_id) : nullptr;
+    if (!option || (size_t)index >= option->choices.size()) return 0;
+    const SNESRecomp::Choice& choice = option->choices[(size_t)index];
+    SNESRecomp::copy_out(value, value_cap, choice.value);
+    SNESRecomp::copy_out(label, label_cap, choice.label.empty() ? choice.value : choice.label);
+    return 1;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_persist_feature_c(const char* package_id,
+                                                  const char* feature_id, int enabled,
+                                                  const char* option_id, const char* value) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!runtime.initialized || !package_id || !feature_id) return 0;
+    /* A lobby's plan is the match's, not the player's: never write it. */
+    if (runtime.temporary_selection) return 0;
+    if (enabled >= 0 &&
+        !SNESRecomp::provider_feature_enable(nullptr, package_id, feature_id, enabled))
+        return 0;
+    if (option_id && value &&
+        !SNESRecomp::provider_feature_set_option(nullptr, package_id, feature_id,
+                                                 option_id, value))
+        return 0;
+    std::string error;
+    if (!SNESRecomp::save_state(runtime, &error)) {
+        std::fprintf(stderr, "mods: could not save in-game change: %s\n", error.c_str());
+        return 0;
+    }
     return 1;
     SNES_MOD_C_END(0)
 }

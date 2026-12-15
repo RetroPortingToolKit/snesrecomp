@@ -239,6 +239,29 @@ def test_hle_override_without_static_demand_gets_dispatch_row(tmp_path):
     assert source.count("RecompReturn _r = HleRuntimeOnly(cpu);") == 4
 
 
+def test_hle_func_pcs_are_registered_for_interpreted_arrivals(tmp_path):
+    """The interpreter runs an hle_func on a jump, branch or fall-through
+    too, so the program registers every hle_func PC (docs/HLE_FUNC.md)."""
+    rom_path, cfg_dir, out_dir = _fixture(tmp_path, target_opcode=0xEA)
+    assert _run(rom_path, cfg_dir, out_dir).returncode == 0
+    assert not (out_dir / "hle_funcs_v2.c").exists()
+
+    (cfg_dir / "bank00.cfg").write_text(
+        "bank = 00\n"
+        "func I_RESET 8000 end:8004 entry_mx:1,1\n"
+        "hle_func 8050 HleLater\n"
+        "hle_func 8010 HleTarget\n",
+        encoding="utf-8")
+    result = _run(rom_path, cfg_dir, out_dir)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    table = (out_dir / "hle_funcs_v2.c").read_text(encoding="utf-8")
+    assert '#include "hle_func.h"' in table
+    assert "static const uint32_t k_hle_pcs[] = {0x008010u, 0x008050u};" in table
+    assert "SNES_PROGRAM_MODULE_CONSTRUCTOR(snes_hle_func_register_generated)" in table
+    assert "snes_hle_func_register_pcs(k_hle_pcs," in table
+
+
 def test_hle_override_without_static_demand_keeps_analysis(tmp_path):
     rom_path, cfg_dir, out_dir = _fixture(tmp_path, target_opcode=0xEA)
     rom = bytearray(rom_path.read_bytes())

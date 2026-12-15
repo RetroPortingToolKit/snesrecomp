@@ -19,6 +19,7 @@ from typing import Iterable, Mapping
 from snes65816 import vector_table_offset, rom_offset
 
 from .atomic_output import AtomicOutputDir, write_if_changed
+from .cfg_loader import is_wram_pc24
 from .codegen import (
     set_force_variant_at,
     set_emitted_names,
@@ -33,9 +34,11 @@ from .codegen import (
 from .decoder import (
     clear_decode_cache,
     set_active_inline_arg_map,
+    set_active_longjmp_slots,
     set_decode_cache_enabled,
 )
 from .emit_bank import BankEntry, emit_bank, _default_file_header
+from .idle_loops import emit_idle_loop_table
 from .link_closure import assert_closed
 from .program_analysis import NodeDisposition, ProgramManifest, VariantKey
 from .source_reads import Collector
@@ -69,6 +72,7 @@ _MODULE_GLOBAL_SYMBOLS = (
     "g_ram_routine_guard_count",
     "g_aot_resume_table",
     "g_aot_resume_count",
+    "g_idle_loops",
     "g_program_module",
     "snes_program_module_register_generated",
     "snes_program_sources_register_generated",
@@ -87,6 +91,25 @@ MODULE_NAMESPACE_HEADER = "module_namespace.h"
 MODULE_DESCRIPTOR_SOURCE = "module_v2.c"
 MOD_HOOK_SOURCE = "mod_hooks_v2.c"
 MOD_OPERAND_SOURCE = "mod_operands_v2.c"
+HLE_FUNC_SOURCE = "hle_funcs_v2.c"
+
+
+def emit_hle_func_table(pcs) -> str:
+    """Register the program's hle_func PCs, so the interpreter runs the
+    replacement on any arrival, not only calls (docs/HLE_FUNC.md)."""
+    values = ", ".join(f"0x{pc:06X}u" for pc in pcs)
+    return '\n'.join([
+        '/* Auto-generated hle_func PCs. Do NOT hand-edit. */',
+        '#include <stdlib.h>',
+        '#include "hle_func.h"',
+        '#include "program_module.h"',
+        f'static const uint32_t k_hle_pcs[] = {{{values}}};',
+        'SNES_PROGRAM_MODULE_CONSTRUCTOR(snes_hle_func_register_generated) {',
+        '  if (!snes_hle_func_register_pcs(k_hle_pcs,',
+        '          (unsigned)(sizeof(k_hle_pcs) / sizeof(k_hle_pcs[0])))) abort();',
+        '}',
+        '',
+    ])
 
 def emit_mod_operand_table(offsets) -> str:
     """Declare mod-owned immediates without exporting module-global symbols."""
@@ -193,6 +216,7 @@ def emit_module_descriptor(module_id: str, module_prefix: str | None,
         "extern const unsigned g_ram_routine_guard_count;",
         "extern const AotResumeEntry g_aot_resume_table[];",
         "extern const unsigned g_aot_resume_count;",
+        "extern const IdleLoopTable g_idle_loops;",
         "",
         "SnesProgramModule g_program_module;",
         "",
@@ -208,6 +232,7 @@ def emit_module_descriptor(module_id: str, module_prefix: str | None,
         "  g_program_module.guard_count = g_ram_routine_guard_count;",
         "  g_program_module.resumes = g_aot_resume_table;",
         "  g_program_module.resume_count = g_aot_resume_count;",
+        "  g_program_module.idle_loops = &g_idle_loops;",
         f"  g_program_module.rom_size = {rom_size}u;",
         "  {",
         "    static const uint8_t digest[32] = {",
@@ -831,7 +856,8 @@ def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
         "",
     ])
 
-    # RAM-routine guards: for a WRAM-resident AOT body ($7E/$7F), runtime
+    # RAM-routine guards: for a WRAM-resident AOT body ($7E/$7F or the low-RAM
+    # mirror, see cfg_loader.is_wram_pc24), runtime
     # dispatch is allowed ONLY when the live WRAM bytes still hash-match the
     # exact snapshot that was recompiled. Any mismatch -> the faithful
     # interpreter floor runs the real bytes (loud fallback). A RAM dispatch row
@@ -847,8 +873,7 @@ def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
     regions = sorted((rr.pc24, rr.pc24 + len(rr.data), rr.data)
                      for rr in ram_routines)
     guards = []
-    for pc24 in sorted(k for k in emitted_variants
-                       if ((k >> 16) & 0xFF) in (0x7E, 0x7F)):
+    for pc24 in sorted(k for k in emitted_variants if is_wram_pc24(k)):
         covering = next(((b, e, d) for (b, e, d) in regions if b <= pc24 < e),
                         None)
         if covering is None:
@@ -1028,6 +1053,11 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
         for bank, cfg in cfg_by_bank.items()
         for site in getattr(cfg, "mod_operand", ())
     })
+    hle_func_pcs = sorted({
+        ((bank & 0xFF) << 16) | (pc16 & 0xFFFF)
+        for bank, cfg in cfg_by_bank.items()
+        for pc16 in (getattr(cfg, "hle_func", None) or {})
+    }) if enable_hle else []
     live_offsets = {rom_offset(bank, site) for bank, cfg in cfg_by_bank.items()
                     for site in getattr(cfg, "live_operand", ())}
     if live_offsets.intersection(mod_operand_offsets):
@@ -1083,6 +1113,9 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
         set_valid_variants(emitted, authoritative=True)
         set_trampoline_returns(set())
         set_active_inline_arg_map(dict(inline_arg_map) or None)
+        set_active_longjmp_slots(
+            slot for cfg in cfg_by_bank.values()
+            for slot in getattr(cfg, 'longjmp_slots', ()))
         take_unresolved_call_targets()
         take_rejected_call_targets()
         take_trampoline_returns()
@@ -1206,6 +1239,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                                 if enable_hle and cfg is not None else None),
                 hle_func=(getattr(cfg, "hle_func", None)
                           if enable_hle and cfg is not None else None),
+                hle_func_max_master=(getattr(cfg, "hle_func_max_master", None)
+                                     if enable_hle and cfg is not None else None),
                 hle_dispatch=(getattr(cfg, "hle_dispatch", None)
                               if enable_hle and cfg is not None else None),
                 inline_arg_map=dict(inline_arg_map) or None,
@@ -1249,6 +1284,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
             planned.add(MOD_HOOK_SOURCE)
         if mod_operand_offsets:
             planned.add(MOD_OPERAND_SOURCE)
+        if hle_func_pcs:
+            planned.add(HLE_FUNC_SOURCE)
         if module_prefix:
             planned.add(MODULE_NAMESPACE_HEADER)
             # A prefixed module resolves `#include "funcs.h"` to ITS OWN
@@ -1276,12 +1313,15 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
             emit_dispatch_table(manifest, emitted, name_for_pc, inline_arg_map,
                                 ram_routines=_collect_ram_routines(parsed),
                                 module_prefix=module_prefix) +
-            emit_aot_resume_table(staging / name for name in planned_bank_outputs))
+            emit_aot_resume_table(staging / name for name in planned_bank_outputs) +
+            emit_idle_loop_table(rom[:rom_size]))
         if mod_hook_decls:
             write_if_changed(staging / MOD_HOOK_SOURCE,
                              emit_mod_hook_table(mod_hook_decls, module_prefix))
         if mod_operand_offsets:
             write_if_changed(staging / MOD_OPERAND_SOURCE, emit_mod_operand_table(mod_operand_offsets))
+        if hle_func_pcs:
+            write_if_changed(staging / HLE_FUNC_SOURCE, emit_hle_func_table(hle_func_pcs))
         write_if_changed(
             staging / "unresolved_stubs_v2.c",
             "/* Manifest-driven generation: unresolved execution remains LLE. */\n")

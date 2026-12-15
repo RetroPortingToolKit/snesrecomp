@@ -248,6 +248,7 @@ class Insn:
                   'dispatch_local_goto', 'dispatch_runtime',
                   'dispatch_pointer_match', 'dispatch_popped_call_frame',
                   'dispatch_stack_pointer', 'dispatch_hle_tail_entries',
+                  'dispatch_rts_pop', 'rts_push_targets', 'longjmp_restore',
                   'dispatch_forced_m',
                   'dispatch_forced_x', 'dispatch_consumed_stack_bytes',
                   'dispatch_configured_stack_bytes',
@@ -308,6 +309,15 @@ class Insn:
         # handler.
         self.dispatch_popped_call_frame = False
         self.dispatch_stack_pointer = False
+        # RTS proven to pop a word this function pushed (PEA <cont-1>, or a
+        # cfg `rtsstack` PHA): a value-matched local goto to popped+1, not a
+        # return. Peer: Insn::dispatch_rts_pop in recompiler-rs.
+        self.dispatch_rts_pop = False
+        # PHA at a cfg `rtsstack` site: the continuations it pushes (each
+        # pushed as target-1). Read by the pushed-word dataflow only.
+        self.rts_push_targets = ()
+        # TCS reloading S from a cfg `longjmp_slot` (an outer frame).
+        self.longjmp_restore = False
         # Local computed-goto targets that are hle_func/hle_spc_upload
         # boundaries: emitted as tail transfers to the HLE stub.
         self.dispatch_hle_tail_entries = frozenset()

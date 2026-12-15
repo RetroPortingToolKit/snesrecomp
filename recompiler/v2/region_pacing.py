@@ -15,12 +15,19 @@ _X = {"LDX", "LDY", "STX", "STY", "CPX", "CPY"}
 _RMW = {"ASL", "LSR", "ROL", "ROR", "INC", "DEC", "TSB", "TRB"}
 _DIRECT = {d.DP, d.DP_X, d.DP_Y, d.ABS, d.ABS_X, d.ABS_Y, d.LONG, d.LONG_X, d.STK}
 _SPECIAL = {"COP", "BRK", "RTI", "MVN", "MVP", "WAI", "STP", "PEI", "XCE"}
-_BUS_CALL = re.compile(r"\bcpu_(?:read|write)(8|16)\(")
+# A _carry word access is the same bus transfer; mmio_guard sends the only
+# input where it differs (a word at $FFFF) to the interpreter before it runs.
+_BUS_CALL = re.compile(r"\bcpu_(?:read|write)(8|16)(?:_carry)?\(")
 
 
 def data_bytes(insn):
     """Known architectural data bytes, or None for conservative fallback."""
     name, mode = insn.mnem, insn.mode
+    if name == "RTS" and getattr(insn, "dispatch_rts_pop", False):
+        # A pushed-continuation RTS goto (decoder _rts_continuation_targets)
+        # makes exactly a plain RTS's bus accesses: one two-byte stack pull.
+        # Its target is matched from that pulled value; no pointer is read.
+        return 2
     if name in _SPECIAL or getattr(insn, "dispatch_entries", None):
         return None
     if name in {"JSR", "JMP"} and mode not in {d.ABS, d.LONG}:
@@ -70,7 +77,7 @@ def plan(insn, lines, cpu_cycles, *, live_operand=False):
              for n in range(insn.length)]
     if internal:
         costs.append(str(internal * 6))
-    paced = re.sub(r"\bcpu_(read|write)(8|16)\(", r"cpu_\1\2_paced(", text)
+    paced = re.sub(r"\bcpu_(read|write)(8|16)(?:_carry)?\(", r"cpu_\1\2_paced(", text)
     # Dynamic DP/page/branch additions are native instruction time too. Credit
     # at its origin, never infer elapsed time around nested mixed-tier calls.
     paced = re.sub(r"cpu->master_cycles\s*\+=\s*([^;]+);",

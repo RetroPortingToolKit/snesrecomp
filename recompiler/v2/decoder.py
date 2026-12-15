@@ -44,7 +44,7 @@ if str(_RECOMPILER_DIR) not in sys.path:
 from snes65816 import (  # noqa: E402
     decode_insn, lorom_offset, rom_bank_mirror, is_materialized_rom_address, Insn,
     get_rom_mapping,
-    ABS, INDIR, INDIR_X, LONG, IMM,
+    ABS, INDIR, INDIR_X, LONG, IMM, DP, STK, STK_IY, is_rom_address,
 )
 
 
@@ -663,7 +663,9 @@ def _reject_unimplemented_pointer_mode(auth, site_pc24, insn, consumer):
     site's opcode cannot implement.
 
     The pointer modes are opcode-scoped: `rtsstack` is recognised only on a
-    PEI site (the PEI;RTS synthetic-frame idiom). Before this check, a
+    PEI site (the PEI;RTS synthetic-frame idiom) and on a PHA site, where it
+    names the continuations the PHA pushes (read by the pushed-word dataflow,
+    see _stack_state_dataflow). Before this check, a
     `rtsstack` directive on any other opcode was accepted by the cfg loader,
     silently dropped here, and then handled by the GENERIC indexed path --
     which selects a target with `_idx = cpu->X / entry_size`. That produces C
@@ -680,7 +682,8 @@ def _reject_unimplemented_pointer_mode(auth, site_pc24, insn, consumer):
         return
     raise ValueError(
         f"indirect_dispatch at ${site_pc24:06X}: `rtsstack` is implemented "
-        f"only for a PEI site (the PEI;RTS synthetic-frame idiom), but this "
+        f"only for a PEI site (the PEI;RTS synthetic-frame idiom) or a PHA "
+        f"site (pushed continuations), but this "
         f"site is {insn.mnem} (reached by the {consumer} handler). It would "
         f"otherwise be silently ignored and the site dispatched by INDEX on "
         f"{auth.get('idx_reg', 'X')}, which is not the intended selector. If "
@@ -1811,6 +1814,22 @@ def set_active_inline_arg_map(m: Optional[Dict[int, int]]) -> None:
     _ACTIVE_INLINE_ARG_MAP = m or None
 
 
+# Process-wide cfg `longjmp_slot` set (16-bit absolute slots that only hold a
+# stack pointer saved in an enclosing frame). program_emit installs it once per
+# run, like the inline-arg map. Peer: DecodeEnv::longjmp_slots in recompiler-rs.
+_ACTIVE_LONGJMP_SLOTS: frozenset = frozenset()
+
+
+def set_active_longjmp_slots(slots) -> None:
+    """Install the cfg `longjmp_slot` set. Clears the decode cache when it
+    changes, since a TCS reloading one of these slots decodes differently."""
+    global _ACTIVE_LONGJMP_SLOTS
+    new = frozenset(int(slot) & 0xFFFF for slot in (slots or ()))
+    if new != _ACTIVE_LONGJMP_SLOTS:
+        _ACTIVE_LONGJMP_SLOTS = new
+        clear_decode_cache()
+
+
 def set_decode_cache_enabled(enabled: bool) -> None:
     """Enable/disable decode_function memoization. Disabling clears."""
     global _DECODE_CACHE_ENABLED
@@ -2041,6 +2060,43 @@ def decode_function(rom: bytes, bank: int, start: int,
 
 
 def _decode_function_uncached(rom: bytes, bank: int, start: int,
+                              entry_m: int, entry_x: int,
+                              **kwargs) -> "FunctionDecodeGraph":
+    """Decode passes until the pushed-continuation RTS set is stable.
+
+    An RTS that pops a word this function pushed (PEA <cont-1> ... RTS, or a
+    cfg `rtsstack` PHA) is a local goto, not a return. Which RTSes do that is
+    a property of the decoded graph, so decode, solve the pushed words, and
+    decode again with those RTSes as gotos until the set is stable. A set that
+    keeps changing is abandoned: those RTSes stay returns and the variant
+    keeps its unproven-nonlocal-return dependency.
+    """
+    rts_gotos: Dict[DecodeKey, Tuple[int, ...]] = {}
+    rts_rounds = 0
+    rts_abandoned = False
+    while True:
+        graph = _decode_function_pass(rom, bank, start, entry_m, entry_x,
+                                      rts_gotos=dict(rts_gotos), **kwargs)
+        changed = False
+        if not rts_abandoned:
+            found = _rts_continuation_targets(graph)
+            if found != rts_gotos:
+                rts_rounds += 1
+                if rts_rounds > _RTS_GOTO_MAX_ROUNDS:
+                    rts_abandoned = True
+                    rts_gotos = {}
+                else:
+                    rts_gotos = found
+                changed = True
+        if not changed:
+            return graph
+
+
+# Re-decode rounds allowed for the pushed-continuation RTS set to settle.
+_RTS_GOTO_MAX_ROUNDS = 16
+
+
+def _decode_function_pass(rom: bytes, bank: int, start: int,
                     entry_m: int, entry_x: int,
                     *, end: Optional[int] = None,
                     max_insns: int = 12000,
@@ -2061,6 +2117,7 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                      live_operand_sites: Optional[set] = None,
                      mod_hook_sites: Optional[set] = None,
                      mod_hook_target_sites: Optional[set] = None,
+                     rts_gotos: Optional[Dict] = None,
                     ) -> FunctionDecodeGraph:
     """Decode a function starting at (bank, start) with entry (m, x) state.
 
@@ -2213,9 +2270,7 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                 and not getattr(graph, 'has_internal_stack_dispatch', False)
                 and not key.p_stack
                 and pc in sibling_entry_pcs
-                and not any(delta is not None and delta > 0 for delta in
-                            _return_stack_delta_states(graph, addr24(bank, pred_pc))
-                            .get(addr24(bank, pred_pc), ()))):
+                and not _pending_local_push(graph, addr24(bank, pred_pc))):
             boundary = ((bank << 16) | (pred_pc & 0xFFFF), key)
             if boundary not in graph.boundary_exits:
                 graph.boundary_exits.append(boundary)
@@ -2754,12 +2809,29 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
         # so emit_function replaces the literal push with a switch and
         # does not leak the synthetic return address onto the simulated
         # SNES stack.
+        # A TCS that reloads S from a cfg `longjmp_slot` (LDA abs slot;
+        # TCS) leaves for the enclosing frame that saved it, unless the
+        # dataflow proves this function saved it (_longjmp_restore_keys).
+        if (insn.mnem == 'TCS' and (key.m & 1) == 0 and pc >= 3
+                and _ACTIVE_LONGJMP_SLOTS):
+            try:
+                lda_off = lorom_offset(bank, pc - 3)
+            except AssertionError:
+                lda_off = None
+            if (lda_off is not None and lda_off + 3 <= len(rom)
+                    and rom[lda_off] == 0xAD):
+                slot = rom[lda_off + 1] | (rom[lda_off + 2] << 8)
+                insn.longjmp_restore = slot in _ACTIVE_LONGJMP_SLOTS
         if insn.mnem == 'PHA':
             site_pc24 = (bank << 16) | pc
             auth = (indirect_dispatch or {}).get(site_pc24)
-            if auth is not None:
-                _reject_unimplemented_pointer_mode(
-                    auth, site_pc24, insn, 'PHA RTS-stack')
+            if auth is not None and auth.get('rts_stack'):
+                # An `rtsstack` PHA is not a dispatcher: it only names the
+                # values it pushes (each a continuation minus one), which
+                # the pushed-word solver reads to turn the RTS that pops
+                # them into a local goto.
+                insn.rts_push_targets = tuple(auth.get('targets') or ())
+            elif auth is not None:
                 entries = _resolve_indirect_dispatch_targets(
                     rom, bank, insn, auth)
                 if entries is not None:
@@ -2786,6 +2858,29 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                         if s not in graph.insns:
                             worklist.append((s, sk, pc))
                     continue
+
+        # RTS that pops a word this function pushed (see
+        # _decode_function_uncached): a value-matched local goto to popped+1.
+        # Widths and the PHP stack carry over unchanged; the two popped bytes
+        # leave the local frame. Mirrors the RTS branch in decoder.rs.
+        if insn.mnem == 'RTS' and rts_gotos and key in rts_gotos:
+            targets = list(rts_gotos[key])
+            insn.dispatch_entries = targets
+            insn.dispatch_kind = 'short'
+            insn.dispatch_idx_reg = 'X'  # unused by value dispatch
+            insn.dispatch_table_bases = ()
+            insn.dispatch_terminal = True
+            insn.dispatch_local_goto = True
+            insn.dispatch_rts_pop = True
+            insn.dispatch_hle_tail_entries = _hle_local_goto_entries(targets)
+            insn.dispatch_forced_m = key.m & 1
+            insn.dispatch_forced_x = key.x & 1
+            succ = [DecodeKey(t, key.m, key.x, key.p_stack) for t in targets]
+            graph.insns[key] = DecodedInsn(key=key, insn=insn, successors=succ)
+            for s_key in succ:
+                if s_key not in graph.insns:
+                    worklist.append((s_key, 'dispatch', pc))
+            continue
 
         # Explicit PEI;RTS internal computed transfer. DKC2's decompressor
         # stores a return-address-minus-one in DP, PEI pushes it, and the next
@@ -3209,9 +3304,29 @@ def _lookup_exit_mx_mode_set(callee_exit_mx: Optional[Dict],
 
 def _return_stack_delta_states(
     graph: 'FunctionDecodeGraph',
-    after_pc: Optional[int] = None,
 ) -> Dict[int, Set[Optional[int]]]:
-    """Return local stack deltas reaching each RTS/RTL/RTI site.
+    """Return local stack deltas reaching each RTS/RTL/RTI site."""
+    return _stack_delta_dataflow(graph)[1]
+
+
+def _pending_local_push(graph: 'FunctionDecodeGraph', pc24: int) -> bool:
+    """True when the instruction at `pc24` hands its successor a positive
+    local stack delta. A sibling jump with outstanding local pushes still
+    belongs to this frame (issue #323): the sibling's pulls consume this
+    entry's pushes. Uses the exit solver's stack model. Peer:
+    pending_local_push in decoder.rs."""
+    out_states, _ = _stack_delta_dataflow(graph)
+    return any(state is not None and state > 0
+               for key, states in out_states.items()
+               if (key.pc & 0xFFFFFF) == pc24
+               for state in states)
+
+
+def _stack_delta_dataflow(
+    graph: 'FunctionDecodeGraph',
+) -> Tuple[Dict[DecodeKey, Set[Optional[int]]], Dict[int, Set[Optional[int]]]]:
+    """Per-key local stack deltas after each non-return instruction executes
+    (what its successors receive), and the deltas reaching each return.
 
     v2 represents architectural call frames separately, so ordinary
     JSR/JSL/RTS/RTL contribute zero here.  Explicit guest pushes and pulls do
@@ -3223,86 +3338,575 @@ def _return_stack_delta_states(
     ``None`` denotes an indeterminate height after TCS/TXS.  Deltas are
     clamped to keep malformed push loops finite while preserving realistic
     local frames.
-    """
-    restoring_tcs = _entry_stack_restore_tcs_keys(graph)
 
-    def local_delta(ins) -> Optional[int]:
-        mnem = ins.mnem
-        consumed = int(getattr(ins, 'dispatch_consumed_stack_bytes', 0) or 0)
-        if consumed:
-            return -consumed
-        if (mnem == 'PEI'
-                and getattr(ins, 'dispatch_stack_pointer', False)):
-            # The authorized PEI is fused with its immediately following RTS;
-            # the synthetic two-byte frame is consumed by that transfer.
-            return 0
-        if (mnem == 'PHA' and getattr(ins, 'dispatch_terminal', False)
-                and getattr(ins, 'dispatch_entries', None) is not None):
-            # PHA; SEP #$30; RTS is fused into the handler transfer. Its
-            # synthetic frame has been consumed before every successor.
-            return 0
-        if mnem in ('PEA', 'PEI', 'PER', 'PHD'):
-            return 2
-        if mnem in ('PHP', 'PHB', 'PHK'):
-            return 1
-        if mnem == 'PHA':
-            return 1 if (ins.m_flag & 1) else 2
-        if mnem in ('PHX', 'PHY'):
-            return 1 if (ins.x_flag & 1) else 2
-        if mnem == 'PLD':
-            return -2
-        if mnem in ('PLP', 'PLB'):
-            return -1
-        if mnem == 'PLA':
-            return -(1 if (ins.m_flag & 1) else 2)
-        if mnem in ('PLX', 'PLY'):
-            return -(1 if (ins.x_flag & 1) else 2)
-        if mnem in ('TCS', 'TXS'):
-            return None
+    A mid-function ``TSC; STA slot ... LDA slot; TCS`` puts S back where it
+    was saved, so the TCS sets the local height to the saved height. That
+    holds only when the dataflow proves a single saved height and that DB (or
+    D) is unchanged between save and restore; see _proven_stack_restores.
+    Mirrors stack_delta_dataflow in decoder.rs.
+    """
+    return _proven_stack_restores(graph)[1]
+
+
+def _local_stack_delta(ins) -> Optional[int]:
+    """Local guest-stack height change of one decoded instruction; ``None``
+    for an S rewrite the dataflow cannot follow (TCS/TXS)."""
+    mnem = ins.mnem
+    if getattr(ins, 'dispatch_rts_pop', False):
+        # The RTS goto pops the pushed continuation word.
+        return -2
+    consumed = int(getattr(ins, 'dispatch_consumed_stack_bytes', 0) or 0)
+    if consumed:
+        return -consumed
+    if (mnem == 'PEI'
+            and getattr(ins, 'dispatch_stack_pointer', False)):
+        # The authorized PEI is fused with its immediately following RTS;
+        # the synthetic two-byte frame is consumed by that transfer.
         return 0
+    if (mnem == 'PHA' and getattr(ins, 'dispatch_terminal', False)
+            and getattr(ins, 'dispatch_entries', None) is not None):
+        # PHA; SEP #$30; RTS is fused into the handler transfer. Its
+        # synthetic frame has been consumed before every successor.
+        return 0
+    if mnem in ('PEA', 'PEI', 'PER', 'PHD'):
+        return 2
+    if mnem in ('PHP', 'PHB', 'PHK'):
+        return 1
+    if mnem == 'PHA':
+        return 1 if (ins.m_flag & 1) else 2
+    if mnem in ('PHX', 'PHY'):
+        return 1 if (ins.x_flag & 1) else 2
+    if mnem == 'PLD':
+        return -2
+    if mnem in ('PLP', 'PLB'):
+        return -1
+    if mnem == 'PLA':
+        return -(1 if (ins.m_flag & 1) else 2)
+    if mnem in ('PLX', 'PLY'):
+        return -(1 if (ins.x_flag & 1) else 2)
+    if mnem in ('TCS', 'TXS'):
+        return None
+    return 0
+
+
+def _is_function_return(ins) -> bool:
+    """An architectural return from the function being summarized. An RTS
+    the decoder proved to pop this function's own pushed word is a local
+    goto."""
+    return (ins.mnem in ('RTS', 'RTL', 'RTI')
+            and not getattr(ins, 'dispatch_rts_pop', False))
+
+
+# Local height for S reloaded into an enclosing frame (a longjmp). It sits at
+# the clamp floor, so everything after it reads as an outer caller's frame:
+# its returns belong to that caller (_return_site_is_partial_nlr), exactly as
+# for any return that has already consumed caller bytes.
+_OUTER_FRAME_HEIGHT = -64
+
+
+def _single_height(states_by_key, key) -> Optional[int]:
+    states = states_by_key.get(key)
+    if not states or len(states) != 1:
+        return None
+    (only,) = tuple(states)
+    return only
+
+
+def _graph_predecessors(graph: 'FunctionDecodeGraph'
+                        ) -> Dict[DecodeKey, List[DecodeKey]]:
+    predecessors: Dict[DecodeKey, List[DecodeKey]] = defaultdict(list)
+    for key, di in graph.insns.items():
+        for succ in di.successors:
+            if succ in graph.insns:
+                predecessors[succ].append(key)
+    return predecessors
+
+
+@dataclass
+class _SavedStackRestore:
+    """A `TSC; STA slot ... LDA slot; TCS` candidate (FFMQ $00:BCEA/$00:BCFE
+    keeps S in $0105 across a call). Peer: SavedStackRestore in decoder.rs."""
+    tcs: DecodeKey
+    tsc: DecodeKey
+    # The save's STA.
+    store: DecodeKey
+    # Instructions strictly between the save's STA and the restore.
+    window: Set[DecodeKey]
+    # Absolute slot: DB must be proven back at its save value (PLB/MVN/MVP in
+    # the window). Direct-page slots refuse PLD/TCD outright.
+    db_must_hold: bool
+
+
+def _saved_stack_restore_candidates(graph: 'FunctionDecodeGraph'
+                                    ) -> List[_SavedStackRestore]:
+    """Candidate (TCS, TSC) pairs for a stack pointer saved to a scratch slot
+    and restored from it later in the same function. The entry-save form is
+    handled by _entry_stack_restore_tcs_keys. Nothing between the save and
+    the restore may write the slot or change the register its address
+    depends on (DB for absolute, D for direct page); calls are trusted to
+    leave it alone, as every call here is trusted to be stack-balanced. A
+    PLB/MVN/MVP in the window is recorded rather than refused:
+    _proven_stack_restores keeps the pair only if DB provably holds."""
+    if getattr(graph, 'mod_hook_barrier', False):
+        return []
+    predecessors = _graph_predecessors(graph)
+    # (mode, slot) -> (TSC key, STA key); a slot saved twice is ambiguous.
+    saves: Dict[Tuple[int, int], Optional[Tuple[DecodeKey, DecodeKey]]] = {}
+    for key, di in graph.insns.items():
+        if di.insn.mnem != 'TSC' or key == graph.entry:
+            continue
+        if len(di.successors) != 1:
+            continue
+        store_key = di.successors[0]
+        store = graph.insns.get(store_key)
+        if store is None:
+            continue
+        st = store.insn
+        if st.mnem != 'STA' or (st.m_flag & 1) or st.mode not in (ABS, DP):
+            continue
+        slot = (st.mode, st.operand & 0xFFFF)
+        if slot in saves:
+            saves[slot] = None
+        else:
+            saves[slot] = (key, store_key)
+
+    def reach(start: DecodeKey, forward: bool) -> Set[DecodeKey]:
+        seen = {start}
+        stack = [start]
+        while stack:
+            k = stack.pop()
+            if forward:
+                di = graph.insns.get(k)
+                nxt = list(di.successors) if di is not None else []
+            else:
+                nxt = predecessors.get(k, [])
+            for n in nxt:
+                if n in graph.insns and n not in seen:
+                    seen.add(n)
+                    stack.append(n)
+        return seen
+
+    writers = ('STA', 'STX', 'STY', 'STZ', 'INC', 'DEC', 'ASL', 'LSR',
+               'ROL', 'ROR', 'TRB', 'TSB')
+    out: List[_SavedStackRestore] = []
+    for key, di in graph.insns.items():
+        if di.insn.mnem != 'TCS':
+            continue
+        preds = predecessors.get(key, [])
+        if len(preds) != 1:
+            continue
+        load_key = preds[0]
+        load = graph.insns.get(load_key)
+        if load is None:
+            continue
+        ld = load.insn
+        if ld.mnem != 'LDA' or (ld.m_flag & 1):
+            continue
+        slot = (ld.mode, ld.operand & 0xFFFF)
+        saved = saves.get(slot)
+        if saved is None:
+            continue
+        tsc, store = saved
+        window = (reach(store, True) & reach(load_key, False)) - {store}
+        moves_db = False
+        stack_relative_store = False
+        clean = True
+        for wk in window:
+            wdi = graph.insns.get(wk)
+            if wdi is None:
+                continue
+            ins = wdi.insn
+            writes_slot = (ins.mnem in writers and ins.mode == slot[0]
+                           and (ins.operand & 0xFFFF) == slot[1])
+            if ins.mnem == 'STA' and ins.mode in (STK, STK_IY):
+                stack_relative_store = True
+            moves_base = False
+            if slot[0] == DP:
+                moves_base = ins.mnem in ('PLD', 'TCD')
+            elif ins.mnem in ('PLB', 'MVN', 'MVP'):
+                moves_db = True
+            if writes_slot or moves_base:
+                clean = False
+                break
+        # A stack-relative store could rewrite a byte a PHB pushed.
+        if clean and not (stack_relative_store and moves_db):
+            out.append(_SavedStackRestore(
+                tcs=key, tsc=tsc, store=store, window=window,
+                db_must_hold=moves_db))
+    return out
+
+
+_DB_AT_SAVE = 'at_save'
+_DB_UNKNOWN = 'unknown'
+
+
+def _db_holds_across_window(graph: 'FunctionDecodeGraph',
+                            c: _SavedStackRestore,
+                            out_states: Dict[DecodeKey, Set[Optional[int]]],
+                            adjusting_tcs: Dict[DecodeKey, int]) -> bool:
+    """Whether DB is provably the save's DB when the restore reads the slot.
+
+    Forward over the window from the save's STA: PHB records the current DB
+    at the byte it pushes, PLB takes back the byte it pops (unknown unless a
+    window PHB recorded it and nothing has pushed over it since), MVN/MVP
+    make DB unknown. Heights come from the stack dataflow; an instruction
+    with more than one height, or an unfollowable one, forgets every recorded
+    byte. Calls are trusted to leave DB alone, as the slot rule already
+    trusts them with the slot. Peer: db_holds_across_window in decoder.rs."""
+    def in_scope(k):
+        return k in c.window or k == c.tcs
+
+    store = graph.insns.get(c.store)
+    if store is None:
+        return False
+    in_states: Dict[DecodeKey, Tuple[str, Dict[int, str]]] = {}
+    worklist: List[DecodeKey] = []
+    for succ in store.successors:
+        if in_scope(succ):
+            in_states[succ] = (_DB_AT_SAVE, {})
+            worklist.append(succ)
+    while worklist:
+        key = worklist.pop()
+        if key == c.tcs:
+            continue
+        d = graph.insns.get(key)
+        if d is None:
+            continue
+        db, bytes_ = in_states[key]
+        bytes_ = dict(bytes_)
+        ins = d.insn
+        top = _single_height(out_states, key)
+        delta = adjusting_tcs.get(key)
+        if delta is None:
+            delta = _local_stack_delta(ins)
+        if top is not None and delta is not None:
+            if ins.mnem == 'PLB':
+                db = bytes_.get(top + 1, _DB_UNKNOWN)
+            bytes_ = {h: v for h, v in bytes_.items() if h <= top}
+            if delta > 0:
+                for h in range(top - delta + 1, top + 1):
+                    bytes_.pop(h, None)
+                if ins.mnem == 'PHB':
+                    bytes_[top] = db
+        else:
+            bytes_ = {}
+            if ins.mnem == 'PLB':
+                db = _DB_UNKNOWN
+        if ins.mnem in ('MVN', 'MVP'):
+            db = _DB_UNKNOWN
+        state = (db, bytes_)
+        for succ in d.successors:
+            if not in_scope(succ):
+                continue
+            existing = in_states.get(succ)
+            if existing is None:
+                in_states[succ] = (state[0], dict(state[1]))
+                worklist.append(succ)
+                continue
+            new_db = existing[0] if existing[0] == state[0] else _DB_UNKNOWN
+            new_bytes = {h: v for h, v in existing[1].items()
+                         if state[1].get(h) == v}
+            if (new_db, new_bytes) != existing:
+                in_states[succ] = (new_db, new_bytes)
+                worklist.append(succ)
+    final = in_states.get(c.tcs)
+    return final is not None and final[0] == _DB_AT_SAVE
+
+
+def _proven_stack_restores(graph: 'FunctionDecodeGraph'):
+    """The saved-stack restores (`TSC; STA slot ... LDA slot; TCS`) the
+    height dataflow proves, each with the local height it restores, and the
+    (out_heights, returns) dataflow solved under them.
+
+    A candidate is kept when the TSC sees exactly one height H and, for an
+    absolute slot whose window touches DB, DB is provably back at its save
+    value when the slot is read (_db_holds_across_window). Heights come from
+    the dataflow itself, so solve, check, and solve again until the kept set
+    is stable. Peer: proven_stack_restores in decoder.rs."""
+    candidates = _saved_stack_restore_candidates(graph)
+    restores: Dict[DecodeKey, int] = {}
+    adjusting_tcs = None
+    round_ = 0
+    while True:
+        result = _stack_delta_dataflow_with(graph, restores)
+        # A restore whose height keeps moving feeds back into its own save;
+        # give up on all of them rather than pick one.
+        if round_ > 8:
+            return {}, _stack_delta_dataflow_with(graph, {})
+        if not candidates:
+            return restores, result
+        if adjusting_tcs is None:
+            adjusting_tcs = _stack_adjust_tcs_deltas(graph)
+        nxt: Dict[DecodeKey, int] = {}
+        kept = []
+        for c in candidates:
+            saved = _single_height(result[0], c.tsc)
+            if saved is None:
+                continue
+            if (not c.db_must_hold
+                    or _db_holds_across_window(graph, c, result[0],
+                                               adjusting_tcs)):
+                nxt[c.tcs] = saved
+                kept.append(c)
+        candidates = kept
+        if nxt == restores:
+            return restores, result
+        restores = nxt
+        round_ += 1
+
+
+def _stack_delta_dataflow_with(graph: 'FunctionDecodeGraph',
+                               stack_restores: Dict[DecodeKey, int]):
+    out_heights, returns, _ = _stack_state_dataflow(graph, stack_restores)
+    return out_heights, returns
+
+
+def _longjmp_restore_keys(graph: 'FunctionDecodeGraph') -> Set[DecodeKey]:
+    """TCS keys that reload a cfg `longjmp_slot` (sole predecessor the LDA the
+    decoder stamped them for). A proven local save/restore of the same slot
+    takes precedence (_stack_state_dataflow consults it first)."""
+    stamped = [di for di in graph.insns.values()
+               if getattr(di.insn, 'longjmp_restore', False)]
+    if not stamped:
+        return set()
+    predecessors: Dict[DecodeKey, List] = defaultdict(list)
+    for di in graph.insns.values():
+        for succ in di.successors:
+            predecessors[succ].append(di)
+    out: Set[DecodeKey] = set()
+    for tcs in stamped:
+        lda_pc = ((tcs.insn.addr & 0xFFFFFF) - 3) & 0xFFFFFFFF
+        preds = predecessors.get(tcs.key, [])
+        if preds and all(p.insn.mnem == 'LDA' and p.insn.mode == ABS
+                         and (p.insn.addr & 0xFFFFFF) == lda_pc
+                         for p in preds):
+            out.add(tcs.key)
+    return out
+
+
+def _merge_pushed_words(into: Dict[int, Optional[frozenset]],
+                        from_: Dict[int, Optional[frozenset]]) -> bool:
+    changed = False
+    for h in set(into) | set(from_):
+        a = into.get(h)
+        b = from_.get(h)
+        if h in into and h in from_ and a is not None and b is not None:
+            merged = a | b
+        else:
+            merged = None
+        if h not in into or into[h] != merged:
+            into[h] = merged
+            changed = True
+    return changed
+
+
+def _stack_state_dataflow(graph: 'FunctionDecodeGraph',
+                          stack_restores: Dict[DecodeKey, int]):
+    """Local stack heights, and the words this function pushed and still
+    holds (a small value-set analysis over abstract stack locations:
+    Balakrishnan & Reps, "Analyzing Memory Accesses in x86 Executables",
+    CC 2004).
+
+    `PEA #imm` pushes {imm}; a cfg `rtsstack` PHA pushes its declared targets
+    minus one; any other two-byte push is unknown. Pulls and frame discards
+    drop the words above the new height; an unfollowable S rewrite drops
+    everything; `STA d,S` / `STA (d,S),Y` make every held word unknown. Calls
+    are trusted to be stack-balanced and to leave the caller's words alone,
+    as everywhere else in this decoder. An RTS already resolved as a local
+    goto routes each state only to the targets its popped word can select,
+    as the emitted switch does.
+
+    Returns (out_heights, returns, in_states): heights after each non-return
+    instruction, heights reaching each architectural return (by pc24), and
+    height -> {height_after_push: values-or-None} reaching each key.
+    Peer: stack_state_dataflow in decoder.rs."""
+    out_heights: Dict[DecodeKey, Set[Optional[int]]] = defaultdict(set)
+    returns: Dict[int, Set[Optional[int]]] = defaultdict(set)
+    in_states: Dict[DecodeKey, Dict[Optional[int], Dict[int, Optional[frozenset]]]] = {}
+    if graph.entry is None:
+        return {}, {}, {}
+    restoring_tcs = _entry_stack_restore_tcs_keys(graph)
+    adjusting_tcs = _stack_adjust_tcs_deltas(graph)
+    longjmps = _longjmp_restore_keys(graph)
 
     def clamp(value: int) -> int:
         return max(-64, min(64, int(value)))
 
-    in_states: Dict[DecodeKey, Set[Optional[int]]] = {graph.entry: {0}}
+    in_states[graph.entry] = {0: {}}
     worklist = [graph.entry]
-    returns: Dict[int, Set[Optional[int]]] = defaultdict(set)
     while worklist:
         key = worklist.pop()
         di = graph.insns.get(key)
         if di is None:
             continue
-        states = set(in_states.get(key, ()))
+        states = in_states.get(key)
         if not states:
             continue
+        states = {h: dict(w) for h, w in states.items()}
         ins = di.insn
-        if after_pc is None and ins.mnem in ('RTS', 'RTL', 'RTI'):
-            returns[ins.addr & 0xFFFFFF].update(states)
+        if _is_function_return(ins):
+            returns[ins.addr & 0xFFFFFF].update(states.keys())
             continue
-        delta = local_delta(ins)
-        next_states: Set[Optional[int]] = set()
-        if key in restoring_tcs:
-            # A source-verified TSC;STA scratch save at entry and matching
-            # LDA scratch;TCS restore makes the current dynamic stack value
-            # irrelevant: this instruction restores the exact entry S.
-            next_states.add(0)
+        delta = adjusting_tcs.get(key)
+        if delta is None:
+            delta = _local_stack_delta(ins)
+        if ins.mnem == 'PEA':
+            pushed_value = frozenset({ins.operand & 0xFFFF})
+        elif ins.mnem == 'PHA' and getattr(ins, 'rts_push_targets', ()):
+            pushed_value = frozenset(((t & 0xFFFF) - 1) & 0xFFFF
+                                     for t in ins.rts_push_targets)
         else:
-            for state in states:
-                if state is None or delta is None:
-                    next_states.add(None)
-                else:
-                    next_states.add(clamp(state + delta))
-        if after_pc == (ins.addr & 0xFFFFFF):
-            returns[ins.addr & 0xFFFFFF].update(next_states)
+            pushed_value = None
+        clobbers_stack = ins.mnem == 'STA' and ins.mode in (STK, STK_IY)
+        nxt = []
+        for height, words in states.items():
+            popped = None
+            if key in restoring_tcs:
+                # A source-verified TSC;STA scratch save at entry and the
+                # matching LDA scratch;TCS restore the exact entry S.
+                new_height, new_words = 0, {}
+            elif key in stack_restores:
+                saved = stack_restores[key]
+                new_words = {at: v for at, v in words.items() if at <= saved}
+                # Words between the saved height and here are discarded; a
+                # path that reached the restore below the saved height has
+                # lost what it would re-expose.
+                if height is None or height < saved:
+                    new_words = {}
+                new_height = saved
+            elif key in longjmps:
+                new_height, new_words = _OUTER_FRAME_HEIGHT, {}
+            elif height is not None and delta is not None:
+                if getattr(ins, 'dispatch_rts_pop', False):
+                    popped = words.get(height)
+                nh = clamp(height + delta)
+                new_words = {at: v for at, v in words.items() if at <= nh}
+                if delta == 2:
+                    new_words[nh] = pushed_value
+                new_height = nh
+            else:
+                new_height, new_words = None, {}
+            if clobbers_stack:
+                new_words = {at: None for at in new_words}
+            out_heights[key].add(new_height)
+            nxt.append((new_height, new_words, popped))
         for succ in di.successors:
             if succ not in graph.insns:
                 continue
-            old = in_states.get(succ, set())
-            merged = old | next_states
-            if merged != old:
-                in_states[succ] = merged
+            selector = ((succ.pc & 0xFFFF) - 1) & 0xFFFF
+            target = in_states.setdefault(succ, {})
+            changed = False
+            for height, words, popped in nxt:
+                if popped is not None and selector not in popped:
+                    continue
+                if height in target:
+                    changed |= _merge_pushed_words(target[height], words)
+                else:
+                    target[height] = dict(words)
+                    changed = True
+            if changed:
                 worklist.append(succ)
-    return dict(returns)
+    return dict(out_heights), dict(returns), in_states
+
+
+def _rts_continuation_targets(graph: 'FunctionDecodeGraph'
+                              ) -> Dict[DecodeKey, Tuple[int, ...]]:
+    """RTSes that pop a word this function pushed, with the local-goto
+    targets (popped value + 1, in the RTS's bank). An RTS qualifies only if
+    every height reaching it is at least 2 and the word on top is known on
+    every path. Codegen matches the popped value at run time and hands
+    anything unlisted to the interpreter. Peer: rts_continuation_targets in
+    decoder.rs."""
+    out: Dict[DecodeKey, Tuple[int, ...]] = {}
+    if getattr(graph, 'mod_hook_barrier', False):
+        return out
+    if not any(di.insn.mnem == 'RTS' for di in graph.insns.values()):
+        return out
+    stack_restores, _ = _proven_stack_restores(graph)
+    _, _, in_states = _stack_state_dataflow(graph, stack_restores)
+    for key, di in graph.insns.items():
+        if di.insn.mnem != 'RTS':
+            continue
+        states = in_states.get(key)
+        if not states:
+            continue
+        bank = (di.insn.addr >> 16) & 0xFF
+        targets: Set[int] = set()
+        resolved = True
+        for height, words in states.items():
+            if height is None or height < 2:
+                resolved = False
+                break
+            values = words.get(height)
+            if values is None:
+                resolved = False
+                break
+            for value in values:
+                t16 = (value + 1) & 0xFFFF
+                if not (0x8000 <= t16 <= 0xFFFF and is_rom_address(bank, t16)):
+                    resolved = False
+                    break
+                targets.add(addr24(bank, t16))
+            if not resolved:
+                break
+        if resolved:
+            out[key] = tuple(sorted(targets))
+    return out
+
+
+def _stack_adjust_tcs_deltas(
+    graph: 'FunctionDecodeGraph',
+) -> Dict[DecodeKey, int]:
+    """Prove the frame-discard idiom ``TSC; CLC; ADC #n; TCS``.
+
+    Also accepted: the CLC before the TSC, and the ``SEC; SBC #n`` allocation
+    form. The new S is the old S plus or minus a constant, so the local stack
+    delta moves by that constant instead of becoming indeterminate. FFMQ drops
+    pushed argument blocks this way before PLD/PLP/RTS. Every link must be
+    straight-line (one predecessor), so nothing changes S or A in the window.
+    Mirrors ``stack_adjust_tcs_deltas`` in recompiler-rs.
+    """
+    predecessors: Dict[DecodeKey, List[DecodeKey]] = defaultdict(list)
+    for key, di in graph.insns.items():
+        for succ in di.successors:
+            if succ in graph.insns:
+                predecessors[succ].append(key)
+
+    def sole_pred(key):
+        preds = predecessors.get(key, [])
+        return graph.insns.get(preds[0]) if len(preds) == 1 else None
+
+    adjustments: Dict[DecodeKey, int] = {}
+    for key, di in graph.insns.items():
+        if di.insn.mnem != 'TCS':
+            continue
+        arith = sole_pred(key)
+        if arith is None:
+            continue
+        op = arith.insn
+        if op.mnem == 'ADC':
+            carry, sign = 'CLC', -1
+        elif op.mnem == 'SBC':
+            carry, sign = 'SEC', 1
+        else:
+            continue
+        if op.mode != IMM or (op.m_flag & 1) or len(arith.successors) != 1:
+            continue
+        before = sole_pred(arith.key)
+        if before is None or len(before.successors) != 1:
+            continue
+        first = sole_pred(before.key)
+        if first is None or len(first.successors) != 1:
+            continue
+        if before.insn.mnem == carry:      # TSC; CLC; ADC #n; TCS
+            proven = first.insn.mnem == 'TSC'
+        elif before.insn.mnem == 'TSC':    # CLC; TSC; ADC #n; TCS
+            proven = first.insn.mnem == carry
+        else:
+            proven = False
+        if proven:
+            adjustments[key] = sign * (op.operand & 0xFFFF)
+    return adjustments
 
 
 def _entry_stack_restore_tcs_keys(
@@ -3420,7 +4024,7 @@ def _has_unproven_nonlocal_return(graph: 'FunctionDecodeGraph') -> bool:
     states_by_pc = _return_stack_delta_states(graph)
     for di in graph.insns.values():
         ins = di.insn
-        if ins.mnem not in ('RTS', 'RTL', 'RTI'):
+        if not _is_function_return(ins):
             continue
         frame = _return_frame_size(ins)
         for state in states_by_pc.get(ins.addr & 0xFFFFFF, ()):
@@ -3453,7 +4057,7 @@ def analyze_function_exit_mx_modes(graph: 'FunctionDecodeGraph',
 
     for di in graph.insns.values():
         ins = di.insn
-        if ins.mnem in ('RTS', 'RTL', 'RTI'):
+        if _is_function_return(ins):
             if _return_site_is_partial_nlr(graph, ins, return_states):
                 continue
             modes.add((ins.m_flag & 1, ins.x_flag & 1))
@@ -3539,7 +4143,7 @@ def function_exit_mx_equation(
 
     for di in graph.insns.values():
         ins = di.insn
-        if ins.mnem in ('RTS', 'RTL', 'RTI'):
+        if _is_function_return(ins):
             if _return_site_is_partial_nlr(graph, ins, return_states):
                 continue
             local_modes.add((ins.m_flag & 1, ins.x_flag & 1))
@@ -3635,7 +4239,7 @@ def analyze_function_exit_mx(graph: 'FunctionDecodeGraph',
 
     for di in graph.insns.values():
         ins = di.insn
-        if ins.mnem in ('RTS', 'RTL', 'RTI'):
+        if _is_function_return(ins):
             if _return_site_is_partial_nlr(graph, ins, return_states):
                 continue
             _accumulate(ins.m_flag & 1, ins.x_flag & 1)

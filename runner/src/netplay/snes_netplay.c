@@ -102,27 +102,38 @@ void snes_netplay_apply_env(SnesNetplayConfig *cfg)
 {
     const char *v;
     if (!cfg) return;
+    /* SNES_NETPLAY=1: enable netplay (any non-empty value not starting with 0). */
     v = getenv("SNES_NETPLAY");
     if (v && v[0] && v[0] != '0') cfg->enabled = 1;
+    /* SNES_NET_SLOT=<n>: this peer's lobby/wire seat, 0..slot count-1 (default 0). */
     v = getenv("SNES_NET_SLOT");
     if (v && v[0]) cfg->local_slot = (int)strtol(v, NULL, 10);
     v = getenv("SNES_NET_SLOTS");
     if (v && v[0]) cfg->slot_count = (int)strtol(v, NULL, 10);
+    /* SNES_NET_INPUT_PLAYER=0|1: which local controller (player 1 or 2 device) feeds this
+     * peer's seat; default -1 = auto. */
     v = getenv("SNES_NET_INPUT_PLAYER");
     if (v && v[0]) cfg->input_player = (int)strtol(v, NULL, 10);
+    /* SNES_NET_DELAY=<frames>: netplay input delay (default 2, clamped to 0..20). */
     v = getenv("SNES_NET_DELAY");
     if (v && v[0]) cfg->input_delay = (int)strtol(v, NULL, 10);
+    /* SNES_NET_SESSION_ID=<n>: netplay session id passed to the transport (default 1; 0 also
+     * means 1). */
     cfg->session_id = env_u("SNES_NET_SESSION_ID", cfg->session_id);
+    /* SNES_NET_BIND=<host:port>: local netplay bind address (default 0.0.0.0:7777). */
     v = getenv("SNES_NET_BIND");
     if (v && v[0]) {
         strncpy(cfg->bind_hostport, v, sizeof(cfg->bind_hostport) - 1);
         cfg->bind_hostport[sizeof(cfg->bind_hostport) - 1] = '\0';
     }
+    /* SNES_NET_PEER=<host:port>: remote peer address for LAN netplay (default
+     * 127.0.0.1:7778). */
     v = getenv("SNES_NET_PEER");
     if (v && v[0]) {
         strncpy(cfg->peer_hostport, v, sizeof(cfg->peer_hostport) - 1);
         cfg->peer_hostport[sizeof(cfg->peer_hostport) - 1] = '\0';
     }
+    /* SNES_RB_PREDICTION=<n>: rollback input-prediction cap in frames (clamped to 2..32; 0 = engine default); overrides the lobby value. */
     v = getenv("SNES_RB_PREDICTION");
     if (v && v[0]) cfg->input_prediction = (int)strtol(v, NULL, 10);
     v = getenv("SNES_NET_MODE");

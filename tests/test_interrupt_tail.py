@@ -18,6 +18,7 @@ def test_interrupt_tail_ownership(tmp_path, fixture):
     subprocess.run([
         cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1',
         '-DSNESRECOMP_TIER2_TEST=1', '-Irunner/src', '-Irunner/src/snes',
+        '-Iexternal/shared-cores/recomp-mod-core/include',
         f'tests/interp816/{fixture}', 'runner/src/snes/interp816.c',
         'runner/src/snes/interp_bridge.c', 'runner/src/snes/tier2_capture.c',
         'runner/src/sha256.c',

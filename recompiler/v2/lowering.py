@@ -414,7 +414,14 @@ def _h_jsl(insn, vf):
                  source_pc24=insn.addr & 0xFFFFFF)]
 
 
-def _h_rts(insn, vf): return [Return(long=False, source_pc24=insn.addr & 0xFFFFFF)]
+def _h_rts(insn, vf):
+    if getattr(insn, 'dispatch_rts_pop', False):
+        # An RTS proven to pop this function's own pushed continuation word
+        # is a local computed goto on that word, not a return (decoder
+        # _rts_continuation_targets). Lowered as an IndirectGoto so the
+        # return-shape passes (NLR, trampoline returns) never see it.
+        return [IndirectGoto(seg=SegRef(kind=SegKind.STACK, offset=1))]
+    return [Return(long=False, source_pc24=insn.addr & 0xFFFFFF)]
 def _h_rtl(insn, vf): return [Return(long=True,  source_pc24=insn.addr & 0xFFFFFF)]
 def _h_rti(insn, vf): return [Return(long=True,  interrupt=True, source_pc24=insn.addr & 0xFFFFFF)]
 

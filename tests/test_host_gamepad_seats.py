@@ -151,7 +151,7 @@ static int snesrecomp_get_run_ahead(void) { return g_config.run_ahead; }
 static void snes_rewind_set_defaults(int enabled,int depth,int interval) {}
 static void snes_rewind_shutdown(void) {}
 static void snes_rewind_configure(void) {}
-static void keybinds_init(const char *path) {}
+static void HostKeybindsInit(const char *path) {}
 static void ReassignGamepads(void) { ++reassigned; }
 '''
     functions = '\n'.join(_function(source, name) for name in
@@ -203,6 +203,7 @@ int main(void) {
 def test_saved_guid_routes_real_config_to_virtual_gamepad(tmp_path):
     """Exercise the actual INI parser and allocator, without a launcher window."""
     cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
+    # PKG_CONFIG: pkg-config executable used to find SDL3 flags; falls back to pkg-config on PATH.
     pkg = os.environ.get('PKG_CONFIG') or shutil.which('pkg-config')
     if not cc or not pkg:
         pytest.skip('C compiler and SDL3 development package required')

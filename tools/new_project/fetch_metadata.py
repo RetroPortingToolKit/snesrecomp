@@ -42,6 +42,7 @@ USER_AGENT = "snesrecomp-new-project/1.0"
 
 
 def cache_dir() -> Path:
+    # XDG_CACHE_HOME: base cache directory for the libretro-database cache (default: ~/.cache).
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "snesrecomp" / "libretro-database"
 

@@ -7,6 +7,9 @@
 #include <string.h>
 #include "../runner/src/common_rtl.c"
 
+/* The fork's timing horizon hears refresh-rule changes; not linked here. */
+void snes_refresh_rule_changed(void) {}
+
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "";
   if (!strcmp(mode, "default")) {

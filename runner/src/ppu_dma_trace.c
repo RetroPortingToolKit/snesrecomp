@@ -136,6 +136,7 @@ void ppudma_record_dma(int channel, int fromB, uint8_t aBank, uint16_t aAdr,
   if (!fromB) s_dma_this_frame++;
 
   static int log_init = 0, log_on = 0;
+  /* SNESRECOMP_DMA_LOG=<nonzero>: print every DMA transfer (frame, channel, direction, source, destination, size) to stderr. */
   if (!log_init) { log_on = env_int("SNESRECOMP_DMA_LOG"); log_init = 1; }
   if (log_on) {
     fprintf(stderr, "[dma] f%d ch%d %s src=%02X:%04X dst=$21%02X size=%u\n",
@@ -182,6 +183,7 @@ void ppudma_frame_snapshot(int frame) {
   s_ppu_widx++;
 
   static int hb_init = 0, hb_n = 0;
+  /* SNESRECOMP_PPU_HEARTBEAT=<n>: every n frames print a PPU/DMA status line to stderr; default 0 = off. */
   if (!hb_init) { hb_n = env_int("SNESRECOMP_PPU_HEARTBEAT"); hb_init = 1; }
   if (hb_n > 0 && (frame % hb_n) == 0) {
     fprintf(stderr,

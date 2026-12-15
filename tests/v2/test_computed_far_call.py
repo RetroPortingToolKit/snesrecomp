@@ -18,9 +18,12 @@ def test_direct_bounce_preserves_synthetic_call_continuation(tmp_path, far):
     if not compiler:
         pytest.skip("C compiler required")
     # Long: PHK/PEA creates a continuation, PHX/PHX/PLB/PHA builds
-    # the far target. Short: two PEAs create continuation and target.
+    # the far target. Short: PEA creates the continuation and PHA pushes the
+    # target from A. (A second PEA would make the target a compile-time
+    # constant, which the decoder proves into a local goto instead; see
+    # test_rts_continuation_goto.py.)
     body = (bytes.fromhex("4bf47f80dadaaba9009048e2206b") if far else
-            bytes.fromhex("f47f80f4009060"))
+            bytes.fromhex("f47f80a9009048" "60"))
     generated = emit_function(make_lorom_bank0({0x8000: body}), 0, 0x8000,
                               0, 1, end=0x8000 + len(body), func_name="ComputedCall")
     runtime = _RUNTIME.split("static int check(", 1)[0]

@@ -219,4 +219,66 @@ uint32_t WsShadowPresentWorldY(int layer, int screenX);
 uint32_t WsShadowScrollX(int layer);
 uint32_t WsShadowScrollY(int layer);
 
+/* Margin audit (opt-in): judge the margins against the game's own picture.
+ * Hardware has no margins, so nothing else can say whether a margin tile was
+ * right. But when the camera moves, a world cell that was in a margin later
+ * scrolls into the native view, where the game draws it itself. The audit
+ * logs every tilemap entry it supplies to a margin (layer, world tile,
+ * entry, source) and, when that world tile is later drawn natively, compares
+ * the logged entry with the game's own VRAM entry there. A mismatch is a
+ * margin that showed something the game never drew at that place: a wrong
+ * or stale tile, another layer or room, the wrapped far side of the map.
+ * Tilemap entries, not pixels: sprites, CHR animation, fades and colour math
+ * cannot cause a mismatch.
+ *
+ * Rules, so a mismatch means something:
+ *  - Only margin tiles the engine resolved are logged (provider Exact,
+ *    history, periodic fold, blank tile, raw map wrap). A provider's
+ *    Override and MarginOverride results are deliberate substitutions and
+ *    are never judged: return those for cells a title fills on purpose.
+ *  - A native observation counts only well inside the view (8 px in from
+ *    either edge), where a column upload cannot be in flight, and only
+ *    once the game has shown the same entry there on two consecutive
+ *    frames (a cell mid-stream can hold a stale tile for a frame). A cell
+ *    seen natively on one frame only is never judged.
+ *  - Prediction and observation must lie in one unbroken run of widened
+ *    frames of that layer (a frame without WsShadowFrame for it, or with
+ *    the layer inactive, or mosaic larger than 1 on that layer at
+ *    WsShadowFrame, ends the run), on different frames, at most the
+ *    window apart. Each prediction is judged once.
+ *  - retainHistory and VRAM-filter layers are not audited (no world key).
+ *  - Detached lines (PpuDrawDetachedLine) are not told apart: audit with
+ *    titles' detached extra rows (e.g. a zoomed-out view) turned off.
+ *
+ * SNESRECOMP_WS_AUDIT=1 turns it on (read at the first WsShadowFrame);
+ * SNESRECOMP_WS_AUDIT_WINDOW=<frames> (default 120) bounds the age;
+ * SNESRECOMP_WS_AUDIT_LOG=<n> (default 200) caps the per-mismatch lines
+ * ("[ws_audit] mismatch ..." on stderr). A summary per layer is printed at
+ * exit. Presentation-only: never changes a drawn pixel. */
+typedef enum WsShadowAuditSource {
+  kWsAuditExact, kWsAuditHistory, kWsAuditFold, kWsAuditBlank,
+  kWsAuditRaw, kWsAuditSources
+} WsShadowAuditSource;
+typedef struct WsShadowAuditStat {
+  uint64_t predictions;  /* margin tiles logged */
+  uint64_t checks;       /* predictions later seen natively and judged */
+  uint64_t mismatches;
+  uint64_t checksBySource[kWsAuditSources];
+  uint64_t mismatchesBySource[kWsAuditSources];
+} WsShadowAuditStat;
+/* For hosts and tests: on/off and window without the environment.
+ * window <= 0 keeps the current window. Clears the log and the stats. */
+void WsShadowAuditEnable(bool on, int window);
+void WsShadowGetAuditStats(int layer, WsShadowAuditStat *out);
+/* End the current run of every layer now: nothing seen later is judged
+ * against predictions made before. Call on a room or map change, where
+ * world keys are reused by a different place. */
+void WsShadowAuditBreak(void);
+/* Judge native cells only on screen lines [first, end) of the layer (line =
+ * the wrapped line through the frame's WsShadowSetScroll Y); end 0 = all.
+ * For rows the game leaves unstreamed under a HUD or window. Margin
+ * predictions are still logged on every line. Sticky; cleared by
+ * WsShadowAuditEnable, not by WsShadowReset. */
+void WsShadowAuditSetJudgedRows(int layer, int first, int end);
+
 #endif

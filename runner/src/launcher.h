@@ -22,7 +22,8 @@ extern "C" {
  * Linux and other Unix-like hosts try zenity, kdialog, qarma, then osascript.
  * A positional ROM is made absolute before it is cached. Explicit positional
  * overrides warn and continue on a verification mismatch; cached and picked
- * ROMs re-prompt until they pass.
+ * ROMs re-prompt until they pass. A positional ROM that cannot be opened at
+ * all fails (returns 0) without being cached and without a picker.
  *
  * A 512-byte SMC copier header is detected by file size and excluded from all
  * verification hashes.
@@ -72,6 +73,15 @@ int snesrecomp_launcher_resolve_rom_sha256_multi(int argc, char **argv,
                                                  char *out_path, size_t max_len,
                                                  const uint8_t (*hashes)[32],
                                                  size_t n_hashes);
+
+/*
+ * Whether the resolvers above may open a dialog (default: yes). A host that
+ * knows no one is present -- a dummy SDL video driver, a capture run --
+ * passes 0: the native file picker and the wrong-ROM message box are then
+ * skipped, and a launch with no usable ROM fails with a message on stderr
+ * instead of waiting forever for a click.
+ */
+void snesrecomp_launcher_set_interactive(int interactive);
 
 #ifdef __cplusplus
 }

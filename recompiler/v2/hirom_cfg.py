@@ -46,7 +46,7 @@ def expand_hirom_cfgs(parsed):
                     if value not in getattr(dst, name):
                         getattr(dst, name).append(value)
             for name in ('authority_insns', 'hle_spc_upload', 'hle_func',
-                         'hle_dispatch', 'entry_hook', 'mod_hook',
+                         'hle_func_max_master', 'hle_dispatch', 'entry_hook', 'mod_hook',
                          'mod_hook_target'):
                 for pc, value in getattr(cfg, name).items():
                     if aliases(pc):

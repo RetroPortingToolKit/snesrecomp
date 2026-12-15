@@ -13,6 +13,7 @@
 #include "util.h"
 #include "config.h"
 #include "sdl_compat.h"
+#include "shader_warmup.h"
 #include <stdio.h>
 #include <assert.h>
 #include <string.h>
@@ -225,8 +226,8 @@ void GlslShader_ReadShaderFile(GlslShader *gs, const char *filename, ByteArray *
 static bool GlslPass_Compile(GlslPass *p, uint type, const uint8 *data, size_t size) {
   static const char kVertexPrefix[] =   "#define VERTEX\n#define PARAMETER_UNIFORM\n";
   static const char kFragmentPrefix[] = "#define FRAGMENT\n#define PARAMETER_UNIFORM\n";
-  const GLchar *strings[3];
-  GLint lengths[3];
+  const GLchar *strings[4];
+  GLint lengths[4];
   char buffer[256];
   GLint compile_status = 0;
   size_t skip = 0;
@@ -241,10 +242,12 @@ static bool GlslPass_Compile(GlslPass *p, uint type, const uint8 *data, size_t s
   }
   strings[1] = (type == GL_VERTEX_SHADER) ? (char*)kVertexPrefix : kFragmentPrefix;
   lengths[1] = (type == GL_VERTEX_SHADER) ? sizeof(kVertexPrefix) - 1 : sizeof(kFragmentPrefix) - 1;
-  strings[2] = (GLchar *)data + skip;
-  lengths[2] = (int)(size - skip);
+  strings[2] = SnesShaderCacheBust();
+  lengths[2] = (int)strlen(strings[2]);
+  strings[3] = (GLchar *)data + skip;
+  lengths[3] = (int)(size - skip);
   uint shader = glCreateShader(type);
-  glShaderSource(shader, 3, strings, lengths);
+  glShaderSource(shader, 4, strings, lengths);
   glCompileShader(shader);
   glGetShaderiv(shader, GL_COMPILE_STATUS, &compile_status);
   buffer[0] = 0;
@@ -434,6 +437,7 @@ GlslShader *GlslShader_CreateFromFile(const char *filename) {
     0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f,
     0.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f
   };
+  glGenVertexArrays(1, &gs->gl_vao);
   glGenBuffers(1, &gs->gl_vbo);
   glBindBuffer(GL_ARRAY_BUFFER, gs->gl_vbo);
   glBufferData(GL_ARRAY_BUFFER, sizeof(kTexCoords), kTexCoords, GL_STATIC_DRAW);
@@ -475,6 +479,7 @@ void GlslShader_Destroy(GlslShader *gs) {
   for (int i = 0; i < 8; i++)
     glDeleteTextures(1, &gs->prev_frame[i].gl_texture);
   glDeleteBuffers(1, &gs->gl_vbo);
+  glDeleteVertexArrays(1, &gs->gl_vao);
   free(gs);
 }
 
@@ -558,13 +563,15 @@ static void GlslShader_SetShaderVars(GlslShader *gs, RenderCtx *ctx, int pass) {
   glActiveTexture(GL_TEXTURE0);
 }
 
-void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height) {
+static void GlslShader_DrawPasses(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height) {
   gs->pass[0].gl_texture = tex->gl_texture;
   gs->pass[0].width = tex->width;
   gs->pass[0].height = tex->height;
 
-  GLint previous_framebuffer;
+  GLint previous_framebuffer, previous_vao;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_framebuffer);
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previous_vao);
+  glBindVertexArray(gs->gl_vao);
   glBindBuffer(GL_ARRAY_BUFFER, gs->gl_vbo);
 
   for (int pass = 1; pass <= gs->n_pass; pass++) {
@@ -632,6 +639,11 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
   glUseProgram(0);
   glBindTexture(GL_TEXTURE_2D, 0);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
+  glBindVertexArray((GLuint)previous_vao);
+}
+
+void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height) {
+  GlslShader_DrawPasses(gs, tex, viewport_x, viewport_y, viewport_width, viewport_height);
 
   // Store the input frame in the prev array, and extract the next one.
   if (gs->max_prev_frame != 0) {
@@ -649,3 +661,23 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
 
   gs->frame_count++;
 }
+
+/* Every pass drawn once, at the real viewport size, from a scratch input into
+ * the bound framebuffer: the driver finishes any compile it deferred to first
+ * use, and the pass targets get their storage. Frame history and FrameCount
+ * are untouched, so the first real frame renders exactly as without this. The
+ * caller clears whatever this leaves in the framebuffer. */
+void GlslShader_Warm(GlslShader *gs, int viewport_width, int viewport_height) {
+  if (!gs || viewport_width <= 0 || viewport_height <= 0) return;
+  GLuint scratch = 0;
+  glGenTextures(1, &scratch);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, scratch);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 224, 0, GL_BGRA,
+               GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
+  GlTextureWithSize input = { scratch, 256, 224 };
+  GlslShader_DrawPasses(gs, &input, 0, 0, viewport_width, viewport_height);
+  glDeleteTextures(1, &scratch);
+}
+
+int GlslShader_PassCount(const GlslShader *gs) { return gs ? gs->n_pass : 0; }

@@ -12,6 +12,9 @@
 enum {
   kSnesDesktopMaxViewWidth = 1024,
   kSnesDesktopMaxFrameWidth = 2 * kSnesDesktopMaxViewWidth,
+  /* Frames may be taller than 240 lines when a title zooms its field out
+   * (FFMQ: 224 x 1.5 = 336); the PPU itself still draws at most 240. */
+  kSnesDesktopMaxFrameHeight = 360,
 };
 
 /* Preserve each pane's native pixel proportions while widening its field.

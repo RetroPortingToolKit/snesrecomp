@@ -242,6 +242,11 @@ uint64_t interp816_domain_cycles(Interp816Domain domain) {
 uint64_t interp816_domain_insns(Interp816Domain domain) {
   return (unsigned)domain < INTERP816_DOMAIN_COUNT ? s_domain_insns[domain] : 0;
 }
+void interp816_domain_set(Interp816Domain domain, uint64_t cycles, uint64_t insns) {
+  if ((unsigned)domain >= INTERP816_DOMAIN_COUNT) return;
+  s_domain_cycles[domain] = cycles;
+  s_domain_insns[domain] = insns;
+}
 
 /* ── Always-on interpreted-execution map, by 256-byte guest page ───────────
  *
@@ -1512,9 +1517,13 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x40: { // rti imp
       interp816_setFlags(cpu, interp816_pullByte(cpu));
-      cpu->cyclesUsed++; // native mode: 1 extra cycle
       cpu->pc = interp816_pullWord(cpu);
-      cpu->k = interp816_pullByte(cpu);
+      /* Only native mode stacks PB: emulation RTI pulls P, PCL, PCH and
+       * takes 6 cycles (W65C816S datasheet; bsnes). */
+      if(!cpu->e) {
+        cpu->cyclesUsed++; // native mode: 1 extra cycle
+        cpu->k = interp816_pullByte(cpu);
+      }
       break;
     }
     case 0x41: { // eor idx

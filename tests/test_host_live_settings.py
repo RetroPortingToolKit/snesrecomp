@@ -134,7 +134,7 @@ def test_new_commands_preserve_existing_defaults_and_can_be_named(tmp_path):
 int main(void) {
   assert(kKeys_SaveStateMenu == 77 && kKeys_Rewind == 78 && kKeys_ControlsP3 == 81);
   assert(kDefaultKbdControls[kKeys_SaveStateMenu] == SDLK_F11);
-  assert(kDefaultKbdControls[kKeys_Rewind] == SDLK_F12);
+  assert(kDefaultKbdControls[kKeys_Rewind] == SDLK_BACKSPACE);
   assert(!kDefaultKbdControls[kKeys_ToggleVSync]);
   assert(!kDefaultKbdControls[kKeys_ToggleFrameBlend]);
   assert(!kDefaultKbdControls[kKeys_ToggleRunAhead]);

@@ -232,7 +232,13 @@ def test_recursive_unknown_exit_component_converges_to_lle():
     assert len(manifest.nodes) == 2
     assert all(node.disposition == NodeDisposition.LLE_ONLY
                for node in manifest.nodes.values())
-    assert all("unproven_callee_exit" in node.reasons
+    # Neither routine has a base case: A returns only after B returns and B
+    # only after A. The least solution of the exit equations (what a
+    # tabulation solver discovers, Reps/Horwitz/Sagiv POPL'95) is the empty
+    # set, so each call is proven never to return. That leaves each body
+    # with a call that has no decoded continuation, which still keeps both
+    # variants on the interpreter.
+    assert all("truncated_call_continuation" in node.reasons
                for node in manifest.nodes.values())
 
 
