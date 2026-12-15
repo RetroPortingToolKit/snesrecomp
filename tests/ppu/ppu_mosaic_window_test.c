@@ -70,6 +70,8 @@ int main(void) {
     PpuSetExtraSpaceCentered(p, extra);
     p->mosaic = (uint8_t)(((size - 1) << 4) | (1u << layer));
     for (int i = 0; i < 256; ++i) p->mosaicModulo[i] = (uint8_t)(i - i % size);
+    /* Line 1 starts a fresh vertical block: source row 1. */
+    p->mosaicVoffset = 0;
     p->screenWindowed[sub] = (uint8_t)(1u << layer);
     p->windowsel = (uint32_t)(2 + invert) << (layer * 4);
     p->window1left = (uint8_t)windows[window][0];
