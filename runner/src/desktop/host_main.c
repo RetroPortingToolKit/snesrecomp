@@ -3194,6 +3194,9 @@ static void FillAudioBuffer(Uint8 *stream, int len) {
     host_report_breadcrumb("first audio callback (len=%d)", len);
   const int frames = len / (int)(2 * sizeof(int16));
   int16 *samples = (int16 *)stream;
+  /* Devices ask in whole stereo frames; silence any partial tail. */
+  SDL_memset(stream + (size_t)frames * 2 * sizeof(int16), 0,
+             (size_t)len - (size_t)frames * 2 * sizeof(int16));
   RtlRenderAudio(samples, frames, 2);
   const int volume = g_sdl_audio_mixer_volume;
   if (volume < SNESRECOMP_SDL_MIX_MAXVOLUME) {
