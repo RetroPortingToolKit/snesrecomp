@@ -3449,8 +3449,10 @@ static RecompReviewServer *g_standard_review;
 static unsigned *g_review_frame;
 static bool *g_review_running;
 static int g_review_pending, g_review_presented, g_review_ready;
+static bool g_review_refresh;
 static const char *g_review_scene="none", *g_review_completion="cold_start";
 static void StandardReviewPresented(void) {
+  if (g_review_refresh) return;
   g_review_presented=1;
   if(g_review_pending){g_review_pending=0;g_review_scene=g_review_completion;g_review_ready=strcmp(g_review_scene,"failed")!=0;}
 }
@@ -3460,10 +3462,28 @@ static bool StandardReviewPrepare(void *unused,const char *key,const char *mode,
   if(g_netplay_session){snprintf(error,size,"Scene preparation is unavailable in netplay");return false;}
   char state[32768];int found=recomp_review_json_string(args,"state",state,sizeof state);
   if(found<0||(found&&!state[0])){snprintf(error,size,"Invalid state path");return false;}
+  uint64_t refresh = 0, cold_restart = 0;
+  if (recomp_review_json_uint64(args, "refresh", &refresh) < 0 || refresh > 1 ||
+      recomp_review_json_uint64(args, "cold_restart", &cold_restart) < 0 || cold_restart > 1 ||
+      (!found && (refresh || cold_restart))) {
+    snprintf(error, size, "Expected a state path and optional 0 or 1 for refresh and cold_restart");
+    return false;
+  }
+  if (cold_restart) {
+    char relaunch[8];
+    int result = recomp_review_environment("RECOMP_REVIEW_RELAUNCH", relaunch, sizeof relaunch);
+    if (result < 0) { snprintf(error, size, "Invalid review relaunch flag"); return false; }
+    if (result && !strcmp(relaunch, "1")) found = 0;
+  }
   g_paused=true;g_review_pending=1;g_review_ready=0;g_review_presented=0;g_review_scene="pending";
+  g_review_refresh = false;
   g_review_completion="cold_start";
   if(found){
-    if(RtlLoadSnapshot(state)){GameReset();g_review_completion="restored";}
+    if(RtlLoadSnapshot(state)){
+      GameReset();
+      g_review_completion="restored";
+      g_review_refresh = refresh != 0;
+    }
     else{g_review_completion="failed";fprintf(stderr,"[review] Native snapshot restore refused\n");}
   }
   return true;
@@ -5670,6 +5690,9 @@ error_reading:;
 #if SNESRECOMP_STANDARD_REVIEW
     recomp_review_poll(g_standard_review);
     if(!running){exit_reason="standard review quit";break;}
+    const bool prepare_frame = g_review_refresh;
+#else
+    const bool prepare_frame = false;
 #endif
     if (!g_netplay_session) {
       int control = debug_server_consume_runtime_control();
@@ -5864,7 +5887,7 @@ error_reading:;
       SDL_Delay(16);
       continue;
     }
-    if (g_paused && !g_savestate_menu_hotkey && !g_state_menu_pad_hotkey && !g_rewind_hotkey &&
+    if (g_paused && !prepare_frame && !g_savestate_menu_hotkey && !g_state_menu_pad_hotkey && !g_rewind_hotkey &&
         !g_open_launcher_hotkey) {
       g_present_alpha = 1;
       DrawPpuFrameWithPerf();
@@ -5993,7 +6016,7 @@ error_reading:;
     /* Pacing. A title that decouples presentation (presentation_hz hook)
      * gets re-presented between simulated frames from the captured field;
      * everyone else presents once per simulated frame. */
-    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !capture_mode;
+    bool paced_realtime = !prepare_frame && !g_turbo && !g_config.disable_frame_delay && !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {
@@ -6157,14 +6180,16 @@ error_reading:;
       GameReset();
       continue;   /* guest was frozen: no frame to run or present */
     }
-    if (g_paused) continue;
+    if (g_paused && !prepare_frame) continue;
     /* The script ticks HERE, after every path that can leave this iteration
      * without running a frame. Ticked above the overlay checks, an
      * iteration that opened a panel consumed a script frame the guest never
      * saw, and every later scripted press landed a frame early. */
-    inputs |= SnesInputPackSeat(PollTitleActions(), 0);
-    inputs |= TickScript();
-    inputs |= HeadlessCapture_InputWord(frameCtr + 1);
+    if (!prepare_frame) {
+      inputs |= SnesInputPackSeat(PollTitleActions(), 0);
+      inputs |= TickScript();
+      inputs |= HeadlessCapture_InputWord(frameCtr + 1);
+    }
     SyncPresentationVSync(capture_mode, &last_turbo, &last_turbo_present,
         &last_vsync_interval, &next_vsync_check);
     if (g_script_quit) {
@@ -6180,7 +6205,14 @@ error_reading:;
     BeginFrameTiming(frameCtr + 1, false);
     HostProfileToken profile_start = ProfileStart();
     double guest_start = MonotonicSeconds();
-    PushExtraSeats(frameCtr + 1);
+    /* A snapshot may omit presentation caches. Produce one real field
+     * while still paused, without consuming the reviewer's controls. */
+    if (prepare_frame) {
+      inputs = 0;
+      for (int seat = 0; seat < kSnesHostPadSeats; ++seat) RtlSetPadState(seat, 0);
+    } else {
+      PushExtraSeats(frameCtr + 1);
+    }
     if (game->before_run_frame) game->before_run_frame();
     g_audio_producer_active = paced_realtime && g_audio_device != 0;
     /* Run-ahead owns the whole frame when it is on: it advances the guest
@@ -6192,13 +6224,13 @@ error_reading:;
     bool runahead_captured = false;
     {
       const uint32 word = lua_bridge_frame_start(inputs | GetActiveControllers() | debug_server_get_controller_active_mask());
-      if (g_turbo || !snes_runahead_run_frame(word))
+      if (prepare_frame || g_turbo || !snes_runahead_run_frame(word))
         RtlRunFrame(word);
       else
         runahead_captured = true;   /* it rasterised the speculated frame */
     }
     lua_bridge_frame_end();
-    ApplyScriptForcePokes();
+    if (!prepare_frame) ApplyScriptForcePokes();
     snes_osd_note_frame();
     ProfileEnd(kProfileGuest, profile_start);
     frameCtr++;
@@ -6239,7 +6271,7 @@ error_reading:;
       host_report_breadcrumb("first frame simulated");
     else if (frameCtr % 3600 == 0)   /* ~once a minute at 60 fps */
       host_report_breadcrumb("heartbeat: frame=%u", frameCtr);
-    if (g_turbo) {
+    if (g_turbo && !prepare_frame) {
       double now = MonotonicSeconds();
       if (last_turbo_present <= 0.0 || (now - last_turbo_present) >= (1.0 / 50.0)) {
         last_turbo_present = now;
@@ -6259,6 +6291,12 @@ error_reading:;
      * inert. */
     if (!runahead_captured)
       CaptureSimulationFrame(frameCtr);
+#if SNESRECOMP_STANDARD_REVIEW
+    if (prepare_frame) {
+      g_review_refresh = false;
+      g_paused = true;
+    }
+#endif
     NoteStateFrame();
     g_audio_producer_active = false;
     ProfileEnd(kProfileRaster, profile_start);

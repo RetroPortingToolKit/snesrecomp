@@ -18,6 +18,14 @@ identity and eligibility guards remain authoritative. A failed restore reports
 reports `cold_start`. Readiness follows actual presentation. Restart relaunches
 through normal Play, preserving launcher ownership and clean title startup.
 
+Two optional integer flags apply to a prepared `state`. Both default to 0.
+Use `"refresh": 1` for a renderer that rebuilds its picture on the next
+simulation tick. Preparation advances one frame with neutral pad input
+before showing the paused scene. Use `"cold_restart": 1` for native save
+checks. The first launch restores the scene. The panel's Restart command
+then skips the snapshot and refresh on each relaunch of that session,
+keeping the same review profile so the game can read its native save.
+
 Resume releases the host input script, forced script writes, headless input
 schedule, legacy controller overrides and latched local buttons before live
 input resumes. It preserves normal recording and mod choices. Local preparation,
