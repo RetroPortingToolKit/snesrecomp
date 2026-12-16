@@ -284,3 +284,28 @@ static bool bus_word(void *unused,uint32_t lo,uint32_t hi,uint16_t *v) {
     run=subprocess.run([str(exe)],capture_output=True,text=True)
     assert run.returncode==0,run.stdout+run.stderr
     assert run.stdout.strip()=='ok'
+
+
+def test_sites_in_a_mirror_banks_cfg_reach_code_emitted_in_this_bank():
+    """A site names ROM bytes. Breath of Fire declared $80:C6F5 in bank80.cfg
+    while its code is emitted as bank $00: the site must still apply."""
+    from types import SimpleNamespace
+    from snes65816 import get_rom_mapping, set_rom_mapping, ROM_MAP_LOROM, ROM_MAP_SA1
+    from v2.program_emit import _operand_sites_for_bank
+    low = SimpleNamespace(mod_operand={0xB5C2}, live_operand={0x9000})
+    high = SimpleNamespace(mod_operand={0xC6F5}, live_operand=set())
+    cfgs = {0x00: low, 0x80: high}
+    old = get_rom_mapping()
+    try:
+        set_rom_mapping(ROM_MAP_LOROM)
+        assert _operand_sites_for_bank(cfgs, 0x00, 'mod_operand') == {0x00B5C2, 0x00C6F5}
+        assert _operand_sites_for_bank(cfgs, 0x80, 'mod_operand') == {0x80B5C2, 0x80C6F5}
+        assert _operand_sites_for_bank(cfgs, 0x80, 'live_operand') == {0x809000}
+        # One cfg for the pair, as before: its sites apply under either bank.
+        assert _operand_sites_for_bank({0x00: low}, 0x80, 'mod_operand') == {0x80B5C2}
+        assert _operand_sites_for_bank({}, 0x00, 'mod_operand') is None
+        # SA-1 banks are not an execution mirror pair: only the bank's own cfg.
+        set_rom_mapping(ROM_MAP_SA1)
+        assert _operand_sites_for_bank(cfgs, 0x00, 'mod_operand') == {0x00B5C2}
+    finally:
+        set_rom_mapping(old)
