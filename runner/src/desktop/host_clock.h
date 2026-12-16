@@ -23,6 +23,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <retro_presentation/pacing.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,10 +32,17 @@ extern "C" {
 /* NTSC SNES field rate: 21.477272 MHz / (262 * 1364). */
 #define SNES_HOST_NTSC_HZ 60.098811862
 
+/* Deadline arithmetic is recomp-presentation-core's RetroFramePacer, in
+ * picosecond ticks from the last reset (exact fractional periods, no drift);
+ * this unit keeps only the engine's debt policy. The double fields are
+ * read-only mirrors in the caller's seconds. */
 typedef struct SnesHostClock {
   double next_simulation, next_presentation;
   double simulation_hz, presentation_hz;
   uint64_t simulation_frames, presentations, missed_presentations;
+  double origin, period_carry;
+  RetroFramePacer simulation, presentation;
+  uint64_t simulation_deadline, presentation_deadline;
 } SnesHostClock;
 
 void   snes_host_clock_reset(SnesHostClock *c, double now,
@@ -50,6 +59,9 @@ void   snes_host_clock_simulation_done(SnesHostClock *c, double now,
 void snes_host_clock_simulation_done_from_start(SnesHostClock *c,
     double started_at, double now, bool preserve_debt, double elapsed_periods);
 bool   snes_host_clock_presentation_due(const SnesHostClock *c, double now);
+/* A new display rate starts a fresh presentation cadence at `now`. */
+void   snes_host_clock_set_presentation_hz(SnesHostClock *c, double now,
+                                           double presentation_hz);
 void   snes_host_clock_presentation_done(SnesHostClock *c, double now);
 double snes_host_clock_alpha(const SnesHostClock *c, double now);
 double snes_host_clock_next_deadline(const SnesHostClock *c);

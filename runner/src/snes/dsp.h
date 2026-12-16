@@ -261,10 +261,9 @@ void dsp_suspend_output_filter(Dsp *dsp, bool suspended);
 void dsp_set_output_suppressed(Dsp *dsp, bool suppressed);
 uint8_t dsp_read(Dsp* dsp, uint8_t adr);
 void dsp_write(Dsp* dsp, uint8_t adr, uint8_t val);
-/* Native-rate output-ring access. The consumer (RtlRenderAudio) reconciles the
- * guest production clock against the host device clock, which needs to read the
- * ring at a fractional offset and retire a count it computes itself — so the
- * ring is exposed directly rather than through a fixed-block accessor.
+/* Native-rate output-ring access. Host delivery (RtlRenderAudio) drains the
+ * ring into recomp-audio-core with dsp_getSamples; peek/advance serve
+ * inspection and tests.
  *
  * dsp_available  natives currently queued (sampleWrite - sampleRead).
  * dsp_peek       sample at `offset` natives past the read cursor. The caller

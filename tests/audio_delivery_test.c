@@ -1,4 +1,5 @@
-/* Exercise the real consumer and DSP FIFO without a device or wall clock.
+/* Exercise host audio delivery (recomp-audio-core behind RtlRenderAudio) and
+ * the real DSP FIFO without a device or wall clock.
  * Whole-program LTO omits unrelated host entry points; run audio_delivery/run.ps1. */
 #include <assert.h>
 #include <stdio.h>
@@ -10,8 +11,18 @@ static int apu_lock_depth;
 void RtlApuLock(void) { ++apu_lock_depth; }
 void RtlApuUnlock(void) { --apu_lock_depth; }
 SpcPlayer *g_spc_player;
+/* The output-rate overlays are separate units; record that delivery mixes
+ * them over each block at the device rate. */
+static unsigned overlay_blocks;
+static uint32_t overlay_rate;
+void msu1_mix(int16_t *out, int frames) { (void)out; (void)frames; ++overlay_blocks; }
+void snes_mod_audio_mix(int16_t *out, int frames, uint32_t rate, uint32_t channels) {
+  (void)out; (void)frames; (void)channels; overlay_rate=rate;
+}
 
 static Dsp queue;
+static Snes machine;
+static Apu apu;
 Snes *g_snes;
 static int16_t output[1600];
 static void produce(unsigned count) {
@@ -25,94 +36,88 @@ static void produce(unsigned count) {
 static AudioTraceStats stats(void) {
   AudioTraceStats result;audio_trace_get_stats(&result);return result;
 }
-static void start(void) {
+static void start(int rate) {
   memset(&queue,0,sizeof(queue));
+  machine.apu=&apu;apu.dsp=&queue;g_snes=&machine;
+  g_audio_fast_forward=false;
+  RtlSetAudioOutputRate(rate);
   rtl_reset_audio_delivery();
-  RtlSetAudioOutputRate(32040);
 }
 static void render(unsigned frames) {
   uint32_t written=queue.sampleWrite;
-  rtl_render_native(&queue,output,frames);
-  assert(queue.sampleWrite==written); /* consumer must never advance guest time */
+  RtlRenderAudio(output,(int)frames,2);
+  assert(apu_lock_depth==0);
+  assert(queue.sampleWrite==written); /* delivery must never advance guest time */
+  assert(queue.sampleRead==written);  /* every render drains the native FIFO */
   for(unsigned i=0;i<frames;++i) {
-    assert(output[i*2]>=0 && output[i*2]<=10000);
-    assert(output[i*2+1]==-output[i*2]);
+    assert(output[i*2]>=-50 && output[i*2]<=10050);
+    assert(abs(output[i*2+1]+output[i*2])<=2);
   }
 }
-static void reset_and_rates(void) {
+static bool settled(unsigned frames) {
+  return abs(output[(frames-1)*2]-10000)<=50;
+}
+static uint32_t queued_natives(void) {
+  RtlApuLock();
+  const uint32_t queued=RtlAudioQueuedNatives();
+  RtlApuUnlock();
+  return queued;
+}
+static void rates_and_reset(void) {
   const int rates[]={32040,44100,48000};
   for(unsigned rate=0;rate<3;++rate) {
-    start();RtlSetAudioOutputRate(rates[rate]);
-    uint64_t underflows=stats().output_underflows;
-    int block=rates[rate]/60;
-    /* Cold start and replacement queues need four producer blocks. */
-    for(int i=0;i<3;++i) {
-      produce(534);render(block);assert(queue.sampleRead==0);
-    }
-    produce(534);render(block);assert(queue.sampleRead>0);
-    for(int i=0;i<600;++i) { produce(534);render(block); }
-    assert(stats().output_underflows==underflows);
-    assert(dsp_available(&queue)>1000 && dsp_available(&queue)<3000);
-    assert(abs((int)queue.sampleRead-601*534)<534);
-    /* A load replaces the FIFO with a short queue while the old servo was
-     * already running. Do not repeatedly drain the first arriving samples. */
-    queue.sampleRead=queue.sampleWrite=0;rtl_reset_audio_delivery();
-    for(int i=0;i<3;++i) { produce(534);render(block);assert(queue.sampleRead==0); }
+    start(rates[rate]);
+    const int block=rates[rate]/60;
+    /* Cold start: the bridge's startup gate holds silence until its cushion
+     * (four 534-native frames) has arrived, while still draining the FIFO. */
+    const uint64_t priming=stats().output_priming;
     produce(534);render(block);
-    for(int i=0;i<120;++i) { produce(534);render(block); }
+    assert(output[(block-1)*2]==0 && stats().output_priming>priming);
+    for(int i=0;i<4;++i) { produce(534);render(block); }
+    const uint64_t underflows=stats().output_underflows;
+    for(int i=0;i<600;++i) { produce(534);render(block); }
+    assert(settled(block));
     assert(stats().output_underflows==underflows);
-    assert(output[(block-1)*2]==10000);
+    assert(overlay_blocks>600 && overlay_rate==(uint32_t)rates[rate]);
+    /* Ten seconds of guest frames against the device rate: the bridge holds
+     * its cushion instead of draining or filling without bound. */
+    const uint32_t queued=queued_natives();
+    assert(queued>1000 && queued<4096);
+    /* A state load replaces the queue: delivery re-primes behind a fresh
+     * cushion and resumes without underflows. */
+    rtl_reset_audio_delivery();
+    for(int i=0;i<5;++i) { produce(534);render(block); }
+    for(int i=0;i<120;++i) { produce(534);render(block); }
+    assert(settled(block) && stats().output_underflows==underflows);
   }
 }
-static void short_callback_recovery(void) {
-  start();produce(2136);render(534);render(534);
-  uint64_t underflows=stats().output_underflows;
-  int16_t previous=output[1066];
-  /* Exhaust a healthy queue with callbacks shorter than the fade. There
-   * must be one continuous ramp, not a restarted ramp at each callback. */
-  for(int call=0;call<400;++call) {
-    render(5);
-    for(int i=0;i<5;++i) {
-      assert(abs(output[i*2]-previous)<=157);previous=output[i*2];
-    }
-  }
-  assert(stats().output_underflows==underflows+1 && previous==0);
-  uint32_t read=queue.sampleRead;
-  for(int i=0;i<3;++i) { produce(534);render(5);assert(queue.sampleRead==read); }
-  produce(534);
-  for(int call=0;call<20;++call) {
-    render(5);
-    for(int i=0;i<5;++i) {
-      assert(abs(output[i*2]-previous)<=157);previous=output[i*2];
-    }
-  }
-  assert(previous==10000 && stats().output_underflows==underflows+1);
-  assert(stats().output_priming>0);
+static void starvation_recovery(void) {
+  start(32040);
+  for(int i=0;i<10;++i) { produce(534);render(534); }
+  const uint64_t underflows=stats().output_underflows;
+  /* The producer stops (a pause or menu): delivery conceals briefly, then
+   * fades to silence and counts the shortage. */
+  for(int call=0;call<40;++call) render(534);
+  assert(output[533*2]==0 && stats().output_underflows>underflows);
+  /* The drained bridge restarts behind a full cushion once frames return. */
+  for(int i=0;i<10;++i) { produce(534);render(534); }
+  assert(settled(534));
 }
-static void turbo_stage_entry_recovery(void) {
-  static Snes machine;
-  static Apu apu;
-  machine.apu=&apu;apu.dsp=&queue;g_snes=&machine;
+static void turbo_keeps_latency_bounded(void) {
   const int rates[]={32040,44100,48000};
   for(unsigned rate=0;rate<3;++rate) {
-    start();RtlSetAudioOutputRate(rates[rate]);
-    g_audio_fast_forward=false;g_audio_recovery_frames=0;
-    int block=rates[rate]/60;
-    produce(2136);render(block);
+    start(rates[rate]);
+    const int block=rates[rate]/60;
+    for(int i=0;i<10;++i) { produce(534);render(block); }
+    const uint64_t discarded=stats().fast_forward_discarded;
     RtlAudioSetFastForward(true);
-    /* A stage upload or callback starvation puts delivery back into priming
-     * while turbo has accumulated audio. Recovery must leave enough samples
-     * for the real consumer to start, rather than repeatedly trimming them. */
-    rtl_reset_audio_delivery();produce(4000);
-    RtlAudioSetFastForward(false);render(block);
-    for(int frame=0;frame<60;++frame) {
-      produce(534);RtlAudioSetFastForward(false);render(block);
-      if(frame>=8) {
-        assert(!s_render_priming);
-        assert(output[(block-1)*2]==10000);
-      }
-    }
-    assert(g_audio_recovery_frames==0);
+    /* Ten guest frames per device block: only the newest natives that fit
+     * the cushion enter the bridge. */
+    for(int i=0;i<30;++i) { produce(5340);render(block); }
+    assert(queued_natives()<=2136+534 && stats().fast_forward_discarded>discarded);
+    RtlAudioSetFastForward(false);
+    for(int i=0;i<60;++i) { produce(534);render(block); }
+    assert(settled(block));
   }
 }
 static int player_inits;
@@ -120,20 +125,27 @@ static void count_init(SpcPlayer *p) { (void)p; ++player_inits; }
 static void console_reset_audio(void) {
   /* create_spc_player is optional: a reset must not touch a NULL player
    * and must still release the APU lock and re-arm delivery priming. */
+  start(32040);
+  for(int i=0;i<10;++i) { produce(534);render(534); }
   g_spc_player=NULL;
-  g_audio_fast_forward=true;g_audio_recovery_frames=7;s_render_priming=false;
+  g_audio_fast_forward=true;
   rtl_reset_audio_state();
   assert(apu_lock_depth==0);
-  assert(!g_audio_fast_forward && g_audio_recovery_frames==0 && s_render_priming);
+  assert(!g_audio_fast_forward && !s_audio_bridge_primed);
   static SpcPlayer player={.initialize=count_init};
   g_spc_player=&player;
   rtl_reset_audio_state();
   assert(apu_lock_depth==0 && player_inits==1);
   g_spc_player=NULL;
 }
+static void delivery_report(void) {
+  char json[768];
+  assert(RtlAudioDeliveryStatsJson(json,sizeof(json))>0 && apu_lock_depth==0);
+  assert(strstr(json,"\"core\":\"recomp-audio-core\"") && strstr(json,"\"open\":true"));
+}
 int main(void) {
-  reset_and_rates();short_callback_recovery();turbo_stage_entry_recovery();
-  console_reset_audio();
-  puts("audio delivery: reset/start priming, rates, starvation ramps, turbo recovery, producer isolation and console reset passed");
+  rates_and_reset();starvation_recovery();turbo_keeps_latency_bounded();
+  console_reset_audio();delivery_report();
+  puts("audio delivery: recomp-audio-core priming, rates, reset, starvation recovery, turbo latency, producer isolation and console reset passed");
   return 0;
 }

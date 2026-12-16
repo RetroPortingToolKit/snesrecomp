@@ -13,12 +13,7 @@ typedef enum SnesDisplayAspect {
   kSnesDisplayAspect_Count,
 } SnesDisplayAspect;
 
-typedef struct SnesDisplayViewport {
-  int x;
-  int y;
-  int width;
-  int height;
-} SnesDisplayViewport;
+#include "display_layout.h"
 
 static inline SnesDisplayAspect SnesDisplayAspect_Clamp(int value) {
   return value >= 0 && value < kSnesDisplayAspect_Count
@@ -86,19 +81,17 @@ static inline SnesDisplayFrame SnesDisplayAspect_ComputeAdaptiveFrame(
   return (SnesDisplayFrame){width, extra, target_aspect};
 }
 
+/* Fit a picture of the given display aspect (width / height). The ratio is
+ * carried as a rational with a 2^20 denominator, far below a pixel at any
+ * drawable size. */
 static inline SnesDisplayViewport SnesDisplayAspect_FitViewport(
     double aspect, int width, int height) {
-  if (width <= 0 || height <= 0 || !(aspect > 0))
+  if (width <= 0 || height <= 0 || !(aspect > 0) || !(aspect < 2048.0))
     return (SnesDisplayViewport){0};
-  int w, h;
-  if ((double)width / height > aspect) {
-    h = height; w = (int)(height * aspect + 0.5);
-  } else {
-    w = width; h = (int)(width / aspect + 0.5);
-  }
-  if (w < 1) w = 1;
-  if (h < 1) h = 1;
-  return (SnesDisplayViewport){(width - w) / 2, (height - h) / 2, w, h};
+  const int denominator = 1 << 20;
+  int numerator = (int)(aspect * denominator + 0.5);
+  if (numerator < 1) numerator = 1;
+  return SnesDisplayLayout_Place(width, height, numerator, denominator, false);
 }
 
 /* Widescreen is a horizontal 4/3 expansion of the authentic 256-pixel field.
@@ -148,34 +141,37 @@ static inline void SnesDisplayAspect_ComputeViewport(
       drawable_width <= 0 || drawable_height <= 0)
     return;
 
-  int par_num, par_den;
-  SnesDisplayAspect_GetPixelAspect(aspect, &par_num, &par_den);
-  double source_display_width =
-      (double)source_width * (double)par_num / (double)par_den;
-  double scale_x = drawable_width / source_display_width;
-  double scale_y = (double)drawable_height / source_height;
-  double scale = scale_x < scale_y ? scale_x : scale_y;
-  if (integer_scale && scale >= 1.0)
-    scale = (double)(int)scale;
-  if (scale <= 0.0) scale = scale_x < scale_y ? scale_x : scale_y;
-
-  viewport->width = (int)(source_display_width * scale + 0.5);
-  viewport->height = (int)(source_height * scale + 0.5);
-
-  /* Even PPU widths cannot represent every target ratio exactly. Suppress a
-   * sub-source-pixel seam while retaining real pillar/letterboxing. */
-  if (!integer_scale) {
-    int width_gap = drawable_width - viewport->width;
-    int height_gap = drawable_height - viewport->height;
+  SnesDisplayViewport placed;
+  if (integer_scale) {
+    /* Whole multiples of the picture at its presented 1x size. */
+    int presented_width, presented_height;
+    SnesDisplayAspect_ComputePresentationSize(source_width, source_height,
+        aspect, &presented_width, &presented_height);
+    placed = SnesDisplayLayout_Place(drawable_width, drawable_height,
+        presented_width, presented_height, true);
+  } else {
+    /* The exact display aspect: source pixels times the pixel aspect. */
+    int par_num, par_den;
+    SnesDisplayAspect_GetPixelAspect(aspect, &par_num, &par_den);
+    placed = SnesDisplayLayout_Place(drawable_width, drawable_height,
+        source_width * par_num, source_height * par_den, false);
+    /* Even PPU widths cannot represent every target ratio exactly. Suppress a
+     * sub-source-pixel seam while retaining real pillar/letterboxing. */
+    int width_gap = drawable_width - placed.width;
+    int height_gap = drawable_height - placed.height;
     int native_x = (drawable_width + source_width - 1) / source_width;
     int native_y = (drawable_height + source_height - 1) / source_height;
-    if (width_gap > 0 && width_gap <= native_x)
-      viewport->width = drawable_width;
-    if (height_gap > 0 && height_gap <= native_y)
-      viewport->height = drawable_height;
+    if (width_gap > 0 && width_gap <= native_x) {
+      placed.width = drawable_width;
+      placed.x = 0;
+    }
+    if (height_gap > 0 && height_gap <= native_y) {
+      placed.height = drawable_height;
+      placed.y = 0;
+    }
   }
-  viewport->x = (drawable_width - viewport->width) / 2;
-  viewport->y = (drawable_height - viewport->height) / 2;
+  if (placed.width <= 0 || placed.height <= 0) return;
+  *viewport = placed;
 }
 
 /* Apply after the title's viewport callback too: fitting a widescreen or

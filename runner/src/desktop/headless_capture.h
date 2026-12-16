@@ -50,7 +50,8 @@ bool HeadlessCapture_AudioEnabled(void);
 bool HeadlessCapture_FrameWanted(uint32_t frame);
 
 /* Present one frame: BGRA source `w`x`h` placed in the viewport (vx,vy,vw,vh)
- * of the output canvas (nearest sampling, black elsewhere), written as PNG. */
+ * of the output canvas with recomp-presentation-core's capture fit (nearest
+ * sampling, aspect kept, black elsewhere) and written with its PNG encoder. */
 void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
                              int vx, int vy, int vw, int vh, uint32_t frame);
 

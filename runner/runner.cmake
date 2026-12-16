@@ -509,6 +509,8 @@ set(SNESRECOMP_RUNNER_INCLUDE_DIRS
     ${RECOMP_SHARED_CORE_ROOT}/recomp-persistence-core/include
     ${RECOMP_SHARED_CORE_ROOT}/recomp-input-core/include
     ${RECOMP_SHARED_CORE_ROOT}/recomp-diagnostics-core/include
+    ${RECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/include
+    ${RECOMP_SHARED_CORE_ROOT}/recomp-audio-core/include
 )
 
 # â”€â”€ Directories the game loads relative to its executable â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

@@ -1084,17 +1084,19 @@ echo "=== Super FX PC hooks ==="
 # -Dmain=SDL_main that sdl2.pc carries on Windows (no SDL2main is linked here
 # to call SDL_main); SDL_MAIN_HANDLED keeps SDL_main.h from renaming main()
 # again.
-RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include"
+RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include -I $ROOT/external/shared-cores/recomp-audio-core/include"
+# common_rtl.c delivers host audio through recomp-audio-core.
+RTL_AUDIO_CORE="$ROOT/external/shared-cores/recomp-audio-core/src/recomp_audio.c"
 
 echo "=== audio delivery + console reset ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_delivery_test.c" \
+"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/audio_delivery_test.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
     "$ROOT/runner/src/execution_mode.c" \
     -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
 "$OUT/audio_delivery_test"
 
 echo "=== SA-1 window access after a DRAM refresh stall ==="
-"$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
+"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
     "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
     "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
@@ -1102,7 +1104,7 @@ echo "=== SA-1 window access after a DRAM refresh stall ==="
 "$OUT/sa1_access_refresh_test"
 
 echo "=== APU port word writes on the master-clock timeline ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_apu_word_write_test.c" \
+"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/audio_apu_word_write_test.c" \
     "$ROOT/runner/src/execution_mode.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
     "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
@@ -1110,7 +1112,7 @@ echo "=== APU port word writes on the master-clock timeline ==="
 "$OUT/audio_apu_word_write_test"
 
 echo "=== master-clock APU timeline default and opt-out ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/apu_master_clock_default_test.c" \
+"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/apu_master_clock_default_test.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
     -Wl,--gc-sections -lm -o "$OUT/apu_master_clock_default_test"
 for mode in default env0 env1 envempty api_false api_over_env; do
@@ -1118,13 +1120,13 @@ for mode in default env0 env1 envempty api_false api_over_env; do
 done
 
 echo "=== DMA snapshot layouts ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/dma_snapshot_test.c" \
+"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/dma_snapshot_test.c" \
     "$ROOT/runner/src/snes/dma.c" \
     -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
 "$OUT/dma_snapshot_test"
 
 echo "=== 16-bit VRAM stores reach the raster journal ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/ppu/vram_word_store_test.c" \
+"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/ppu/vram_word_store_test.c" \
     "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
     "$ROOT/runner/src/snes/hd_jobs.c" \
     -Wl,--gc-sections -lm -o "$OUT/vram_word_store_test"

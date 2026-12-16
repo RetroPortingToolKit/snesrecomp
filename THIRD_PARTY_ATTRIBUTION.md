@@ -101,6 +101,20 @@ it is the one file to update when a new dependency lands. The framework's own
 (`tools/build_cli.py`, asserted by `tools/smoke_cli_package.py`); per-title
 release packaging lives in the game repositories and must do the same.
 
+## recomp-presentation-core and recomp-audio-core — shared host cores
+
+- Upstream: https://github.com/RetroPortingToolKit/recomp-presentation-core and
+  https://github.com/RetroPortingToolKit/recomp-audio-core, pinned Git
+  submodules under `external/shared-cores`.
+- License: each core's `LICENSE` and `LICENSE-SCOPE.md` (MIT), with the donor
+  notices each retains (`LICENSES/` and `licenses/`); the presentation core's
+  frame pacer carries the Genesis donor's PolyForm Noncommercial 1.0.0 notice.
+- Local scope: the desktop host uses them for output geometry (adaptive and
+  integer fit), frame-pacing deadlines, headless capture placement and PNG
+  encoding, and for host audio delivery (resampling to the device rate, the
+  delivery ring, drift servo, startup gate and stall concealment). PPU
+  rendering, S-DSP synthesis, MSU-1 and mod audio mixing stay in snesrecomp.
+
 ## IsoFrieze/SMWDisX — Super Mario World disassembly reference
 
 Used as the symbol and RAM-map basis and as a conformance reference for Super
