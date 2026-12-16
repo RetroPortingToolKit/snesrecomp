@@ -152,10 +152,10 @@ stops its voices; reset and successful save-state loads stop every voice while
 keeping registrations available for the active trusted plugin plan.
 
 The mixer has no SDL device or callback of its own. In `RtlRenderAudio` it runs
-immediately after native S-DSP plus MSU-1 mixing and immediately before the
-existing recovery fade. This preserves the normal device clock and lets the
-fade smooth a discontinuity in the complete delivered mix. With no registered
-or playing clips the mix call is a no-op and native/MSU output is unchanged.
+immediately after the S-DSP output has been delivered at the device rate by
+recomp-audio-core and MSU-1 has been mixed over it. This preserves the normal
+device clock. With no registered or playing clips the mix call is a no-op and
+native/MSU output is unchanged.
 
 ## Plugin registration
 

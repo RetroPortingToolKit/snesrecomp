@@ -53,6 +53,8 @@ int main(int argc, char **argv) {
     exe = root / "capture-smoke.exe"
     subprocess.run(
         [cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(src),
+         # The capture fit and PNG encoder are recomp-presentation-core's.
+         "-isystem", str(src.parent.parent / "external/shared-cores/recomp-presentation-core/include"),
          str(driver), str(src / "desktop/headless_capture.c"), "-o", str(exe)],
         check=True,
     )

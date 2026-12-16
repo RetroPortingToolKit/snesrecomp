@@ -38,7 +38,7 @@ extern void RtlApuLock(void);
 extern void RtlApuUnlock(void);
 /* The device rate the host actually opened (common_rtl.c RtlSetAudioOutputRate
  * / RtlAudioOutputRate). msu1_mix resamples the fixed 44.1 kHz track rate onto
- * this, the same conversion rtl_render_native does for the S-DSP output. */
+ * this, the rate recomp-audio-core delivers the S-DSP output at. */
 extern double RtlAudioOutputRate(void);
 
 #define MSU1_RATE            44100

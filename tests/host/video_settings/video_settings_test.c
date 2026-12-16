@@ -51,6 +51,32 @@ int main(void) {
     assert(cap.width == 1024 && fabs(cap.aspect - 1024.0 / 224 * pixel_aspects[setting]) < 1e-9);
     assert(SnesDisplayAspect_ComputeAdaptiveFrame(256, 224, 256, 16.0 / 9, aspect).width == 256);
   }
+  /* Presentation geometry (recomp-presentation-core): adaptive fit keeps the
+   * selected pixel aspect; integer fit uses whole multiples of the 1x
+   * presented size and never crops below one multiple. */
+  SnesDisplayViewport view;
+  SnesDisplayAspect_ComputeViewport(256, 224, 1024, 768, kSnesDisplayAspect_Crt4x3,
+                                    false, false, &view);
+  assert(view.x == 0 && view.y == 0 && view.width == 1024 && view.height == 768);
+  SnesDisplayAspect_ComputeViewport(256, 224, 1920, 1080, kSnesDisplayAspect_SquarePixels8x7,
+                                    false, false, &view);
+  assert(view.width == 1234 && view.height == 1080 && view.x == 343 && view.y == 0);
+  SnesDisplayAspect_ComputeViewport(256, 224, 1920, 1080, kSnesDisplayAspect_SquarePixels8x7,
+                                    false, true, &view);
+  assert(view.width == 1024 && view.height == 896 && view.x == 448 && view.y == 92);
+  SnesDisplayAspect_ComputeViewport(256, 224, 1920, 1080, kSnesDisplayAspect_Crt4x3,
+                                    false, true, &view);
+  assert(view.width == 1196 && view.height == 896 && view.x == 362 && view.y == 92);
+  SnesDisplayAspect_ComputeViewport(256, 224, 200, 150, kSnesDisplayAspect_SquarePixels8x7,
+                                    false, true, &view);
+  assert(view.width == 171 && view.height == 150);
+  SnesDisplayAspect_ComputeViewport(256, 224, 1920, 1080, kSnesDisplayAspect_Crt4x3,
+                                    true, false, &view);
+  assert(view.width == 1920 && view.height == 1080);
+  view = (SnesDisplayViewport){100, 50, 1600, 900};
+  SnesDisplayAspect_ApplyIntegerScaling(256, 224, kSnesDisplayAspect_SquarePixels8x7, &view);
+  assert(view.width == 1024 && view.height == 896 && view.x == 100 + 288 && view.y == 50 + 2);
+  assert(SnesDisplayAspect_FitViewport(0, 100, 100).width == 0);
   uint8_t parsed = 2;
   assert(!SnesDisplayAspect_Parse("8:9", &parsed) && parsed == 2);
   assert(SnesDisplayAspect_Parse("sQuArEpIxElS", &parsed) && parsed == 1);

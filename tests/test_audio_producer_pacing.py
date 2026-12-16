@@ -56,6 +56,9 @@ static unsigned locked;
 static void SDL_LockMutex(void *mutex) { (void)mutex; ++locked; }
 static void SDL_UnlockMutex(void *mutex) { (void)mutex; assert(locked); --locked; }
 static uint32_t dsp_available(Dsp *d) { return d->sampleWrite - d->sampleRead; }
+/* Natives queued for the device. The modeled consumer drains the FIFO into
+ * the delivery bridge and plays it in the same step, so the bridge is empty. */
+static uint32_t RtlAudioQueuedNatives(void) { return dsp_available(&dsp); }
 static uint32_t SDL_GetTicks(void) { return ticks; }
 static void SDL_Delay(unsigned ms) {
   assert(!locked && "pacing must leave the consumer mutex unlocked");

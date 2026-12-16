@@ -52,6 +52,7 @@
 #include "ppu_dma_trace.h"
 #include "host_report.h"
 #include "cosim.h"
+#include <recomp_audio.h>
 static void rtl_reset_audio_delivery(void);
 #include "snes_runahead.h"
 #if defined(SNESRECOMP_NET)
@@ -292,20 +293,11 @@ void rtl_apu_restore_pacing(uint64_t frame_start_master, uint8_t frame_time_vali
 }
 
 /* Fast-forward advances the real SPC/DSP state faster than the host device can
- * play it. On the transition back to realtime, buffered PCM represents stale
- * guest time and must not become permanent A/V latency. The short ramp joins
- * the last delivered sample to the first current sample without a hard edge. */
-#define RTL_AUDIO_RECOVERY_RAMP 128u
-#define RTL_AUDIO_TARGET_NATIVES 2136u /* 4 native blocks, ~67 ms cushion */
+ * play it. Delivery keeps only the newest PCM that fits the target cushion
+ * while it lasts, so buffered audio never becomes A/V latency after it ends. */
 static bool g_audio_fast_forward;
 static void (*g_audio_producer_wait)(void);
 static _Thread_local bool g_audio_producer_wait_active;
-static uint32_t g_audio_recovery_frames;
-static uint32_t g_audio_recovery_remaining;
-static int16 g_audio_recovery_anchor_l;
-static int16 g_audio_recovery_anchor_r;
-static int16 g_audio_last_output_l;
-static int16 g_audio_last_output_r;
 static void rtl_sync_apu_frame_boundary(void);
 
 /* Master-clock APU timeline. On by default. SNESRECOMP_APU_MASTER_CLOCK=0 or
@@ -724,12 +716,6 @@ static void rtl_reset_audio_state(void) {
   RtlApuLock();
   g_audio_fast_forward = false;
   rtl_reset_audio_delivery();
-  g_audio_recovery_frames = 0;
-  g_audio_recovery_remaining = 0;
-  g_audio_recovery_anchor_l = 0;
-  g_audio_recovery_anchor_r = 0;
-  g_audio_last_output_l = 0;
-  g_audio_last_output_r = 0;
   if (g_spc_player) g_spc_player->initialize(g_spc_player);
   RtlApuUnlock();
 }
@@ -2818,298 +2804,232 @@ void RtlAudioWaitForConsumer(void) {
 }
 
 void RtlAudioSetFastForward(bool active) {
-  if (!active && !g_audio_fast_forward && g_audio_recovery_frames == 0)
-    return;
+  if (active == g_audio_fast_forward) return;
   RtlApuLock();
-  if (active && !g_audio_fast_forward) {
-    /* A new fast-forward interval supersedes the prior continuity ramp. */
-    g_audio_recovery_frames = 0;
-    g_audio_recovery_remaining = 0;
-  } else if (!active && g_audio_fast_forward) {
-    g_audio_recovery_frames = 30;
-    g_audio_recovery_anchor_l = g_audio_last_output_l;
-    g_audio_recovery_anchor_r = g_audio_last_output_r;
-    g_audio_recovery_remaining = RTL_AUDIO_RECOVERY_RAMP;
-  }
-  if (!active && g_audio_recovery_frames != 0) {
-    uint32_t available = g_snes->apu->dsp->sampleWrite -
-                         g_snes->apu->dsp->sampleRead;
-    /* Preserve the consumer's startup cushion. A stage upload or starvation
-     * can re-enter priming during turbo; trimming below its threshold would
-     * prevent playback from ever restarting and perpetually renew recovery.
-     * Remove stale latency while allowing the same delivery gate to open. */
-    uint32_t discarded = dsp_trimSamples(g_snes->apu->dsp,
-                                          RTL_AUDIO_TARGET_NATIVES);
-    if (discarded != 0) {
-      audio_trace_on_fast_forward_discard(discarded,
-                                           available - discarded);
-      g_audio_recovery_anchor_l = g_audio_last_output_l;
-      g_audio_recovery_anchor_r = g_audio_last_output_r;
-      g_audio_recovery_remaining = RTL_AUDIO_RECOVERY_RAMP;
-      /* The host frame-delay clock may still be catching up after a long
-       * turbo interval. Require a full stable window after the most recent
-       * trim instead of expiring recovery after a fixed number of fast game
-       * frames. This makes release behavior independent of turbo duration. */
-      g_audio_recovery_frames = 30;
-    } else {
-      g_audio_recovery_frames--;
-    }
-  }
   g_audio_fast_forward = active;
   RtlApuUnlock();
 }
 
-/* ---- Native-rate delivery with an occupancy servo ----------------------
+/* ---- Host audio delivery ------------------------------------------------
  *
  * Two independent clocks meet here and nowhere else: the guest produces
- * exactly 534 natives per emulated frame (RTL_APU_CYCLES_PER_FRAME / 32,
- * paced by rtl_sync_apu_frame_boundary), and the host audio device drains at
- * its own crystal rate. They never agree exactly:
+ * native PCM at 32040 Hz (1.024 MHz / 32), paced by the guest frame, and the
+ * host device drains at its own crystal rate. RetroPortingToolKit's
+ * recomp-audio-core owns the bridge between them: polyphase resampling to the
+ * output rate, the bounded ring, the fill servo, the startup gate and bounded
+ * stall concealment (its GBA delivery profile; the host pauses the guest for
+ * menus, rewind and netplay admission, and an unbounded loop would repeat the
+ * last audio through each pause). Synthesis stays in the S-DSP; MSU-1 and mod
+ * audio overlays are mixed at the output rate after delivery, as before.
  *
- *   - the frame loop runs at 60.0988 fps (SMK/SMRPG) or 60.000 (block hosts),
- *     or whatever vsync imposes, so production lands anywhere in the
- *     32040-32093 natives/s range;
- *   - the device consumes at the rate implied by its own clock.
+ * Every render drains the DSP's native FIFO into the bridge, so the FIFO read
+ * cursor still marks real consumption: the pre-frame-loop consumer-presence
+ * baseline, the producer backpressure and rollback's FIFO save/restore keep
+ * their meaning (what the bridge has taken has been delivered). Production is
+ * never touched; the guest frame stays the master clock.
  *
- * Left unreconciled, even a 40 natives/s imbalance walks the 8192-sample ring
- * to one end within ~3 minutes and stays there: at the full end the producer
- * drops runs (crackle, plus 256 ms of latency), at the empty end the consumer
- * starves. Both ends were observed in this family.
- *
- * So the consumer flexes. Each call we read the ring's occupancy, compare it
- * against a target cushion, and consume natives at a rate up to +/-0.5% off
- * nominal to steer occupancy back — resampling that fractional count onto the
- * exact `frames` the host asked for, with interpolation phase carried across
- * calls so block boundaries have no seam. +/-0.5% is ~8 cents, an order of
- * magnitude below the ~25 cents where pitch drift becomes noticeable, and it
- * comfortably covers every imbalance in this family (SMK's 60.0988 loop is
- * 0.165% off; 59.94 vsync is 0.1%).
- *
- * Production is deliberately NOT touched: the guest frame stays the master
- * clock. An earlier design had this callback cycle the SPC for its own
- * shortfall, which made the host's scheduling a second competing emulation
- * clock and let audio drift behind video after turbo. The consumer bending by
- * half a percent cannot become a clock.
- */
-#define RTL_AUDIO_NATIVE_RATE    32040.0 /* SPC output rate: 1.024 MHz / 32   */
-#define RTL_AUDIO_SERVO_GAIN     0.05  /* gentle: full-scale error -> 5%, clamped */
-#define RTL_AUDIO_SERVO_MAX      0.005 /* +/-0.5% == ~8 cents, inaudible        */
-/* Occupancy is sampled at callback entry, but production arrives in 534-native
- * bursts once per emulated frame, so the raw reading sawtooths by more than the
- * servo's whole proportional band (+/-160 natives). Feeding that straight in
- * slams the ratio rail-to-rail every callback — ~1% peak-to-peak pitch flutter
- * at the callback rate, which is an order of magnitude above where tape wow
- * becomes objectionable. Smooth the burst out before the servo sees it. */
-#define RTL_AUDIO_OCC_EMA        0.05
-/* Fade length for starvation edges. A hard cut to zero and back is a click at
- * both edges; 64 frames (~2 ms) is short enough to be inaudible as a gain
- * change but long enough to remove the click. */
-#define RTL_AUDIO_FADE_FRAMES    64
+ * All bridge state is guarded by the APU lock. */
+#define RTL_AUDIO_NATIVE_RATE 32040.0
+/* Startup/refill cushion: four 534-native frames (~67 ms). */
+#define RTL_AUDIO_TARGET_MS (2136.0 * 1000.0 / RTL_AUDIO_NATIVE_RATE)
+/* Holds a full DSP FIFO (8192 natives, 256 ms) without an overflow drop. */
+#define RTL_AUDIO_RING_MS 320.0
+/* A stall that outlasted the bounded concealment and drained the bridge
+ * restarts it behind a full cushion, instead of playing each new frame as it
+ * arrives and starving again between frames. */
+#define RTL_AUDIO_DRAINED_MS 12.0
 
-static double s_render_phase;      /* fractional native position, carried over */
-static int16 s_render_hold_l;      /* last native delivered — fade anchor and  */
-static int16 s_render_hold_r;      /* interpolation partner across calls       */
-static int s_render_starved;       /* in a starvation episode (drives fade-in) */
-static int s_render_fade_pos;      /* fade-in progress, carried across calls   */
-static double s_render_occ_ema = -1.0; /* burst-filtered occupancy, -1 = unset */
-static bool s_render_priming = true;
-static int s_render_fade_out;
-
-/* Delivery state belongs to the host clock, not to a guest snapshot. Reset
- * under the APU lock when the guest queue is replaced, and rebuild the same
- * cushion that the ordinary clock-drift servo targets. Never run the SPC to
- * fill it: only completed guest frames may produce the missing samples. */
-static void rtl_reset_audio_delivery(void) {
-  s_render_phase = 0;
-  s_render_occ_ema = -1.0;
-  s_render_priming = true;
-  s_render_starved = 1;
-  s_render_fade_pos = 0;
-  s_render_fade_out = RTL_AUDIO_FADE_FRAMES;
-}
-
-static void rtl_render_wait(int16 *out, int frames) {
-  for (int i = 0; i < frames; ++i) {
-    int weight = s_render_fade_out > 0 ? --s_render_fade_out : 0;
-    out[i*2] = (int16)((int32_t)s_render_hold_l * weight / RTL_AUDIO_FADE_FRAMES);
-    out[i*2+1] = (int16)((int32_t)s_render_hold_r * weight / RTL_AUDIO_FADE_FRAMES);
-  }
-  if (!s_render_fade_out) s_render_hold_l = s_render_hold_r = 0;
-}
+static recomp_audio *s_audio_bridge;
+static double s_audio_bridge_rate;
 /* Host output rate. Defaults to the native rate, so a host that never calls
- * RtlSetAudioOutputRate behaves exactly as if no conversion were needed —
- * which is correct for every shipped default config, all of which open the
- * device at 32040 (or 32000, inside the servo's range). */
+ * RtlSetAudioOutputRate receives native-rate PCM. */
 static double s_render_output_rate = RTL_AUDIO_NATIVE_RATE;
+static bool s_audio_bridge_primed;
+static bool s_audio_bridge_failed;
+static uint64_t s_audio_bridge_underruns;
+static uint64_t s_audio_bridge_recoveries;
+static uint64_t s_audio_bridge_fast_forward_drops;
+static rab_stats s_audio_bridge_past; /* counters from bridge runs before the last reset */
+static int16 s_audio_drain[DSP_SAMPLE_RING * 2];
 
-/* Tell the consumer what rate the host actually opened the device at.
+static void rtl_audio_bridge_accumulate(void) {
+  if (!s_audio_bridge) return;
+  rab_stats now;
+  recomp_audio_stats(s_audio_bridge, &now);
+  s_audio_bridge_past.pushed_frames += now.pushed_frames;
+  s_audio_bridge_past.pulled_frames += now.pulled_frames;
+  s_audio_bridge_past.underrun_events += now.underrun_events;
+  s_audio_bridge_past.overflow_drops += now.overflow_drops;
+  s_audio_bridge_past.stretch_frames += now.stretch_frames;
+  s_audio_bridge_past.stretch_events += now.stretch_events;
+}
+
+/* Restart delivery behind a fresh startup cushion. Under the APU lock. */
+static void rtl_reset_audio_delivery(void) {
+  if (s_audio_bridge) {
+    rtl_audio_bridge_accumulate();
+    recomp_audio_reset(s_audio_bridge);
+  }
+  s_audio_bridge_primed = false;
+  s_audio_bridge_underruns = 0;
+}
+
+void RtlAudioResetDelivery(void) {
+  RtlApuLock();
+  rtl_reset_audio_delivery();
+  RtlApuUnlock();
+}
+
+static bool rtl_audio_bridge_ready(void) {
+  if (s_audio_bridge && s_audio_bridge_rate == s_render_output_rate) return true;
+  if (s_audio_bridge) {
+    rtl_audio_bridge_accumulate();
+    recomp_audio_destroy(s_audio_bridge);
+    s_audio_bridge = NULL;
+  }
+  rab_config config;
+  rab_config_defaults(&config);
+  config.delivery_profile = RECOMP_AUDIO_GBA;
+  config.channels = 2;
+  config.source_rate = RTL_AUDIO_NATIVE_RATE;
+  config.host_rate = s_render_output_rate;
+  config.target_ms = RTL_AUDIO_TARGET_MS;
+  config.ring_ms = RTL_AUDIO_RING_MS;
+  s_audio_bridge = recomp_audio_create(&config);
+  if (!s_audio_bridge) {
+    if (!s_audio_bridge_failed)
+      fprintf(stderr, "[audio] cannot create the audio bridge for %.0f -> %.0f Hz\n",
+              RTL_AUDIO_NATIVE_RATE, s_render_output_rate);
+    s_audio_bridge_failed = true;
+    return false;
+  }
+  s_audio_bridge_rate = s_render_output_rate;
+  s_audio_bridge_primed = false;
+  s_audio_bridge_underruns = 0;
+  return true;
+}
+
+/* Tell delivery what rate the host actually opened the device at.
  *
- * This is not optional bookkeeping: the retired fixed-534-block path did the
- * 32040 -> device-rate conversion as a side effect of its sample-and-hold, so
- * removing it removed the only rate conversion in the chain. Every host whose
- * AudioFreq is user-configurable (all the Family A hosts accept 11025-48000)
- * must report the obtained rate here, or a user who sets 44100 gets audio
- * consumed 37% too fast — permanent starvation plus a 5.5-semitone pitch error.
- *
- * Called once from host audio init, before the device is unpaused and hence
- * before any callback can run, so no lock is needed. */
+ * Every host whose AudioFreq is user-configurable (all the Family A hosts
+ * accept 11025-48000) must report the obtained rate here, or a user who sets
+ * 44100 gets audio consumed 37% too fast. Called from host audio init before
+ * the device is unpaused; the bridge is (re)built under the APU lock on the
+ * next render. */
 void RtlSetAudioOutputRate(int freq) {
   if (freq >= 8000 && freq <= 192000)
     s_render_output_rate = (double)freq;
 }
 
-/* Accessor for other consumers that must resample onto the same device rate
- * as rtl_render_native (e.g. msu1_mix's 44.1 kHz track -> device-rate
- * conversion in snes/msu1.c). Declared extern locally there rather than
- * pulled in through a header, matching this file's existing convention for
- * small cross-module hooks (see msu1.c's RtlApuLock/RtlApuUnlock externs). */
+/* The rate MSU-1 and mod audio overlays mix at (snes/msu1.c). */
 double RtlAudioOutputRate(void) {
   return s_render_output_rate;
 }
 
-static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
-  if (frames <= 0) return;
+uint32_t RtlAudioQueuedNatives(void) {
+  uint32_t queued = g_snes && g_snes->apu ? dsp_available(g_snes->apu->dsp) : 0;
+  if (s_audio_bridge)
+    queued += (uint32_t)(recomp_audio_fill_ms(s_audio_bridge) *
+                         RTL_AUDIO_NATIVE_RATE / 1000.0);
+  return queued;
+}
+
+/* Move the queued natives into the bridge. During fast-forward only the
+ * newest natives that fit the startup cushion enter it, so turbo plays
+ * current audio and leaves no stale latency behind when it ends. */
+static void rtl_audio_drain_natives(Dsp *dsp) {
   uint32_t available = dsp_available(dsp);
-
-  if (s_render_priming) {
-    if (available < RTL_AUDIO_TARGET_NATIVES || s_render_fade_out) {
-      rtl_render_wait(out, frames);
-      audio_trace_on_output_priming(available);
-      return;
-    }
-    s_render_priming = false;
-    s_render_occ_ema = (double)available;
-    s_render_starved = 1;
-    s_render_fade_pos = 0;
-  }
-
-  /* Servo: steer ring occupancy toward the target cushion, on top of the fixed
-   * native->device rate conversion. */
-  if (s_render_occ_ema < 0.0) s_render_occ_ema = (double)available;
-  else s_render_occ_ema += RTL_AUDIO_OCC_EMA *
-                           ((double)available - s_render_occ_ema);
-  double err = (s_render_occ_ema - (double)RTL_AUDIO_TARGET_NATIVES) /
-               (double)RTL_AUDIO_TARGET_NATIVES;
-  double servo = 1.0 + RTL_AUDIO_SERVO_GAIN * err;
-  if (servo > 1.0 + RTL_AUDIO_SERVO_MAX) servo = 1.0 + RTL_AUDIO_SERVO_MAX;
-  if (servo < 1.0 - RTL_AUDIO_SERVO_MAX) servo = 1.0 - RTL_AUDIO_SERVO_MAX;
-  /* Natives to advance per output frame: the rate ratio, trimmed by the servo. */
-  double ratio = (RTL_AUDIO_NATIVE_RATE / s_render_output_rate) * servo;
-
-  /* Natives spanned by this request, including the carried phase. The last
-   * output frame interpolates between floor(pos) and floor(pos)+1, so one
-   * extra native must be present. */
-  double span = s_render_phase + (double)(frames - 1) * ratio;
-  uint32_t need = (uint32_t)span + 2;
-
-  int usable = frames;
-  if (available < need) {
-    /* Starving. Emit every frame we can actually source rather than blanking
-     * the whole request — the old behaviour memset the full block even when
-     * 533 perfectly good samples were queued. */
-    if (available < 2) {
-      usable = 0;
-    } else {
-      double max_span = (double)(available - 2) - s_render_phase;
-      usable = max_span <= 0.0 ? 0 : (int)(max_span / ratio) + 1;
-      if (usable > frames) usable = frames;
+  if (!available) return;
+  uint32_t got = dsp_getSamples(dsp, s_audio_drain, (int)available);
+  const int16 *first = s_audio_drain;
+  if (g_audio_fast_forward) {
+    double fill = recomp_audio_fill_ms(s_audio_bridge);
+    double room_ms = RTL_AUDIO_TARGET_MS - fill;
+    uint32_t room = room_ms > 0 ? (uint32_t)(room_ms * RTL_AUDIO_NATIVE_RATE / 1000.0) : 0;
+    if (got > room) {
+      uint32_t dropped = got - room;
+      audio_trace_on_fast_forward_discard(dropped, room);
+      s_audio_bridge_fast_forward_drops += dropped;
+      first += (size_t)dropped * 2;
+      got = room;
     }
   }
+  recomp_audio_push(s_audio_bridge, first, (int)got);
+}
 
-  for (int i = 0; i < usable; i++) {
-    double pos = s_render_phase + (double)i * ratio;
-    uint32_t idx = (uint32_t)pos;
-    double frac = pos - (double)idx;
-    int16 l0, r0, l1, r1;
-    dsp_peek(dsp, idx, &l0, &r0);
-    dsp_peek(dsp, idx + 1, &l1, &r1);
-    int16 l = (int16)((double)l0 + ((double)l1 - (double)l0) * frac);
-    int16 r = (int16)((double)r0 + ((double)r1 - (double)r0) * frac);
-    /* Fade in out of a starvation episode so the recovery edge is not a step.
-     * The fade-out below ends at silence, so this ramps 0 -> signal.
-     *
-     * Progress is carried in a static across calls rather than derived from `i`.
-     * Keyed on `i`, a recovery spread over several short callbacks restarts the
-     * ramp from zero every call — a buzz at the callback rate rather than a
-     * fade — and the flag would never clear at all if no single call ever
-     * delivered more than RTL_AUDIO_FADE_FRAMES frames, leaving every
-     * subsequent callback permanently ramped despite a healthy ring. */
-    if (s_render_starved) {
-      int32_t w = s_render_fade_pos < RTL_AUDIO_FADE_FRAMES
-                      ? s_render_fade_pos : RTL_AUDIO_FADE_FRAMES;
-      l = (int16)(((int32_t)l * w) / RTL_AUDIO_FADE_FRAMES);
-      r = (int16)(((int32_t)r * w) / RTL_AUDIO_FADE_FRAMES);
-      if (++s_render_fade_pos >= RTL_AUDIO_FADE_FRAMES) s_render_starved = 0;
+static void rtl_audio_deliver(Dsp *dsp, int16 *out, int frames) {
+  if (!rtl_audio_bridge_ready()) {
+    memset(out, 0, (size_t)frames * 2 * sizeof(int16));
+    return;
+  }
+  rtl_audio_drain_natives(dsp);
+  const double fill = recomp_audio_fill_ms(s_audio_bridge);
+  const uint32_t occupancy = (uint32_t)(fill * RTL_AUDIO_NATIVE_RATE / 1000.0);
+  /* The bridge's startup gate opens once its fill reaches the target. */
+  if (!s_audio_bridge_primed) {
+    if (fill >= RTL_AUDIO_TARGET_MS) s_audio_bridge_primed = true;
+    else audio_trace_on_output_priming(occupancy);
+  }
+  recomp_audio_pull(s_audio_bridge, out, frames);
+  rab_stats stats;
+  recomp_audio_stats(s_audio_bridge, &stats);
+  if (stats.underrun_events != s_audio_bridge_underruns) {
+    audio_trace_on_output_underflow(
+        occupancy, (uint32_t)(stats.underrun_events - s_audio_bridge_underruns));
+    s_audio_bridge_underruns = stats.underrun_events;
+    if (recomp_audio_fill_ms(s_audio_bridge) < RTL_AUDIO_DRAINED_MS) {
+      rtl_reset_audio_delivery();
+      ++s_audio_bridge_recoveries;
     }
-    out[i * 2] = l;
-    out[i * 2 + 1] = r;
-  }
-
-  if (usable > 0) {
-    s_render_hold_l = out[(usable - 1) * 2];
-    s_render_hold_r = out[(usable - 1) * 2 + 1];
-    /* Retire only the natives fully behind the new phase, so the interpolation
-     * partner for the next call stays resident. */
-    double consumed_span = s_render_phase + (double)usable * ratio;
-    uint32_t retire = (uint32_t)consumed_span;
-    dsp_advance(dsp, retire);
-    s_render_phase = consumed_span - (double)retire;
-  }
-
-  if (usable < frames) {
-    /* One fade per starvation episode, followed by a real refill. Draining
-     * each newly arriving block immediately creates repeated tiny gaps until
-     * the slow drift servo eventually rebuilds the scheduling cushion. */
-    s_render_starved = 1;
-    s_render_fade_pos = 0;
-    s_render_priming = true;
-    s_render_phase = 0;
-    s_render_fade_out = RTL_AUDIO_FADE_FRAMES;
-    audio_trace_on_output_underflow(available, (uint32_t)(frames - usable));
-    rtl_render_wait(out + usable*2, frames - usable);
   }
 }
 
 void RtlRenderAudio(int16 *audio_buffer, int samples, int channels) {
   assert(channels == 2);
-
-
+  if (samples <= 0) return;
   /* SPC state is guest-frame driven by RtlAudioSyncFrame. The host callback is
    * a consumer only: allowing it to invent SPC cycles makes its wall-clock
-   * schedule a second, competing emulation clock and is what let audio drift
-   * behind visuals after turbo. */
+   * schedule a second, competing emulation clock. */
   RtlApuLock();
-  rtl_render_native(g_snes->apu->dsp, audio_buffer, samples);
-  /* Mix MSU-1 streaming audio on top of the S-DSP block. Inert (no-op)
-   * unless a pack is armed and a track is playing. Runs under the APU
-   * lock we already hold, which serialises it against MSU register
-   * writes on the CPU thread (msu1_read/msu1_write take the same lock). */
+  rtl_audio_deliver(g_snes->apu->dsp, audio_buffer, samples);
+  /* Mix MSU-1 streaming audio on top of the delivered S-DSP block. Inert
+   * unless a pack is armed and a track is playing. Runs under the APU lock,
+   * which serialises it against MSU register writes on the CPU thread. */
   msu1_mix(audio_buffer, samples);
-  /* Overlay follows the native+MSU mix and precedes recovery fade, so trusted
-   * one-shots share the final discontinuity smoothing. */
   snes_mod_audio_mix(audio_buffer, samples,
                       (uint32_t)(RtlAudioOutputRate() + 0.5), channels);
-  for (int i = 0; i < samples && g_audio_recovery_remaining != 0; i++) {
-    uint32_t progressed = RTL_AUDIO_RECOVERY_RAMP -
-                          g_audio_recovery_remaining + 1;
-    uint32_t old_weight = RTL_AUDIO_RECOVERY_RAMP - progressed;
-    audio_buffer[i * 2] = (int16)(((int32_t)g_audio_recovery_anchor_l *
-                                   (int32_t)old_weight +
-                                   (int32_t)audio_buffer[i * 2] *
-                                   (int32_t)progressed) /
-                                  (int32_t)RTL_AUDIO_RECOVERY_RAMP);
-    audio_buffer[i * 2 + 1] = (int16)(((int32_t)g_audio_recovery_anchor_r *
-                                       (int32_t)old_weight +
-                                       (int32_t)audio_buffer[i * 2 + 1] *
-                                       (int32_t)progressed) /
-                                      (int32_t)RTL_AUDIO_RECOVERY_RAMP);
-    g_audio_recovery_remaining--;
-  }
-  if (samples > 0) {
-    g_audio_last_output_l = audio_buffer[(samples - 1) * 2];
-    g_audio_last_output_r = audio_buffer[(samples - 1) * 2 + 1];
-  }
   RtlApuUnlock();
+}
+
+int RtlAudioDeliveryStatsJson(char *out, size_t capacity) {
+  rab_stats stats = {0};
+  double fill = 0;
+  RtlApuLock();
+  const bool open = s_audio_bridge != NULL;
+  if (open) {
+    recomp_audio_stats(s_audio_bridge, &stats);
+    fill = recomp_audio_fill_ms(s_audio_bridge);
+  }
+  const rab_stats past = s_audio_bridge_past;
+  const uint64_t recoveries = s_audio_bridge_recoveries;
+  const uint64_t ff_drops = s_audio_bridge_fast_forward_drops;
+  const double rate = s_render_output_rate;
+  RtlApuUnlock();
+  return snprintf(out, capacity,
+      "{\"open\":%s,\"core\":\"recomp-audio-core\",\"profile\":\"gba\","
+      "\"source_hz\":%.0f,\"output_hz\":%.0f,\"target_ms\":%.3f,\"fill_ms\":%.3f,"
+      "\"correction\":%.6f,\"pushed_frames\":%llu,\"pulled_frames\":%llu,"
+      "\"underrun_events\":%llu,\"overflow_drops\":%llu,\"stretch_events\":%llu,"
+      "\"stretch_frames\":%llu,\"fast_forward_drops\":%llu,\"recoveries\":%llu}",
+      open ? "true" : "false", RTL_AUDIO_NATIVE_RATE, rate, RTL_AUDIO_TARGET_MS, fill,
+      stats.last_correction,
+      (unsigned long long)(past.pushed_frames + stats.pushed_frames),
+      (unsigned long long)(past.pulled_frames + stats.pulled_frames),
+      (unsigned long long)(past.underrun_events + stats.underrun_events),
+      (unsigned long long)(past.overflow_drops + stats.overflow_drops),
+      (unsigned long long)(past.stretch_events + stats.stretch_events),
+      (unsigned long long)(past.stretch_frames + stats.stretch_frames),
+      (unsigned long long)ff_drops, (unsigned long long)recoveries);
 }
 
 /* Battery-backed SRAM + savestate slots live under RtlSaveRoot() (default

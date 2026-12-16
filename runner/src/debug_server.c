@@ -8533,6 +8533,19 @@ static void cmd_audio_stats(const char *args) {
     send_line(buf);
 }
 
+/* audio_delivery — recomp-audio-core host delivery counters: output rate,
+ * bridge fill, servo correction, pushed/pulled frames, underruns, overflow
+ * drops, concealment, turbo drops and drained-bridge recoveries. */
+static void cmd_audio_delivery(const char *args) {
+    (void)args;
+    char stats[768];
+    if (RtlAudioDeliveryStatsJson(stats, sizeof(stats)) <= 0) {
+        send_fmt("{\"error\":\"audio delivery unavailable\"}");
+        return;
+    }
+    send_fmt("{\"ok\":true,\"delivery\":%s}", stats);
+}
+
 /* audio_events — DSP reg writes / drop runs / consume events / CPU<->SPC
  * port traffic. For port events (cpu_wr/spc_rd/spc_wr/cpu_rd) adr is the
  * port index 0-3 ($2140+n / $F4+n) and aux is snes_frame_counter.
@@ -9021,6 +9034,7 @@ static const CmdEntry s_commands[] = {
     {"cyc_anchor_reset", cmd_cyc_anchor_reset},
     {"cyc_ring",         cmd_cyc_ring},
     {"audio_stats",   cmd_audio_stats},
+    {"audio_delivery", cmd_audio_delivery},
     {"audio_events",  cmd_audio_events},
     {"audio_wav",     cmd_audio_wav},
     {"spc_dump",      cmd_spc_dump},
