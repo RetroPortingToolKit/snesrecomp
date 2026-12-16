@@ -1111,6 +1111,12 @@ def _detect_inline_arg_bytes_stack_slot(rom: bytes, bank: int, addr: int,
         ADC #N           ; advance the return address by N
         STA $rr,S        ; write it back to the SAME slot
 
+    `INC A` / `DEC A` advance it by one each (Breath of Fire's shared tail at
+    $8B:F2B1: LDA $04,S / INC A / STA $00 / INC A / STA $04,S, 2 bytes). The
+    scan follows an unconditional JMP abs or BRA to its target, so a routine
+    that sets up and then jumps into a shared tail is read along the path it
+    runs; its stack depth and widths carry across the jump.
+
     N is the count of inline bytes every call site must skip after the
     JSR/JSL (see `_labeled_successors`). Auto-detecting this from the
     callee — rather than a per-target cfg hint — is the correct fix
@@ -1457,6 +1463,13 @@ def _detect_inline_arg_bytes_stack_slot(rom: bytes, bank: int, addr: int,
             x_pulled = False
             x_pulled_size = 0
             x_added = 0
+        elif op in (0x1A, 0x3A) and (a_slot is not None or a_pulled):
+            # INC A / DEC A: +-1, carry neither read nor written.
+            width_mask = 0xFF if m else 0xFFFF
+            a_added = (a_added + (1 if op == 0x1A else -1)) & width_mask
+        elif op in (0x4C, 0x80):                  # JMP abs / BRA: follow
+            pc = ins.operand & 0xFFFF
+            continue
         elif op in (0x9A, 0x1B, 0xFB):           # TXS / TCS / XCE
             return None
         elif op in CONTROL_TRANSFER:
