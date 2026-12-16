@@ -403,6 +403,24 @@ echo "=== interpreter and bridge ==="
     "$ROOT/runner/src/snes/cx4.c" \
     -lm -o "$OUT/bridge_test"
 "$OUT/bridge_test"
+# Frameless entry (build option SNESRECOMP_AOT_FRAMELESS): one resumable variant, on and off.
+for frameless in 1 0; do
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+    -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 -DBRIDGE_TEST_FRAMELESS=1 \
+    -DSNESRECOMP_AOT_FRAMELESS=$frameless \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/bridge_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
+    "$OUT/mod_core_runtime.o" $MOD_CXX_LIB \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp_bridge.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/bridge_test_frameless_$frameless"
+"$OUT/bridge_test_frameless_$frameless" --frameless
+done
 
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
@@ -466,6 +484,29 @@ echo "=== DSP-1 bus/core shell ==="
     -lm \
     -o "$OUT/dsp1_firmware_test"
 "$OUT/dsp1_firmware_test"
+
+# NEC DSP-2/3/4 loader (synthetic files only); built with and without HLE.
+for hle in 0 1; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    -DSNESRECOMP_DSP1_HLE=$hle \
+    "$ROOT/tests/dsp1/dsp1_variant_loader_test.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm \
+    -o "$OUT/dsp1_variant_loader_test_$hle"
+"$OUT/dsp1_variant_loader_test_$hle"
+done
+
+# Real DSP-2/3/4 firmware smoke test: skips unless SNESRECOMP_DSPn_ROM is set.
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dsp1/dsp1_variant_smoke_test.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm \
+    -o "$OUT/dsp1_variant_smoke_test"
+"$OUT/dsp1_variant_smoke_test"
 
 echo "=== SA-1 CPU, mapping and peripherals ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
@@ -575,6 +616,7 @@ echo "=== unmapped cartridge reads return open bus ==="
     -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cart_unmapped_read_test.c" \
+    "$ROOT/runner/src/snes/snes_other.c" \
     "$ROOT/runner/src/cpu_state.c" \
     "$ROOT/runner/src/snes/cart.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cart_unmapped_read_test"

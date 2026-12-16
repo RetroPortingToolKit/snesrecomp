@@ -721,7 +721,9 @@ fn resolve_indirect_dispatch_targets(
                     // Preserve an explicit null slot instead of turning it
                     // into bank:$0000; every downstream consumer skips zero.
                     Some(0)
-                } else if mapping == RomMapping::HiRom && !is_long_dispatch(insn, bases) {
+                } else if matches!(mapping, RomMapping::HiRom | RomMapping::ExHiRom(_))
+                    && !is_long_dispatch(insn, bases)
+                {
                     // A copied physical contract may name its authored bank;
                     // a near transfer still executes in this bank's PB.
                     Some((bank << 16) | (target & 0xFFFF))

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "sha256.h"
+#include "snes/exhirom.h"
 #include "common_cpu_infra.h"
 
 static const SnesProgramSources *s_sources[SNES_PROGRAM_MODULE_MAX];
@@ -216,17 +217,21 @@ static void check_program_facts(void) {
      * growth. Only the available header bytes and resulting decisions matter. */
     size_t logical_size = s_image_size > facts->mapping_buffer_size ? s_image_size : facts->mapping_buffer_size;
     unsigned mapping = 0;
-    if (logical_size >= 0x8000 && program_byte(0x7fd5) == 0x23 &&
+    if (plain_exhirom_header(s_image, s_image_size)) mapping = 4;
+    else if (logical_size >= 0x8000 && program_byte(0x7fd5) == 0x23 &&
         (program_byte(0x7fd6) == 0x34 || program_byte(0x7fd6) == 0x35)) mapping = 3;
     else if (header_score(0xffc0, 1, logical_size) > header_score(0x7fc0, 0, logical_size)) mapping = 1;
     else if (logical_size > 0x400000) mapping = 2;
     s_program_bad = 0; s_program_reason[0] = 0;
-    if (mapping != facts->mapping) {
+    if (mapping == 4 && s_image_size != s_active->image_size) {
+        s_program_bad = 1;
+        snprintf(s_program_reason, 96, "ExHiROM image size changed physical mirrors");
+    } else if (mapping != facts->mapping) {
         s_program_bad = 1;
         snprintf(s_program_reason, 96, "program mapping changed (%u -> %u)", facts->mapping, mapping);
     } else {
         static const unsigned relative[] = {0x1c, 0x0a, 0x0e, 0x1a, 0x1e};
-        size_t base = mapping == 1 ? 0xffe0 : 0x7fe0;
+        size_t base = mapping == 4 ? 0x40ffe0 : mapping == 1 ? 0xffe0 : 0x7fe0;
         for (unsigned i = 0; i < 5; ++i) {
             unsigned pc = base + relative[i] + 2 <= s_image_size ? program_word(base + relative[i]) : 0;
             if (pc == 0xffff) pc = 0;
@@ -462,7 +467,8 @@ int snes_image_edit_is_data_only(const SnesImageEdit *edit) {
         size_t start = at++;
         while (at < edit->size && edit->expected[at] != edit->data[at]) ++at;
         size_t length = at - start;
-        if (overlaps(start, length, 0x7fc0, 64) || overlaps(start, length, 0xffc0, 64)) return 0;
+        if (overlaps(start, length, 0x7fc0, 64) || overlaps(start, length, 0xffc0, 64) ||
+            overlaps(start, length, 0x40ffc0, 64)) return 0;
         for (unsigned i = 0; i < s_active->node_count; ++i) {
             const SnesSourceNode *n = s_active->nodes + i;
             if ((n->flags & (SNES_SOURCE_COMPILED | SNES_SOURCE_UNKNOWN_INSTRUCTIONS)) && !n->instruction_count) return 0;

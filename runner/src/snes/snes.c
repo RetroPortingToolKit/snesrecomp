@@ -312,6 +312,26 @@ static void snes_latch_position(uint16_t *h_dot, uint16_t *v_out) {
   if (hv_log) fprintf(stderr, "[hv] h=%lld v=%d dot=%u at=%llu\n", (long long)h, v, *h_dot, (unsigned long long)at);
 }
 
+/* The beam at the current instruction's start (V line, H in master clocks), for the beam trace
+ * (SNESRECOMP_BEAM_TRACE in headless_tas.c). */
+/* The beam at master clock `at` (V line, H in master clocks), for the beam trace. */
+void snes_beam_at_master(uint64_t at, int *v_out, int *h_out) {
+  int64_t h = 0;
+  int v = 0;
+  if (s_latch_snes) snes_beam_at_clock(s_latch_snes, at, &h, &v, NULL);
+  *v_out = v;
+  *h_out = (int)h;
+}
+
+void snes_beam_now(int *v_out, int *h_out) {
+  extern uint64_t rtl_cpu_master_now(void);
+  int64_t h = 0;
+  int v = 0;
+  if (s_latch_snes) snes_beam_at_clock(s_latch_snes, rtl_cpu_master_now(), &h, &v, NULL);
+  *v_out = v;
+  *h_out = (int)h;
+}
+
 void snes_set_hdma_beam_enabled(Snes *snes, bool enabled) {
   snes->hdmaBeamOff = !enabled;
 }
@@ -346,6 +366,56 @@ static void snes_note_direct_wram_write(uint32_t ram_off, uint8_t value,
     s_wram_write_log_hook(ram_off, value, via);
 }
 
+static void snes_charge_dma_slot(Snes *snes, uint32_t clocks);
+
+static void snes_run_general_dma(Snes *snes, uint8_t val, uint64_t dma_wait,
+                                 uint64_t dma_startup, uint64_t dma_tail, uint64_t dma_master) {
+  /* SnesInit installs the CpuState-clock charge; a host that drives
+   * the beam itself installs its own (see snes.h). With no hook the
+   * device layer advances its own beam, so snes.c needs no CpuState. */
+  if (!snes->hdmaBeamOff && val) {
+    /* Beam-owned HDMA can observe this upload while the CPU is halted.
+     * Start once, then charge the actual unit's slots in payload order;
+     * a bulk precharge puts every byte after all intervening HDMA/field
+     * edges. Retain the established startup/alignment/tail convention. */
+    extern uint64_t rtl_cpu_master_now(void);
+    dma_startDma(snes->dma, val, false);
+    s_dma_beam.from = rtl_cpu_master_now();
+    s_dma_beam.wait = dma_wait;
+    s_dma_beam.stalls = s_dma_beam.next = 0;
+    s_dma_beam.active = true;
+    snes_charge_dma_slot(snes, (uint32_t)dma_startup);
+    dma_runDmaTimed(snes->dma, snes_charge_dma_slot);
+    s_dma_beam.active = false;
+    snes_charge_dma_slot(snes, (uint32_t)dma_tail);
+    return;
+  }
+  g_snes_dma_charged += dma_master;
+  if (s_master_clock_charge_hook) {
+    s_master_clock_charge_hook(snes, dma_master);
+  } else {
+    while (dma_master) {
+      uint32_t chunk = dma_master > 0xffffffffull
+          ? 0xffffffffu : (uint32_t)dma_master;
+      snes_advance_master_cycles(snes, chunk);
+      dma_master -= chunk;
+    }
+  }
+  dma_startDma(snes->dma, val, false);
+  while (dma_cycle(snes->dma)) {}
+}
+
+void snes_grant_dma(Snes *snes) {
+  extern uint64_t rtl_cpu_master_now(void);
+  if (!snes->cpuDmaRequest || !*snes->cpuDmaRequest) return;
+  uint8_t mask = *snes->cpuDmaRequest;
+  *snes->cpuDmaRequest = 0;
+  uint64_t now = rtl_cpu_master_now();
+  uint64_t wait = snes->dmaGrantClock > now ? snes->dmaGrantClock - now : 0;
+  snes_run_general_dma(snes, mask, wait, snes->dmaStartup, snes->dmaTail, snes->dmaMaster);
+  snes->dmaGrantClock = snes->dmaStartup = snes->dmaTail = snes->dmaMaster = 0;
+}
+
 Snes* snes_init(uint8_t *ram) {
   Snes* snes = calloc(1, sizeof(Snes));  /* zero padding: saveload/co-sim hash determinism */
     snes->ram = ram;
@@ -371,10 +441,10 @@ void snes_free(Snes* snes) {
 
 /* RTLS v5 and earlier serialized beamMasterLast between vPos and
  * apuCatchupCycles (+8 bytes). v6+ keeps it host-only (before hPos). */
-static uint32_t s_saveload_version = 16;
+static uint32_t s_saveload_version = 20u;
 
 void snes_saveload_set_version(uint32_t version) {
-  s_saveload_version = version ? version : 16;
+  s_saveload_version = version ? version : 20u;
 }
 
 uint32_t snes_saveload_get_version(void) { return s_saveload_version; }
@@ -415,6 +485,13 @@ void snes_saveload(Snes *snes, SaveLoadInfo *sli) {
   ppu_rb_residue_get(snes->ppu, &ports);
   sli->func(sli, &ports, sizeof ports);
   ppu_rb_residue_set(snes->ppu, &ports);
+  uint8_t mask = snes->cpuDmaRequest ? *snes->cpuDmaRequest : 0;
+  sli->func(sli, &mask, sizeof mask);
+  sli->func(sli, &snes->dmaGrantClock, sizeof snes->dmaGrantClock);
+  sli->func(sli, &snes->dmaStartup, sizeof snes->dmaStartup);
+  sli->func(sli, &snes->dmaTail, sizeof snes->dmaTail);
+  sli->func(sli, &snes->dmaMaster, sizeof snes->dmaMaster);
+  if (snes->cpuDmaRequest) *snes->cpuDmaRequest = mask;
   snes->cpu->e = 0;
 }
 
@@ -428,6 +505,9 @@ void snes_reset(Snes* snes, bool hard) {
   if (hard)
     memset(snes->ram, 0, 0x20000);
   snes->ramAdr = 0;
+  snes->guestDmaWrite = false;
+  if (snes->cpuDmaRequest) *snes->cpuDmaRequest = 0;
+  snes->dmaGrantClock = snes->dmaStartup = snes->dmaTail = snes->dmaMaster = 0;
   snes->hPos = 0;
   snes->vPos = 0;
   snes->apuCatchupCycles = 0.0;
@@ -1621,40 +1701,17 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
           if (dma_log) fprintf(stderr, "[dma] now=%llu ch=%02X body=%llu charge=%llu\n",
                                (unsigned long long)rtl_cpu_master_now(), val,
                                (unsigned long long)body, (unsigned long long)dma_master); }
-        /* SnesInit installs the CpuState-clock charge; a host that drives
-         * the beam itself installs its own (see snes.h). With no hook the
-         * device layer advances its own beam, so snes.c needs no CpuState. */
-        if (!snes->hdmaBeamOff && val) {
-          /* Beam-owned HDMA can observe this upload while the CPU is halted.
-           * Start once, then charge the actual unit's slots in payload order;
-           * a bulk precharge puts every byte after all intervening HDMA/field
-           * edges. Retain the established startup/alignment/tail convention. */
+        if (snes->guestDmaWrite && val) {
           extern uint64_t rtl_cpu_master_now(void);
-          dma_startDma(snes->dma, val, false);
-          s_dma_beam.from = rtl_cpu_master_now();
-          s_dma_beam.wait = dma_wait;
-          s_dma_beam.stalls = s_dma_beam.next = 0;
-          s_dma_beam.active = true;
-          snes_charge_dma_slot(snes, (uint32_t)dma_startup);
-          dma_runDmaTimed(snes->dma, snes_charge_dma_slot);
-          s_dma_beam.active = false;
-          snes_charge_dma_slot(snes, (uint32_t)dma_tail);
-          break;
-        }
-        g_snes_dma_charged += dma_master;
-        if (s_master_clock_charge_hook) {
-          s_master_clock_charge_hook(snes, dma_master);
+          *snes->cpuDmaRequest = val;
+          snes->dmaGrantClock = rtl_cpu_master_now() + dma_wait;
+          snes->dmaStartup = dma_startup;
+          snes->dmaTail = dma_tail;
+          snes->dmaMaster = dma_master;
         } else {
-          while (dma_master) {
-            uint32_t chunk = dma_master > 0xffffffffull
-                ? 0xffffffffu : (uint32_t)dma_master;
-            snes_advance_master_cycles(snes, chunk);
-            dma_master -= chunk;
-          }
+          snes_run_general_dma(snes, val, dma_wait, dma_startup, dma_tail, dma_master);
         }
       }
-      dma_startDma(snes->dma, val, false);
-      while (dma_cycle(snes->dma)) {}
       break;
     }
     case 0x420c: {
@@ -1698,7 +1755,9 @@ uint8_t snes_read(Snes* snes, uint32_t adr) {
       return dma_read(snes->dma, adr); // dma registers
     }
   }
-  // read from cart
+  if (snes->cpuMdr && cart_is_plain_ram_area(snes->cart, bank, adr) &&
+      !(snes->cart->ramSize && cart_is_hirom_sram_window(snes->cart, bank, adr)))
+    return *snes->cpuMdr;
   return cart_read(snes->cart, bank, adr);
 }
 

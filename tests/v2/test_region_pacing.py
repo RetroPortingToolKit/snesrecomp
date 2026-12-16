@@ -37,7 +37,120 @@ def test_all_region_master_charges_use_origin_credit_api(code):
     assert "cpu->master_cycles +=" not in source
 
 
-@pytest.mark.parametrize("code", ["AD 40 21 60", "B1 10 60", "02 01 60", "54 7E 7F 60", "FB 60"])
+def test_possible_mmio_access_stays_compiled_on_the_io_bus():
+    source = _emit("AD 40 21 60")
+    block = source.split("L_8000_M1X1:", 1)[1].split("L_8003_M1X1:", 1)[0]
+    begin = block.index("interp_bridge_aot_io_begin(cpu,")
+    assert begin < block.index("cpu->cycles +=") < block.index("cpu_read8_paced(")
+    assert block.index("cpu_read8_paced(") < block.index("interp_bridge_aot_io_end(cpu)")
+    assert "MMIO remains authoritative LLE" not in block
+
+
+def _block(source, m=1, x=1):
+    return source.split(f"L_8000_M{m}X{x}:", 1)[1]
+
+
+def test_io_window_opens_only_when_a_bridge_owns_the_code():
+    block = _block(_emit("8D 40 21 60"))
+    assert re.search(r"if \(_io_\w+ && !interp_bridge_aot_io_begin\(cpu, [^;]+\)\) \{ RecompStackPop\(\); "
+                     r"return interp_tier_dispatch_tail\(", block)
+
+
+@pytest.mark.parametrize("code", ["BD FF FF 60", "BF FF FF 7E 60", "AF FF FF 7E 60", "B9 FF FF 60", "AD FF FF 60"])
+def test_word_crossing_a_bank_keeps_the_interpreter(code):
+    """abs, abs,X/Y and long carry a word's high byte into the next bank; the
+    compiled accessors and the I/O bus form it inside the bank, so a word at
+    $xx:FFFF must fall back before any charge, also when it is plain WRAM."""
+    block = _block(_emit(code, m=0), m=0)
+    wrap = block.index("& 0xFFFFu) == 0xFFFFu) { RecompStackPop(); return interp_tier_dispatch_tail(")
+    assert wrap < block.index("interp_bridge_aot_io_begin(") < block.index("cpu->cycles +=")
+
+
+@pytest.mark.parametrize("code,m", [("EE 40 21 60", 0), ("48 60", 1), ("20 10 80 60", 1)])
+def test_io_fetch_keeps_stack_and_wide_rmw_on_the_interpreter(code, m):
+    """16-bit RMW (the interpreter writes the word high byte first) and stack
+    operations (a stack in the I/O window) never run on the I/O bus."""
+    block = _block(_emit(code, m=m), m=m).split("L_80", 1)[0]
+    assert "interp_bridge_aot_io_begin" not in block
+    guard = block.index("interp_tier_dispatch_tail")
+    assert guard < block.index("cpu->cycles +=")
+
+
+def test_narrow_rmw_on_io_stays_compiled():
+    block = _block(_emit("EE 40 21 60")).split("L_8003_M1X1:", 1)[0]
+    assert block.index("interp_bridge_aot_io_begin(") < block.index("cpu_read8_paced(")
+    assert block.index("cpu_write8_paced(") < block.index("interp_bridge_aot_io_end(cpu)")
+
+
+def test_prologue_falls_back_only_when_its_frame_reads_reach_io():
+    source = _emit("A9 05 60")
+    assert ("if (cpu->emulation || ((_hrv == 2 || _hrv == 3) && (uint16)(_entry_s + _hrv) >= 0x2000u && "
+            "(uint16)(_entry_s + 1u) < 0x6000u))") in source
+    assert "cpu->S >= 0x1FFBu && cpu->S < 0x6005u)) { RecompStackPop();" not in source.split("L_8000_M1X1:", 1)[0]
+
+
+def _dispatch_insn(opcode, form, **extra):
+    from types import SimpleNamespace
+    from v2 import codegen
+    return SimpleNamespace(addr=0x008000, operand=0x8100, opcode=opcode, length=3,
+                           mnem="JMP" if opcode == 0x7C else "JSR", mode=codegen.INDIR_X,
+                           dispatch_entries=(0x009000, 0x009100), dispatch_kind="short",
+                           dispatch_call=form == "pointer",
+                           dispatch_table_bases=(0x8100,) if form == "pointer" else (),
+                           m_flag=1, x_flag=1, **extra)
+
+
+def _dispatch_lines(insn):
+    from v2 import codegen
+    variants, authority = codegen._VALID_VARIANTS, codegen._VALID_VARIANTS_AUTHORITATIVE
+    names = dict(codegen._NAME_RESOLVER)
+    try:
+        codegen.set_valid_variants({0x009000: frozenset({(1, 1)}), 0x009100: frozenset({(1, 1)})},
+                                   authoritative=True)
+        codegen.set_name_resolver({0x009000: "Target", 0x009100: "Target2"})
+        return codegen._emit_indirect_dispatch(insn)
+    finally:
+        codegen.set_valid_variants(variants, authoritative=authority)
+        codegen.set_name_resolver(names)
+
+
+@pytest.mark.parametrize("opcode,cycles", [(0x7C, 6), (0xFC, 8)])
+@pytest.mark.parametrize("form", ["index", "pointer"])
+def test_resolved_abs_x_table_charges_its_pointer_once(opcode, cycles, form):
+    """JMP/JSR (abs,X) with a resolved table: fetch + 2 pointer bytes at their
+    region speed (program bank, abs+X) + the internal cycle. When the main
+    path reads the pointer itself (JSR's pointer form switches on it), that
+    paced read is the charge and the precharge has no table bytes. Lines that
+    hand the live pointer to the interpreter stay unpaced, so the interpreter
+    charges them once."""
+    from v2.region_pacing import plan, mmio_guards
+    insn = _dispatch_insn(opcode, form)
+    lines = _dispatch_lines(insn)
+    precharge, body, prefix = plan(insn, lines, cycles)
+    assert prefix == []
+    table = precharge.count("(uint16)(0x8100u + cpu->X + ")
+    main_reads = [l for l in body if "_paced(" in l and "cpu_read16" in l]
+    assert table == (0 if main_reads else 2)
+    assert precharge.endswith(" + 6") and precharge.count("cpu_region_speed(") == 3 + table
+    for line in body:
+        if "interp_tier_" in line:
+            assert "_paced(" not in line and "cpu_add_aot_master_cycles" not in line
+    if opcode == 0xFC:
+        assert sum(l.count("cpu_write8_paced(") for l in body) == 2   # the return frame
+        assert mmio_guards(insn) == (None, "cpu->S >= 0x1FFBu && cpu->S < 0x6005u")
+    else:
+        assert mmio_guards(insn) == (None, None)
+
+
+def test_terminal_or_live_dispatch_stays_unpaced():
+    from v2.region_pacing import plan
+    insn = _dispatch_insn(0xFC, "index", dispatch_terminal=True)
+    assert plan(insn, _dispatch_lines(insn), 8) is None
+    insn = _dispatch_insn(0x7C, "index")
+    assert plan(insn, _dispatch_lines(insn), 6, live_operand=True) is None
+
+
+@pytest.mark.parametrize("code", ["B1 10 60", "02 01 60", "54 7E 7F 60", "FB 60"])
 def test_mmio_or_unmodeled_instruction_falls_back_before_charge(code):
     source = _emit(code)
     block = source.split("L_8000_M1X1:", 1)[1]
@@ -70,6 +183,7 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
     paced += _c_function(runtime, "is_hw_reg")
     paced += "void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);\n"
     paced += "void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);\n"
+    paced += "const CpuAotIoBus *g_cpu_aot_io;\nuint64 g_cpu_aot_io_deferred;\n"
     paced += "\n".join(_c_function(runtime, name) for name in (
         "cpu_aot_instruction_boundary", "cpu_add_aot_master_cycles", "cpu_region_speed", "cpu_read8_paced", "cpu_read16_paced",
         "cpu_write8_paced", "cpu_write16_paced"))
@@ -87,6 +201,8 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
 #include "snes/interp816.h"
 int snes_frame_counter;
 static int g_balanced_calls, s_interp_bounce_owner_depth;
+#define FAIL() (fprintf(stderr, "region harness check at line %d failed: exits %d to %06x, cycles %llu, S %04x\n", \
+  __LINE__, g_other_exits, (unsigned)g_other_target, (unsigned long long)cpu.cycles, cpu.S), fails++)
 static uint64 credited_master;
 static void record_credit(CpuState *cpu, uint64 clocks) { (void)cpu; credited_master += clocks; }
 int cpu_interrupt_context_active(void) { return 0; }
@@ -105,6 +221,23 @@ RecompReturn interp_tier_dispatch_balanced(CpuState *cpu, uint32 pc,
   uint32 site, uint16 entry, uint8 hrv, bool tail) {
   (void)cpu; (void)site; (void)entry; (void)hrv; (void)tail;
   g_other_exits++; g_other_target = pc; g_balanced_calls++; return 0;
+}
+/* The bridge's I/O bus (interp_bridge.c): here it counts, and charges each
+ * data byte at the I/O speed, as the interpreter's bus does for $2140. */
+static int g_io_begins, g_io_ends; static uint64 g_io_bytes;
+static uint8 io_read8(CpuState *c, uint8 b, uint16 a) { (void)b; (void)a; g_mmio_reads++; g_io_bytes++; return c->open_bus; }
+static uint16 io_read16(CpuState *c, uint8 b, uint16 a) { (void)b; (void)a; g_mmio_reads++; g_io_bytes += 2; return c->open_bus; }
+static void io_write8(CpuState *c, uint8 b, uint16 a, uint8 v) { (void)c; (void)b; (void)a; (void)v; g_io_bytes++; }
+static void io_write16(CpuState *c, uint8 b, uint16 a, uint16 v) { (void)c; (void)b; (void)a; (void)v; g_io_bytes += 2; }
+static const CpuAotIoBus io_bus = { io_read8, io_read16, io_write8, io_write16 };
+/* As the bridge: no window unless a bridge owns the code (here the owner depth). */
+int interp_bridge_aot_io_begin(CpuState *cpu, uint32 fetch, unsigned n) {
+  (void)cpu; (void)fetch; (void)n;
+  if (!s_interp_bounce_owner_depth) return 0;
+  g_io_begins++; g_io_bytes = 0; g_cpu_aot_io_deferred = 0; g_cpu_aot_io = &io_bus; return 1;
+}
+void interp_bridge_aot_io_end(CpuState *cpu) {
+  g_io_ends++; g_cpu_aot_io = NULL; cpu_add_aot_master_cycles(cpu, g_cpu_aot_io_deferred + 6u * g_io_bytes);
 }
 static unsigned bus_count; static uint64_t bus_master;
 static uint8_t reference_read(void *opaque, uint32_t address) {
@@ -199,6 +332,9 @@ static int check(const char *name, RecompReturn (*fn)(CpuState *),
                 pc = 0x8010 if name == "DirectCall" else 0x8020
                 emitted += emit_function(rom, 0, pc, m, x, instruction_blocks=True, region_paced=True)
     emitted += _emit("AD 40 21 60", "Mmio") + _emit("A5 00 60", "DpMmio")
+    emitted += _emit("BD FF FF 60", "WrapAbsX", 0) + _emit("AF FF FF 7E 60", "WrapLong", 0)
+    emitted += _emit("EE 40 21 60", "WideIoRmw", 0) + _emit("48 6B", "PushTop")
+    emitted += _emit("A9 05 6B", "Frame3") + _emit("A9 05 60", "Frame2")
     emitted += extra_emitted
     bridge = (REPO / "runner/src/snes/interp_bridge.c").read_text(encoding="utf-8")
     # Compile the actual owner-aware tail helper, rather than a stub that
@@ -231,21 +367,75 @@ int cosim_apu_shared_clock(void) { return shared_on; }
                  f' for (int fast=0; fast<2; fast++) fails += check("{name}", {name}_M{m}X{x}, code, sizeof code, {m}, {x}, {dp}, fast); }}']
     main += [r'''
   { CpuState cpu; const uint8 code[] = {0xad,0x40,0x21,0x60};
+    /* An I/O access stays compiled: one window on the bridge's bus, its
+     * clocks charged once, at the instruction's end. */
     s_interp_bounce_owner_depth = 1;
-    prepare(&cpu, code, sizeof code, 1, 1, 0); cpu.DB = 0;
+    prepare(&cpu, code, sizeof code, 1, 1, 0); cpu.DB = 0; g_io_begins = g_io_ends = 0;
     Mmio_M1X1(&cpu);
-    if (cpu.cycles || cpu.master_cycles || cpu.S != 0x01FD ||
-        credited_master || g_mmio_reads || g_balanced_calls || g_other_exits != 1 || g_other_target != 0x008000) fails++;
-    prepare(&cpu, code, sizeof code, 1, 1, 0); cpu.D = 0x2140;
+    if (g_other_exits || g_balanced_calls || g_mmio_reads != 1 || g_io_begins != 1 || g_io_ends != 1 ||
+        g_cpu_aot_io || !cpu.cycles || credited_master != cpu.master_cycles) fails++;
+    prepare(&cpu, code, sizeof code, 1, 1, 0); cpu.D = 0x2140; g_io_begins = g_io_ends = 0;
     DpMmio_M1X1(&cpu);
-    if (cpu.cycles || cpu.master_cycles || g_mmio_reads || g_balanced_calls || g_other_exits != 1) fails++;
+    if (g_other_exits || g_mmio_reads != 1 || g_io_begins != 1 || g_io_ends != 1) fails++;
+    /* Off the I/O window both stay off the bus. */
+    prepare(&cpu, code, sizeof code, 1, 1, 0); g_io_begins = g_io_ends = 0;
+    Mmio_M1X1(&cpu);
+    if (g_other_exits || g_mmio_reads || g_io_begins || g_io_ends) fails++;
     prepare(&cpu, code, sizeof code, 1, 1, 0); cpu.emulation = 1;
     Mmio_M1X1(&cpu);
     if (cpu.cycles || cpu.master_cycles || g_mmio_reads || g_balanced_calls || g_other_exits != 1) fails++;
+    /* A word whose high byte crosses $7E:FFFF goes to the interpreter before
+     * any charge (abs,X and long carry into $7F), also off the I/O window. */
+    { const uint8 wrap[] = {0xbd,0xff,0xff,0x60};
+      prepare(&cpu, wrap, sizeof wrap, 0, 1, 0); cpu.X = 0; g_io_begins = 0;
+      WrapAbsX_M0X1(&cpu);
+      if (g_other_exits != 1 || g_other_target != 0x008000 || cpu.cycles || g_io_begins) FAIL();
+      prepare(&cpu, wrap, sizeof wrap, 0, 1, 0); cpu.X = 1;   /* $7F:0000: no crossing */
+      WrapAbsX_M0X1(&cpu);
+      if (g_other_exits || !cpu.cycles) FAIL(); }
+    { const uint8 wrap[] = {0xaf,0xff,0xff,0x7e,0x60};
+      prepare(&cpu, wrap, sizeof wrap, 0, 1, 0); g_io_begins = 0;
+      WrapLong_M0X1(&cpu);
+      if (g_other_exits != 1 || g_other_target != 0x008000 || cpu.cycles || g_io_begins) FAIL(); }
+    /* 16-bit INC $2140 keeps the interpreter: under an owner it unwinds there. */
+    { const uint8 rmw[] = {0xee,0x40,0x21,0x60};
+      prepare(&cpu, rmw, sizeof rmw, 0, 1, 0); cpu.DB = 0; g_io_begins = 0;
+      WideIoRmw_M0X1(&cpu);
+      if (g_other_exits != 1 || g_balanced_calls || cpu.cycles || g_io_begins) FAIL(); }
+    /* The prologue reads the paired frame (entry S + 1 .. + hrv) unpaced: it
+     * falls back only when those bytes reach $2000-$5FFF. */
+    { const uint8 rtl[] = {0xa9,0x05,0x6b}, rts[] = {0xa9,0x05,0x60};
+      prepare(&cpu, rtl, sizeof rtl, 1, 1, 0); cpu.S = 0x1FFD; cpu.host_return_valid = 3;
+      Frame3_M1X1(&cpu);   /* frame $1FFE-$2000 */
+      if (g_other_exits != 1 || g_other_target != 0x008000 || cpu.cycles) FAIL();
+      prepare(&cpu, rtl, sizeof rtl, 1, 1, 0); cpu.S = 0x1FFC; cpu.host_return_valid = 3;
+      Frame3_M1X1(&cpu);   /* frame $1FFD-$1FFF: the body runs compiled; the RTL's own guard hands it back */
+      if (g_other_exits != 1 || g_other_target != 0x008002 || cpu.cycles != 2 || cpu.S != 0x1FFC) FAIL();
+      prepare(&cpu, rts, sizeof rts, 1, 1, 0); cpu.S = 0x5FFE; cpu.host_return_valid = 2;
+      Frame2_M1X1(&cpu);   /* frame $5FFF-$6000 */
+      if (g_other_exits != 1 || cpu.cycles) FAIL();
+      prepare(&cpu, rts, sizeof rts, 1, 1, 0); cpu.S = 0x5FFF; cpu.host_return_valid = 2;
+      Frame2_M1X1(&cpu);   /* frame $6000-$6001: as above, up to the RTS's guard */
+      if (g_other_exits != 1 || g_other_target != 0x008002 || cpu.cycles != 2) FAIL();
+      prepare(&cpu, rts, sizeof rts, 1, 1, 0); cpu.S = 0xFFFF; cpu.host_return_valid = 2;
+      Frame2_M1X1(&cpu);   /* frame wraps to $0000-$0001 in bank 0: all compiled */
+      if (g_other_exits || cpu.cycles != 8 || cpu.S != 0x0001) FAIL(); }
+    /* Dispatch ABI (hrv 0) with S at $1FFE: the prologue samples nothing and
+     * stays compiled; the PHA's own stack guard hands it back before charging. */
+    { const uint8 pha[] = {0x48,0x6b};
+      prepare(&cpu, pha, sizeof pha, 1, 1, 0); cpu.S = 0x1FFE; cpu.host_return_valid = 0;
+      PushTop_M1X1(&cpu);
+      if (g_other_exits != 1 || g_other_target != 0x008000 || cpu.cycles || cpu.S != 0x1FFE) FAIL(); }
     s_interp_bounce_owner_depth = 0;
-    prepare(&cpu, code, sizeof code, 1, 1, 0); cpu.DB = 0;
+    /* No bridge owns the code: the window stays shut and the instruction runs
+     * interpreted through the balanced dispatch, as on main. */
+    prepare(&cpu, code, sizeof code, 1, 1, 0); cpu.DB = 0; g_io_begins = g_io_ends = 0;
     Mmio_M1X1(&cpu);
-    if (cpu.cycles || cpu.master_cycles || g_mmio_reads || g_balanced_calls != 1 || g_other_exits != 1) fails++;
+    if (g_balanced_calls != 1 || g_other_target != 0x008000 || g_io_begins || g_mmio_reads || cpu.cycles) FAIL();
+    { const uint8 rmw[] = {0xee,0x40,0x21,0x60};
+      prepare(&cpu, rmw, sizeof rmw, 0, 1, 0); cpu.DB = 0;
+      WideIoRmw_M0X1(&cpu);
+      if (g_balanced_calls != 1 || cpu.cycles) FAIL(); }
   }
   { CpuState cpu; memset(&cpu, 0, sizeof cpu);
     FakeApu apu = {0}; Snes snes = {0, &apu}; g_snes = &snes;

@@ -67,6 +67,14 @@ set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
     APPEND PROPERTY COMPILE_DEFINITIONS
     SNESRECOMP_INTERP_FUSED_ROM_READ=$<STREQUAL:${SNESRECOMP_INTERP_READ_IMPL},FUSED>)
 message(STATUS "SNES interpreter ROM read decoding: ${SNESRECOMP_INTERP_READ_IMPL}")
+# Frameless entry into compiled resume variants (docs/FRAME_MODEL_HOSTS.md):
+# a title whose region-paced host slices often turns it on.
+option(SNESRECOMP_AOT_FRAMELESS
+    "Enter compiled resume variants where no frame was recorded" OFF)
+set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
+    APPEND PROPERTY COMPILE_DEFINITIONS
+    SNESRECOMP_AOT_FRAMELESS=$<BOOL:${SNESRECOMP_AOT_FRAMELESS}>)
+message(STATUS "SNES frameless compiled entry: ${SNESRECOMP_AOT_FRAMELESS}")
 set(SNESRECOMP_LEGACY_MODE7_IMPL "NATIVE" CACHE STRING
     "Legacy Mode 7 line image service (REFERENCE or NATIVE)")
 set_property(CACHE SNESRECOMP_LEGACY_MODE7_IMPL PROPERTY STRINGS REFERENCE NATIVE)
@@ -311,7 +319,7 @@ function(snesrecomp_target_sdl target)
         file(TO_CMAKE_PATH "${_runtime_compiler_dir}" _runtime_compiler_dir)
         set(_runtime_search_json "[\"$<TARGET_FILE_DIR:${target}>\",\"$<TARGET_FILE_DIR:${_snesrecomp_sdl_runtime_target}>\",\"${_runtime_compiler_dir}\"]")
         add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND "${_SNESRECOMP_POWERSHELL}" -NoProfile -NonInteractive -File
+            COMMAND "${_SNESRECOMP_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
                 "${SNESRECOMP_FRAMEWORK_ROOT}/tools/release/stage_runtime_dlls.ps1"
                 -StageDir "$<TARGET_FILE_DIR:${target}>"
                 -SearchDirsJson "${_runtime_search_json}"
@@ -333,6 +341,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/diagnostics/replay_session.c
     ${SNESRECOMP_RUNNER_ROOT}/src/host_args.c
     ${SNESRECOMP_RUNNER_ROOT}/src/desktop/headless_capture.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/desktop/headless_tas.c
     ${SNESRECOMP_RUNNER_ROOT}/src/launcher.c
     ${SNESRECOMP_RUNNER_ROOT}/src/launcher_cache.c
     ${SNESRECOMP_RUNNER_ROOT}/src/launcher_picker.c

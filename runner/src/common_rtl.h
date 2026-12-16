@@ -504,6 +504,8 @@ void RtlAudioRewindProducer(uint32_t cursor);
 #define RTL_MAX_PLAYERS 8
 
 void RtlSetPadState(int slot, uint16 buttons);
+/* Deliver opposing d-pad directions unfiltered (recorded input; also SNESRECOMP_RAW_DPAD=1). */
+void RtlSetRawDpad(bool raw);
 uint16 RtlGetPadState(int slot);
 void RtlSetPadConnected(int slot, int connected);
 int  RtlGetPadConnected(int slot);

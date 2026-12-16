@@ -59,9 +59,9 @@ def annotated_rows(args, d):
 def export(args, d):
     rom=args.rom.read_bytes()
     mapping = snes65816.detect_rom_mapping(rom)
-    if mapping not in ('lorom', 'hirom'):
-        raise ValueError('these source adapters require standard LoROM or HiROM')
-    snes65816.set_rom_mapping(mapping)
+    if mapping not in ('lorom', 'hirom', 'exhirom'):
+        raise ValueError('these source adapters require plain LoROM, HiROM or ExHiROM')
+    snes65816.set_rom_mapping(mapping, len(rom))
     assembled=args.assembled_rom.read_bytes()
     if len(assembled)==len(rom)+512:assembled=assembled[512:]
     if assembled!=rom:raise ValueError('assembled reference does not reproduce the complete ROM')

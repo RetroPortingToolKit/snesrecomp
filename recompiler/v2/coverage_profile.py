@@ -39,9 +39,13 @@ def execution_pc(value, mapper):
 def canonical_pc(value, mapper):
     """Physical ROM grouping key; retain raw PCs for execution qualification."""
     value = pc(value)
-    if mapper == "hirom":
+    if mapper in ("hirom", "exhirom"):
         bank, addr = value >> 16, value & 0xFFFF
         if bank not in (0x7E, 0x7F) and ((bank & 0x7F) >= 0x40 or addr >= 0x8000):
+            if mapper == "exhirom" and bank < 0x80:
+                # $7E/$7F are WRAM; retain the low view in those two banks.
+                full = bank | 0x40
+                return (bank if full in (0x7e, 0x7f) else full) << 16 | addr
             return ((bank & 0x3F) | 0xC0) << 16 | addr
     return execution_pc(value, mapper)
 

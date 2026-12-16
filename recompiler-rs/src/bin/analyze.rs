@@ -281,8 +281,8 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
         cfg.bank = bank as i32;
         cfgs.push(cfg);
     }
-    if mapping == RomMapping::HiRom {
-        cfgs = snesrecomp_analyzer::hirom_cfg::expand(cfgs);
+    if matches!(mapping, RomMapping::HiRom | RomMapping::ExHiRom(_)) {
+        cfgs = snesrecomp_analyzer::hirom_cfg::expand_for_mapping(cfgs, mapping);
     }
     expand_auto_vectors(&mut cfgs, rom.as_slice());
 
@@ -516,41 +516,21 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
         }
     }
 
-    // Reloc regions: any cfg `reloc` directives, plus a synthetic region per
-    // `ram_routine` whose blob bytes are appended to the ROM image at a
-    // $8000-aligned offset. Redirecting the WRAM entry to a plain LoROM
-    // (synth_bank,$8000) target lets the standard offset-based decoder path
-    // decode the blob unchanged; the WRAM entry is seeded as a root so its
-    // body is materialized even though target_is_code keeps RAM non-code (so
-    // callers route through the runtime-guarded dispatch, never a direct call).
+    // Captured WRAM routines follow the headerless image, in the same order
+    // and with the same guard bytes as the Python emitter. A capture has a
+    // buffer offset, never a cartridge bank.
     let mut reloc_regions: Vec<RelocRegion> = Vec::new();
     for cfg in &cfgs {
         reloc_regions.extend(cfg.reloc_regions.iter().copied());
     }
     for cfg in &cfgs {
         for rr in &cfg.ram_routines {
-            let ram_bank = (rr.pc24 >> 16) & 0xFF;
-            let ram_addr = rr.pc24 & 0xFFFF;
-            let aligned = (rom.len() + 0x7FFF) & !0x7FFFusize;
-            rom.resize(aligned, 0);
-            let synth_bank = (aligned / 0x8000) as u32;
-            if synth_bank >= 0x80 {
-                return Err(format!(
-                    "ram_routine {:06X}: synthetic ROM bank ${synth_bank:02X} exceeds LoROM range",
-                    rr.pc24
-                ));
-            }
+            let offset = rom.len();
             rom.extend_from_slice(&rr.bytes);
             // Guard pad (outside the reloc region) so a decoder tail over-read
             // near the terminator can't index past the ROM vec.
             rom.extend_from_slice(&[0u8; 8]);
-            reloc_regions.push(RelocRegion::new(
-                ram_bank,
-                ram_addr,
-                synth_bank,
-                0x8000,
-                rr.bytes.len() as u32,
-            ));
+            reloc_regions.push(RelocRegion::capture(rr.pc24, offset, rr.bytes.len()));
             roots.insert(VariantKey::new(rr.pc24, rr.entry_m, rr.entry_x));
         }
     }
@@ -1349,7 +1329,7 @@ fn analyze_certified(
     ),
     String,
 > {
-    let mapping = detect_rom_mapping(rom);
+    let mapping = detect_rom_mapping(&rom[..inputs.rom_image_size]);
     let mut active_exact = inputs.declared_exit_modes.clone();
     let mut active_sets: HashMap<(u32, u8, u8), Vec<(u8, u8)>> = inputs.declared_exit_sets.clone();
     let mut unstable_exact = HashSet::new();

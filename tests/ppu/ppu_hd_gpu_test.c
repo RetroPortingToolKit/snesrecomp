@@ -167,6 +167,10 @@ int main(void) {
     SnesHdFrameDestroy(f);
   }
   static const unsigned scales[] = {1, 2, 3, 4, 16, 32, 64};
+  /* Brightness 1-15 under both rules: the shader must follow
+   * g_ppu_brightness_truncate as the CPU raster jobs do. */
+  for (int truncate = 0; truncate < 2; ++truncate) {
+  g_ppu_brightness_truncate = truncate;
   for (unsigned seed = 0; seed < 32; ++seed) {
     setup(); PpuSetExtraSpace(&p, 16); sprite((seed >> 1) & 3);
     p.inidisp = 1 + seed % 15; p.screenEnabled[0] = 17; p.screenEnabled[1] = seed & 1 ? 17 : 1;
@@ -193,6 +197,8 @@ int main(void) {
     }
     SnesHdFrameDestroy(f);
   }
+  }
+  g_ppu_brightness_truncate = 0;
   /* Prepared cameras and large owned maps take the same composition path.
    * Negative coordinates, fractional transforms, row interpolation, source
    * replacement and reset must agree with the portable consumer. */

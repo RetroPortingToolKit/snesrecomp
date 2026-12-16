@@ -16,7 +16,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from snes65816 import vector_table_offset, rom_offset
+from snes65816 import rom_offset
 
 from .atomic_output import AtomicOutputDir, write_if_changed
 from .codegen import (
@@ -359,7 +359,7 @@ def _lorom_mirror_pc24(pc24: int):
 
 def _architectural_interrupt_pcs(rom: bytes) -> frozenset[int]:
     """Return native/emulation NMI+IRQ vector entries and bank mirrors."""
-    vector_base = vector_table_offset(rom)
+    vector_base = rom_offset(0, 0xffe0)
     if len(rom) < vector_base + 0x20:
         return frozenset()
     result = set()
