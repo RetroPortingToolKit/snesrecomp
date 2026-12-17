@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
+COMPRESSION_CORE = Path(__file__).resolve().parents[1] / 'external/shared-cores/recomp-compression-core'
+
 
 def helper_data(title, item):
     roots = {'title': Path(title).resolve(), 'engine': Path(__file__).resolve().parents[1]}
@@ -28,6 +30,8 @@ def declarations(title, metadata):
     result, names = [], set()
     for item in metadata.get('content_helpers', []):
         name, entry = item['name'], Path(item['entry'])
+        if not isinstance(item.get('compression', False), bool):
+            raise ValueError('The compression option must be a boolean')
         if not re.fullmatch(r'[A-Za-z0-9_-]+', name) or name in names:
             raise ValueError('Content helper names must be unique simple names')
         if name == metadata.get('executable') or name.lower() in ('assets', 'mods', 'licenses'):
@@ -64,6 +68,11 @@ def source_digest(title, item):
         inputs['engine/' + name] = hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
     for source, destination in helper_data(title, item):
         inputs['data/' + destination.as_posix()] = hashlib.sha256(source.read_bytes()).hexdigest()
+    if item.get('compression'):
+        for pattern in ('Cargo.toml', 'Cargo.lock', 'LICENSE', 'python/*.py', 'tools/*.py', 'src/*.rs'):
+            for source in COMPRESSION_CORE.glob(pattern):
+                key = 'compression/' + source.relative_to(COMPRESSION_CORE).as_posix()
+                inputs[key] = hashlib.sha256(source.read_bytes()).hexdigest()
     blob = json.dumps([item, inputs], sort_keys=True).encode()
     return hashlib.sha256(blob).hexdigest()
 

@@ -303,9 +303,13 @@ def stage_helper_notices(build_dir, stage, metadata):
     python = json.loads((build_dir / 'build-python.json').read_text())['executable']
     for item in helpers:
         leaf = item['name'] + ('.exe' if os.name == 'nt' else '')
+        extra = []
+        if item.get('compression'):
+            binding = build_dir / 'content-helpers' / item['name'] / 'compression/python'
+            extra = ['--compression-dir', str(binding)]
         subprocess.run([python, '-B', str(Path(__file__).with_name('release') / 'helper_notices.py'),
                         '--helper', str(stage / leaf),
-                        '--notices', str(stage / 'licenses/content-helpers' / item['name'])], check=True)
+                        '--notices', str(stage / 'licenses/content-helpers' / item['name']), *extra], check=True)
 
 
 def bundle_linux_runtime(executable, stage, *, write_launcher=True):
