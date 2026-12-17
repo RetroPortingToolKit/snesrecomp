@@ -2,6 +2,7 @@ include_guard(GLOBAL)
 include("${CMAKE_CURRENT_LIST_DIR}/../runner/runner.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../runner/render_workers.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/SnesContentHelpers.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/SnesCompression.cmake")
 
 function(_snesrecomp_release_asset target source destination)
     if(IS_ABSOLUTE "${destination}" OR destination MATCHES "(^|/)\\.\\.(/|$)" OR destination MATCHES "[\\\\:]")
@@ -21,7 +22,7 @@ endfunction()
 # Titles supply data and hook bodies. Platform, launcher, generated-program,
 # config and package wiring belong here, including when a title has variants.
 function(snesrecomp_add_game target)
-    cmake_parse_arguments(GAME "TIER2"
+    cmake_parse_arguments(GAME "TIER2;COMPRESSION"
         "METADATA;GENERATED_DIR;CFG_DIR;NATIVE_RENDERER;REFERENCE_RENDERER;RENDERER_DEFINE"
         "SOURCES;INCLUDE_DIRECTORIES;DEFINITIONS;LIBRARIES;RENDERER_DEFINITION_SOURCES;IDENTITY_SOURCES" ${ARGN})
     if(GAME_UNPARSED_ARGUMENTS)
@@ -134,6 +135,9 @@ function(snesrecomp_add_game target)
             $<$<COMPILE_LANGUAGE:C>:-Wno-implicit-function-declaration>)
     endif()
     target_link_libraries(${target} PRIVATE ${SNESRECOMP_RUNNER_LIBRARIES} ${GAME_LIBRARIES})
+    if(GAME_COMPRESSION)
+        snesrecomp_link_compression(${target})
+    endif()
     string(JSON _program_name ERROR_VARIABLE _no_program GET "${_metadata}" program_name)
     if(NOT _no_program)
         if(_program_name MATCHES "[/\\:]" OR _program_name STREQUAL "")
