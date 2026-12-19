@@ -340,6 +340,10 @@ struct Ppu {
   uint8_t wsOamMotionSeen[16];
   uint8_t wsOamMotionGrace[128];
   uint8_t lastMosaicModulo;
+  uint8_t mosaicVcounter; /* vertical mosaic countdown, per visible line */
+  int8_t mosaicVoffset;   /* source row = y - mosaicVoffset when mosaic is on;
+                             signed: size - vcounter goes negative when $2106
+                             shrinks mid-block (ares voffset() is u32) */
   uint8_t lastBrightnessMult;
   bool lineHasSprites;
   // Active kPpuRenderFlags_* set by PpuBeginDrawing. Kept outside the stable
@@ -753,6 +757,8 @@ typedef struct PpuRollbackResidue {
   uint8_t vramIncrementOnHigh, vramRemapMode, vramIncrement;
   uint8_t cgramPointer, cgramSecondWrite, cgramBuffer;
   uint8_t scrollPrev, scrollPrev2, m7prev, mosaicStartLine;
+  uint8_t mosaicVcounter;
+  int8_t mosaicVoffset;
   int32_t m7startX, m7startY;
   uint16_t hCount, vCount;
   uint8_t hCountSecond, vCountSecond, countersLatched;
