@@ -575,6 +575,7 @@ echo "=== unmapped cartridge reads return open bus ==="
     -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cart_unmapped_read_test.c" \
+    "$ROOT/runner/src/snes/snes_other.c" \
     "$ROOT/runner/src/cpu_state.c" \
     "$ROOT/runner/src/snes/cart.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cart_unmapped_read_test"

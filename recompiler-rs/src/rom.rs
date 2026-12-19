@@ -13,6 +13,7 @@ pub enum RomMapping {
     #[default]
     LoRom,
     HiRom,
+    ExHiRom(usize),
     Sa1,
     Sdd1ExLoRom,
 }
@@ -24,7 +25,7 @@ pub fn execution_mirror_bank(mapping: RomMapping, bank: u32) -> Option<u32> {
     if mapping == RomMapping::HiRom {
         return (!matches!(bank & 0xff, 0x7e | 0x7f | 0xfe | 0xff)).then_some((bank & 0xff) ^ 0x80);
     }
-    if mapping == RomMapping::Sa1 {
+    if matches!(mapping, RomMapping::Sa1 | RomMapping::ExHiRom(_)) {
         return None;
     }
     let bank = bank & 0xFF;
@@ -38,15 +39,22 @@ pub fn execution_mirror_bank(mapping: RomMapping, bank: u32) -> Option<u32> {
 /// Physical HiROM byte aliases. These do not imply identical execution-bank
 /// semantics or permit sharing inferred callee exits across low/full banks.
 pub fn hirom_bank_aliases(bank: u32, addr: u32) -> Vec<u32> {
+    physical_bank_aliases(RomMapping::HiRom, bank, addr)
+}
+
+pub fn physical_bank_aliases(mapping: RomMapping, bank: u32, addr: u32) -> Vec<u32> {
     let bank = bank & 0xff;
     let addr = addr & 0xffff;
-    if !is_rom_address(RomMapping::HiRom, bank, addr) {
+    if !is_rom_address(mapping, bank, addr) {
         return Vec::new();
     }
     let mut result = vec![bank];
     for high in [0, 0x40, 0x80, 0xc0] {
         let candidate = (bank & 0x3f) | high;
-        if candidate != bank && is_rom_address(RomMapping::HiRom, candidate, addr) {
+        if candidate != bank
+            && is_rom_address(mapping, candidate, addr)
+            && rom_offset(mapping, candidate, addr) == rom_offset(mapping, bank, addr)
+        {
             result.push(candidate);
         }
     }
@@ -83,6 +91,17 @@ fn header_score(data: &[u8], base: usize, expected_low_nibble: u8) -> i32 {
 }
 
 pub fn detect_rom_mapping(data: &[u8]) -> RomMapping {
+    if crate::source_reads::available(data, 0x410000)
+        && !crate::source_reads::available(data, 0x800001)
+        && matches!(crate::source_reads::byte(data, 0x40ffd5), 0x25 | 0x35)
+        && crate::source_reads::byte(data, 0x40ffd6) <= 2
+        && (0x8000..0xffff).contains(&u16::from_le_bytes([
+            crate::source_reads::byte(data, 0x40fffc),
+            crate::source_reads::byte(data, 0x40fffd),
+        ]))
+    {
+        return RomMapping::ExHiRom(data.len());
+    }
     if crate::source_reads::available(data, 0x8000)
         && crate::source_reads::byte(data, 0x7fd5) == 0x23
         && matches!(crate::source_reads::byte(data, 0x7fd6), 0x34 | 0x35)
@@ -103,6 +122,7 @@ pub fn detect_rom_mapping(data: &[u8]) -> RomMapping {
 pub fn vector_table_offset(data: &[u8]) -> usize {
     match detect_rom_mapping(data) {
         RomMapping::LoRom | RomMapping::Sdd1ExLoRom | RomMapping::Sa1 => 0x7FE0,
+        RomMapping::ExHiRom(_) => 0x40FFE0,
         RomMapping::HiRom => 0xFFE0,
     }
 }
@@ -156,13 +176,22 @@ pub fn rom_offset(mapping: RomMapping, bank: u32, addr: u32) -> usize {
             (page << 20) | (addr24 & 0xFFFFF)
         }
         RomMapping::Sdd1ExLoRom | RomMapping::LoRom => lorom_offset(bank, addr),
-        RomMapping::HiRom => {
+        RomMapping::HiRom | RomMapping::ExHiRom(_) => {
             let canonical_bank = bank & 0x7F;
             assert!(
                 canonical_bank >= 0x40 || addr >= 0x8000,
                 "address ${bank:02X}:{addr:04X} is not in a HiROM ROM window"
             );
-            (((canonical_bank & 0x3F) as usize) << 16) | addr as usize
+            let mut offset = (((canonical_bank & 0x3F) as usize) << 16) | addr as usize;
+            if let RomMapping::ExHiRom(size) = mapping {
+                if bank < 0x80 {
+                    offset += 0x400000;
+                    while offset >= size {
+                        offset -= 1usize << (offset ^ (size - 1)).ilog2();
+                    }
+                }
+            }
+            offset
         }
     }
 }
@@ -179,32 +208,44 @@ pub fn is_rom_address(mapping: RomMapping, bank: u32, addr: u32) -> bool {
         RomMapping::Sdd1ExLoRom | RomMapping::LoRom => {
             addr >= 0x8000 && !(0x40..0x80).contains(&bank)
         }
-        RomMapping::HiRom => (bank & 0x7F) >= 0x40 || addr >= 0x8000,
+        RomMapping::HiRom | RomMapping::ExHiRom(_) => (bank & 0x7F) >= 0x40 || addr >= 0x8000,
     }
 }
 
-/// A RAM-executed-from-ROM region: the bytes at WRAM `ram_addr..ram_addr+length`
-/// (in `ram_bank`) are a linear copy of ROM `rom_off..` (in `rom_bank`). All
-/// logical addresses stay at the WRAM execution address; only byte-fetch is
-/// redirected to the ROM source. Mirrors the Python 5-tuple
-/// `(ram_bank, ram_addr, rom_bank, rom_off, length)`.
+/// WRAM execution address backed by a bus-mapped ROM source or captured bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RelocSource {
+    Bus { bank: u8, addr: u16 },
+    Capture(usize),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RelocRegion {
     pub ram_bank: u8,
     pub ram_addr: u16,
-    pub rom_bank: u8,
-    pub rom_off: u16,
     pub length: u32,
+    source: RelocSource,
 }
 
 impl RelocRegion {
     pub fn new(ram_bank: u32, ram_addr: u32, rom_bank: u32, rom_off: u32, length: u32) -> Self {
-        RelocRegion {
-            ram_bank: (ram_bank & 0xFF) as u8,
-            ram_addr: (ram_addr & 0xFFFF) as u16,
-            rom_bank: (rom_bank & 0xFF) as u8,
-            rom_off: (rom_off & 0xFFFF) as u16,
+        Self {
+            ram_bank: ram_bank as u8,
+            ram_addr: ram_addr as u16,
             length,
+            source: RelocSource::Bus {
+                bank: rom_bank as u8,
+                addr: rom_off as u16,
+            },
+        }
+    }
+
+    pub fn capture(pc24: u32, offset: usize, length: usize) -> Self {
+        Self {
+            ram_bank: (pc24 >> 16) as u8,
+            ram_addr: pc24 as u16,
+            length: length as u32,
+            source: RelocSource::Capture(offset),
         }
     }
 }
@@ -240,7 +281,11 @@ pub fn addr_to_rom_offset(
 ) -> usize {
     if let Some(r) = addr_in_reloc_region(bank, addr, regions) {
         let delta = (addr & 0xFFFF) - (r.ram_addr as u32);
-        return rom_offset(mapping, r.rom_bank as u32, r.rom_off as u32) + delta as usize;
+        let base = match r.source {
+            RelocSource::Bus { bank, addr } => rom_offset(mapping, bank.into(), addr.into()),
+            RelocSource::Capture(offset) => offset,
+        };
+        return base + delta as usize;
     }
     rom_offset(mapping, bank, addr)
 }
@@ -299,6 +344,23 @@ mod tests {
         assert_eq!(rom_offset(RomMapping::HiRom, 0x80, 0x84F8), 0x84F8);
         assert_eq!(rom_offset(RomMapping::HiRom, 0xC0, 0x1234), 0x1234);
         assert_eq!(rom_offset(RomMapping::HiRom, 0xFD, 0x819D), 0x3D819D);
+    }
+
+    #[test]
+    fn exhirom_physical_mirrors_and_vectors() {
+        let mut rom = vec![0; 0x600000];
+        rom[0x40ffd5] = 0x35;
+        rom[0x40fffd] = 0x80;
+        let map = detect_rom_mapping(&rom);
+        assert_eq!(map, RomMapping::ExHiRom(0x600000));
+        assert_eq!(vector_table_offset(&rom), 0x40ffe0);
+        assert_eq!(rom_offset(map, 0, 0x9000), 0x409000);
+        assert_eq!(rom_offset(map, 0x80, 0x9000), 0x9000);
+        assert_eq!(rom_offset(map, 0x60, 0), 0x400000);
+        assert_eq!(rom_offset(map, 0xfe, 0), 0x3e0000);
+        assert!(!is_rom_address(map, 0x7e, 0x9000));
+        assert_eq!(physical_bank_aliases(map, 0, 0x9000), [0, 0x40]);
+        assert_eq!(execution_mirror_bank(map, 0), None);
     }
 
     #[test]

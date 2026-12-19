@@ -7,6 +7,7 @@
 
 #include "snes.h"
 #include "cart.h"
+#include "exhirom.h"
 #include "ppu.h"
 #include "dsp.h"
 #if SNESRECOMP_ENABLE_MODS
@@ -82,6 +83,17 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
       used = i;
     }
   }
+  /* Plain ExHiROM has its reset header in the second chip even if the
+   * first chip has a plausible duplicate at $FFC0. Test only the normalized
+   * header position so unrelated data cannot select copier-header stripping. */
+  int copier = length % 1024 == 512 ? 512 : 0;
+  int ex = copier + 0x40ffc0;
+  bool exhirom = plain_exhirom_header(data + copier, length - copier);
+  if (exhirom) {
+    used = copier ? 3 : 2;
+    readHeader(data, length, ex, &headers[used]);
+    headers[used].cartType = CART_EXHIROM;
+  }
   if(used & 1) {
     // odd-numbered ones are for headered roms
     data += 0x200; // move pointer past header
@@ -133,7 +145,7 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
            (headers[used].coprocessor << 4) | headers[used].chips);
     return false;
   }
-  if(headers[used].cartType > CART_SA1) {
+  if(headers[used].cartType > CART_SA1 && !exhirom) {
     printf("Failed to load rom: unsupported type (%d)\n", headers[used].cartType);
     return false;
   }

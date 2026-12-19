@@ -239,6 +239,7 @@ static uint32_t s_access_speed_lo, s_access_speed_hi;
 static const Interp816 *s_interp_running;
 static void bridge_idle(void *mem) {
     (void)mem;
+    if (g_cpu_dma_pending && g_snes && g_snes->grantDma) g_snes->grantDma(g_snes);
     if (!s_interp_bus_timing_active) return;
     s_interp_idle_master += 6u;
     bridge_note_cycle(6u, false);
@@ -492,7 +493,7 @@ static int bridge_read_is_stable(uint32_t adr) {
 #define SNESRECOMP_INTERP_FUSED_ROM_READ 0
 #endif
 
-static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
+static uint8_t bridge_guest_read(void *mem, uint32_t adr) {
     CpuState *cpu = (CpuState *)mem;
     bridge_timing_bus(adr, true);
     bridge_note_access(adr, 0);
@@ -505,7 +506,7 @@ static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
      * reference classifier/bus, including synchronization and diagnostics.
      * Below $8000 only the non-system banks can hold ROM (HiROM full banks,
      * LoROM mirrors); the claim itself rejects WRAM and SRAM there. */
-    if ((uint16_t)adr >= 0x8000 || (adr & 0x400000))
+    if (!g_cpu_dma_pending && ((uint16_t)adr >= 0x8000 || (adr & 0x400000)))
         stable_rom = cpu_read8_plain_rom(cpu, (uint8_t)(adr >> 16),
                                          (uint16_t)adr, &value);
 #endif
@@ -529,6 +530,17 @@ static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
             s_interp_dynamic_progress_epoch++;
         }
     }
+    return value;
+}
+/* Decoder/diagnostic observations are not guest cycles and cannot grant DMA. */
+static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
+    CpuState *cpu = mem;
+    if (!g_cpu_dma_pending) return bridge_guest_read(mem, adr);
+    const uint8_t mask = g_cpu_dma_pending, latch = cpu->open_bus;
+    g_cpu_dma_pending = 0;
+    uint8_t value = bridge_guest_read(mem, adr);
+    g_cpu_dma_pending = mask;
+    cpu->open_bus = latch;
     return value;
 }
 /* The bridge's own look at instruction bytes (poll-shape recognition), not a
@@ -578,7 +590,7 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
           (unsigned)(uint16_t)adr,val,(unsigned long long)cpu->master_cycles);
     }
     if (is_apu_port) bridge_apu_flush(cpu);
-    cpu_write8(cpu, (uint8)((adr >> 16) & 0xFF), (uint16)(adr & 0xFFFF), val);
+    cpu_guest_write8(cpu, (uint8)((adr >> 16) & 0xFF), (uint16)(adr & 0xFFFF), val);
     /* Re-sync the SPC after the port write so it can see the new data.
      * bridge_apu_flush above consumed s_apu_pending_master, so calling it
      * again would be a no-op.  Instead advance the SPC directly so the
@@ -618,7 +630,7 @@ static int bridge_hw_word(uint32_t adrl, uint32_t adrh) {
 }
 static bool bridge_bus_read_word(void *mem, uint32_t adrl, uint32_t adrh,
                                  uint16_t *out) {
-    if (!bridge_hw_word(adrl, adrh)) return false;
+    if (g_cpu_dma_pending || !bridge_hw_word(adrl, adrh)) return false;
     bridge_timing_bus(adrl, true);
     bridge_timing_bus(adrh, true);
     bridge_note_access(adrl, 1);
@@ -653,7 +665,7 @@ static bool bridge_bus_write_word(void *mem, uint32_t adrl, uint32_t adrh,
                                   uint16_t val, bool reversed) {
     /* reversed = RMW write-back (high byte first on hardware); keep those on
      * the faithful byte path — WriteRegWord would flip non-APU order. */
-    if (reversed || !bridge_hw_word(adrl, adrh)) return false;
+    if (g_cpu_dma_pending || reversed || !bridge_hw_word(adrl, adrh)) return false;
     bridge_timing_bus(adrl, false);
     bridge_timing_bus(adrh, false);
     bridge_note_access(adrl, 1);
@@ -666,7 +678,7 @@ static bool bridge_bus_write_word(void *mem, uint32_t adrl, uint32_t adrh,
           (unsigned)(uint16_t)adrl,val,(unsigned long long)cpu->master_cycles);
     }
     if (is_apu_port) bridge_apu_flush(cpu);
-    cpu_write16(cpu, (uint8)((adrl >> 16) & 0xFF), (uint16)(adrl & 0xFFFF), val);
+    cpu_guest_write16(cpu, (uint8)((adrl >> 16) & 0xFF), (uint16)(adrl & 0xFFFF), val);
     /* Re-sync SPC after port write so it can see the new data (same as
      * bridge_bus_write byte path). */
     if (is_apu_port && g_snes && g_snes->apu) {
@@ -2306,7 +2318,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     Interp816 in;
     memset(&in, 0, sizeof in);
     in.mem = cpu;
-    in.read = bridge_bus_read;
+    in.read = bridge_guest_read;
     in.write = bridge_bus_write;
     in.read_word = bridge_bus_read_word;
     in.write_word = bridge_bus_write_word;

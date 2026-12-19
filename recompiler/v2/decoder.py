@@ -730,7 +730,7 @@ def _resolve_indirect_dispatch_targets(rom: bytes, bank: int, insn,
             # so every downstream consumer can skip the slot consistently.
             if tv == 0:
                 entries.append(0)
-            elif get_rom_mapping() == 'hirom' and _dispatch_kind(insn, bases) == 'short':
+            elif get_rom_mapping() in ('hirom', 'exhirom') and _dispatch_kind(insn, bases) == 'short':
                 # An inherited contract may spell the physical target in its
                 # authored bank. Near transfers keep the executing PB, which
                 # can give the same bytes different successors (ROM vs RAM).

@@ -24,7 +24,7 @@ static int check(bool condition, const char *message) {
 uint8_t g_ppu_wlog_src;
 
 uint8_t snes_read(Snes *snes, uint32_t adr) {
-    (void)snes;
+    if (snes->cpuMdr && adr == 0x807fff) return *snes->cpuMdr;
     return bus[adr & 0xffffffu];
 }
 
@@ -48,6 +48,40 @@ static void clear_bus(void) {
     memset(bus, 0, sizeof bus);
     memset(bbus, 0, sizeof bbus);
     bbus_writes = 0;
+}
+
+static int test_dma_bus_latch(void) {
+    uint8_t mdr = 0x82;
+    Snes snes = {.cpuMdr = &mdr};
+    Dma *dma = dma_init(&snes);
+    if (!dma) return 1;
+    snes.dma = dma;
+    dma_reset(dma);
+    clear_bus();
+    int failures = 0;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        uint8_t driven = pass ? 0xb5 : 0x4d;
+        bus[0x808000] = driven;
+        dma_write(dma, 0x4300, 0x11);  /* decrementing A, B and B+1 */
+        dma_write(dma, 0x4301, 0x26);
+        dma_write(dma, 0x4302, 0x00);
+        dma_write(dma, 0x4303, 0x80);
+        dma_write(dma, 0x4304, 0x80);
+        dma_write(dma, 0x4305, 2);
+        dma_write(dma, 0x4306, 0);
+        dma_startDma(dma, 1, false);
+        while (dma_cycle(dma)) {}
+        failures += check(mdr == driven && bbus[0x26] == driven && bbus[0x27] == driven,
+                          "undriven A read must repeat the preceding DMA byte");
+    }
+    bbus[0x26] = 0xc3;
+    dma_write(dma, 0x4300, 0x80);
+    dma_write(dma, 0x4305, 1);
+    dma_startDma(dma, 1, false);
+    while (dma_cycle(dma)) {}
+    failures += check(mdr == 0xc3 && bus[0x807ffe] == 0xc3, "B-to-A must drive the latch");
+    dma_free(dma);
+    return failures;
 }
 
 static int test_direct_hdma(void) {
@@ -221,6 +255,7 @@ static int test_mid_frame_enable_disable(void) {
 
 int main(void) {
     int failures = 0;
+    failures += test_dma_bus_latch();
     failures += test_direct_hdma();
     failures += test_indirect_hdma();
     failures += test_repeat_skip_hdma();
