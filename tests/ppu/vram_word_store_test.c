@@ -15,6 +15,14 @@ Snes *g_snes;
 CpuState g_cpu;
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) { (void)snes; (void)master_clock; }
 void snes_refresh_charge(void) {}
+/* WriteReg's SA-1 window clock (no SA-1 here): the PE linker keeps it. */
+bool sa1_timing_is_hybrid(void) { abort(); }
+uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
+  (void)adr; (void)fallback; abort();
+}
+uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
+  (void)snes; (void)start; (void)lead; abort();
+}
 static unsigned shadow_writes;
 void WsShadowOnVramWrite(uint16_t address, uint16_t value) { (void)address; (void)value; ++shadow_writes; }
 

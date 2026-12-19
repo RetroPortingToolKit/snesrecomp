@@ -2,11 +2,26 @@
  * banks $70-$7D and $F0-$FF ($0000-$7FFF) is also reachable by a write. */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "snes/cart.h"
 #include "snes/snes.h"
 #include "cart_coprocessor_stubs.h"
+
+/* cart_reset and cart_saveload reach these; the PE linker keeps them even
+ * though this test never calls either. */
+uint32_t snes_saveload_get_version(void) { abort(); }
+void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli) { (void)fx; (void)sli; abort(); }
+void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) { (void)c; (void)sli; abort(); }
+void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *sli) { (void)d; (void)sli; abort(); }
+void sdd1_saveload(Sdd1 *s, struct SaveLoadInfo *sli) { (void)s; (void)sli; abort(); }
+void sa1_saveload(Sa1 *s, struct SaveLoadInfo *sli) { (void)s; (void)sli; abort(); }
+void sa1_reset(Sa1 *s) { (void)s; abort(); }
+void cx4_reset(Cx4 *c) { (void)c; abort(); }
+void dsp1_reset(Dsp1 *d) { (void)d; abort(); }
+void sdd1_reset(Sdd1 *s) { (void)s; abort(); }
+void superfx_reset(SuperFx *f) { (void)f; abort(); }
 
 static int g_failures;
 

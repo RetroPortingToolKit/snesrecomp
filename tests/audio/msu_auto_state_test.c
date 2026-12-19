@@ -125,7 +125,10 @@ static void test_state(void) {
     for (int i = 14; i < 400; ++i) assert(next_left() == i + 1);
     assert(next_left() == 3);
 
-    /* Missing track file: the error status shows, nothing plays. */
+    /* Missing track file: the error status shows, nothing plays. Track 9
+     * first, so the chip lets go of track 7 (Windows cannot remove an open
+     * file). */
+    select_track(9, 0);
     remove("msu-state-7.pcm");
     assert(msu1_load_state(image, sizeof image));
     assert((msu1_read(0x2000) & 0x38) == 0x28);   /* error + repeat, not playing */
