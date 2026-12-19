@@ -229,6 +229,32 @@ int main(void) {
     }
   }
 
+  /* COP and RTI follow the mode, as BRK does: in emulation mode COP stacks no program bank, takes 7 cycles and the
+   * $FFF4 vector, and RTI does not pull a program bank. In native mode both keep the program bank and one more cycle. */
+  for(unsigned native=0;native<2;++native) {
+    uint8_t code[]={0x02,0x55};
+    Interp816 *p=prep(code,sizeof code);
+    p->e=native?false:true;p->sp=0x01ff;
+    MEM[0xfff4]=0x34;MEM[0xfff5]=0x12;MEM[0xffe4]=0x78;MEM[0xffe5]=0x56;
+    int cycles=interp816_runOpcode(p);
+    printf("COP %s mode\n",native?"native":"emulation");
+    CHECK(p->pc==(native?0x5678:0x1234),"pc=%04X exp %04X",p->pc,native?0x5678:0x1234);
+    CHECK(p->sp==(native?0x01fb:0x01fc),"sp=%04X exp %04X",p->sp,native?0x01fb:0x01fc);
+    CHECK(cycles==(native?8:7),"cycles=%d exp %d",cycles,native?8:7);
+  }
+  for(unsigned native=0;native<2;++native) {
+    uint8_t code[]={0x00,0x55};
+    Interp816 *p=prep(code,sizeof code);
+    p->e=native?false:true;p->sp=0x01ff;
+    MEM[0xfffe]=0x00;MEM[0xffff]=0x90;MEM[0xffe6]=0x00;MEM[0xffe7]=0x90;MEM[0x9000]=0x40;
+    interp816_runOpcode(p);
+    int cycles=interp816_runOpcode(p);
+    printf("BRK then RTI, %s mode\n",native?"native":"emulation");
+    CHECK(p->pc==0x8002 && p->k==0,"pc=%04X k=%02X exp 8002 00",p->pc,p->k);
+    CHECK(p->sp==0x01ff,"sp=%04X exp 01FF (what BRK stacked is pulled back)",p->sp);
+    CHECK(cycles==(native?7:6),"RTI cycles=%d exp %d",cycles,native?7:6);
+  }
+
   printf("\n==== interp816 Phase-0: %d/%d checks passed ====\n", g_check - g_fail, g_check);
   if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
   printf("RESULT: PASS\n");
