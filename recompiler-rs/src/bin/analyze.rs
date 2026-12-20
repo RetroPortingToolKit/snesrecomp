@@ -933,8 +933,14 @@ fn discover_helpers(
     result
 }
 
+/// Inline-argument counts for every routine the node consumes one for: the
+/// targets of its calls, and its own entry, whose dispatch row and host
+/// return carry the count. Probing the entry keeps the answer a property of
+/// the routine's own bytes; otherwise it would depend on whether some other
+/// node happens to call it.
 fn discover_inline_args(
     graph: &FunctionDecodeGraph,
+    entry_pc24: u32,
     rom: &[u8],
     mapping: RomMapping,
     known: &HashMap<u32, i32>,
@@ -942,16 +948,18 @@ fn discover_inline_args(
     barrier: &BTreeSet<u32>,
 ) -> HashMap<u32, i32> {
     let mut result = HashMap::new();
-    for decoded in graph.insns() {
+    let calls = graph.insns().iter().filter_map(|decoded| {
         let insn = &decoded.insn;
         let bank = (insn.addr >> 16) & 0xFF;
-        let target = if insn.mnem == "JSL" {
-            insn.operand & 0xFFFFFF
+        if insn.mnem == "JSL" {
+            Some(insn.operand & 0xFFFFFF)
         } else if insn.mnem == "JSR" && insn.length == 3 {
-            (bank << 16) | (insn.operand & 0xFFFF)
+            Some((bank << 16) | (insn.operand & 0xFFFF))
         } else {
-            continue;
-        };
+            None
+        }
+    });
+    for target in std::iter::once(entry_pc24 & 0xFFFFFF).chain(calls) {
         if known.contains_key(&target) || result.contains_key(&target) || !probed.insert(target) {
             continue;
         }
@@ -1532,6 +1540,7 @@ fn analyze_certified(
             }
             let inline_additions = discover_inline_args(
                 &graph,
+                key.pc24,
                 rom,
                 mapping,
                 &inline_args,
