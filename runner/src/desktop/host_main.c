@@ -116,6 +116,9 @@ static void StandardReviewPresented(void);
 
 #if defined(RECOMP_LAUNCHER)
 #include "recomp_launcher.h"   /* recomp_launcher_run_window() */
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+#include "recomp_camera.h"
+#endif
 #include "hd_host_mod.h"
 #include "launcher_video.h"
 #include "launcher_profile.h"  /* launcher_profile_apply("snes", &gi) */
@@ -5719,10 +5722,26 @@ error_reading:;
     host_report_crash_test_tick();
 
     HostProfileToken event_profile_start = ProfileStart();
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+    { static char last[32];
+      const char *label = recomp_camera_indicator();
+      if (!label) last[0] = 0;
+      else if (strcmp(label, last)) {
+        snprintf(last, sizeof last, "%s", label);
+        snes_osd_push(last, 900);
+      }
+    }
+#endif
     if (game->poll_pause && game->poll_pause(g_paused != 0))
       HandleCommand(kKeys_Pause, true);
     while (SDL_PollEvent(&event)) {
       if (SnesSecondaryViewsEvent(&event)) continue;
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+      if (!g_paused && !snes_savestate_menu_is_open() && !snes_rewind_is_open() &&
+          (event.type != SDL_KEYDOWN ||
+           !FindCmdForSdlKey(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event))))
+        recomp_camera_event(&event, g_gamepad[0].joystick_id);
+#endif
       if (HandleDeviceEvent(&event))
         continue;
       if (game->handle_event && game->handle_event(&event)) continue;
