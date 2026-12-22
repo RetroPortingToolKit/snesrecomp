@@ -12,7 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def _function(source, name):
-    match = re.search(r'(?m)^static (?:void|bool) ' + name + r'\([^;]*?\)\s*\{', source)
+    match = re.search(r'(?m)^static (?:void|bool|const uint8_t \*) ?' + name + r'\([^;]*?\)\s*\{', source)
     assert match, name
     depth, end = 1, match.end()
     while depth:
@@ -56,13 +56,15 @@ enum { kKeys_Controls = 1, kKeys_Controls_Last = 12 };
 #define PAD_B 0x001u
 #define PAD_LEFT 0x040u
 
-static struct { int player_src[kSnesHostPadSeats]; } g_config = {{1, 1}};
+static struct { int player_src[kSnesHostPadSeats], input_action_key[2]; } g_config = {{1, 1}, {0, 0}};
 static uint32 g_input_state;
 static uint32 g_mouse_buttons;
 static uint16 g_seat_keys[kSnesHostPadSeats];
 static uint8_t keyboard[SDL_SCANCODE_COUNT];
 static SDL_Event queue[8];
 static int queued, polled;
+static uint8_t g_hotkey_keys[SDL_SCANCODE_COUNT];
+static bool g_hotkey_keys_any;
 static int browser_keys, rewind_steps;
 static bool left_bound = true;
 
@@ -214,6 +216,50 @@ int main(void) {
 '''
 
 
+HOTKEY_MAIN = r'''
+#define KMOD_CTRL 0x00c0
+#define KMOD_SHIFT 0x0003
+#define KMOD_ALT 0x0300
+static struct { int quick_state_actions; } *g_game;
+static int hotkeys;
+static int ConfigSeatForControl(int cmd) { return cmd == kKeys_Controls + 7 ? 0 : -1; }
+/* Alt+Y is a hotkey, and so is plain Y; Shift+Z is a [KeyMap] control. */
+static int HotkeyCmd(int key, int mod) {
+  (void)mod;
+  return key == 'y' ? 500 : key == 'z' ? kKeys_Controls + 7 : 0;
+}
+#define FindCmdForSdlKey(key, mod) HotkeyCmd(key, mod)
+#define HandleCommand(cmd, pressed) (hotkeys += (cmd) == 500 && (pressed))
+#define SDL_Keymod int
+'''
+
+HOTKEY_TEST = r'''
+int main(void) {
+  /* Alt+Y fires its hotkey and does not press the B that Y is bound to, for
+   * as long as Y is down, even after Alt is let go. */
+  keyboard[SC_LABEL_Y] = keyboard[SC_LEFT] = 1;
+  HandleInput('y', KMOD_ALT, true);
+  for (int i = 0; i < 3; ++i) {
+    PollLocalControls(keyboard);
+    assert(hotkeys == 1 && g_input_state == PAD_LEFT && "a hotkey pressed a game button");
+  }
+  /* Released and pressed again on its own, Y is the game's B. */
+  keyboard[SC_LABEL_Y] = 0;
+  HandleInput('y', 0, false);
+  PollLocalControls(keyboard);
+  keyboard[SC_LABEL_Y] = 1;
+  HandleInput('y', 0, true);
+  PollLocalControls(keyboard);
+  assert(g_input_state == (PAD_B | PAD_LEFT) && "the key stayed blocked");
+  /* A key bound to a game button by [KeyMap] is never held back. */
+  HandleInput('z', KMOD_SHIFT, true);
+  assert(!g_hotkey_keys_any);
+  puts("ok");
+  return 0;
+}
+'''
+
+
 def _compiler():
     cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
     if not cc:
@@ -240,13 +286,25 @@ def _functions(*names):
 
 def test_overlay_keys_follow_keybinds(tmp_path):
     cc = _compiler()
-    functions = _functions('PollLocalControls', 'KeyIsPadControl', 'PumpOverlayEvents',
+    functions = _functions('KeysForGame', 'PollLocalControls', 'KeyIsPadControl', 'PumpOverlayEvents',
                            'RewindKeyDown')
     _build_and_run(tmp_path, cc, 'overlay_keys', STUBS + functions + MAIN)
 
 
 def test_rewind_ignores_a_button_held_at_open(tmp_path):
     cc = _compiler()
-    functions = _functions('PollLocalControls', 'KeyIsPadControl', 'PumpOverlayEvents',
+    functions = _functions('KeysForGame', 'PollLocalControls', 'KeyIsPadControl', 'PumpOverlayEvents',
                            'RewindKeyDown', 'SetOverlayModal', 'RunRewindLoop')
     _build_and_run(tmp_path, cc, 'rewind_held', STUBS + LOOP_STUBS + functions + LOOP_MAIN)
+
+
+def test_a_hotkey_does_not_press_the_game_button_on_its_key(tmp_path):
+    cc = _compiler()
+    stubs = ''.join(line for line in STUBS.splitlines(True)
+                    if not line.startswith('static void HandleInput('))
+    text = '#pragma GCC diagnostic ignored "-Wunused-function"\n' \
+           '#pragma GCC diagnostic ignored "-Wunused-variable"\n' + stubs
+    text = text.replace('static void RewindKeyDown(int key, int repeat);\n', '')
+    _build_and_run(tmp_path, cc, 'hotkey',
+                   text + HOTKEY_MAIN + _functions('KeysForGame', 'PollLocalControls', 'HandleInput')
+                   + HOTKEY_TEST)

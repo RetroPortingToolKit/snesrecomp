@@ -2487,6 +2487,24 @@ static bool PadGesturePressed(PadGesture *g) {
   return pressed;
 }
 
+/* Keys that fired a hotkey with Alt, Ctrl or Shift held (Alt+Return for full
+ * screen). The game does not see them until they are let go, or the hotkey
+ * would press the button bound to the same key (Return is Start). */
+static uint8_t g_hotkey_keys[SDL_SCANCODE_COUNT];
+static bool g_hotkey_keys_any;
+
+static const uint8_t *KeysForGame(const uint8_t *keys) {
+  static uint8_t seen[SDL_SCANCODE_COUNT];
+  if (!g_hotkey_keys_any) return keys;
+  g_hotkey_keys_any = false;
+  for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
+    if (!keys[i]) g_hotkey_keys[i] = 0;
+    g_hotkey_keys_any |= g_hotkey_keys[i] != 0;
+    seen[i] = g_hotkey_keys[i] ? 0 : keys[i];
+  }
+  return seen;
+}
+
 static uint16_t PollTitleActions(void) {
   static uint16_t previous_quick;
   if (!g_game->input_action_labels || g_game->input_action_count <= 0 ||
@@ -2529,7 +2547,7 @@ static uint16_t PollTitleActions(void) {
 #endif
     }
   }
-  const uint8_t *keys = snesrecomp_sdl_get_keyboard_state();
+  const uint8_t *keys = KeysForGame(snesrecomp_sdl_get_keyboard_state());
   uint16_t actions = 0;
   for (int i = 0; i < g_game->input_action_count && i < SNES_INPUT_ACTION_COUNT; ++i) {
     const bool key = (g_game->quick_state_actions || g_config.player_src[0] == 1) && keybinds_binding_down(
@@ -6558,6 +6576,7 @@ error_reading:;
  * player who pressed the key saw two counters that disagreed. */
 
 static void PollLocalControls(const uint8_t *keys) {
+  keys = KeysForGame(keys);
   /* Replace the whole keyboard word so changing a seat to Gamepad/None also
    * releases keys held under its previous assignment. Hotkeys remain separate. */
   uint32 p1 = g_config.player_src[0] == 1
@@ -6708,6 +6727,11 @@ static void HandleInput(int keyCode, int keyMod, bool pressed) {
         return; /* The shared quick action owns this key, ahead of slot keys. */
   }
   int j = FindCmdForSdlKey(keyCode, (SDL_Keymod)keyMod);
+  if (pressed && j != 0 && ConfigSeatForControl(j) < 0 && (keyMod & (KMOD_ALT | KMOD_CTRL | KMOD_SHIFT))) {
+    const SDL_Scancode sc = snesrecomp_sdl_scancode_from_key((SDL_Keycode)keyCode);
+    if (sc > SDL_SCANCODE_UNKNOWN && sc < SDL_SCANCODE_COUNT)
+      g_hotkey_keys[sc] = 1, g_hotkey_keys_any = true;
+  }
   if (j != 0)
     HandleCommand(j, pressed);
 }
