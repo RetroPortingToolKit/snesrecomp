@@ -16,9 +16,16 @@ typedef struct Sdd1 Sdd1;
 
 #include "snes.h"
 
+typedef enum {
+  EXHIROM_BOARD_GENERIC,
+  EXHIROM_BOARD_LJ3M_01
+} ExHiRomBoard;
+
 struct Cart {
   Snes* snes;
   uint8_t type;
+  /* Set by the host after loading when the PCB wiring is known. */
+  ExHiRomBoard exhiromBoard;
 
   uint8_t* rom;
   uint32_t romSize;
@@ -43,6 +50,64 @@ struct Cart {
 #define CART_DSP1_HIROM   6
 #define CART_SA1          7
 #define CART_SDD1 8
+#define CART_EXHIROM 9
+
+/* Plain cartridge RAM area. If no SRAM decodes here, the A-bus is undriven. */
+static inline bool cart_is_plain_ram_area(const Cart *cart, uint8_t bank, uint16_t adr) {
+  return cart && (cart->type == CART_LOROM || cart->type == CART_HIROM ||
+                  cart->type == CART_EXHIROM) && !(bank & 0x40) &&
+         adr >= 0x6000 && adr < 0x8000;
+}
+
+static inline bool cart_is_hirom_sram_window(const Cart *cart, uint8_t bank, uint16_t adr) {
+  if (!cart || adr < 0x6000 || adr >= 0x8000 || (bank & 0x40)) return false;
+  if (cart->type == CART_HIROM) return true;
+  if (cart->type != CART_EXHIROM) return false;
+  if (cart->exhiromBoard == EXHIROM_BOARD_LJ3M_01) return bank >= 0x80;
+  return (bank & 0x20) != 0;
+}
+
+/* NEC uPD7725 DSP family. The boards are wired alike; the firmware differs.
+ * The variant comes from the header alone: map mode ($FFD5), cartridge type
+ * ($FFD6) and developer id ($FFDA).
+ *   LoROM $20/$03 -> DSP-1        LoROM $20/$05 -> DSP-2
+ *   LoROM $30/$05 -> DSP-1, or DSP-3 when the developer id is $B2
+ *   LoROM $30/$03 -> DSP-4
+ *   HiROM $21/$31 with type $03 or $05 -> DSP-1 */
+typedef enum NecDspVariant {
+  NEC_DSP_NONE = 0,
+  NEC_DSP_1,
+  NEC_DSP_2,
+  NEC_DSP_3,
+  NEC_DSP_4,
+} NecDspVariant;
+
+static inline NecDspVariant cart_nec_dsp_variant(uint8_t map_mode,
+                                                 uint8_t cartridge_type,
+                                                 uint8_t developer_id) {
+  bool dsp_type = cartridge_type == 0x03 || cartridge_type == 0x05;
+  switch (map_mode) {
+    case 0x20:
+      if (cartridge_type == 0x03) return NEC_DSP_1;
+      if (cartridge_type == 0x05) return NEC_DSP_2;
+      return NEC_DSP_NONE;
+    case 0x30:
+      if (cartridge_type == 0x03) return NEC_DSP_4;
+      if (cartridge_type == 0x05)
+        return developer_id == 0xb2 ? NEC_DSP_3 : NEC_DSP_1;
+      return NEC_DSP_NONE;
+    case 0x21:
+    case 0x31:
+      return dsp_type ? NEC_DSP_1 : NEC_DSP_NONE;
+    default:
+      return NEC_DSP_NONE;
+  }
+}
+
+/* True for the HiROM-mapped NEC DSP board (map mode low nibble 1). */
+static inline bool cart_nec_dsp_map_is_hirom(uint8_t map_mode) {
+  return (map_mode & 0x0f) == 1;
+}
 
 static inline bool cart_has_sa1(const Cart *cart) {
   return cart && cart->type == CART_SA1 && cart->sa1;

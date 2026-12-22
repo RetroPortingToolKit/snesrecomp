@@ -34,6 +34,14 @@ void cpu_arm_aot_resume(uint32_t pc, uint16_t s, uint8_t hrv) {
 uint32_t cpu_take_aot_resume(uint16_t *s, uint8_t *hrv) {
     (void)s; (void)hrv; abort();
 }
+/* cpu_dispatch_pc_from's interpreter paths (interp816.c, not linked here);
+ * the PE linker keeps their caller. */
+RecompReturn interp_tier_dispatch_rewritten_return(CpuState *cpu,
+                                                    uint32 target_pc24,
+                                                    uint32 site_pc24) {
+    (void)cpu; (void)target_pc24; (void)site_pc24; abort();
+}
+int interp_bridge_has_direct_paired_bounce(void) { abort(); }
 
 uint8 ReadReg(uint16 reg) { (void)reg; return 0; }
 uint16 ReadRegWord(uint16 reg) { (void)reg; return 0; }
@@ -101,6 +109,17 @@ static void check_int(const char *what, int got, int want) {
     }
 }
 
+/* A word spanning the end of MMIO must select SRAM for its high byte. */
+static void check_mmio_to_sram(CpuState *cpu, uint8 bank) {
+    cpu_write8(cpu, bank, 0x6000, 0x47);
+    cpu->open_bus = 0x33;
+    check_int("MMIO to SRAM word", cpu_read16(cpu, bank, 0x5fff), 0x4733);
+    check_int("word read leaves SRAM byte on bus", cpu->open_bus, 0x47);
+    cpu_write16(cpu, bank, 0x5fff, 0x9c25);
+    check_int("word write leaves high byte on bus", cpu->open_bus, 0x9c);
+    check_int("MMIO to SRAM write", cpu_read8(cpu, bank, 0x6000), 0x9c);
+}
+
 static void exercise(uint8 type, const char *name, uint32_t ram_size) {
     static uint8 rom[0x10000];
     static Snes snes;
@@ -139,6 +158,7 @@ static void exercise(uint8 type, const char *name, uint32_t ram_size) {
         snprintf(what, sizeof what, "%s latch after unmapped read", name);
         check_int(what, cpu.open_bus, 0x5a);
         cpu.open_bus = 0xc3;
+        check_int("MMIO to unmapped word", cpu_read16(&cpu, 0x00, 0x5fff), 0xc3c3);
         snprintf(what, sizeof what, "%s word read open bus", name);
         check_int(what, cpu_read16(&cpu, 0x00, 0x6000), 0xc3c3);
         /* Reading ROM afterwards moves the bus to the ROM byte. */
@@ -150,6 +170,7 @@ static void exercise(uint8 type, const char *name, uint32_t ram_size) {
         check_int(what, cart_read(&cart, 0x00, 0x6000), 0x00);
     } else {
         /* With RAM mapped the same window reads RAM, not the bus. */
+        check_mmio_to_sram(&cpu, 0x00);
         cart.ram[0] = 0x42;
         cpu.open_bus = 0x5a;
         snprintf(what, sizeof what, "%s mapped RAM wins over open bus", name);
@@ -157,7 +178,70 @@ static void exercise(uint8 type, const char *name, uint32_t ram_size) {
     }
 }
 
+static void exercise_exhirom(int prefix) {
+    const int size = 0x600000;
+    uint8 *file = calloc(1, prefix + size);
+    if (!file) abort();
+    uint8 *image = file + prefix;
+    image[0x408000] = 0x78;
+    image[0x008000] = 0x21;
+    image[0x400000] = 0x42;
+    image[0x400000 + 0xffff] = 0x77;
+    image[0x40ffd5] = 0x35;
+    image[0x40ffd6] = 2;
+    image[0x40ffd8] = 3;
+    image[0x40fffd] = 0x80;
+    /* Plausible but different first-chip header. */
+    image[0xffd5] = 0x31;
+    image[0xfffd] = 0x90;
+
+    Cart cart = {0};
+    Snes snes = {0};
+    CpuState cpu = {0};
+    cpu.ram = g_ram;
+    snes.cart = &cart;
+    g_snes = &snes;
+    check_int("load ExHiROM", snes_loadRom(&snes, file, size + prefix), 1);
+    check_int("cart type", cart.type, CART_EXHIROM);
+    check_int("image size", cart.romImageSize, size);
+    g_sram = cart.ram;
+    g_sram_size = cart.ramSize;
+    check_int("SRAM size", cart.ramSize, 8192);
+    check_int("low bank second chip", cpu_read8(&cpu, 0, 0x8000), 0x78);
+    check_int("high bank first chip", cpu_read8(&cpu, 0x80, 0x8000), 0x21);
+    check_int("physical tail mirror", cart_getRomPtr(&cart, 0x60, 0) == cart.rom + 0x400000, 1);
+    cpu.ram[0] = 0xff;
+    uint8 rom_byte = cpu_read8(&cpu, 0x00, 0xffff);
+    cpu_write16(&cpu, 0x00, 0xffff, 0x7241);
+    check_int("wrapped high byte reaches WRAM", cpu.ram[0], 0x72);
+    check_int("low byte remains ROM", cpu_read8(&cpu, 0x00, 0xffff), rom_byte);
+    check_int("full bank wraps word", cpu_read16(&cpu, 0x40, 0xffff), 0x4277);
+    check_int("preserve WRAM window", cart_getRomPtr(&cart, 0x7e, 0x8000) == NULL, 1);
+    check_int("distinct dispatch banks", cpu_dispatch_pc_matches(0x008000, 0x808000), 0);
+    cpu_write8(&cpu, 0x20, 0x6000, 0x47);
+    check_int("SRAM CPU mirror", cpu_read8(&cpu, 0xa0, 0x6000), 0x47);
+    check_int("SRAM cart mirror", cart_read(&cart, 0x20, 0x6000), 0x47);
+    cpu.open_bus = 0x33;
+    check_int("system open bus", cpu_read8(&cpu, 0x00, 0x6000), 0x33);
+    cart.rom[0x405fff] = 0x12;
+    cart.rom[0x406000] = 0x34;
+    check_int("full bank stays in ROM", cpu_read16(&cpu, 0x40, 0x5fff), 0x3412);
+    check_mmio_to_sram(&cpu, 0xa0);
+    cart.exhiromBoard = EXHIROM_BOARD_LJ3M_01;
+    cart_write(&cart, 0x80, 0x6000, 0x91);
+    check_int("LJ3M upper bank", cpu_read8(&cpu, 0x80, 0x6000), 0x91);
+    cart_write(&cart, 0x20, 0x6000, 0x22);
+    cpu_write8(&cpu, 0x20, 0x6000, 0x23);
+    check_int("LJ3M low bank undriven", cpu_read8(&cpu, 0x20, 0x6000), 0x23);
+    check_int("LJ3M rejected both low bank writes", cart_read(&cart, 0xa0, 0x6000), 0x91);
+    free(cart.rom);
+    free(cart.ram);
+    free(file);
+}
+
 int main(void) {
+    exercise_exhirom(0);
+    exercise_exhirom(512);
     exercise(CART_HIROM, "HiROM", 0);
     exercise(CART_LOROM, "LoROM", 0);
     exercise(CART_HIROM, "HiROM+RAM", 0x2000);

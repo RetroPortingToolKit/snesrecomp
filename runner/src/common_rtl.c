@@ -396,6 +396,14 @@ static int64_t rtl_apu_spc_cycle(int64_t half) {
   }
   return c;
 }
+/* The master clock at which SPC cycle c starts on the master-clock timeline (the inverse of rtl_apu_spc_cycle), for
+ * the beam trace; 0 without the timeline. */
+uint64_t rtl_apu_master_of_spc_cycle(uint64_t c) {
+  if (!rtl_apu_master_clock()) return 0;
+  const uint64_t half = 2u * (uint64_t)((int64_t)c + s_apu_spc_offset);
+  return (half / RTL_SMP_HALF_PER_SEC) * RTL_MASTER_PER_SEC +
+         ((half % RTL_SMP_HALF_PER_SEC) * RTL_MASTER_PER_SEC + RTL_SMP_HALF_PER_SEC - 1) / RTL_SMP_HALF_PER_SEC;
+}
 /* A write at half-cycle h is seen by SPC accesses from half-cycle h + 2 on. */
 static int64_t rtl_apu_edge_cycle(uint64_t master, int64_t half_offset,
                                   bool ceiling) {
@@ -497,7 +505,8 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
 /* v17: semantic Cx4 graphics completion; execution states are build-specific. */
 /* v18: queued Cx4 program-start tuple and dispatch state. */
 /* v19: queued Super FX semantic output and logical completion progress. */
-#define RTL_SAV_VERSION 19u
+/* v20: MDMAEN request awaiting a CPU bus cycle, including its timing. */
+#define RTL_SAV_VERSION 20u
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN RTL_SAV_VERSION
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
@@ -637,6 +646,8 @@ static void snapshot_check_func(SaveLoadInfo *sli, void *data, size_t n) {
 
 static bool snapshot_check_guest(const void *data, size_t size, uint32 version) {
   Snes staged = *g_snes;
+  uint8_t request = staged.cpuDmaRequest ? *staged.cpuDmaRequest : 0;
+  staged.cpuDmaRequest = &request;
   Cpu cpu = *staged.cpu;
   Dma dma = *staged.dma;
   staged.cpu = &cpu;
@@ -946,8 +957,19 @@ static void recomp_dspout_capture(void) {
 
 /* Opposing directions cannot be held on a real d-pad, and guest code is
  * entitled to assume it. RtlRunFrame has always filtered seats 0 and 1;
- * every other seat gets the same treatment. */
+ * every other seat gets the same treatment. Recorded input (an input script:
+ * a TAS, a recorded session) is delivered verbatim instead, because emulators
+ * and modified controllers do send opposing directions and movies rely on it;
+ * SNESRECOMP_RAW_DPAD=1 does the same for live play. */
+static bool s_rtl_raw_dpad;
+void RtlSetRawDpad(bool raw) { s_rtl_raw_dpad = raw; }
+static bool rtl_raw_dpad(void) {
+  static int env = -1;
+  if (env < 0) { const char *e = getenv("SNESRECOMP_RAW_DPAD"); env = (e && e[0] == '1') ? 1 : 0; }
+  return s_rtl_raw_dpad || env;
+}
 static uint16 rtl_filter_dpad(uint16 buttons) {
+  if (rtl_raw_dpad()) return (uint16)(buttons & 0x0fffu);
   if ((buttons & 0x30u) == 0x30u) buttons ^= 0x30u;   /* up + down */
   if ((buttons & 0xc0u) == 0xc0u) buttons ^= 0xc0u;   /* left + right */
   return (uint16)(buttons & 0x0fffu);
@@ -1021,12 +1043,14 @@ bool RtlRunFrame(uint32 inputs) {
     }
   }
 #endif
-  // Avoid up/down and left/right from being pressed at the same time
-  if ((inputs & 0x30) == 0x30) inputs ^= 0x30;
-  if ((inputs & 0xc0) == 0xc0) inputs ^= 0xc0;
-  // Player2
-  if ((inputs & 0x30000) == 0x30000) inputs ^= 0x30000;
-  if ((inputs & 0xc0000) == 0xc0000) inputs ^= 0xc0000;
+  // Avoid up/down and left/right from being pressed at the same time (live input only, see rtl_filter_dpad)
+  if (!rtl_raw_dpad()) {
+    if ((inputs & 0x30) == 0x30) inputs ^= 0x30;
+    if ((inputs & 0xc0) == 0xc0) inputs ^= 0xc0;
+    // Player2
+    if ((inputs & 0x30000) == 0x30000) inputs ^= 0x30000;
+    if ((inputs & 0xc0000) == 0xc0000) inputs ^= 0xc0000;
+  }
 
   RtlApplyMultitapEnv();
 
@@ -1445,7 +1469,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 10u
+#define RTL_RB_RESIDUE_VERSION 11u
 
 typedef struct RtlRollbackResidue {
   uint32 magic;

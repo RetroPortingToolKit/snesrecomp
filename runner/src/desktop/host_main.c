@@ -90,6 +90,7 @@
 #include "recomp_diagnostics/review_server.h"
 static void StandardReviewPresented(void);
 #endif
+#include "headless_tas.h"
 #include "coverage_bundle.h"
 #include "secondary_views.h"
 #include "presentation_history.h"
@@ -4739,6 +4740,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   const int force_launcher = args.force_launcher;
   /* Prepare unattended outputs before SDL and skip the launcher. */
   const bool capture_mode = HeadlessCapture_Configure(&args);
+  if (HeadlessCapture_HasInput()) RtlSetRawDpad(true);  /* a script's input is replayed verbatim */
+  { extern uint8_t g_joypad_read_mark; HeadlessCapture_SetJoypadReadMark(&g_joypad_read_mark); }
   if (HeadlessCapture_Failed()) {
     HeadlessCapture_Finish();
     return 3;
@@ -4833,6 +4836,14 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     const char *suffix=!strncmp(RtlSaveBaseRoot(),"saves",5)?RtlSaveBaseRoot()+5:"";
     snprintf(replay_root,sizeof(replay_root),"replay-saves%s",suffix);
     if(!RtlSetSaveContextRoot(replay_root))Die("Invalid replay save folder");
+  }
+  /* SNESRECOMP_SAVE_DIR=DIR: keep save RAM and save states in DIR instead of saves/ beside the executable. Test
+   * runs point it at a fresh empty directory, so every run starts from power-on with no saved game (as a TAS does)
+   * and never reads or overwrites the player's progress. */
+  {
+    const char *save_dir = getenv("SNESRECOMP_SAVE_DIR");
+    if (save_dir && save_dir[0] && !RtlSetSaveContextRoot(save_dir))
+      Die("Invalid SNESRECOMP_SAVE_DIR folder");
   }
   if (game->after_config) game->after_config();
   ApplyVolume();
@@ -6186,6 +6197,8 @@ error_reading:;
 #endif
     ProfileEnd(SNES_HOST_INPUT,input_profile_start);
     BeginFrameTiming(frameCtr + 1, false);
+    HeadlessCapture_RecordInput(frameCtr + 1, inputs);
+    HeadlessTas_BeforeFrame(frameCtr + 1);
     HostProfileToken profile_start = ProfileStart();
     double guest_start = MonotonicSeconds();
     /* A snapshot may omit presentation caches. Produce one real field

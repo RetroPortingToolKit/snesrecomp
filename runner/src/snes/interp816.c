@@ -66,7 +66,8 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode);
 /* cfg `mod_operand`: the operand bytes of the current immediate, when a mod
  * has replaced them. Set by interp816_adrImm, dropped at the next opcode. */
 static Interp816OperandOverride s_operand_override;
-static struct { Interp816 *cpu; uint32_t lo, hi; uint16_t value; } s_imm;
+typedef struct { Interp816 *cpu; uint32_t lo, hi; uint16_t value; } Interp816Imm;
+static Interp816Imm s_imm;
 
 void interp816_set_operand_override(Interp816OperandOverride fn) {
   s_operand_override = fn;
@@ -417,6 +418,33 @@ int interp816_runOpcode(Interp816* cpu) {
   return cpu->cyclesUsed;
 }
 
+int interp816_replayOpcode(Interp816* cpu) {
+  const uint64_t opcodes_run = s_interp816_opcodes_run, insns = s_interp816_insns,
+                 cycles = s_interp816_cycles;
+  const uint32_t cur_pc = g_interp816_cur_pc, sample_skip = s_pc_sample_skip;
+  const unsigned page = (unsigned)((((uint32_t)cpu->k << 16) | cpu->pc) >> 8) & 0xFFFFu;
+  const uint64_t page_cycles = s_interp_page_cycles[page], page_insns = s_interp_page_insns[page];
+#ifdef SNES_COSIM
+  const uint64_t ring_head = g_i816_ring_head;
+#endif
+  const Interp816Imm imm = s_imm;
+  cpu->nmiWanted = cpu->irqWanted = false;
+  cpu->waiting = cpu->stopped = false;
+  const int used = interp816_runOpcode(cpu);
+  s_imm = imm;
+  s_interp816_opcodes_run = opcodes_run;
+  s_interp816_insns = insns;
+  s_interp816_cycles = cycles;
+  g_interp816_cur_pc = cur_pc;
+  s_pc_sample_skip = sample_skip;
+  s_interp_page_cycles[page] = page_cycles;
+  s_interp_page_insns[page] = page_insns;
+#ifdef SNES_COSIM
+  g_i816_ring_head = ring_head;
+#endif
+  return used;
+}
+
 static uint8_t interp816_readOpcode(Interp816* cpu) {
   return interp816_read(cpu, (cpu->k << 16) | cpu->pc++);
 }
@@ -522,19 +550,18 @@ static void interp816_writeWord(Interp816* cpu, uint32_t adrl, uint32_t adrh, ui
 }
 
 static void interp816_doInterrupt(Interp816* cpu, bool irq) {
-  interp816_pushByte(cpu, cpu->k);
+  /* As COP and BRK: emulation mode stacks no program bank and has its own
+   * vectors. A hardware interrupt also stacks P with B (bit 4) clear there,
+   * which is how a handler sharing $FFFE tells it from BRK. */
+  if(!cpu->e) interp816_pushByte(cpu, cpu->k);
   interp816_pushWord(cpu, cpu->pc);
-  interp816_pushByte(cpu, interp816_getFlags(cpu));
-  cpu->cyclesUsed++; // native mode: 1 extra cycle
+  interp816_pushByte(cpu, interp816_getFlags(cpu) & (cpu->e ? 0xef : 0xff));
+  if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle
   cpu->i = true;
   cpu->d = false;
   cpu->k = 0;
-  if(irq) {
-    cpu->pc = interp816_readWord(cpu, 0xffee, 0xffef);
-  } else {
-    // nmi
-    cpu->pc = interp816_readWord(cpu, 0xffea, 0xffeb);
-  }
+  const uint32_t vector = cpu->e ? (irq ? 0xfffe : 0xfffa) : (irq ? 0xffee : 0xffea);
+  cpu->pc = interp816_readWord(cpu, vector, vector + 1);
 }
 
 // addressing modes
@@ -1126,14 +1153,16 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x02: { // cop imm(s)
       interp816_readOpcode(cpu);
-      interp816_pushByte(cpu, cpu->k);
+      if(!cpu->e) interp816_pushByte(cpu, cpu->k);
       interp816_pushWord(cpu, cpu->pc);
       interp816_pushByte(cpu, interp816_getFlags(cpu));
-      cpu->cyclesUsed++; // native mode: 1 extra cycle
+      if(!cpu->e) cpu->cyclesUsed++; // native mode: the program bank is stacked, 1 extra cycle
       cpu->i = true;
       cpu->d = false;
       cpu->k = 0;
-      cpu->pc = interp816_readWord(cpu, 0xffe4, 0xffe5);
+      cpu->pc = cpu->e
+          ? interp816_readWord(cpu, 0xfff4, 0xfff5)
+          : interp816_readWord(cpu, 0xffe4, 0xffe5);
       break;
     }
     case 0x03: { // ora sr
@@ -1512,9 +1541,9 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x40: { // rti imp
       interp816_setFlags(cpu, interp816_pullByte(cpu));
-      cpu->cyclesUsed++; // native mode: 1 extra cycle
+      if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle (the program bank is pulled)
       cpu->pc = interp816_pullWord(cpu);
-      cpu->k = interp816_pullByte(cpu);
+      if(!cpu->e) cpu->k = interp816_pullByte(cpu);
       break;
     }
     case 0x41: { // eor idx

@@ -28,8 +28,9 @@ COMPARED = ["cpu", "ram", "apu", "ppu", "dma", "cart", "sio"]  # in `combined`
 
 
 class Side:
-    def __init__(self, name, port, cmd, stride, audit, extra_env=None):
+    def __init__(self, name, port, cmd, stride, audit, extra_env=None, sock_timeout=60.0):
         self.name = name
+        self.sock_timeout = sock_timeout
         self.port = port
         self.proc = None
         if cmd:
@@ -50,10 +51,16 @@ class Side:
         self.sock = None
 
     def connect(self, timeout=60.0):
+        # One `step 1` command advances a whole checkpoint, i.e. `--stride` GUEST
+        # frames on both sides, and it is bounded by this single recv timeout. The
+        # hardcoded 5 s killed a full-playthrough run at --stride 300 (measured
+        # 2026-12-05): ~300 guest frames of the all-LLE reference exceeds 5 s with
+        # nothing hung, so the tool reported a TimeoutError instead of a result.
+        # --sock-timeout sets it; a genuinely hung side is still bounded.
         t0 = time.time()
         while time.time() - t0 < timeout:
             try:
-                s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+                s = socket.create_connection(("127.0.0.1", self.port), timeout=self.sock_timeout)
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.sock = s
                 self.buf = b""
@@ -66,7 +73,12 @@ class Side:
 
     def _line(self):
         while b"\n" not in self.buf:
-            chunk = self.sock.recv(4096)
+            try:
+                chunk = self.sock.recv(4096)
+            except socket.timeout:
+                # Exit 2 like every harness failure: 1 means "divergence".
+                die(f"{self.name}: no reply within {self.sock_timeout:g} s "
+                    "(raise --sock-timeout for a long --stride)")
             if not chunk:
                 die(f"{self.name}: connection closed unexpectedly")
             self.buf += chunk
@@ -222,6 +234,7 @@ def main():
     ap.add_argument("--audit", type=int, default=0, help="hash-vs-byte audit period (gate 4)")
     ap.add_argument("--inject", help="ram:ADDR:VAL or reg:NAME:VAL (gate 3), applied to B")
     ap.add_argument("--inject-at", type=int, default=0, help="inject after this checkpoint")
+    ap.add_argument("--sock-timeout", type=float, default=60.0, help="seconds to wait for one reply (default 60)")
     ap.add_argument("--a-env", action="append", default=[], help="extra env KEY=VAL for A (repeatable)")
     ap.add_argument("--b-env", action="append", default=[], help="extra env KEY=VAL for B (repeatable)")
     ap.add_argument("--compare", help="comma list of subsystems to compare (default: full chain). "
@@ -251,8 +264,8 @@ def main():
     args = ap.parse_args()
     keys = args.compare.split(",") if args.compare else None
 
-    a = Side("A", args.a_port, args.a_cmd, args.stride, args.audit, args.a_env)
-    b = Side("B", args.b_port, args.b_cmd, args.stride, args.audit, args.b_env)
+    a = Side("A", args.a_port, args.a_cmd, args.stride, args.audit, args.a_env, args.sock_timeout)
+    b = Side("B", args.b_port, args.b_cmd, args.stride, args.audit, args.b_env, args.sock_timeout)
     a.connect(); b.connect()
     print(f"connected: A:{args.a_port} B:{args.b_port}  stride={args.stride} frames")
 

@@ -186,7 +186,7 @@ static int ppu_resolve_pixel(Ppu *ppu, int x, int y, bool sub,
           continue;
         if (PPU_mosaicEnabled(ppu, curLayer) && PPU_mosaicSize(ppu) > 1) {
           lx -= lx % PPU_mosaicSize(ppu);
-          ly -= (ly - ppu->mosaicStartLine) % PPU_mosaicSize(ppu);
+          ly -= ppu->mosaicVoffset;
         }
         if (PPU_mode(ppu) == 7) {
           pixel = ppu_sample_mode7(ppu, lx, curLayer, curPriority);
@@ -383,7 +383,7 @@ static void ppu_prepare_mode7(Ppu *ppu, int y) {
   clippedH = (clippedH & 0x2000) ? (clippedH | ~1023) : (clippedH & 1023);
   clippedV = (clippedV & 0x2000) ? (clippedV | ~1023) : (clippedV & 1023);
   if (PPU_mosaicEnabled(ppu, 0) && PPU_mosaicSize(ppu) > 1) {
-    y -= (y - ppu->mosaicStartLine) % PPU_mosaicSize(ppu);
+    y -= ppu->mosaicVoffset;
   }
   uint8_t ry = PPU_m7yFlip(ppu) ? 255 - y : y;
   ppu->m7startX = (

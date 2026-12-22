@@ -102,8 +102,8 @@ pub(super) fn certify(
         inline_args,
     } = facts;
     let program_recording = source_reads::Recording::new(rom);
-    let mapping = detect_rom_mapping(rom);
-    let architectural_entries = architectural_roots(rom);
+    let mapping = detect_rom_mapping(&rom[..inputs.rom_image_size]);
+    let architectural_entries = architectural_roots(&rom[..inputs.rom_image_size]);
     let program_reads = program_recording.finish();
     // Discovery determines which keys are emitted, never the entry context
     // of a body's decode. Keep the witness for regeneration proofs only;
@@ -486,7 +486,7 @@ pub(super) fn certify(
     }
     Ok(
         json!({"format_version": 1, "design": "final-state-replay", "image_size": inputs.rom_image_size, "buffer_size": rom.len(), "nodes": output,
-            "program_facts": {"mapping": format!("{mapping:?}"),
+            "program_facts": {"mapping": match mapping { RomMapping::ExHiRom(_) => "ExHiRom".to_string(), _ => format!("{mapping:?}") },
                 "roots": architectural_entries.iter().map(|k| k.manifest_key()).collect::<Vec<_>>(),
                 "ranges": program_reads.ranges, "bounds": program_reads.bounds}}),
     )

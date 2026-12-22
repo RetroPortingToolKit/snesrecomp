@@ -146,14 +146,46 @@ int main(void) {
     assert(host_extra==42 && audio_resets==old_resets && s_state_generation==old_generation);
     snapshot[core]=17;
     assert(RtlLoadSnapshotFromMemory(snapshot,core+1)); assert(host_extra==17);
-    /* Supported versions and guest-only states keep loading. */
+    /* The current version and guest-only states keep loading. */
     g_rtl_game_info=&legacy;
-    for(uint32_t version=RTL_SAV_VERSION_MIN;version<=RTL_SAV_VERSION;version++) {
-        uint32_t header[2]={RTL_SAV_MAGIC,version};
+    uint8_t pending = 0;
+    machine.cpuDmaRequest = &pending;
+    for (uint32_t version = RTL_SAV_VERSION_MIN; version <= RTL_SAV_VERSION; version++) {
+        uint32_t header[2] = {RTL_SAV_MAGIC, version};
         MemorySli out={{&memory_sli_func},snapshot,1024*1024,0,true,false};
         memory_sli_func(&out.base,header,sizeof(header));
+        pending = 2;
+        machine.dmaGrantClock = 150; machine.dmaStartup = 17;
+        machine.dmaTail = 23; machine.dmaMaster = 57;
         snes_saveload_set_version(version); snes_saveload(&machine,&out.base);
+        pending = 5;
+        machine.dmaGrantClock = machine.dmaStartup = machine.dmaTail = machine.dmaMaster = 99;
         assert(!out.error); assert(RtlLoadSnapshotFromMemory(snapshot,out.position));
+        assert(pending == 2 && machine.dmaGrantClock == 150 && machine.dmaStartup == 17 &&
+               machine.dmaTail == 23 && machine.dmaMaster == 57);
+    }
+    {
+        /* A truncated current state leaves the pending DMA request untouched. */
+        uint32_t header[2]={RTL_SAV_MAGIC,RTL_SAV_VERSION};
+        MemorySli out={{&memory_sli_func},snapshot,1024*1024,0,true,false};
+        memory_sli_func(&out.base,header,sizeof(header));
+        snes_saveload_set_version(header[1]); snes_saveload(&machine,&out.base);
+        uint8_t armed=5; machine.cpuDmaRequest=&armed;
+        machine.dmaGrantClock=1400; machine.dmaStartup=12;
+        machine.dmaTail=4; machine.dmaMaster=48;
+        assert(RtlSnapshotGuestSize(NULL)==out.position);
+        assert(!RtlLoadSnapshotFromMemory(snapshot,out.position-1));
+        assert(armed==5 && machine.dmaGrantClock==1400 && machine.dmaStartup==12 &&
+               machine.dmaTail==4 && machine.dmaMaster==48);
+        assert(RtlLoadSnapshotFromMemory(snapshot,out.position));
+        assert(armed==2 && machine.dmaGrantClock==150 && machine.dmaMaster==57);
+        machine.cpuDmaRequest=NULL;
+    }
+    /* Only the current layout loads: the previous version is rejected. */
+    const uint32_t unsupported[] = {16, 17, 18, RTL_SAV_VERSION - 1u, RTL_SAV_VERSION + 1u, 0x58480001u};
+    for (size_t i = 0; i < sizeof unsupported / sizeof *unsupported; i++) {
+        memcpy(snapshot + 4, &unsupported[i], sizeof unsupported[i]);
+        assert(!RtlLoadSnapshotFromMemory(snapshot,size));
     }
     /* Pre-v11 snapshots lack required DSP timing state and are rejected. */
     for(uint32_t version=6;version<=7;version++) {

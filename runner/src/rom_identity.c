@@ -5,6 +5,7 @@
 #include "rom_identity.h"
 
 #include "crc32.h"
+#include "snes/exhirom.h"
 #include "sha1.h"
 #include "sha256.h"
 
@@ -114,12 +115,16 @@ static int header_score(const uint8_t *img, size_t len, size_t base) {
  * of two mirrored up to the next one as the hardware sees it. */
 static unsigned snes_checksum(const uint8_t *d, size_t n) {
   size_t base = 1;
-  while (base * 2 <= n) base *= 2;
+  while (base <= n / 2) base *= 2;
   uint32_t sum = 0;
   for (size_t i = 0; i < base; ++i) sum += d[i];
   if (base < n) {
     const size_t rest = n - base;
-    for (size_t i = 0; i < base; ++i) sum += d[base + i % rest];
+    /* Mirror the tail to its own bus size before duplicating that block. */
+    unsigned tail = snes_checksum(d + base, rest);
+    size_t span = 1;
+    while (span < rest) span *= 2;
+    sum += tail * (base / span);
   }
   return sum & 0xFFFF;
 }
@@ -135,7 +140,8 @@ static int describe_header(const uint8_t *img, size_t len, int compact,
     int s = header_score(img, len, kBases[i]);
     if (s > best_score) { best_score = s; best = kBases[i]; }
   }
-  if (best_score < 6) return 0;
+  if (plain_exhirom_header(img, len)) best = 0x40ffc0;
+  else if (best_score < 6) return 0;
   const uint8_t *h = img + best;
   char title[22];
   int t = 0;

@@ -10,6 +10,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../posix_env_compat.h"
 #include "../../runner/src/common_rtl.c"
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
@@ -44,6 +45,7 @@ void ppu_runLineState(Ppu *ppu, int line) { (void)ppu; (void)line; }
 bool ppu_checkOverscan(Ppu *ppu) { (void)ppu; return false; }
 void ppu_handleVblank(Ppu *ppu) { (void)ppu; }
 void ppu_rasterFieldBoundary(void) {}
+#include "../dma/unused_refresh_writes.h"
 uint8_t joypad_read_iobit(void) { return 0; }
 uint8_t joypad_read_port(struct Snes *snes, unsigned port) { (void)snes; (void)port; return 0; }
 void joypad_auto_read(struct Snes *snes) { (void)snes; }
