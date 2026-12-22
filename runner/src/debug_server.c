@@ -57,6 +57,7 @@ extern int snes_frame_counter;
 #endif
 #include "snes/cpu.h"
 #include "common_cpu_infra.h"
+#include "common_rtl.h"
 #include "snes/dma.h"
 #include "snes/apu.h"
 #include "snes/spc.h"

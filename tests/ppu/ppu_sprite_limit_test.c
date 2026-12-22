@@ -477,6 +477,39 @@ int main(void) {
             "legacy HUD anchors leave inserted margin spans transparent");
     }
 
+    /* The same anchors on 2bpp layers, in the line renderer: BG3 in mode 1
+     * and BG1 in mode 0. */
+    for (int mode = 0; mode < 2; mode++) {
+        enum { kExtra = 8, kL = 32, kR = 224, kWide = kPpuXPixels + kExtra * 2 };
+        const int layer = mode == 1 ? 2 : 0;
+        uint32_t px[kWide];
+
+        ppu_reset(ppu);
+        memset(px, 0, sizeof px);
+        PpuBeginDrawing(ppu, (uint8_t *)px, sizeof(uint32_t) * kWide,
+                        kPpuRenderFlags_NewRenderer);
+        PpuSetExtraSpace(ppu, kExtra);
+        PpuSetWidescreenLayerAnchorBand(ppu, (uint8_t)layer, 0, 2, kL, kR);
+        ppu->inidisp = 0x0f;
+        ppu->bgmode = (uint8_t)mode;
+        ppu->screenEnabled[0] = (uint8_t)(1 << layer);
+        for (size_t i = 0; i < sizeof ppu->vram / sizeof ppu->vram[0]; i++)
+            ppu->vram[i] = 0xffff;
+        ppu->cgram[0] = 0;
+        for (size_t i = 1; i < sizeof ppu->cgram / sizeof ppu->cgram[0]; i++)
+            ppu->cgram[i] = 0x7fff;
+
+        ppu_runLine(ppu, 0);
+        ppu_runLine(ppu, 1);
+        failures += check(px[0] != 0 && px[kL - 1] != 0 &&
+                              px[kExtra + kL] != 0 && px[kExtra + kR - 1] != 0 &&
+                              px[kExtra * 2 + kR] != 0 && px[kWide - 1] != 0,
+                          "2bpp anchors draw the left, center and right spans");
+        failures += check(px[kL] == 0 && px[kExtra + kL - 1] == 0 &&
+                              px[kExtra + kR] == 0 && px[kExtra * 2 + kR - 1] == 0,
+                          "2bpp anchors leave the gaps transparent");
+    }
+
     /* A room boundary may deliberately leave the live world margins empty,
      * while a title-specific HUD still uses the full centering budget. Verify
      * both supported HUD sources: an anchored 4bpp background and explicitly

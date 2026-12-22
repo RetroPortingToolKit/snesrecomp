@@ -28,8 +28,13 @@
 // src/gen/smw_*_gen.c. Mixing a debug build with non-debug generated C
 // is a no-op silently; mixing a non-debug build with debug generated C
 // fails to link.
+//
+// It follows the trace build unless a build sets it: without traces the
+// title's host_contract.c defines the hooks as empty functions. When this was
+// always 1, a control-server build without traces failed to link, because
+// debug_server.c defined them a second time.
 #ifndef SNESRECOMP_REVERSE_DEBUG
-#define SNESRECOMP_REVERSE_DEBUG 1
+#define SNESRECOMP_REVERSE_DEBUG SNESRECOMP_TRACE
 #endif
 
 #if SNESRECOMP_CONTROL_SERVER
