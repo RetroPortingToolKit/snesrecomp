@@ -349,6 +349,29 @@ def emit_mod_hook_table(decls, module_prefix: str | None = None) -> str:
     return "\n".join(lines)
 
 
+def _operand_sites_for_bank(cfg_by_bank, bank: int, attr: str):
+    """`live_operand` / `mod_operand` sites that reach code emitted as `bank`.
+
+    A site names ROM bytes, and code runs (and is emitted) from either bank of
+    a mirror pair: Breath of Fire's $80:C6F5 is emitted as $00:C6F5. A site in
+    the cfg of this bank or of its mirror applies here, keyed by this bank.
+    """
+    from snes65816 import rom_bank_mirror
+    cfgs = [_cfg_for_bank(cfg_by_bank, bank)]
+    mirror = rom_bank_mirror(bank & 0xFF)
+    if mirror is not None:
+        cfgs.append(cfg_by_bank.get(mirror))
+    sites = set()
+    seen = set()
+    for cfg in cfgs:
+        if cfg is None or id(cfg) in seen:
+            continue
+        seen.add(id(cfg))
+        sites.update((bank << 16) | (site & 0xFFFF)
+                     for site in getattr(cfg, attr, None) or ())
+    return sites or None
+
+
 def _lorom_mirror_pc24(pc24: int):
     from snes65816 import rom_bank_mirror
     bank = (pc24 >> 16) & 0xFF
@@ -1139,18 +1162,10 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                     (bank << 16) | (site & 0xFFFF)
                     for site in cfg.noreturn_jsr
                 }
-            live_operand_sites = None
-            if cfg is not None and getattr(cfg, "live_operand", None):
-                live_operand_sites = {
-                    (bank << 16) | (site & 0xFFFF)
-                    for site in cfg.live_operand
-                }
-            mod_operand_sites = None
-            if cfg is not None and getattr(cfg, "mod_operand", None):
-                mod_operand_sites = {
-                    (bank << 16) | (site & 0xFFFF)
-                    for site in cfg.mod_operand
-                }
+            live_operand_sites = _operand_sites_for_bank(
+                cfg_by_bank, bank, "live_operand")
+            mod_operand_sites = _operand_sites_for_bank(
+                cfg_by_bank, bank, "mod_operand")
             entry_hooks = None
             if cfg is not None and getattr(cfg, "entry_hook", None):
                 entry_hooks = {
