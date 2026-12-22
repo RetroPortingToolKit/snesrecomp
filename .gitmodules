@@ -23,3 +23,12 @@
 [submodule "external/shared-cores/recomp-diagnostics-core"]
 	path = external/shared-cores/recomp-diagnostics-core
 	url = https://github.com/mstan/recomp-diagnostics-core.git
+[submodule "external/shared-cores/recomp-presentation-core"]
+	path = external/shared-cores/recomp-presentation-core
+	url = https://github.com/RetroPortingToolKit/recomp-presentation-core.git
+[submodule "external/shared-cores/recomp-audio-core"]
+	path = external/shared-cores/recomp-audio-core
+	url = https://github.com/RetroPortingToolKit/recomp-audio-core.git
+[submodule "external/shared-cores/recomp-compression-core"]
+	path = external/shared-cores/recomp-compression-core
+	url = https://github.com/RetroPortingToolKit/recomp-compression-core.git

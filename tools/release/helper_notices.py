@@ -208,9 +208,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--helper', type=Path, required=True)
     parser.add_argument('--notices', type=Path, required=True)
+    parser.add_argument('--compression-dir', type=Path)
     args = parser.parse_args()
     owner = 'pyinstaller-' + importlib.metadata.version('PyInstaller') + '-bootloader'
-    rows = stage(args.helper, args.notices, environment_owners(), owner)
+    owners = environment_owners()
+    if args.compression_dir:
+        # Attribute only the exact library built alongside the worker.
+        leaf = {'win32': 'recomp_compression_core.dll', 'darwin': 'librecomp_compression_core.dylib'}.get(
+            sys.platform, 'librecomp_compression_core.so')
+        owners[sha256((args.compression_dir / leaf).read_bytes())] = 'recomp-compression-core'
+    rows = stage(args.helper, args.notices, owners, owner)
     print(f'{args.helper.name}: {len(rows)} native modules attributed')
 
 

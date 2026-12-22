@@ -31,7 +31,10 @@ def test_host_clock_contract():
         exe = pathlib.Path(tmp) / 'host_clock_test'
         build = subprocess.run(
             [cc, '-std=c11', '-O1', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
-             '-I', str(UNIT.parent), str(TEST), str(UNIT), '-lm', '-o', str(exe)],
+             '-I', str(UNIT.parent),
+             # Deadline cadences come from recomp-presentation-core's pacer.
+             '-isystem', str(REPO / 'external' / 'shared-cores' / 'recomp-presentation-core' / 'include'),
+             str(TEST), str(UNIT), '-lm', '-o', str(exe)],
             capture_output=True, text=True)
         if build.returncode != 0:
             raise AssertionError(f"host_clock_test failed to build:\n{build.stderr[-2000:]}")

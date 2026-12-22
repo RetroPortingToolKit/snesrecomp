@@ -308,7 +308,9 @@ function(snesrecomp_target_sdl target)
         target_link_options(${target} PRIVATE -static)
         message(STATUS "${target}: static MinGW runtime (-static)")
     endif()
-    if(WIN32 AND _snesrecomp_sdl_runtime_target)
+    get_target_property(_sdl_consumer_type ${target} TYPE)
+    if(WIN32 AND _snesrecomp_sdl_runtime_target AND
+       _sdl_consumer_type MATCHES "^(EXECUTABLE|SHARED_LIBRARY|MODULE_LIBRARY)$")
         # Shared SDL can import additional DLLs (for example MSYS2 libiconv).
         # Use the release dependency reader for the local executable too;
         # unrelated compiler probes and dependency trees are not runtime roots.
@@ -516,6 +518,8 @@ set(SNESRECOMP_RUNNER_INCLUDE_DIRS
     ${RECOMP_SHARED_CORE_ROOT}/recomp-persistence-core/include
     ${RECOMP_SHARED_CORE_ROOT}/recomp-input-core/include
     ${RECOMP_SHARED_CORE_ROOT}/recomp-diagnostics-core/include
+    ${RECOMP_SHARED_CORE_ROOT}/recomp-presentation-core/include
+    ${RECOMP_SHARED_CORE_ROOT}/recomp-audio-core/include
 )
 
 # â”€â”€ Directories the game loads relative to its executable â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

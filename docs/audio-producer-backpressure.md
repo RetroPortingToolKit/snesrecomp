@@ -12,8 +12,10 @@ callbacks that did not consume native samples. Such callbacks could add another
 
 The desktop now registers `HostWaitForAudioProducer` through the optional shared
 hook and invokes it only after releasing the outermost APU mutex. It samples the
-FIFO under the mutex, then sleeps outside it while occupancy exceeds 4096 native
-stereo frames. A wait has a 250 ms elapsed-time budget; unsigned tick subtraction
+queue under the mutex, then sleeps outside it while occupancy exceeds 4096 native
+stereo frames. Occupancy is `RtlAudioQueuedNatives()`: the native FIFO plus the
+recomp-audio-core delivery bridge, which every device render drains the FIFO
+into. A wait has a 250 ms elapsed-time budget; unsigned tick subtraction
 handles SDL2 tick wrap. On timeout, subsequent checkpoints return immediately
 until the native FIFO read cursor changes or occupancy falls below the threshold.
 This covers repeated port writes without charging each word another stall budget.

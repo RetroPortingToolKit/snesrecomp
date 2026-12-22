@@ -117,6 +117,9 @@ static void StandardReviewPresented(void);
 
 #if defined(RECOMP_LAUNCHER)
 #include "recomp_launcher.h"   /* recomp_launcher_run_window() */
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+#include "recomp_camera.h"
+#endif
 #include "hd_host_mod.h"
 #include "launcher_video.h"
 #include "launcher_profile.h"  /* launcher_profile_apply("snes", &gi) */
@@ -3108,33 +3111,29 @@ static bool RunRewindRequest(bool *running) {
 }
 
 /* ── Audio ────────────────────────────────────────────────────────────────── */
+/* Host device only. Delivery (resampling, ring, drift servo, startup gate and
+ * stall concealment) is recomp-audio-core's, behind RtlRenderAudio; the SDL
+ * callback asks it for exactly the frames the device wants. */
 
 static SDL_mutex *g_audio_mutex;
-static uint8 *g_audiobuffer, *g_audiobuffer_cur, *g_audiobuffer_end;
-static int g_frames_per_block;
-static uint8 g_audio_channels;
 static SDL_AudioDeviceID g_audio_device;
 /* Only the thread executing guest work may wait for the audio consumer. */
 static _Thread_local bool g_audio_producer_active;
 static _Thread_local unsigned g_apu_lock_depth;
 static _Thread_local bool g_audio_consumer_stalled;
 static _Thread_local uint32_t g_audio_stalled_read;
-static bool g_audio_primed;  /* protected by g_audio_mutex */
-#define HOST_AUDIO_PREFILL 2136u
+/* 128 ms of natives queued for the device (DSP FIFO plus delivery bridge). */
 #define HOST_AUDIO_HIGH_WATER 4096u
 #if SNESRECOMP_SDL3
 /* SDL3 replaced the pull callback with an SDL_AudioStream the app pushes into,
- * so the mixer needs a scratch buffer sized to whatever the stream asks for. */
+ * so delivery needs a scratch buffer sized to whatever the stream asks for. */
 static SDL_AudioStream *g_audio_stream;
 static uint8 *g_audio_stream_buffer;
 static size_t g_audio_stream_buffer_size;
 #endif
 
 static void ResetAudioTimeline(void) {
-  RtlApuLock();
-  g_audiobuffer_end = g_audiobuffer_cur;
-  g_audio_primed = false;
-  RtlApuUnlock();
+  RtlAudioResetDelivery();
 #if SNESRECOMP_SDL3
   /* The stream callback takes the APU mutex: never acquire SDL's stream
    * lock while holding that mutex in the opposite order. */
@@ -3159,15 +3158,15 @@ static void HostWaitForAudioProducer(void) {
   uint32_t start = (uint32_t)SDL_GetTicks();
   for (;;) {
     RtlApuLock();
-    uint32_t queued = dsp_available(g_snes->apu->dsp);
+    uint32_t queued = RtlAudioQueuedNatives();
     uint32_t read = g_snes->apu->dsp->sampleRead;
     RtlApuUnlock();
     if (queued <= HOST_AUDIO_HIGH_WATER) {
       g_audio_consumer_stalled = false;
       return;
     }
-    /* Callbacks may run without consuming native PCM (startup priming or a
-     * stopped stream). Only FIFO progress rearms a stalled producer. */
+    /* Callbacks may run without consuming native PCM (a stopped stream).
+     * Only FIFO progress rearms a stalled producer. */
     if (g_audio_consumer_stalled && read == g_audio_stalled_read) return;
     g_audio_consumer_stalled = false;
     if ((uint32_t)((uint32_t)SDL_GetTicks() - start) >= 250u) {
@@ -3189,53 +3188,25 @@ static void HostWaitForAudioProducer(void) {
   }
 }
 
-/* Backend-agnostic mixer body. SDL2 calls it from its pull callback; SDL3 calls
- * it to fill a scratch buffer that is then pushed into the audio stream. */
+/* Backend-agnostic device fill. SDL2 calls it from its pull callback; SDL3
+ * calls it to fill a scratch buffer that is then pushed into the stream. */
 static void FillAudioBuffer(Uint8 *stream, int len) {
-  /* Boot-stage marker: proves the audio thread reached the mixer at
-   * least once (the "crashed before the first sound" class of report). */
+  /* Boot-stage marker: proves the audio thread reached delivery at least
+   * once (the "crashed before the first sound" class of report). */
   static SDL_atomic_t first_cb;
   if (SDL_AtomicCAS(&first_cb, 0, 1))
     host_report_breadcrumb("first audio callback (len=%d)", len);
-  if (!snesrecomp_sdl_lock_mutex(g_audio_mutex)) Die("Mutex lock failed!");
-  while (len != 0) {
-    if (g_audiobuffer_end - g_audiobuffer_cur == 0) {
-      uint32_t available = dsp_available(g_snes->apu->dsp);
-      if (!g_audio_primed && available < HOST_AUDIO_PREFILL) {
-        /* Startup/save-load starvation needs a cushion before playback
-         * resumes. Retain all native PCM; count the undelivered output just
-         * like any other underrun rather than hiding it from diagnostics. */
-        memset(g_audiobuffer, 0, g_frames_per_block * g_audio_channels * sizeof(int16));
-        audio_trace_on_output_underflow(available, g_frames_per_block);
-      } else {
-        g_audio_primed = true;
-        RtlRenderAudio((int16 *)g_audiobuffer, g_frames_per_block, g_audio_channels);
-        if (dsp_available(g_snes->apu->dsp) < 4)
-          g_audio_primed = false;
-      }
-      g_audiobuffer_cur = g_audiobuffer;
-      g_audiobuffer_end = g_audiobuffer + g_frames_per_block * g_audio_channels * sizeof(int16);
-    }
-    int n = IntMin(len, g_audiobuffer_end - g_audiobuffer_cur);
-    if (g_sdl_audio_mixer_volume == SNESRECOMP_SDL_MIX_MAXVOLUME) {
-      memcpy(stream, g_audiobuffer_cur, n);
-    } else {
-      SDL_memset(stream, 0, n);
-#if SNESRECOMP_SDL3
-      /* SDL3 takes a 0..1 float gain instead of a 0..128 integer volume. */
-      SDL_MixAudio(stream, g_audiobuffer_cur, SDL_AUDIO_S16, n,
-                   (float)g_sdl_audio_mixer_volume /
-                       SNESRECOMP_SDL_MIX_MAXVOLUME);
-#else
-      SDL_MixAudioFormat(stream, g_audiobuffer_cur, AUDIO_S16, n,
-                         g_sdl_audio_mixer_volume);
-#endif
-    }
-    g_audiobuffer_cur += n;
-    stream += n;
-    len -= n;
+  const int frames = len / (int)(2 * sizeof(int16));
+  int16 *samples = (int16 *)stream;
+  /* Devices ask in whole stereo frames; silence any partial tail. */
+  SDL_memset(stream + (size_t)frames * 2 * sizeof(int16), 0,
+             (size_t)len - (size_t)frames * 2 * sizeof(int16));
+  RtlRenderAudio(samples, frames, 2);
+  const int volume = g_sdl_audio_mixer_volume;
+  if (volume < SNESRECOMP_SDL_MIX_MAXVOLUME) {
+    for (int i = 0; i < frames * 2; ++i)
+      samples[i] = (int16)((int32_t)samples[i] * volume / SNESRECOMP_SDL_MIX_MAXVOLUME);
   }
-  SDL_UnlockMutex(g_audio_mutex);
 }
 
 #if SNESRECOMP_SDL3
@@ -3450,8 +3421,10 @@ static RecompReviewServer *g_standard_review;
 static unsigned *g_review_frame;
 static bool *g_review_running;
 static int g_review_pending, g_review_presented, g_review_ready;
+static bool g_review_refresh;
 static const char *g_review_scene="none", *g_review_completion="cold_start";
 static void StandardReviewPresented(void) {
+  if (g_review_refresh) return;
   g_review_presented=1;
   if(g_review_pending){g_review_pending=0;g_review_scene=g_review_completion;g_review_ready=strcmp(g_review_scene,"failed")!=0;}
 }
@@ -3461,10 +3434,28 @@ static bool StandardReviewPrepare(void *unused,const char *key,const char *mode,
   if(g_netplay_session){snprintf(error,size,"Scene preparation is unavailable in netplay");return false;}
   char state[32768];int found=recomp_review_json_string(args,"state",state,sizeof state);
   if(found<0||(found&&!state[0])){snprintf(error,size,"Invalid state path");return false;}
+  uint64_t refresh = 0, cold_restart = 0;
+  if (recomp_review_json_uint64(args, "refresh", &refresh) < 0 || refresh > 1 ||
+      recomp_review_json_uint64(args, "cold_restart", &cold_restart) < 0 || cold_restart > 1 ||
+      (!found && (refresh || cold_restart))) {
+    snprintf(error, size, "Expected a state path and optional 0 or 1 for refresh and cold_restart");
+    return false;
+  }
+  if (cold_restart) {
+    char relaunch[8];
+    int result = recomp_review_environment("RECOMP_REVIEW_RELAUNCH", relaunch, sizeof relaunch);
+    if (result < 0) { snprintf(error, size, "Invalid review relaunch flag"); return false; }
+    if (result && !strcmp(relaunch, "1")) found = 0;
+  }
   g_paused=true;g_review_pending=1;g_review_ready=0;g_review_presented=0;g_review_scene="pending";
+  g_review_refresh = false;
   g_review_completion="cold_start";
   if(found){
-    if(RtlLoadSnapshot(state)){GameReset();g_review_completion="restored";}
+    if(RtlLoadSnapshot(state)){
+      GameReset();
+      g_review_completion="restored";
+      g_review_refresh = refresh != 0;
+    }
     else{g_review_completion="failed";fprintf(stderr,"[review] Native snapshot restore refused\n");}
   }
   return true;
@@ -5472,7 +5463,6 @@ error_reading:;
   if (capture_mode) {
     /* No audio device: the mixer is pulled once per simulated frame instead,
      * so the capture is deterministic, unpaced and sample-aligned. */
-    g_audio_channels = 2;
     RtlSetAudioOutputRate(HeadlessCapture_AudioRate());
     audio_output_rate = HeadlessCapture_AudioRate();
     host_report_breadcrumb("capture mode: audio mixed per frame at %d Hz",
@@ -5522,23 +5512,20 @@ error_reading:;
       printf("Failed to open audio device: %s\n", SDL_GetError());
       return 1;
     }
-    g_audio_channels = 2;
     RtlAudioSetProducerWait(HostWaitForAudioProducer);
-    /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000. The
-     * consumer converts onto the device rate and cannot infer it. */
+    /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000.
+     * recomp-audio-core converts onto the device rate and cannot infer it. */
     RtlSetAudioOutputRate(have.freq);
     audio_output_rate = have.freq;
-    g_frames_per_block = (534 * have.freq + 32040 / 2) / 32040;
-    g_audiobuffer = (uint8 *)calloc(g_frames_per_block * have.channels * sizeof(int16), 1);
     host_report_breadcrumb(
-        "audio device opened: freq=%d (want %d) ch=%d samples=%d frames_per_block=%d",
+        "audio device opened: freq=%d (want %d) ch=%d samples=%d delivery=recomp-audio-core",
         have.freq, want.freq, have.channels,
 #if SNESRECOMP_SDL3
-        g_config.audio_samples,
+        g_config.audio_samples
 #else
-        have.samples,
+        have.samples
 #endif
-        g_frames_per_block);
+        );
   } else {
     host_report_breadcrumb("audio disabled in config");
   }
@@ -5681,6 +5668,9 @@ error_reading:;
 #if SNESRECOMP_STANDARD_REVIEW
     recomp_review_poll(g_standard_review);
     if(!running){exit_reason="standard review quit";break;}
+    const bool prepare_frame = g_review_refresh;
+#else
+    const bool prepare_frame = false;
 #endif
     if (!g_netplay_session) {
       int control = debug_server_consume_runtime_control();
@@ -5743,10 +5733,26 @@ error_reading:;
     host_report_crash_test_tick();
 
     HostProfileToken event_profile_start = ProfileStart();
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+    { static char last[32];
+      const char *label = recomp_camera_indicator();
+      if (!label) last[0] = 0;
+      else if (strcmp(label, last)) {
+        snprintf(last, sizeof last, "%s", label);
+        snes_osd_push(last, 900);
+      }
+    }
+#endif
     if (game->poll_pause && game->poll_pause(g_paused != 0))
       HandleCommand(kKeys_Pause, true);
     while (SDL_PollEvent(&event)) {
       if (SnesSecondaryViewsEvent(&event)) continue;
+#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+      if (!g_paused && !snes_savestate_menu_is_open() && !snes_rewind_is_open() &&
+          (event.type != SDL_KEYDOWN ||
+           !FindCmdForSdlKey(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event))))
+        recomp_camera_event(&event, g_gamepad[0].joystick_id);
+#endif
       if (HandleDeviceEvent(&event))
         continue;
       if (game->handle_event && game->handle_event(&event)) continue;
@@ -5875,7 +5881,7 @@ error_reading:;
       SDL_Delay(16);
       continue;
     }
-    if (g_paused && !g_savestate_menu_hotkey && !g_state_menu_pad_hotkey && !g_rewind_hotkey &&
+    if (g_paused && !prepare_frame && !g_savestate_menu_hotkey && !g_state_menu_pad_hotkey && !g_rewind_hotkey &&
         !g_open_launcher_hotkey) {
       g_present_alpha = 1;
       DrawPpuFrameWithPerf();
@@ -6004,15 +6010,15 @@ error_reading:;
     /* Pacing. A title that decouples presentation (presentation_hz hook)
      * gets re-presented between simulated frames from the captured field;
      * everyone else presents once per simulated frame. */
-    bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !capture_mode;
+    bool paced_realtime = !prepare_frame && !g_turbo && !g_config.disable_frame_delay && !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {
       double hz = WantedPresentationHz(DisplayRefresh());
       if (hz <= 0) hz = g_simulation_hz;
       if (hz != presentation_hz) {
-        presentation_hz = video_clock.presentation_hz = hz;
-        video_clock.next_presentation = video_now;
+        presentation_hz = hz;
+        snes_host_clock_set_presentation_hz(&video_clock, video_now, hz);
       }
       next_display_check = video_now + 0.25;
     }
@@ -6168,14 +6174,16 @@ error_reading:;
       GameReset();
       continue;   /* guest was frozen: no frame to run or present */
     }
-    if (g_paused) continue;
+    if (g_paused && !prepare_frame) continue;
     /* The script ticks HERE, after every path that can leave this iteration
      * without running a frame. Ticked above the overlay checks, an
      * iteration that opened a panel consumed a script frame the guest never
      * saw, and every later scripted press landed a frame early. */
-    inputs |= SnesInputPackSeat(PollTitleActions(), 0);
-    inputs |= TickScript();
-    inputs |= HeadlessCapture_InputWord(frameCtr + 1);
+    if (!prepare_frame) {
+      inputs |= SnesInputPackSeat(PollTitleActions(), 0);
+      inputs |= TickScript();
+      inputs |= HeadlessCapture_InputWord(frameCtr + 1);
+    }
     SyncPresentationVSync(capture_mode, &last_turbo, &last_turbo_present,
         &last_vsync_interval, &next_vsync_check);
     if (g_script_quit) {
@@ -6193,8 +6201,18 @@ error_reading:;
     HeadlessTas_BeforeFrame(frameCtr + 1);
     HostProfileToken profile_start = ProfileStart();
     double guest_start = MonotonicSeconds();
-    PushExtraSeats(frameCtr + 1);
+    /* A snapshot may omit presentation caches. Produce one real field
+     * while still paused, without consuming the reviewer's controls. */
+    if (prepare_frame) {
+      inputs = 0;
+      for (int seat = 0; seat < kSnesHostPadSeats; ++seat) RtlSetPadState(seat, 0);
+    } else {
+      PushExtraSeats(frameCtr + 1);
+    }
     if (game->before_run_frame) game->before_run_frame();
+    /* Turbo keeps only the newest PCM that fits the delivery cushion, so its
+     * backlog never becomes latency once it ends. */
+    RtlAudioSetFastForward(g_turbo && !prepare_frame && !capture_mode);
     g_audio_producer_active = paced_realtime && g_audio_device != 0;
     /* Run-ahead owns the whole frame when it is on: it advances the guest
      * once and speculates N further, so calling RtlRunFrame as well would
@@ -6205,13 +6223,13 @@ error_reading:;
     bool runahead_captured = false;
     {
       const uint32 word = lua_bridge_frame_start(inputs | GetActiveControllers() | debug_server_get_controller_active_mask());
-      if (g_turbo || !snes_runahead_run_frame(word))
+      if (prepare_frame || g_turbo || !snes_runahead_run_frame(word))
         RtlRunFrame(word);
       else
         runahead_captured = true;   /* it rasterised the speculated frame */
     }
     lua_bridge_frame_end();
-    ApplyScriptForcePokes();
+    if (!prepare_frame) ApplyScriptForcePokes();
     snes_osd_note_frame();
     ProfileEnd(kProfileGuest, profile_start);
     frameCtr++;
@@ -6252,7 +6270,7 @@ error_reading:;
       host_report_breadcrumb("first frame simulated");
     else if (frameCtr % 3600 == 0)   /* ~once a minute at 60 fps */
       host_report_breadcrumb("heartbeat: frame=%u", frameCtr);
-    if (g_turbo) {
+    if (g_turbo && !prepare_frame) {
       double now = MonotonicSeconds();
       if (last_turbo_present <= 0.0 || (now - last_turbo_present) >= (1.0 / 50.0)) {
         last_turbo_present = now;
@@ -6272,6 +6290,12 @@ error_reading:;
      * inert. */
     if (!runahead_captured)
       CaptureSimulationFrame(frameCtr);
+#if SNESRECOMP_STANDARD_REVIEW
+    if (prepare_frame) {
+      g_review_refresh = false;
+      g_paused = true;
+    }
+#endif
     NoteStateFrame();
     g_audio_producer_active = false;
     ProfileEnd(kProfileRaster, profile_start);
@@ -6485,7 +6509,11 @@ error_reading:;
 #endif
   SDL_DestroyMutex(g_audio_mutex);
   g_audio_mutex = NULL;
-  free(g_audiobuffer);
+#if SNESRECOMP_SDL3
+  free(g_audio_stream_buffer);
+  g_audio_stream_buffer = NULL;
+  g_audio_stream_buffer_size = 0;
+#endif
 
   g_renderer_funcs.Destroy();
   SnesHdCaptureDestroy(g_hd_capture); g_hd_capture = NULL;

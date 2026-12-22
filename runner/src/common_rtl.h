@@ -288,16 +288,28 @@ enum {
 void RtlSaveLoad(int cmd, int slot);
 void RtlApuLock();
 void RtlApuUnlock();
+/* Host audio delivery: drains the DSP's native 32040 Hz FIFO into the
+ * recomp-audio-core bridge, pulls `samples` stereo frames at the output rate,
+ * then mixes MSU-1 and mod audio overlays. Called from the device callback (or
+ * once per frame by a deviceless capture). Takes the APU lock. */
 void RtlRenderAudio(int16 *audio_buffer, int samples, int channels);
-/* Report the rate the host actually opened the audio device at, so the consumer
+/* Report the rate the host actually opened the audio device at, so delivery
  * can convert the SPC's native 32040 Hz onto it. MUST be called from host audio
  * init (before the device is unpaused) by any host whose rate is configurable —
- * omitting it silently assumes 32040 and consumes far too fast at any other
- * rate. Ignored for values outside 8000-192000. */
+ * omitting it silently assumes 32040. Ignored outside 8000-192000. */
 void RtlSetAudioOutputRate(int freq);
+double RtlAudioOutputRate(void);
+/* Restart delivery behind a fresh startup cushion (pause/menu/state change). */
+void RtlAudioResetDelivery(void);
+/* Natives queued for the device: the DSP FIFO plus the delivery bridge.
+ * Call with the APU lock held. */
+uint32_t RtlAudioQueuedNatives(void);
+/* recomp-audio-core delivery counters as one JSON object; returns its length. */
+int RtlAudioDeliveryStatsJson(char *out, size_t capacity);
 /* Notify the shared audio runner of host fast-forward state. Guest-frame SPC
- * synchronization is automatic inside RtlRunFrame; clients only supply the
- * presentation policy needed to discard stale PCM after fast-forward. */
+ * synchronization is automatic inside RtlRunFrame; while it is set, delivery
+ * keeps only the newest PCM that fits its cushion, so turbo leaves no stale
+ * latency behind. */
 void RtlAudioSetFastForward(bool active);
 /* Optional host backpressure. Register during host initialization (NULL disables).
  * From the producer thread, call RtlAudioWaitForConsumer after releasing the

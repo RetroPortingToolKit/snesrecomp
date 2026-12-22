@@ -104,7 +104,7 @@ void    msu1_write(uint16_t reg, uint8_t val);
  * emulated 60 Hz frame, nor with a fixed chunk size. msu1_mix continuously
  * resamples the fixed 44.1 kHz track rate onto that rate proportionally to
  * out_frames, carrying the fractional resample phase across calls (the same
- * pattern rtl_render_native uses in common_rtl.c for the S-DSP output), so
+ * way recomp-audio-core carries its phase for the S-DSP output), so
  * playback speed and pitch are correct regardless of call frequency/size and
  * there is no seam at chunk boundaries.
  *

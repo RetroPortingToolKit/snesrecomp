@@ -211,6 +211,8 @@ def test_register_access_settles_refresh_in_block(tmp_path):
         '-fdata-sections', '-DSNESRECOMP_TRACE=0', '-D_POSIX_C_SOURCE=200809L',
         '-Irunner/src/desktop', '-Irunner/src', '-Irunner/src/snes', '-Itests/dma',
         '-Iexternal/shared-cores/recomp-persistence-core/include',
+        '-Iexternal/shared-cores/recomp-audio-core/include',
+        'external/shared-cores/recomp-audio-core/src/recomp_audio.c',
         'tests/dma/refresh_access_settle_test.c', str(charge),
         'runner/src/snes/snes.c', 'runner/src/snes/dma.c', 'runner/src/snes/sdd1.c',
         'runner/src/snes/dsp.c', 'runner/src/snes/dsp_clock.c', 'runner/src/audio_trace.c',

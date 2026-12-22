@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
-from content_helpers import declarations, source_digest, helper_data
+from content_helpers import COMPRESSION_CORE, declarations, source_digest, helper_data
 
 
 def main():
@@ -25,7 +25,11 @@ def main():
     work = build / 'content-helpers' / args.name
     notices = work / 'licenses'
     notices.mkdir(parents=True, exist_ok=True)
-    command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
+    freezer = ['-m', 'PyInstaller']
+    if item.get('compression'):
+        freezer = [str(COMPRESSION_CORE / 'tools/freeze_python.py'),
+                   '--work-dir', str(work / 'compression'), '--', '--noupx']
+    command = [sys.executable, *freezer, '--noconfirm', '--clean',
         '--onefile', '--paths', str(Path(__file__).parent), '--name', args.name, '--distpath', str(build),
         '--workpath', str(work / 'build'), '--specpath', str(work)]
     for module in item.get('exclude', []):
@@ -35,6 +39,10 @@ def main():
     command.append(str(title / item['entry']))
     subprocess.run(command, cwd=title, check=True)
     notice_names = []
+    if item.get('compression'):
+        leaf = 'recomp-compression-LICENSE.txt'
+        shutil.copyfile(COMPRESSION_CORE / 'LICENSE', notices / leaf)
+        notice_names.append(leaf)
     for package in item.get('notices', ['PyInstaller']):
         distribution = importlib.metadata.distribution(package)
         copied = 0

@@ -33,8 +33,8 @@ static void seed(Dsp *dsp) {
 int main(void) {
   /* These are the pre-routing canonical stream sizes, not sizeof(Dsp).
    * Adding host fields must never silently change saved states/digests. */
-  CHECK(offsetof(Dsp,sampleBuffer)-offsetof(Dsp,ram)==884);
-  CHECK(sizeof(Dsp)-offsetof(Dsp,ram)==(sizeof(void*)==8?33664:33660));
+  CHECK(offsetof(Dsp,sampleBuffer)-offsetof(Dsp,ram)==900);
+  CHECK(sizeof(Dsp)-offsetof(Dsp,ram)==(sizeof(void*)==8?33680:33676));
   CHECK(offsetof(Dsp,output_filter)<offsetof(Dsp,ram));
   uint8_t *ram[3];Dsp *dsp[3];
   for(unsigned i=0;i<3;++i) {
@@ -86,6 +86,41 @@ int main(void) {
   dsp_cycle(dsp[1]);
   CHECK(!dsp[1]->sampleBuffer[1280*2] && !dsp[1]->sampleBuffer[1280*2+1]);
   for(unsigned i=0;i<3;++i) {dsp_free(dsp[i]);free(ram[i]);}
-  puts("DSP output voices: native echo, canonical-state isolation, stream layout and ordinary-output restoration passed");
+  /* Driver-owned voices: keep the voices whose bits are set in a guest SPC
+   * RAM byte when each sample is produced (an N-SPC driver's effect voices),
+   * without restarting the presentation echo when that byte changes. */
+  {
+    uint8_t *fixed_ram=calloc(1,0x10000),*owned_ram=calloc(1,0x10000);CHECK(fixed_ram && owned_ram);
+    Dsp *fixed=dsp_init(fixed_ram),*owned=dsp_init(owned_ram);CHECK(fixed && owned);
+    seed(fixed);seed(owned);
+    fixed_ram[0x1c]=owned_ram[0x1c]=0x40;
+    CHECK(dsp_set_output_voices(fixed,0x40));
+    CHECK(dsp_set_output_voices_owned(owned,0x00,0x1c));
+    unsigned silent=0,resumed=0;
+    for(unsigned n=0;n<1800;++n) {
+      if(n==300) CHECK(dsp_set_output_voices_owned(owned,0x00,0x1c)); /* same routing: no echo restart */
+      if(n==600) owned_ram[0x1c]=0x00; /* the effect ended: its voice is music again */
+      if(n==1200) owned_ram[0x1c]=0x40; /* a new effect takes the voice */
+      dsp_cycle(fixed);dsp_cycle(owned);
+      unsigned at=(n*2)%(DSP_SAMPLE_RING*2);
+      CHECK(!memcmp(fixed->ram,owned->ram,offsetof(Dsp,sampleBuffer)-offsetof(Dsp,ram)));
+      if(n<600) {
+        CHECK(fixed->sampleBuffer[at]==owned->sampleBuffer[at]);
+        CHECK(fixed->sampleBuffer[at+1]==owned->sampleBuffer[at+1]);
+        CHECK(!memcmp(fixed_ram,owned_ram,0x10000));
+      } else if(n<1200) {
+        DspChannel *c=&owned->channel[6];
+        int dry=(((c->sampleOut*c->volumeL)>>6)*owned->masterVolumeL)>>7;
+        silent+=dry!=0 && owned->sampleBuffer[at]!=fixed->sampleBuffer[at];
+      } else if(n<1210) resumed+=owned->sampleBuffer[at]!=0;
+    }
+    CHECK(silent>100);CHECK(resumed>=9);
+    /* A reset keeps the routing configuration. */
+    dsp_reset(owned);owned->mute=owned->reset=false;owned->masterVolumeL=owned->masterVolumeR=127;
+    CHECK(dsp_set_output_voices_owned(owned,0x00,0x1c));
+    CHECK(dsp_set_output_voices_owned(owned,0xff,70000)); /* out of range disables */
+    dsp_free(fixed);dsp_free(owned);free(fixed_ram);free(owned_ram);
+  }
+  puts("DSP output voices: native echo, canonical-state isolation, stream layout, ordinary-output restoration and driver-owned voices passed");
   return 0;
 }

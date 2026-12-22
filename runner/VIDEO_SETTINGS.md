@@ -43,5 +43,13 @@ selected pixel proportions. Widths stay centered/even; native and capacity
 bounds box the picture. A disabled widescreen mod uses native width as its
 maximum, so DisplayAspect still controls the stock picture.
 
+Placement comes from recomp-presentation-core (`runner/src/desktop/
+display_layout.cpp`, `SnesDisplayLayout_Place`): `FitViewport`,
+`ComputeViewport` and `ApplyIntegerScaling` supply the logical size, which
+carries the pixel aspect, and pick adaptive or integer fit. Integer fit uses
+whole multiples of the 1x presented size (`ComputePresentationSize`); below
+one multiple it scales proportionally. The engine links the core into every
+target its CMake defines, title tests included.
+
 Validation: configure `tests/host/video_settings` with `-DRECOMP_UI_ROOT=...`,
 build, and run CTest. MMX and SMW also exercise their renderer adapters.

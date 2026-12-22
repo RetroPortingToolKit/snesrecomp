@@ -245,6 +245,15 @@ Dsp *dsp_clock_output_filter(Dsp *dsp, uint8_t *voices);
  * 0xff restores ordinary output (the default). Caller holds the APU lock.
  * False means allocation failed; ordinary output remains available. */
 bool dsp_set_output_voices(Dsp *dsp, uint8_t voices);
+/* As above, and also keep every voice whose bit is set in the guest SPC RAM
+ * byte at `owner_address` when each sample is produced. A sound driver that
+ * records which voices its sound effects own (N-SPC style) can then replace
+ * only its music voices: effects that take over a music voice stay audible
+ * from their first sample, and music returning to the voice is muted again.
+ * The byte is only read. owner_address < 0 or > 0xffff disables it.
+ * Changing the voices or the address restarts the presentation echo; changes
+ * of the guest byte itself never do. */
+bool dsp_set_output_voices_owned(Dsp *dsp, uint8_t voices, int owner_address);
 /* Preserve the presentation echo during a discarded rollback replay. The
  * canonical mixer still runs; its temporary output will be discarded. */
 void dsp_suspend_output_filter(Dsp *dsp, bool suspended);
@@ -252,10 +261,9 @@ void dsp_suspend_output_filter(Dsp *dsp, bool suspended);
 void dsp_set_output_suppressed(Dsp *dsp, bool suppressed);
 uint8_t dsp_read(Dsp* dsp, uint8_t adr);
 void dsp_write(Dsp* dsp, uint8_t adr, uint8_t val);
-/* Native-rate output-ring access. The consumer (RtlRenderAudio) reconciles the
- * guest production clock against the host device clock, which needs to read the
- * ring at a fractional offset and retire a count it computes itself — so the
- * ring is exposed directly rather than through a fixed-block accessor.
+/* Native-rate output-ring access. Host delivery (RtlRenderAudio) drains the
+ * ring into recomp-audio-core with dsp_getSamples; peek/advance serve
+ * inspection and tests.
  *
  * dsp_available  natives currently queued (sampleWrite - sampleRead).
  * dsp_peek       sample at `offset` natives past the read cursor. The caller
