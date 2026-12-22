@@ -245,6 +245,25 @@ renders as their oracle, including both extremes and physical HUD placement.
 Ordinary 9-bit OBJ coordinates still require title-owned positioning/hints;
 larger background buffers alone do not establish ultra-wide sprite coverage.
 
+### P2h. Keep the other rooms on the map sheet out of the margins
+
+**Defect:** many games lay several rooms on one map with empty cells between them.
+The console never shows two at once; a wider view does. The source is right about
+every cell, so the check in P2f passes.
+
+**Fix:** `WsRegion` (`snes/ws_region.h`) keeps the filled cells connected to what the
+native picture shows. Call `WsRegionUpdate` once per drawn frame with the cells on
+screen and a number that changes with the map; in the provider, answer a cell for
+which `WsRegionHas` is false with the map's own empty cell. A cell can be a tile, a
+metatile or a larger chunk. Two rooms that touch count as one: a game that packs
+them wall to wall needs its own rule.
+
+Measured on Breath of Fire at 32:9, 110 saves with a short walk: without a rule 43
+of 880 pictures showed part of another room, in 12 saves. With `WsRegion` all 880
+were the same as with the port's own hand-written rule. Cost: about 1 microsecond a
+frame; working a full 512x512 map out again, about 2 ms, happens only when the room
+changes or a filled cell comes on or goes off screen. Use large cells on a large map.
+
 ### P3. Periodic layers fold; world-anchored layers use history
 
 **Defect:** treating a horizontally periodic layer (sky, repeating city glow) as
