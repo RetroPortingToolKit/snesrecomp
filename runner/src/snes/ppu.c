@@ -4069,28 +4069,60 @@ void ppu_rasterReset(void) {
   s_raster_memory = 0;
 }
 
+static bool raster_recording(uint16_t reg) {
+  return !s_guest_scope && s_raster_armed && !s_raster_rendering && g_ppu_wlog_src != kPpuWlogReplay &&
+         raster_reg_journaled(reg, s_raster_memory);
+}
+
 void ppu_rasterRecord(uint16_t reg, uint16_t line, uint8_t val) {
-  if(s_guest_scope)return;
   PpuRasterField *f;
-  if (!s_raster_armed || s_raster_rendering || !raster_reg_journaled(reg, s_raster_memory))
-    return;
-  if (g_ppu_wlog_src == kPpuWlogReplay)
+  if (!raster_recording(reg))
     return;
   f = &s_field[s_raster_cur];
   if (f->count >= PPU_RASTER_MAX) {
     f->dropped++;
     return;
   }
-  f->e[f->count].key = raster_key(line);
-  f->e[f->count].reg = reg;
-  f->e[f->count].val = val;
-  f->count++;
+  /* Beam order: the CPU may write at line 90 before the walk has run the HDMA
+   * of lines 80 to 89, and the replay stops at the first entry not yet due. */
+  uint16_t key = raster_key(line);
+  int at = f->count++;
+  /* Vblank after this field's lines: behind them, not ahead of line 1. */
+  if (!key && at > 0) key = f->e[at - 1].key;
+  for (; at > 0 && f->e[at - 1].key > key; at--) f->e[at] = f->e[at - 1];
+  f->e[at].key = key;
+  f->e[at].reg = reg;
+  f->e[at].val = val;
+}
+
+/* First master clock of a line's picture (dot 22). */
+#define PPU_PICTURE_START_CLOCK 88
+
+/* The line an access to journal register `reg` is filed under; it shows from the
+ * next line on. The exact beam at the access decides, not Snes::vPos: that is
+ * the last synchronization, behind by up to an instruction or a DMA's wait.
+ * An access before the picture of its line starts still reaches that line
+ * (an HBlank DMA that ends by turning the screen back on), so it counts to
+ * the line before. Past the last line while the walk has not cut the field
+ * yet, it is behind this field's picture and in the next one's baseline.
+ * Through vblank nothing is drawn and any line will do. HDMA runs inside the
+ * walk, which holds its line; the CPU's clock may already be past it. */
+static uint16_t raster_access_line(uint16_t reg) {
+  const uint16_t held = g_snes->vPos;
+  uint16_t h, v;
+  if (!raster_recording(reg) || g_ppu_wlog_src == kPpuWlogHdma || (held > 225 && held < 260) || !g_snes->ppuBeamState || !g_ppu_beam_hook ||
+      !g_ppu_beam_hook((uint16_t)(0x2100u | (reg & 0xffu)), &h, &v))
+    return held;
+  if (v >= 225 && held < 225) return 224;
+  if (v >= 1 && v <= 224 && h < PPU_PICTURE_START_CLOCK) return (uint16_t)(v - 1);
+  return v;
 }
 
 static void raster_note_read(Ppu *ppu, uint8_t adr, bool vram_busy) {
-  if (s_raster_memory && ppu == raster_machine_ppu() && adr >= 0x38 && adr <= 0x3b)
-    ppu_rasterRecord((uint16_t)(0xa100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)),
-                     g_snes->vPos, 0);
+  if (s_raster_memory && ppu == raster_machine_ppu() && adr >= 0x38 && adr <= 0x3b) {
+    const uint16_t reg = (uint16_t)(0xa100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u));
+    ppu_rasterRecord(reg, raster_access_line(reg), 0);
+  }
 }
 
 static void raster_note_line0(Ppu *ppu) {
@@ -4325,9 +4357,10 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
    * raster journal must see; recording here rather than in one caller is
    * what makes that true. */
   const bool vram_busy = adr >= 0x16 && adr <= 0x19 && ppu_vramBusy(ppu, adr);
-  if (ppu == raster_machine_ppu())
-    ppu_rasterRecord((uint16_t)(0x2100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)),
-                     g_snes->vPos, val);
+  if (ppu == raster_machine_ppu()) {
+    const uint16_t reg = (uint16_t)(0x2100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u));
+    ppu_rasterRecord(reg, raster_access_line(reg), val);
+  }
 //  if (adr != 24 && adr != 25)
 //    printf("ppu_write(%d, %d)\n", adr, val);
   switch(adr) {

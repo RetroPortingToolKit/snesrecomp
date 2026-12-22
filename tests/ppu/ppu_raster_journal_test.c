@@ -42,12 +42,81 @@ static void write_at(uint16_t line, uint8_t reg, uint8_t val) {
   ppu_write(&p, reg, val);
 }
 
+/* The exact beam at an access, while Snes::vPos (the last synchronization)
+ * is still behind it. */
+extern bool (*g_ppu_beam_hook)(uint16_t adr, uint16_t *h_clock, uint16_t *v);
+static uint16_t beam_h, beam_v;
+static bool beam_now(uint16_t adr, uint16_t *h, uint16_t *v) {
+  (void)adr; *h = beam_h; *v = beam_v; return true;
+}
+static void write_beam(uint16_t held, uint16_t v, uint16_t h, uint8_t reg, uint8_t val) {
+  beam_v = v; beam_h = h;
+  write_at(held, reg, val);
+}
+
+/* An HBlank DMA blanks the screen, uploads and turns it back on just before
+ * the next line's picture starts: that line must be drawn, with the upload.
+ * A write once the picture has started shows from the line after. */
+static void test_writes_before_the_line_starts(void) {
+  ppu_reset(&p);
+  s_snes.ppuBeamState = true;
+  g_ppu_beam_hook = beam_now;
+  beam_v = 225; beam_h = 0;
+  write_at(225, 0x00, 0x0F);
+  ppu_rasterReset();
+  ppu_rasterBegin(&p);
+  write_beam(50, 50, 1100, 0x00, 0x80);
+  write_beam(50, 51, 40, 0x26, 0x31);
+  write_beam(51, 51, 84, 0x00, 0x0F);
+  write_beam(60, 60, 88, 0x00, 0x03);   /* the picture has started */
+  write_beam(70, 71, 400, 0x00, 0x05);  /* held line behind the beam */
+  write_beam(80, 90, 400, 0x2D, 0x02);
+  g_ppu_wlog_src = kPpuWlogHdma;        /* the CPU's clock is lines ahead */
+  write_beam(80, 90, 400, 0x27, 0x66);
+  g_ppu_wlog_src = 0;
+  write_beam(224, 225, 30, 0x00, 0x8A); /* next field, not cut off yet */
+  s_snes.vPos = 225;
+  ppu_rasterFieldBoundary();
+  ppu_rasterRenderBegin(&p);
+  ppu_rasterApplyLine(&p, 49);
+  CHECK(p.inidisp == 0x0F);
+  ppu_rasterApplyLine(&p, 50);          /* what line 51 is drawn with */
+  CHECK(p.inidisp == 0x0F && p.window1left == 0x31);
+  ppu_rasterApplyLine(&p, 59);
+  CHECK(p.inidisp == 0x0F);
+  ppu_rasterApplyLine(&p, 60);
+  CHECK(p.inidisp == 0x03);
+  ppu_rasterApplyLine(&p, 70);
+  CHECK(p.inidisp == 0x03);
+  ppu_rasterApplyLine(&p, 71);
+  CHECK(p.inidisp == 0x05);
+  CHECK(p.window1right != 0x66);
+  ppu_rasterApplyLine(&p, 80);
+  CHECK(p.window1right == 0x66 && p.screenEnabled[1] == 0);
+  ppu_rasterApplyLine(&p, 90);
+  CHECK(p.screenEnabled[1] == 0x02);
+  ppu_rasterApplyLine(&p, 223);         /* the last line drawn */
+  CHECK(p.inidisp == 0x05);
+  ppu_rasterRenderEnd(&p);
+  s_snes.vPos = 225;
+  ppu_rasterFieldBoundary();
+  ppu_rasterRenderBegin(&p);
+  CHECK(p.inidisp == 0x8A);             /* the next picture starts with it */
+  ppu_rasterRenderEnd(&p);
+  ppu_rasterReset();
+  g_ppu_beam_hook = NULL;
+  s_snes.ppuBeamState = false;
+  ppu_reset(&p);
+}
+
 int main(void) {
   memset(&s_snes, 0, sizeof(s_snes));
   memset(&p, 0, sizeof(p));
   ppu_reset(&p);
   g_snes = &s_snes;
   s_snes.ppu = &p;
+
+  test_writes_before_the_line_starts();
 
   /* Resume a half-written colour and a VRAM upload at their saved ports. */
   p.vramPointer=0x123;p.vramReadBuffer=0x4567;p.vramIncrement=32;
