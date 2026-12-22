@@ -92,6 +92,8 @@ void RtlSetStateExtraBound(RtlStateExtraBoundCallback *callback) { (void)callbac
 void snes_sync_master_clock(Snes *snes, uint64_t clock) {
   (void)snes; (void)clock; abort();
 }
+uint8 g_cpu_dma_pending;
+void snes_grant_dma(Snes *snes) { (void)snes; abort(); }
 void snes_set_master_clock_charge_hook(SnesMasterClockChargeHook hook) { (void)hook; abort(); }
 void snes_set_wram_write_log_hook(SnesWramWriteLogHook hook) { (void)hook; abort(); }
 void wlog_addr_note_direct(uint32_t wa, uint8_t v, const char *via) {
