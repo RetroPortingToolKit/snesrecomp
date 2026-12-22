@@ -214,7 +214,8 @@ no-ops in player builds. Save states and rewind are separate controls.
 
 Every title has the same state keys: F1-F4 load slots 1-4, Shift+F1-F4 save
 them, F7 opens the save-state panel and F8 opens rewind. Slots 5 and up have no
-hotkeys, on the keyboard or a pad; the panel loads and saves every slot. F5, F6
+hotkeys, on the keyboard or a pad; the panel loads and saves every slot. States in
+slots 14 to 20, saved with keys a player once added by hand, are listed too. F5, F6
 and F9-F12 have no default; leave F12 free, Steam takes its screenshots with it.
 Players can rebind these keys in the `[KeyMap]` section of `config.ini`.
 

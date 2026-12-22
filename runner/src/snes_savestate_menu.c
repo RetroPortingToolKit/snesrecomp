@@ -44,7 +44,7 @@
 
 #define SSM_W SNES_SSM_W
 #define SSM_H SNES_SSM_H
-#define SSM_SLOTS (SNES_SAVESTATE_SLOTS + 1)
+#define SSM_SLOTS SNES_SAVESTATE_MAX_SLOTS
 
 #define SSM_THUMB_W 128
 #define SSM_THUMB_H 112
@@ -110,10 +110,18 @@ static int s_repeat_dir;
  * psxrecomp calls the same idea savestate_input_guard_arm(). */
 static uint32_t s_input_guard;
 
-/* Numbered slots keep their network protocol indices. Quick saves are local. */
-static int slot_count(void)
+/* The slots the panel lists, in order: the numbered ones, then, outside
+ * netplay, the quick slot and any slot above it that holds a state. Numbered
+ * slots keep their network protocol indices. */
+static int s_rows[SSM_SLOTS];
+static int s_row_count;
+
+static int row_of(int slot)
 {
-    return snes_netplay_active() ? SNES_SAVESTATE_SLOTS : SSM_SLOTS;
+    int i;
+    for (i = 0; i < s_row_count; i++)
+        if (s_rows[i] == slot) return i;
+    return -1;
 }
 
 /* ── Rasterizer primitives ─────────────────────────────────────────────── */
@@ -213,6 +221,18 @@ static int slot_mtime(int slot, time_t *out)
     return 1;
 }
 
+static void list_rows(void)
+{
+    int i;
+    s_row_count = 0;
+    for (i = 0; i < SSM_SLOTS; i++)
+        if (i < SNES_SAVESTATE_SLOTS ||
+            (!snes_netplay_active() &&
+             (i == SNES_SAVESTATE_QUICK_SLOT || slot_exists(i))))
+            s_rows[s_row_count++] = i;
+    if (row_of(s_selected) < 0) s_selected = 0;
+}
+
 #define SSM_THUMB_MAGIC 0x42485453u /* "STHB" little-endian */
 
 static int read_thumb(int slot, uint32_t *out)
@@ -259,7 +279,7 @@ static void write_thumb(int slot, const uint32_t *src)
 }
 
 /* Rescan every slot's sidecar. Only on open and after a save, not per frame:
- * this is twelve file opens. */
+ * this is a file open for each slot. */
 static void refresh_thumbs(void)
 {
     int i;
@@ -289,7 +309,7 @@ static void format_slot_status(int slot, char *out, size_t cap)
 
 static void rasterize_panel(void)
 {
-    int i, first;
+    int i, first, row;
     char buf[96];
 
     for (i = 0; i < SSM_W * SSM_H; i++)
@@ -302,21 +322,23 @@ static void rasterize_panel(void)
     if (!s_thumbs_scanned)
         refresh_thumbs();
 
-    first = s_selected - 1;
+    first = row_of(s_selected) - 1;
     if (first < 0) first = 0;
-    if (first > slot_count() - SSM_VISIBLE_ROWS)
-        first = slot_count() - SSM_VISIBLE_ROWS;
+    if (first > s_row_count - SSM_VISIBLE_ROWS)
+        first = s_row_count - SSM_VISIBLE_ROWS;
     snprintf(buf, sizeof(buf), "%02d-%02d / %02d",
-             first + 1, first + SSM_VISIBLE_ROWS, slot_count());
+             first + 1, first + SSM_VISIBLE_ROWS, s_row_count);
     draw_text(s_panel, 20, 42, buf, 0xFF7F8796u, 1);
 
-    for (i = first; i < first + SSM_VISIBLE_ROWS; i++) {
-        int visible = i - first;
+    for (row = first; row < first + SSM_VISIBLE_ROWS; row++) {
+        int visible = row - first;
         int y = SSM_ROWS_Y + visible * (SSM_ROW_H + SSM_ROW_GAP);
-        int sel = (i == s_selected);
+        int sel = (s_rows[row] == s_selected);
         uint32_t bg = sel ? 0xFF2B2830u : 0xFF191D27u;
         uint32_t fg = sel ? 0xFFFFD24Du : 0xFFE2E5EBu;
         uint32_t sub = sel ? 0xFFFFFFFFu : 0xFFB2B8C2u;
+
+        i = s_rows[row];
 
         fill_rect(s_panel, SSM_ROWS_X, y, SSM_ROWS_W, SSM_ROW_H, bg);
         stroke_rect(s_panel, SSM_ROWS_X, y, SSM_ROWS_W, SSM_ROW_H,
@@ -391,11 +413,8 @@ static void set_local_status(const char *fmt, const char *quick)
 
 static void menu_move(int delta)
 {
-    s_selected += delta;
-    while (s_selected < 0)
-        s_selected += slot_count();
-    while (s_selected >= slot_count())
-        s_selected -= slot_count();
+    int row = (row_of(s_selected) + delta) % s_row_count;
+    s_selected = s_rows[row < 0 ? row + s_row_count : row];
     s_status[0] = '\0';
     s_dirty = 1;
     snes_netplay_menu_cursor(s_selected); /* every peer shows the host's cursor */
@@ -526,7 +545,7 @@ void snes_savestate_menu_close(void)
 
 void snes_savestate_menu_netplay_show(void)
 {
-    if (s_selected == SNES_SAVESTATE_QUICK_SLOT) s_selected = 0;
+    list_rows();
     if (!s_open) {
         s_open = 1;
         s_repeat_dir = 0;
@@ -594,7 +613,7 @@ int snes_savestate_menu_open(uint32_t inputs)
 {
     if (s_open) return 0;
     if (snes_netplay_active() && !snes_netplay_menu_open()) return 0;
-    if (snes_netplay_active() && s_selected == SNES_SAVESTATE_QUICK_SLOT) s_selected = 0;
+    list_rows();
     /* A configurable chord may include navigation buttons. Holding the
      * opening chord must not immediately activate a menu action. */
     s_prev_inputs = inputs;
@@ -698,7 +717,7 @@ void snes_savestate_menu_handle_key(int key, int repeat)
         slot = 11;
     if (key == (int)SDLK_q && !snes_netplay_active())
         slot = SNES_SAVESTATE_QUICK_SLOT;
-    if (slot < 0 || slot >= slot_count())
+    if (slot < 0 || row_of(slot) < 0)
         return;
     s_selected = slot;
     s_status[0] = '\0';

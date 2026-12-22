@@ -443,6 +443,36 @@ static void test_state_keys(void) {
   }
   ConfigSetOldRewindKey(NULL);
 
+  /* The rewrite touches those two lines only: comments, spacing, order, slot
+   * lines and unknown keys stay byte for byte. */
+  read_keys("[KeyMap]\nKeyMapVersion = 2\n");
+  WriteConfigFile(kPath);          /* every line the host writes by itself */
+  char base[8192], text[9000];
+  snprintf(base, sizeof(base), "%s", read_file());
+  static const char kMine[] =
+      "# my keys   \n; another comment\nTurbo   =  Tab\n" OLD_LOAD OLD_SAVE "MyOwnKey = 1  # note\n\n";
+  const char *after = strstr(base, "[KeyMap]\nKeyMapVersion = 2\n");
+  CHECK(after != NULL, "no [KeyMap] section in the host's own file");
+  if (after) {
+    after += strlen("[KeyMap]\nKeyMapVersion = 2\n");
+    const int head = (int)(after - base) - (int)strlen("[KeyMap]\nKeyMapVersion = 2\n");
+    snprintf(text, sizeof(text), "%.*s[KeyMap]\nSaveStateMenu = F11\n%sRewind = F12\n%s", head, base, kMine, after);
+    read_keys(text);
+    CHECK(ConfigStateKeysMigrated(), "the full old file was not migrated");
+    WriteConfigFile(kPath);
+    char want[9000];
+    snprintf(want, sizeof(want), "%.*s[KeyMap]\nSaveStateMenu = F7\n%sRewind = F8\n", head, base, kMine);
+    const char *got = read_file();
+    CHECK(!strncmp(got, want, strlen(want)), "the rewrite changed another line");
+    char *version = strstr((char *)got, "KeyMapVersion = 2\n");
+    CHECK(version != NULL, "no version line");
+    if (version) {   /* take the one new line out: the rest is the old rest */
+      const size_t len = strlen("KeyMapVersion = 2\n");
+      memmove(version, version + len, strlen(version + len) + 1);
+      CHECK(!strcmp(got + strlen(want), after), "the rewrite changed the rest of the file");
+    }
+  }
+
   /* Chosen keys stay: other keys in an old file, R where the title never
    * shipped it, and a former default set after the move. */
   read_keys("[KeyMap]\nSaveStateMenu = F9\nRewind = R\nToggleRenderer = None\nLoad = F5,F6,F3,F4,F10\n");
