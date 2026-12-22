@@ -28,7 +28,8 @@ enum {
 /* The seam score of each side: how far its joins are from joins the picture
  * itself has, in 8-bit colour levels, across plus down. 0 is seamless. Most
  * grounds measure 0 to 5; from about 8 up something looks cut off, and a port
- * may prefer its plain border on that side. */
+ * may prefer its plain border on that side. With kWsPictureWide a wall filled
+ * from one row can score 20 and look right: no such limit there. */
 typedef struct WsPictureExtension {
   int cols, rows, side;                 /* side == 0: nothing here */
   float score[2];                       /* left, right */
@@ -42,6 +43,25 @@ typedef struct WsPictureExtension {
 bool WsPictureExtend(const uint16_t *entries, const uint8_t *rgb, int cols,
                      int rows, int side, WsPictureExtension *out);
 
+/* How the joins are judged. NULL options (and the plain calls) keep the first
+ * method. kWsPictureWide is the second one, made for wide sides (32:9): walls
+ * and rims that leave the picture's height go on along its edge row, one hard
+ * cut costs more than many soft ones, and dark art is judged as the eye sees
+ * it. It takes longer; docs/WIDESCREEN_PATTERNS.md has both measured. */
+typedef struct WsPictureOptions {
+  bool hold_edge_rows;  /* a slope past the top or bottom row copies that row... */
+  float hold_cost;      /* ...at this cost, twice that from 5 rows past it */
+  bool touching;        /* tiles whose touching pixels match may join too... */
+  float touching_cost;  /* ...at this cost plus how far those pixels differ */
+  float hard_cut;       /* with touching: a join of v costs v + v*v*hard_cut */
+  float lift;           /* compare colour^lift; 0 or 1 = as they are */
+  bool both_ways;       /* solve along rows as well as down columns */
+} WsPictureOptions;
+extern const WsPictureOptions kWsPictureWide;
+bool WsPictureExtendWith(const uint16_t *entries, const uint8_t *rgb, int cols,
+                         int rows, int side, const WsPictureOptions *options,
+                         WsPictureExtension *out);
+
 /* The same for a BG layer as the PPU holds it now: rows*cols 8x8 tiles from
  * tile (col0, row0) of the layer's tilemap. bpp is 2, 4 or 8. Uses the current
  * palette, so call it once the picture's colours are loaded; false when the
@@ -50,6 +70,10 @@ struct Ppu;
 bool WsPictureExtendLayer(const struct Ppu *ppu, int layer, int bpp, int col0,
                           int row0, int cols, int rows, int side,
                           WsPictureExtension *out);
+bool WsPictureExtendLayerWith(const struct Ppu *ppu, int layer, int bpp,
+                              int col0, int row0, int cols, int rows, int side,
+                              const WsPictureOptions *options,
+                              WsPictureExtension *out);
 
 /* A value that changes when the layer's picture does (its entries and the
  * tiles they name, not the palette). Compare it to know when to extend again. */

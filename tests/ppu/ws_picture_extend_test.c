@@ -39,6 +39,53 @@ static void Fill(Ppu *ppu) {
       ppu->vram[0x5400 + y * 32 + x] = (uint16_t)(World(x, y) | 0x2400);
 }
 
+/* The wide method (kWsPictureWide), on a picture of its own: a wall top that
+ * climbs a row every 2 columns to the left over even brick rows. Past the left
+ * edge it soon leaves the picture's height, and only bricks go on. */
+enum { kWideSide = 28 };
+
+static void Brick(uint8_t *rgb, uint16_t *entries, bool flip) {
+  for (int y = 0; y < kRows; y++)
+    for (int x = 0; x < kCols; x++) {
+      const int at = flip ? kCols - 1 - x : x;
+      const int depth = y - at / 2 - 2;            /* below 0: sky */
+      const int kind = depth < 0 ? 0 : depth == 0 ? 1 + (at & 1) : 3;
+      entries[y * kCols + x] = (uint16_t)kind;
+      for (int py = 0; py < 8; py++)
+        for (int px = 0; px < 8; px++) {
+          const int tx = flip ? 7 - px : px;
+          const uint8_t v = kind == 0 ? 20 : kind == 3 ? 90 : (uint8_t)(150 + 8 * tx + kind * 20);
+          memset(rgb + ((size_t)(y * 8 + py) * kCols * 8 + x * 8 + px) * 3, v, 3);
+        }
+    }
+}
+
+static void WideMethod(void) {
+  static uint8_t rgb[kRows * kCols * 192], flipped[kRows * kCols * 192];
+  static uint16_t entries[kRows * kCols], flipped_entries[kRows * kCols];
+  static WsPictureExtension plain, null_options, wide, mirrored;
+  Brick(rgb, entries, false);
+  Brick(flipped, flipped_entries, true);
+  /* No options: the first method, unchanged. */
+  CHECK(WsPictureExtend(entries, rgb, kCols, kRows, kWideSide, &plain));
+  CHECK(WsPictureExtendWith(entries, rgb, kCols, kRows, kWideSide, NULL, &null_options));
+  CHECK(!memcmp(&plain, &null_options, sizeof(plain)));
+  CHECK(WsPictureExtendWith(entries, rgb, kCols, kRows, kWideSide, &kWsPictureWide, &wide));
+  /* The wall top reaches the top row 4 columns out; bricks fill the rest. */
+  for (int y = 0; y < kRows; y++)
+    for (int x = 0; x < kWideSide - 6; x++)
+      CHECK(wide.left[y * kWideSide + x] == 3);
+  CHECK(wide.score[0] < 1.0f);
+  /* A mirrored picture gets mirrored sides. */
+  CHECK(WsPictureExtendWith(flipped_entries, flipped, kCols, kRows, kWideSide,
+                            &kWsPictureWide, &mirrored));
+  for (int y = 0; y < kRows; y++)
+    for (int x = 0; x < kWideSide; x++) {
+      CHECK(mirrored.right[y * kWideSide + x] == wide.left[y * kWideSide + kWideSide - 1 - x]);
+      CHECK(mirrored.left[y * kWideSide + x] == wide.right[y * kWideSide + kWideSide - 1 - x]);
+    }
+}
+
 int main(void) {
   Ppu *ppu = (Ppu *)calloc(1, sizeof(*ppu));
   static WsPictureExtension e, again;
@@ -123,6 +170,7 @@ int main(void) {
   CHECK(!WsPictureExtensionTouchUp(&again, 77, path));
   free(copy);
   free(ppu);
+  WideMethod();
   puts("ws_picture_extend_test: ok");
   return 0;
 }

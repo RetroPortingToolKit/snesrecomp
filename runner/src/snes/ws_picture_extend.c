@@ -11,27 +11,43 @@
 
 /* Each side is solved as the picture's right side; the left one looks at the
  * picture through a mirror (Cell below). "Cell" = row * cols + column. */
-enum { kMaxLabels = 96, kSweeps = 6, kTileBytes = 192 };
+enum { kMaxLabels = 96, kSweeps = 6, kBothWaysSweeps = 14, kTileBytes = 192 };
 static const float kNoSource = 400.0f; /* a step that leaves the picture */
 static const float kUnknown = 25.0f;   /* a join the picture has no example of */
 
+const WsPictureOptions kWsPictureWide = {
+  .hold_edge_rows = true, .hold_cost = 3.0f, .touching = true,
+  .touching_cost = 9.0f, .hard_cut = .08f, .lift = .6f, .both_ways = true,
+};
+
 typedef struct Solver {
+  WsPictureOptions opt;
   int cols, rows, side, unique;
   bool mirror;
-  uint16_t *tile_of;  /* cell -> unique tile */
+  uint16_t *tile_of;  /* cell -> unique tile; mirrored columns when mirror */
   float *distance;    /* unique x unique: rms colour difference */
+  float *seen;        /* the same in lifted colours (== distance without) */
+  float *touch[2];    /* unique x unique: touching pixels, across and down */
   int labels;
   int8_t dx[kMaxLabels], dy[kMaxLabels];
   int16_t *source;    /* [column][row][label] -> cell or -1 */
+  uint8_t column[kWsPictureMaxRows * kWsPictureMaxCols]; /* of a cell */
   uint8_t label[kWsPictureMaxSide][kWsPictureMaxRows];
 } Solver;
 
+static size_t Pair(const Solver *s, int a, int b) {
+  return (size_t)s->tile_of[a] * s->unique + s->tile_of[b];
+}
+
 static float Distance(const Solver *s, int a, int b) {
-  if (s->mirror) { /* cells are in mirrored columns */
-    a += s->cols - 1 - 2 * (a % s->cols);
-    b += s->cols - 1 - 2 * (b % s->cols);
-  }
-  return s->distance[(size_t)s->tile_of[a] * s->unique + s->tile_of[b]];
+  return s->distance[Pair(s, a, b)];
+}
+
+static float Seen(const Solver *s, int a, int b) { return s->seen[Pair(s, a, b)]; }
+
+/* How far the pixels differ where b touches a, beside or below it. */
+static float Touching(const Solver *s, int a, int b, bool down) {
+  return s->mirror && !down ? s->touch[0][Pair(s, b, a)] : s->touch[down][Pair(s, a, b)];
 }
 
 /* What putting b next to a costs: how far b is from the cell that follows a in
@@ -39,8 +55,16 @@ static float Distance(const Solver *s, int a, int b) {
 static float Join(const Solver *s, int a, int b, int step, bool a_has_next,
                   bool b_has_previous) {
   if (a < 0 || b < 0) return kUnknown * 1.5f;
-  const float next = a_has_next ? Distance(s, a + step, b) : kUnknown;
-  const float previous = b_has_previous ? Distance(s, a, b - step) : kUnknown;
+  if (s->opt.touching) {
+    /* The best of three: as the picture goes on after a, as it comes before b,
+     * or two tiles whose touching pixels match. */
+    float v = s->opt.touching_cost + Touching(s, a, b, step != 1);
+    if (a_has_next) v = fminf(v, Seen(s, a + step, b));
+    if (b_has_previous) v = fminf(v, Seen(s, a, b - step));
+    return v + v * v * s->opt.hard_cut;
+  }
+  const float next = a_has_next ? Seen(s, a + step, b) : kUnknown;
+  const float previous = b_has_previous ? Seen(s, a, b - step) : kUnknown;
   return next < previous ? next + .5f * previous : previous + .5f * next;
 }
 
@@ -48,15 +72,22 @@ static float Join(const Solver *s, int a, int b, int step, bool a_has_next,
  * cell at the picture's own edge has only one, and that is no fault. */
 static float Visible(const Solver *s, int a, int b, int step, bool a_has_next,
                      bool b_has_previous) {
-  if (a < 0 || b < 0 || !(a_has_next || b_has_previous)) return kUnknown;
+  if (a < 0 || b < 0) return kUnknown;
+  if (s->opt.touching) {
+    float v = Touching(s, a, b, step != 1);
+    if (a_has_next) v = fminf(v, Seen(s, a + step, b));
+    if (b_has_previous) v = fminf(v, Seen(s, a, b - step));
+    return v;
+  }
+  if (!(a_has_next || b_has_previous)) return kUnknown;
   const float next = a_has_next ? Distance(s, a + step, b) : FLT_MAX;
   const float previous = b_has_previous ? Distance(s, a, b - step) : FLT_MAX;
   return next < previous ? next : previous;
 }
 
 static float JoinAcross(const Solver *s, int a, int b) {
-  return Join(s, a, b, 1, a >= 0 && a % s->cols < s->cols - 1,
-              b >= 0 && b % s->cols > 0);
+  return Join(s, a, b, 1, a >= 0 && s->column[a] < s->cols - 1,
+              b >= 0 && s->column[b] > 0);
 }
 
 static float JoinDown(const Solver *s, int a, int b) {
@@ -92,7 +123,7 @@ static bool PickLabels(Solver *s) {
         if (from < 0 || from >= s->rows) { sum += 60; continue; }
         float m = 0;
         for (int j = 0; j < depth; j++)
-          m += Distance(s, y * s->cols + s->cols - 1 - j,
+          m += Seen(s, y * s->cols + s->cols - 1 - j,
                         from * s->cols + s->cols - 1 - j - dx);
         row_fit[y] = m / depth;
         sum += row_fit[y];
@@ -151,6 +182,15 @@ static bool PickLabels(Solver *s) {
   return s->labels > 0;
 }
 
+/* What a cell costs by itself: its step left the picture. */
+static float Own(const Solver *s, int x, int y, int l) {
+  if (Source(s, x, y)[l] < 0) return kNoSource;
+  if (!s->opt.hold_edge_rows) return 0;
+  const int row = y - s->dy[l] * (x / s->dx[l] + 1);
+  const int beyond = row < 0 ? -row : row - s->rows + 1;
+  return beyond <= 0 ? 0 : beyond > 4 ? 2 * s->opt.hold_cost : s->opt.hold_cost;
+}
+
 /* Best labels for one column, given its neighbours (exact, by row). */
 static void SolveColumn(Solver *s, int x, bool use_right, float *down) {
   const int n = s->labels, rows = s->rows;
@@ -164,7 +204,7 @@ static void SolveColumn(Solver *s, int x, bool use_right, float *down) {
                           ? Source(s, x + 1, y)[s->label[x + 1][y]] : -2;
     float own[kMaxLabels];
     for (int l = 0; l < n; l++) {
-      own[l] = (here[l] < 0 ? kNoSource : 0) + JoinAcross(s, left, here[l]);
+      own[l] = Own(s, x, y, l) + JoinAcross(s, left, here[l]);
       if (right != -2) own[l] += JoinAcross(s, here[l], right);
     }
     if (y == 0) { memcpy(best, own, sizeof(best)); continue; }
@@ -188,6 +228,47 @@ static void SolveColumn(Solver *s, int x, bool use_right, float *down) {
   }
 }
 
+/* Best labels for one row, given the rows above and below (exact). across is
+ * down's counterpart: [column][row][label of the column before][label]. */
+static void SolveRow(Solver *s, int y, const float *down, const float *across) {
+  const int n = s->labels, rows = s->rows;
+  float best[kMaxLabels], next[kMaxLabels];
+  uint8_t back[kWsPictureMaxSide][kMaxLabels];
+  for (int x = 0; x < s->side; x++) {
+    float own[kMaxLabels];
+    const float *above = y ? down + (((size_t)x * rows + y) * n + s->label[x][y - 1]) * n : NULL;
+    const float *below = y + 1 < rows
+        ? down + ((size_t)x * rows + y + 1) * n * n + s->label[x][y + 1] : NULL;
+    for (int l = 0; l < n; l++) {
+      own[l] = Own(s, x, y, l);
+      if (above) own[l] += above[l];
+      if (below) own[l] += below[l * n];
+    }
+    if (x == 0) {
+      const int edge = y * s->cols + s->cols - 1;
+      for (int l = 0; l < n; l++)
+        best[l] = own[l] + JoinAcross(s, edge, Source(s, 0, y)[l]);
+      continue;
+    }
+    const float *cost = across + ((size_t)x * rows + y) * n * n;
+    for (int l = 0; l < n; l++) next[l] = FLT_MAX;
+    for (int from = 0; from < n; from++, cost += n)
+      for (int l = 0; l < n; l++) {
+        const float v = best[from] + cost[l];
+        const bool better = v < next[l];
+        next[l] = better ? v : next[l];
+        back[x][l] = better ? (uint8_t)from : back[x][l];
+      }
+    for (int l = 0; l < n; l++) best[l] = next[l] + own[l];
+  }
+  int l = 0;
+  for (int i = 1; i < n; i++) if (best[i] < best[l]) l = i;
+  for (int x = s->side - 1; x >= 0; x--) {
+    s->label[x][y] = (uint8_t)l;
+    if (x) l = back[x][l];
+  }
+}
+
 static bool SolveSide(Solver *s, const uint16_t *entries, uint16_t *out,
                       float *score) {
   if (!PickLabels(s)) return false;
@@ -195,13 +276,19 @@ static bool SolveSide(Solver *s, const uint16_t *entries, uint16_t *out,
   const size_t joins = (size_t)s->side * rows * n * n;
   s->source = (int16_t *)malloc((size_t)s->side * rows * n * sizeof(*s->source));
   float *down = (float *)malloc(joins * sizeof(*down));
-  if (!s->source || !down) { free(s->source); free(down); return false; }
+  float *beside = s->opt.both_ways ? (float *)malloc(joins * sizeof(*beside)) : NULL;
+  if (!s->source || !down || (s->opt.both_ways && !beside)) {
+    free(s->source); free(down); free(beside);
+    return false;
+  }
   for (int x = 0; x < s->side; x++)
     for (int y = 0; y < rows; y++)
       for (int l = 0; l < n; l++) {
         /* Repeat the step until it lands in the picture. */
         const int k = x / s->dx[l] + 1;
-        const int from_row = y - s->dy[l] * k;
+        int from_row = y - s->dy[l] * k;
+        if (s->opt.hold_edge_rows)
+          from_row = from_row < 0 ? 0 : from_row >= rows ? rows - 1 : from_row;
         Source(s, x, y)[l] = from_row < 0 || from_row >= rows ? -1
             : (int16_t)(from_row * s->cols + s->cols + x - s->dx[l] * k);
       }
@@ -212,10 +299,18 @@ static bool SolveSide(Solver *s, const uint16_t *entries, uint16_t *out,
       for (int from = 0; from < n; from++)
         for (int l = 0; l < n; l++) *cost++ = JoinDown(s, above[from], here[l]);
     }
+  for (int x = 1; beside && x < s->side; x++)
+    for (int y = 0; y < rows; y++) {
+      const int16_t *before = Source(s, x - 1, y), *here = Source(s, x, y);
+      float *cost = beside + ((size_t)x * rows + y) * n * n;
+      for (int from = 0; from < n; from++)
+        for (int l = 0; l < n; l++) *cost++ = JoinAcross(s, before[from], here[l]);
+    }
   for (int x = 0; x < s->side; x++) SolveColumn(s, x, false, down);
-  for (int sweep = 0; sweep < kSweeps; sweep++) {
+  for (int sweep = 0; sweep < (beside ? kBothWaysSweeps : kSweeps); sweep++) {
     uint8_t before[kWsPictureMaxSide][kWsPictureMaxRows];
     memcpy(before, s->label, sizeof(before));
+    for (int y = 0; beside && y < rows; y++) SolveRow(s, y, down, beside);
     for (int x = 0; x < s->side; x++) SolveColumn(s, x, true, down);
     if (!memcmp(before, s->label, sizeof(before))) break;
   }
@@ -243,11 +338,59 @@ static bool SolveSide(Solver *s, const uint16_t *entries, uint16_t *out,
            (rows > 1 ? vertical / (s->side * (rows - 1)) : 0);
   free(s->source);
   free(down);
+  free(beside);
+  return true;
+}
+
+/* Dark art's cuts show more than their numbers say: compare c^lift. Then the
+ * pixels two tiles would touch with, side by side and one over the other. */
+static bool SeenDistances(Solver *s, const uint8_t *tiles) {
+  const size_t pairs = (size_t)s->unique * s->unique;
+  float level[256];
+  const float lift = s->opt.lift > 0 ? s->opt.lift : 1;
+  for (int i = 0; i < 256; i++) level[i] = 255 * powf((float)i / 255, lift);
+  float *lifted = (float *)malloc((size_t)s->unique * kTileBytes * sizeof(*lifted));
+  if (lift != 1) s->seen = (float *)malloc(pairs * sizeof(float));
+  if (s->opt.touching)
+    for (int i = 0; i < 2; i++) s->touch[i] = (float *)malloc(pairs * sizeof(float));
+  if (!lifted || !s->seen || (s->opt.touching && (!s->touch[0] || !s->touch[1]))) {
+    free(lifted);
+    return false;
+  }
+  for (int i = 0; i < s->unique * kTileBytes; i++) lifted[i] = level[tiles[i]];
+  for (int a = 0; a < s->unique; a++)
+    for (int b = 0; b < s->unique; b++) {
+      const float *p = lifted + (size_t)a * kTileBytes, *q = lifted + (size_t)b * kTileBytes;
+      const size_t at = (size_t)a * s->unique + b;
+      if (lift != 1 && b >= a) {
+        float sum = 0;
+        for (int i = 0; i < kTileBytes; i++) sum += (p[i] - q[i]) * (p[i] - q[i]);
+        s->seen[at] = s->seen[(size_t)b * s->unique + a] = sqrtf(sum / kTileBytes);
+      }
+      if (!s->opt.touching) continue;
+      float across = 0, down = 0;
+      for (int i = 0; i < 8; i++)
+        for (int c = 0; c < 3; c++) {
+          const float h = p[i * 24 + 21 + c] - q[i * 24 + c];
+          const float v = p[168 + i * 3 + c] - q[i * 3 + c];
+          across += h * h;
+          down += v * v;
+        }
+      s->touch[0][at] = sqrtf(across / 24);
+      s->touch[1][at] = sqrtf(down / 24);
+    }
+  free(lifted);
   return true;
 }
 
 bool WsPictureExtend(const uint16_t *entries, const uint8_t *rgb, int cols,
                      int rows, int side, WsPictureExtension *out) {
+  return WsPictureExtendWith(entries, rgb, cols, rows, side, NULL, out);
+}
+
+bool WsPictureExtendWith(const uint16_t *entries, const uint8_t *rgb, int cols,
+                         int rows, int side, const WsPictureOptions *options,
+                         WsPictureExtension *out) {
   out->side = 0;
   if (!entries || !rgb || cols < 2 || cols > kWsPictureMaxCols || rows < 1 ||
       rows > kWsPictureMaxRows || side < 1 || side > kWsPictureMaxSide)
@@ -255,6 +398,8 @@ bool WsPictureExtend(const uint16_t *entries, const uint8_t *rgb, int cols,
   Solver s;
   memset(&s, 0, sizeof(s));
   s.cols = cols; s.rows = rows; s.side = side;
+  if (options) s.opt = *options;
+  for (int cell = 0; cell < cols * rows; cell++) s.column[cell] = (uint8_t)(cell % cols);
   const int cells = cols * rows;
   uint8_t *tiles = (uint8_t *)malloc((size_t)cells * kTileBytes);
   s.tile_of = (uint16_t *)malloc((size_t)cells * sizeof(*s.tile_of));
@@ -278,12 +423,22 @@ bool WsPictureExtend(const uint16_t *entries, const uint8_t *rgb, int cols,
       s.distance[(size_t)a * s.unique + b] = s.distance[(size_t)b * s.unique + a] =
           sqrtf((float)sum / kTileBytes);
     }
+  s.seen = s.distance;
+  if (ok && options) ok = SeenDistances(&s, tiles);
   for (int mirror = 0; ok && mirror < 2; mirror++) {
     s.mirror = mirror != 0;
+    for (int cell = 0; mirror && cell < cells; cell++) {
+      const int other = cell + cols - 1 - 2 * (cell % cols);
+      if (other <= cell) continue;
+      const uint16_t tile = s.tile_of[cell];
+      s.tile_of[cell] = s.tile_of[other];
+      s.tile_of[other] = tile;
+    }
     ok = SolveSide(&s, entries, mirror ? out->left : out->right,
                    &out->score[mirror ? 0 : 1]);
   }
-  free(tiles); free(s.tile_of); free(s.distance);
+  if (s.seen != s.distance) free(s.seen);
+  free(tiles); free(s.tile_of); free(s.distance); free(s.touch[0]); free(s.touch[1]);
   if (!ok) return false;
   out->cols = cols; out->rows = rows; out->side = side;
   return true;
@@ -339,6 +494,14 @@ uint64_t WsPictureLayerKey(const Ppu *ppu, int layer, int bpp, int col0,
 bool WsPictureExtendLayer(const Ppu *ppu, int layer, int bpp, int col0,
                           int row0, int cols, int rows, int side,
                           WsPictureExtension *out) {
+  return WsPictureExtendLayerWith(ppu, layer, bpp, col0, row0, cols, rows, side,
+                                  NULL, out);
+}
+
+bool WsPictureExtendLayerWith(const Ppu *ppu, int layer, int bpp, int col0,
+                              int row0, int cols, int rows, int side,
+                              const WsPictureOptions *options,
+                              WsPictureExtension *out) {
   out->side = 0;
   if (!LayerArgs(ppu, layer, bpp, cols, rows)) return false;
   uint16_t *entries = (uint16_t *)malloc((size_t)cols * rows * sizeof(*entries));
@@ -369,7 +532,8 @@ bool WsPictureExtendLayer(const Ppu *ppu, int layer, int bpp, int col0,
         }
       }
     }
-  ok = ok && varied && WsPictureExtend(entries, rgb, cols, rows, side, out);
+  ok = ok && varied &&
+       WsPictureExtendWith(entries, rgb, cols, rows, side, options, out);
   free(entries);
   free(rgb);
   return ok;
