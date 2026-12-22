@@ -81,6 +81,14 @@ int main(void) {
   COMPLETE(&dispatch,5,5.1,true,18);
   assert(fabs(dispatch.next_simulation-18/sim)<1e-9);
 
+  /* Steps held up for less than a period lose no game time. */
+  snes_host_clock_reset(&dispatch,0,sim,120);
+  for (int i = 0; i < 600; ++i) {
+    double started = dispatch.next_simulation + 0.9/sim;
+    COMPLETE(&dispatch,started,started+0.2/sim,false,1);
+  }
+  assert(fabs(dispatch.next_simulation-600/sim)<1e-9);
+
   /* A title may ask to PRESERVE the debt (a loading phase that refills a
    * guest-driven audio queue) -- then the backlog is repaid in full. */
   SnesHostClock loading;

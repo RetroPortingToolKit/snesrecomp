@@ -3,8 +3,8 @@
  * Both cadences are recomp-presentation-core RetroFramePacers. The guest's
  * deadline policy stays here: a frame that spanned several hardware periods
  * advances that many periods, an on-time or debt-preserving frame keeps its
- * phase, and a late ordinary frame restarts the cadence (from its dispatch
- * when known) instead of bursting to repay the debt. */
+ * phase, and an ordinary frame dispatched a whole period late restarts the
+ * cadence instead of bursting to repay the debt. */
 #include "host_clock.h"
 
 #include <math.h>
@@ -106,8 +106,11 @@ void snes_host_clock_simulation_done_from_start(SnesHostClock *c,
     double started_at, double now, bool preserve_debt, double elapsed_periods) {
   /* Work already consumed time in this frame. Dropping stale scheduling debt
    * must not add another full period after that work finished. Genuine guest
-   * lag periods still count, and a paused/late dispatch starts a fresh phase. */
-  simulation_done(c, now, preserve_debt, elapsed_periods, true, started_at);
+   * lag periods still count. A dispatch less than a period late (behind a
+   * present that waited for the display) keeps its phase; a later one starts
+   * fresh. */
+  const bool jitter = started_at < c->next_simulation + 1.0 / c->simulation_hz;
+  simulation_done(c, now, preserve_debt || jitter, elapsed_periods, true, started_at);
 }
 
 bool snes_host_clock_presentation_due(const SnesHostClock *c, double now) {
