@@ -416,6 +416,15 @@ int FindCmdForGamepadButton(int button, uint32 modifiers) {
   return 0;
 }
 
+bool GamepadButtonStartsShortcut(int button) {
+  const int held = button % kGamepadBtn_Count, first = button - held;
+  for (int i = first; i < first + kGamepadBtn_Count; i++)
+    for (int e = joymap_first[i]; e != 0; e = joymap_ents[e - 1].next)
+      if (joymap_ents[e - 1].modifiers & (1u << held))
+        return true;
+  return false;
+}
+
 static int ParseGamepadButtonName(const char **value) {
   const char *s = *value;
   // Longest substring first

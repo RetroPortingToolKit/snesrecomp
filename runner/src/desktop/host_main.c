@@ -181,6 +181,7 @@ typedef struct GamepadInfo {
   bool raw_joystick;
   uint8 index;
   uint8 axis_buttons;
+  uint8 withheld;   /* button + 1 that may still start a shortcut, or 0 */
   uint16 last_cmd[kGamepadBtn_Count];
   Sint16 last_axis_x, last_axis_y;
   /* Read by mod input transforms only (SnesModInputContext). */
@@ -215,6 +216,7 @@ bool g_config_dirty;
 static void HandleGamepadAxisInput(GamepadInfo *gi, int axis, Sint16 value);
 static int RemapSdlButton(int button);
 static void HandleGamepadInput(GamepadInfo *gi, int button, bool pressed);
+static void EndPadTap(void);
 static void HandleInput(int keyCode, int keyMod, bool pressed);
 static void HandleCommand(uint32 j, bool pressed);
 static void PollLocalControls(const uint8_t *keys);
@@ -6008,6 +6010,7 @@ error_reading:;
         break;
       }
       if (admitted) {
+        EndPadTap(); /* the admitted frame has sampled the pad */
         int burst = 0;
         for (;;) {
           uint32 inputs = snes_netplay_published_inputs() | snes_netplay_active_mask();
@@ -6267,6 +6270,7 @@ error_reading:;
       for (int seat = 0; seat < kSnesHostPadSeats; ++seat) RtlSetPadState(seat, 0);
     } else {
       PushExtraSeats(frameCtr + 1);
+      EndPadTap();
     }
     if (game->before_run_frame) game->before_run_frame();
     /* Turbo keeps only the newest PCM that fits the delivery cushion, so its
@@ -6965,12 +6969,39 @@ static void SetPadButtonOrFallthrough(uint32 j, bool pressed) {
   HandleCommand(j, pressed);
 }
 
+/* The control of a withheld button released alone, down for one guest frame. */
+static uint16 g_pad_tap;
+static void EndPadTap(void) {
+  if (g_pad_tap) SetPadButtonOrFallthrough(g_pad_tap, false);
+  g_pad_tap = 0;
+}
+
+/* Back must not press Select in the game while Back+X may still follow. */
 static void HandleGamepadInput(GamepadInfo *gi, int button, bool pressed) {
   if (!!(gi->modifiers & (1 << button)) == pressed)
     return;
   gi->modifiers ^= 1 << button;
-  if (pressed)
-    gi->last_cmd[button] = FindCmdForGamepadButton(button + gi->index * kGamepadBtn_Count, gi->modifiers);
+  if (pressed) {
+    const int id = button + gi->index * kGamepadBtn_Count;
+    const uint16 cmd = (uint16)FindCmdForGamepadButton(id, gi->modifiers);
+    const bool control = ConfigSeatForControl(cmd) >= 0;
+    gi->last_cmd[button] = cmd;
+    if (gi->withheld) {
+      uint16 *held = &gi->last_cmd[gi->withheld - 1];
+      if (cmd && !control) *held = 0;
+      else SetPadButtonOrFallthrough(*held, true);
+      gi->withheld = 0;
+    }
+    if (control && GamepadButtonStartsShortcut(id)) {
+      gi->withheld = (uint8)(button + 1);
+      return;
+    }
+  } else if (gi->withheld == button + 1) {
+    gi->withheld = 0;
+    EndPadTap();
+    g_pad_tap = gi->last_cmd[button];
+    pressed = true;
+  }
   if (gi->last_cmd[button] != 0)
     SetPadButtonOrFallthrough(gi->last_cmd[button], pressed);
 }

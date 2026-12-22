@@ -339,3 +339,5 @@ void ConfigSetBindings(const SnesConfigBinding *bindings, int count);
 int ConfigPlayerDeadzone(int player);
 int FindCmdForSdlKey(SDL_Keycode code, SDL_Keymod mod);
 int FindCmdForGamepadButton(int button, uint32 modifiers);
+/* True when a [GamepadMap] line such as Back+X uses `button` as the held half. */
+bool GamepadButtonStartsShortcut(int button);
