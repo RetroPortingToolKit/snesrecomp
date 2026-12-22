@@ -302,21 +302,20 @@ def test_noreturn_jsr_preserves_frame_and_uses_exceptional_lle_path():
     assert "cpu_tailcall_inherit_return_context" not in s
 
 
-def test_call_rejects_sub_8000_lorom_target():
-    """Sub-$8000 LoROM addresses are RAM/registers, never ROM code. A
-    Call decoded with such a target arose from the decoder following
-    unreachable bytes past an RTS — skip emit so the linker doesn't
-    need a hand-written stub. Regression for chore/cleanup A1."""
+def test_call_to_sub_8000_lorom_target_goes_to_the_interpreter():
+    """Sub-$8000 LoROM addresses are RAM/registers, never ROM code: no
+    body may be named there, so the linker doesn't need a hand-written
+    stub, and the call must still run. Regression for chore/cleanup A1."""
     from v2.codegen import set_name_resolver
     set_name_resolver({})  # ensure no exemption
     op = Call(target=0x030E8C, long=True)
     s = _joined(emit_op(op))
-    assert "not a valid LoROM" in s
+    assert "interp_tier_run_call_frame(cpu, 0x030e8cu" in s
     assert "bank_03_0E8C" not in s
     assert "sub_03_0e8c" not in s
 
 
-def test_call_rejects_out_of_rom_target():
+def test_call_to_out_of_rom_target_goes_to_the_interpreter():
     """Target whose canonical LoROM offset is beyond the ROM image
     extent is invalid. Tests rule 2 of _is_invalid_lorom_call_target."""
     from v2.codegen import set_name_resolver, set_rom_size
@@ -325,7 +324,7 @@ def test_call_rejects_out_of_rom_target():
     try:
         op = Call(target=0x24222F, long=True)  # bank $24 way past SMW extent
         s = _joined(emit_op(op))
-        assert "not a valid LoROM" in s
+        assert "interp_tier_run_call_frame(cpu, 0x24222fu" in s
         assert "bank_24_222F" not in s
     finally:
         set_rom_size(0)  # reset for other tests
@@ -342,7 +341,7 @@ def test_call_exempts_cfg_named_out_of_rom_target():
         op = Call(target=0x7F8000, long=True)
         s = _joined(emit_op(op))
         assert "SmwRunDecompressFromWRAM" in s
-        assert "not a valid LoROM" not in s
+        assert "outside the ROM" not in s
     finally:
         set_name_resolver({})
         set_rom_size(0)

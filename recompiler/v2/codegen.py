@@ -64,9 +64,9 @@ _UNRESOLVED_CALL_TARGETS: set = set()
 # JSR/JSL target addresses against the LoROM mapping. Targets that
 # resolve to RAM (pc < $8000) or beyond the ROM extent arise from the
 # decoder following unreachable bytes past an RTS (the bytes happen to
-# look like a JSL with garbage operands) — they would crash on real
-# hardware too. Skipping the call emit avoids the need for hand-written
-# stub functions in cfg.
+# look like a JSL with garbage operands; they would crash on real
+# hardware too) or from a game that runs code it copied to RAM. Neither has
+# a body to compile, so the site hands the target to the interpreter.
 from v2.source_reads import recorded_length
 
 _ROM_SIZE: int = 0
@@ -2270,21 +2270,25 @@ def _emit_call(op: Call) -> List[str]:
     if op.target is None:
         return ["/* Call: target unknown — caller dispatches */"]
     addr = op.target & 0xFFFFFF
-    # Reject Calls whose target is structurally out of LoROM AND has no
-    # cfg name. With a cfg name the user has explicitly declared an HLE
-    # or hand-written backing (e.g. SmwRunDecompressFromWRAM at $7F:8000
-    # is implemented in src/gen_stubs.c). Without a name, the JSL was
-    # emitted because the decoder followed unreachable bytes past an
-    # RTS and the operand bytes happened to look like a JSL — skipping
-    # the emit avoids generating a trap stub for code that will never
-    # actually run. To clean up the cfg `name`+`void` stub blocks for
-    # similar dead-code targets, delete the cfg entries and re-regen —
-    # this gate then rejects them in subsequent runs.
-    if _is_invalid_lorom_call_target(addr) and addr not in _NAME_RESOLVER:
+    # A target outside the ROM with no cfg name has no body to call: it is
+    # code the game copied to RAM, or an operand decoded from data past an
+    # RTS, which never runs. The interpreter runs it. With a cfg name the
+    # user has declared an HLE or hand-written backing (e.g.
+    # SmwRunDecompressFromWRAM at $7F:8000 in src/gen_stubs.c).
+    outside_rom = (_is_invalid_lorom_call_target(addr)
+                   and addr not in _NAME_RESOLVER)
+    if outside_rom:
         _REJECTED_CALL_TARGETS.add(addr)
-        return [f"/* Call: target ${addr:06X} not a valid LoROM code "
-                f"address and no cfg name — skipped (decoder followed "
-                f"garbage operand past an RTS) */"]
+
+    def dispatch_lines(indent, lle_fallback, pre_call=None):
+        if outside_rom:
+            return [f"{indent}_r = {lle_fallback};  "
+                    f"/* ${addr:06X}, outside the ROM -> interpreter */"]
+        return [f"{indent}switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {{",
+                *variant_dispatch_case_lines(
+                    addr, base_name, indent=indent + "  ", pre_call=pre_call,
+                    lle_fallback=lle_fallback),
+                f"{indent}}}"]
     base_name = _NAME_RESOLVER.get(addr)
     if base_name is None:
         bank = (addr >> 16) & 0xFF
@@ -2322,8 +2326,9 @@ def _emit_call(op: Call) -> List[str]:
             "}",
         ]
         return lines
-    for em, ex in valid_variant_list(addr):
-        _UNRESOLVED_CALL_TARGETS.add((addr, em, ex))
+    if not outside_rom:
+        for em, ex in valid_variant_list(addr):
+            _UNRESOLVED_CALL_TARGETS.add((addr, em, ex))
     if op.terminal:
         if op.long:
             raise ValueError("terminal call contract is only valid for direct JSR")
@@ -2338,18 +2343,15 @@ def _emit_call(op: Call) -> List[str]:
         lines += [
             "  cpu->host_return_valid = _hrv;",
             "  RecompReturn _r;",
-            "  switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {",
         ]
-        lines += variant_dispatch_case_lines(
-            addr, base_name,
+        lines += dispatch_lines(
+            "  ",
+            f"interp_tier_dispatch_tail(cpu, {_transfer_target_expr(addr, op.long)}, "
+            f"{call_trace_pc}, _entry_s, _hrv)",
             pre_call=[
                 "cpu_tailcall_inherit_return_context(_entry_s, _hrv);"
-            ],
-            lle_fallback=(
-                f"interp_tier_dispatch_tail(cpu, {_transfer_target_expr(addr, op.long)}, "
-                f"{call_trace_pc}, _entry_s, _hrv)"))
+            ])
         lines.extend([
-            "  }",
             "  return _r;  /* terminal JSR transfers outer return ownership */",
             "}",
         ])
@@ -2397,16 +2399,11 @@ def _emit_call(op: Call) -> List[str]:
         # correct on the SKIP_N return path.
         lines = ["{"]
         lines += _emit_return_frame_push(op)
-        body = [
-            "RecompReturn _r;",
-            "switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {",
-        ]
-        body += variant_dispatch_case_lines(
-            addr, base_name, indent="  ",
-            lle_fallback=(
-                f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
-                f"{call_trace_pc}, 3, NULL)"))
-        body.append("}")
+        body = ["RecompReturn _r;"]
+        body += dispatch_lines(
+            "",
+            f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
+            f"{call_trace_pc}, 3, NULL)")
         env = emitter_helpers.pb_save_restore_envelope(
             target_bank, body, trace_pc24=op.source_pc24 or 0)
         lines += [f"  {stmt}" for stmt in env]
@@ -2418,17 +2415,12 @@ def _emit_call(op: Call) -> List[str]:
     # "return" — that includes the SKIP propagation `return` below.
     lines = ["{"]
     lines += _emit_return_frame_push(op)
-    lines += [
-        "  RecompReturn _r;",
-        "  switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {",
-    ]
-    lines += variant_dispatch_case_lines(
-        addr, base_name,
-        lle_fallback=(
-            f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
-            f"{call_trace_pc}, 2, NULL)"))
+    lines.append("  RecompReturn _r;")
+    lines += dispatch_lines(
+        "  ",
+        f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
+        f"{call_trace_pc}, 2, NULL)")
     lines.extend([
-        "  }",
         "  if (_r != RECOMP_RETURN_NORMAL) {",
         "    cpu_trace_event(cpu, 0, CPU_TR_NLR_PROPAGATE, (uint8)_r, 0);",
         # Mark this exit as SKIP-PROPAGATION so the stack-drift
