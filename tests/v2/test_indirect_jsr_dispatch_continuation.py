@@ -197,7 +197,12 @@ def test_long_ptrcall_can_override_handler_frame_size():
     )
     assert 'host_return_valid = 2' in src
     assert '2-byte frame' in src
-    assert 'cpu->S = (uint16)(cpu->S + 2);  /* unpop unconsumed call frame */' in src
+    # An unknown pointer runs on the interpreter tier with the configured
+    # 2-byte frame, and its status propagates (it used to be skipped).
+    assert ('interp_tier_run_call_frame(cpu, _target, 0x008000u, 2, NULL);'
+            '  /* unknown pointer') in src
+    assert 'unpop unconsumed call frame' not in src
+    assert 'if (_r_oob != RECOMP_RETURN_NORMAL) {' in src
     assert 'goto L_8100_M1X1' in src
 
 
@@ -241,11 +246,13 @@ def test_pea_jmp_long_ptrcall_switches_on_loaded_long_pointer():
     assert 'absolute long-indirect dispatch: switch on the loaded pointer' in src
     assert 'case 0x009000:' in src
     assert 'PHK+PEA+JML indirect call, 3-byte frame' in src
-    # No frame: option means legacy behavior, including the historical
-    # two-byte cleanup on an unresolved target. The cfg extension must be
-    # inert for existing projects.
-    assert 'cpu->S = (uint16)(cpu->S + 2);  /* unpop unconsumed call frame */' in src
-    assert 'cpu->S = (uint16)(cpu->S + 3);  /* unpop unconsumed call frame */' not in src
+    # An unresolved target is no longer skipped (the old two-byte unpop): it
+    # runs on the interpreter tier with the frame the in-range arm uses, the
+    # 3-byte PHK+PEA frame, and its status propagates.
+    assert ('interp_tier_run_call_frame(cpu, _target, 0x008013u, 3, NULL);'
+            '  /* unknown pointer') in src
+    assert 'unpop unconsumed call frame' not in src
+    assert 'if (_r_oob != RECOMP_RETURN_NORMAL) {' in src
     assert 'fall through to post-dispatch block' in src
     assert 'cpu->D + 0x0020' in src, src
 
@@ -279,3 +286,29 @@ def test_pea_jmp_finish_handler_resolves_ancestor_before_dispatch_hit():
     dispatch = src.index('return cpu_dispatch_pc_from')
     assert ancestor < dispatch, src
     assert 'if (_ret_s != _entry_s && !cpu_dispatch_has_entry' not in src
+
+
+def test_jsr_table_out_of_range_propagates_handler_status():
+    """An index past the recovered table runs the live pointer on the
+    interpreter tier and passes its status up like the in-range arms: a
+    handler that waits for a frame must not let the post-JSR code run
+    (Breath of Fire $8A:C400 map-event dispatcher)."""
+    rom = make_lorom_bank0({
+        0x8000: bytes([
+            0xFC, 0x10, 0x80,  # JSR ($8010,X)
+            0x60,              # RTS (post-JSR block)
+        ]),
+        0x8010: bytes([0x00, 0x90]),   # table entry 0 -> $9000
+        0x9000: bytes([0x60]),
+    })
+    src = emit_function(
+        rom=rom, bank=0, start=0x8000, entry_m=1, entry_x=1,
+        func_name='JsrTableOob',
+        indirect_call_tables={0x008000: {'base': 0x8010, 'count': 1, 'kind': 'short'}},
+    )
+    assert 'if (_idx >= _disp_n) {' in src, src
+    oob = src[src.index('if (_idx >= _disp_n) {'):src.index('switch (_idx) {')]
+    assert 'RecompReturn _r_oob = interp_tier_run_call_frame(' in oob
+    assert 'if (_r_oob != RECOMP_RETURN_NORMAL) {' in oob
+    assert 'return (RecompReturn)((int)_r_oob - 1);' in oob
+    assert '(void)interp_tier_run_call_frame(' not in src

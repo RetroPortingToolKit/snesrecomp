@@ -309,6 +309,19 @@ def has_exact_variant(addr_24: int, m: int, x: int) -> bool:
     return ((m & 1), (x & 1)) in set(valid_variant_list(addr_24))
 
 
+def _propagate_status_lines(indent: str, var: str) -> List[str]:
+    """A call's non-NORMAL status leaves this function as SKIP-(N-1), the
+    same as pb_save_restore_envelope's propagation (the per-line scanner adds
+    RecompStackPop() before the `return`)."""
+    return [
+        f"{indent}if ({var} != RECOMP_RETURN_NORMAL) {{",
+        f"{indent}  cpu_trace_event(cpu, 0, CPU_TR_NLR_PROPAGATE, (uint8){var}, 0);",
+        f"{indent}  cpu_trace_mark_nlr_exit(BD_EXIT_KIND_SKIP_PROPAGATION);",
+        f"{indent}  return (RecompReturn)((int){var} - 1);",
+        f"{indent}}}",
+    ]
+
+
 def variant_dispatch_case_lines(addr_24: int, base_name: str,
                                 indent: str = "    ", pre_call=None,
                                 lle_fallback=None):
@@ -1801,12 +1814,23 @@ def _emit_indirect_dispatch(insn) -> List[str]:
             # form pushed it above; the PEA+JMP form's PEA pushed it) so
             # the fall-through resumes balanced — as if the unreached
             # handler had returned immediately.
-            lines.append("    default:")
+            # The loaded pointer is concrete, so run it on the interpreter
+            # tier (as the indexed form's out-of-range arm does) instead of
+            # unpopping the frame and silently skipping the handler; its
+            # status propagates like an in-range LLE handler's.
+            unknown_target = (
+                "_target" if kind == 'long'
+                else "((uint32)cpu->PB << 16) | _target")
+            lines.append("    default: {")
             lines.append(
                 f"      (void)cpu_trace_dispatch_oob(cpu, 0x{site_pc24:06x}, _target);")
             lines.append(
-                f"      cpu->S = (uint16)(cpu->S + {miss_cleanup_size});  /* unpop unconsumed call frame */")
+                f"      RecompReturn _r_oob = interp_tier_run_call_frame(cpu, {unknown_target}, "
+                f"0x{site_pc24:06x}u, {2 if is_jsr else call_frame_size}, NULL);"
+                "  /* unknown pointer: run it on the interpreter tier */")
+            lines.extend(_propagate_status_lines("      ", "_r_oob"))
             lines.append("      break;")
+            lines.append("    }")
         else:
             lines.append("    default: break;")
         lines.append("  }")
@@ -1874,10 +1898,17 @@ def _emit_indirect_dispatch(insn) -> List[str]:
         out = [f"{indent}(void)cpu_trace_dispatch_oob(cpu, 0x{site_pc24:06x}, _idx);"]
         if is_jsr or is_call:
             if live_target:
+                # The handler can yield (a frame wait unwinds through here) or
+                # return non-locally, exactly like an in-range LLE handler, so
+                # its status propagates the same way. Discarding it ran the
+                # post-JSR code while the handler was still suspended
+                # (Breath of Fire $8A:C400 map-event dispatcher hang).
                 out.append(
-                    f"{indent}(void)interp_tier_run_call_frame(cpu, {live_target}, "
+                    f"{indent}{{ RecompReturn _r_oob = interp_tier_run_call_frame(cpu, {live_target}, "
                     f"0x{site_pc24:06x}u, {call_frame_size}, NULL);"
                     f"  /* {reason}: run the live pointer on the interpreter tier */")
+                out.extend(_propagate_status_lines(f"{indent}  ", "_r_oob"))
+                out.append(f"{indent}}}")
             else:
                 out.append(
                     f"{indent}cpu->S = (uint16)(cpu->S + {miss_cleanup_size});"
@@ -1896,8 +1927,9 @@ def _emit_indirect_dispatch(insn) -> List[str]:
 
     lines.append(f"  static const uint16 _disp_n = {n};")
     lines.append("  if (_idx >= _disp_n) {")
-    # CALL-form: run the live pointer, then fall through to the post-dispatch
-    # block (interp_tier_run_call_frame is always balanced and always NORMAL).
+    # CALL-form: run the live pointer, propagate a non-NORMAL status (a yield
+    # or non-local return) like the in-range arms, else fall through to the
+    # post-dispatch block.
     # With no recoverable pointer it degrades to the historical behavior —
     # unpop the unconsumed call frame, as if the handler returned immediately.
     # Terminal form: tail-transfer to the live pointer, else abandon balanced.
