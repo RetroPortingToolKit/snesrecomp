@@ -2283,9 +2283,26 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
     if (gi && gi->raw_joystick)
       HandleGamepadAxisInput(gi, event->jaxis.axis, event->jaxis.value);
     return true;
+  /* DirectInput-style pads often report the D-pad as hat 0, not buttons.
+   * Each direction is set or released on every change, so moving from up
+   * to left releases up (HandleGamepadInput ignores unchanged bits). */
+  case SDL_JOYHATMOTION:
+    gi = GetGamepadInfo(event->jhat.which);
+    if (gi && gi->raw_joystick && event->jhat.hat == 0) {
+      const unsigned v = event->jhat.value;
+      HandleGamepadInput(gi, kGamepadBtn_DpadUp, (v & SDL_HAT_UP) != 0);
+      HandleGamepadInput(gi, kGamepadBtn_DpadDown, (v & SDL_HAT_DOWN) != 0);
+      HandleGamepadInput(gi, kGamepadBtn_DpadLeft, (v & SDL_HAT_LEFT) != 0);
+      HandleGamepadInput(gi, kGamepadBtn_DpadRight, (v & SDL_HAT_RIGHT) != 0);
+    }
+    return true;
   case SDL_JOYBUTTONDOWN:
   case SDL_JOYBUTTONUP:
     gi = GetGamepadInfo(event->jbutton.which);
+    /* Raw buttons 0-14 follow the Xbox order below. 15 and up have no
+     * logical button to land on: kGamepadBtn_L2/R2 are the triggers' axis
+     * thresholds, and a new logical button would need its own [GamepadMap]
+     * name, so higher buttons are ignored rather than guessed. */
     if (gi && gi->raw_joystick && event->jbutton.button < 15) {
       static const uint8 raw_buttons[] = {
         kGamepadBtn_A, kGamepadBtn_B, kGamepadBtn_X, kGamepadBtn_Y,
