@@ -612,3 +612,57 @@ def test_accepts_adc_after_decimal_mode_is_cleared_again():
     })
 
     assert detect_inline_arg_bytes(rom, 0, 0x8000, entry_m=1, entry_x=1) == 9
+
+
+# A routine that jumps into a shared tail which steps its return address with
+# INC A (Breath of Fire's $8B:F2B1 family: JSR helper / JMP tail).
+_SHARED_TAIL = bytes([
+    0x08,              # PHP
+    0x0B,              # PHD
+    0xC2, 0x20,        # REP #$20
+    0xA9, 0x00, 0x00,  # LDA #$0000
+    0x5B,              # TCD
+    0xA3, 0x04,        # LDA $04,S   (the return address, past P and D)
+    0x1A,              # INC A
+    0x85, 0x00,        # STA $00     (pointer to the inline bytes)
+    0x1A,              # INC A
+    0x83, 0x04,        # STA $04,S
+    0x2B,              # PLD
+    0x28,              # PLP
+    0x60,              # RTS
+])
+
+
+def test_follows_jmp_into_a_shared_tail_that_steps_with_inc_a():
+    rom = make_lorom_bank0({
+        0x8000: bytes([0x20, 0x00, 0x90,   # JSR $9000 (a helper)
+                       0x4C, 0x00, 0xA0]), # JMP $A000 (the shared tail)
+        0x9000: bytes([0x60]),
+        0xA000: _SHARED_TAIL,
+    })
+    for m in (0, 1):
+        for x in (0, 1):
+            assert detect_inline_arg_bytes(rom, 0, 0x8000, entry_m=m, entry_x=x) == 2
+
+
+def test_follows_bra_and_reads_the_path_that_runs():
+    # Bytes after the BRA spell an idiom that never runs; its target does not.
+    rom = make_lorom_bank0({
+        0x8000: bytes([
+            0x80, 0x0A,        # BRA $800C
+            0xC2, 0x20,        # REP #$20      (skipped)
+            0xA3, 0x01,        # LDA $01,S     (skipped)
+            0x18,              # CLC           (skipped)
+            0x69, 0x03, 0x00,  # ADC #$0003    (skipped)
+            0x83, 0x01,        # STA $01,S     (skipped)
+            0x60,              # $800C: RTS
+        ]),
+    })
+    assert detect_inline_arg_bytes(rom, 0, 0x8000, entry_m=1, entry_x=1) is None
+
+
+def test_inc_a_into_another_slot_is_not_a_return_adjustment():
+    tail = bytearray(_SHARED_TAIL)
+    tail[15] = 0x06            # STA $06,S: not the return address
+    rom = make_lorom_bank0({0x8000: bytes([0x4C, 0x00, 0xA0]), 0xA000: bytes(tail)})
+    assert detect_inline_arg_bytes(rom, 0, 0x8000, entry_m=1, entry_x=1) is None
