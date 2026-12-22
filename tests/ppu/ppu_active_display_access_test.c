@@ -9,8 +9,9 @@ extern uint8_t g_ppu_wlog_src;
 static uint16_t beam_h = 0;
 static bool beam_exact = true;
 static unsigned beam_calls;
+static bool journaling;   /* a journaled field asks the beam for every register */
 static bool beam(uint16_t adr, uint16_t *h, uint16_t *v) {
-  CHECK((adr >= 0x2116 && adr <= 0x2119) || adr == 0x2139 || adr == 0x213a);
+  CHECK(journaling || (adr >= 0x2116 && adr <= 0x2119) || adr == 0x2139 || adr == 0x213a);
   ++beam_calls;
   *h = beam_h; *v = s_snes.vPos; return beam_exact;
 }
@@ -119,6 +120,7 @@ int main(void) {
 
   /* The decision belongs to the access, not to the renderer: a journaled
    * (memory mode) field replays dropped and landed writes as they were. */
+  journaling = true;
   ppu_rasterReset(); ppu_reset(&p); line(225); ppu_rasterBeginPicture(&p);
   ppu_write(&p, 0x15, 0); ppu_write(&p, 0x16, 0x20); ppu_write(&p, 0x17, 0);
   line(225); ppu_write(&p, 0x18, 0x11);               /* vblank: lands, word 0x20 */
