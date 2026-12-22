@@ -5851,6 +5851,41 @@ error_reading:;
       if (ss >= 0 && !g_netplay_session)
         snes_savestate_menu_write_slot(ss);
     }
+    /* Lua host actions (savestate.*, client.reboot_core, client.exit): the
+     * same calls as the script's savestate/loadstate/reset, applied at this
+     * frame boundary. The bridge never runs during netplay. */
+    {
+      int lua_slot = 0;
+      char lua_path[1024];
+      switch (lua_bridge_take_host_request(&lua_slot, lua_path, sizeof(lua_path))) {
+      case LUA_HOST_SAVE_SLOT:
+        if (!snes_savestate_menu_write_slot(lua_slot))
+          lua_bridge_host_request_failed("savestate.saveslot failed");
+        break;
+      case LUA_HOST_LOAD_SLOT:
+        RtlSaveLoad(kSaveLoad_Load, lua_slot);
+        GameReset();
+        break;
+      case LUA_HOST_SAVE_PATH:
+        if (!RtlSaveSnapshot(lua_path))
+          lua_bridge_host_request_failed("savestate.save could not write the file");
+        break;
+      case LUA_HOST_LOAD_PATH:
+        if (RtlLoadSnapshot(lua_path)) GameReset();
+        else lua_bridge_host_request_failed("savestate.load could not load the file");
+        break;
+      case LUA_HOST_RESET:
+        ConsoleReset();
+        break;
+      case LUA_HOST_EXIT:
+        running = false;
+        exit_reason = "lua client.exit";
+        break;
+      default:
+        break;
+      }
+      if (!running) break;
+    }
     SnesReviewPublish(frameCtr, g_paused);
     const bool pause_audio = g_paused || lua_bridge_paused();
     if (pause_audio != audiopaused) {

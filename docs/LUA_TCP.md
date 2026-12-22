@@ -38,7 +38,8 @@ Use `--port N` before the subcommand to select another port. `LuaClient` in
 | `joypad` | `set(buttons[, controller])`, `get([controller])` |
 | `event` | `onframestart`, `onframeend`, `unregisterbyid`, `unregisterbyname` |
 | `emu` | `framecount`, `getsystemid`, `frameadvance` |
-| `client` | `pause`, `unpause`, `ispaused` |
+| `client` | `pause`, `unpause`, `ispaused`, `reboot_core`, `exit` |
+| `savestate` | `save(path)`, `load(path)`, `saveslot(n)`, `loadslot(n)` |
 | `console` | `log`; global `print` also captures output |
 
 `WRAM` offsets span 0..0x1ffff. `CARTROM` is the host-provided, read-only ROM
@@ -75,7 +76,33 @@ inside `eval` or a callback. Each yield permits one frame even while Lua is
 paused. The frame counter measures completed host frames since bridge startup;
 it does not rewind with the game's savestates.
 
-GUI drawing, savestates, movie/TAS APIs, `comm.*`, `emu.yield`, and other
+### Save states, reset and quit
+
+`savestate.save(path)` / `savestate.load(path)` write and read a snapshot file;
+`savestate.saveslot(n)` / `savestate.loadslot(n)` use the game's numbered
+slots 0..15, the same files as the save-state menu and the `--script`
+`savestate N` / `loadstate N` commands. `client.reboot_core()` is the console
+Reset (the Reset hotkey and the script's `reset`), and `client.exit()` quits the
+host cleanly, so the battery save (SRAM) is written as on a normal exit.
+
+These calls do not act inside the Lua call. Each records one request, and the
+host applies it at its next frame boundary, outside the guest frame, also while
+paused. A second request before that boundary raises an error, so advance a
+frame between them; in a `run` script, call `emu.frameadvance()` after each.
+`client.exit` waits until the reply to its own request has been sent. A save or
+load that fails is printed to stderr and reported in the `error` field of the
+next `status`; like callback errors, any other command clears it.
+
+```lua
+-- run script: checkpoint, play a segment, check, quit
+savestate.saveslot(3); emu.frameadvance()
+for i = 1, 60 do joypad.set({A=true}, 1); emu.frameadvance() end
+if mainmemory.read_u8(0x0100) ~= 0x14 then savestate.loadslot(3) end
+emu.frameadvance()
+client.exit()
+```
+
+GUI drawing, movie/TAS APIs, `comm.*`, `emu.yield`, and other
 unlisted BizHawk APIs are not implemented. Lua base/table/string/math/utf8
 libraries are available, but `os`, `io`, `package`, `debug`, `coroutine`,
 `dofile`, `loadfile`, `pcall`, and `xpcall` are omitted. This trusted local
