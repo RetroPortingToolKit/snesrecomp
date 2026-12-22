@@ -4932,6 +4932,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       snprintf(reason,sizeof(reason),"Unable to start Mods: %s",snes_mod_runtime_last_error_c());
       Die(reason);
     }
+#if defined(RECOMP_LAUNCHER)
     const RecompLauncherCModProvider *provider = g_mods_ready ?
         snes_mod_runtime_launcher_provider_c() : NULL;
     for (const char *const *required = game->required_mod_packages; *required; ++required) {
@@ -4946,6 +4947,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       }
       if (!found) Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
     }
+#endif
   }
 #endif
 
