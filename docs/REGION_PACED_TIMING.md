@@ -80,7 +80,7 @@ It falls back before charging the current instruction for:
   high byte of a modified word first).
 - Any of these when no interpreter bridge owns the code (see I/O window).
 
-A `PLP` also leaves the body, after it has run, when it restores other M/X
+In every compile mode, a `PLP` also leaves the body, after it has run, when it restores other M/X
 widths than the code after it was compiled for. A task switcher does this: it
 moves S to another task's stack and pulls that task's P. Execution continues at
 the next instruction in the live widths

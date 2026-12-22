@@ -30,16 +30,29 @@ def _emit(name, instruction_blocks=True):
         set_rom_mapping(old)
 
 
-def test_check_is_between_the_plp_and_its_successor():
-    body = _emit("Switch").split("L_8007_M0X1:", 1)[1].split("L_8008_M1X1:", 1)[0]
-    pull = body.index("cpu_p_to_mirrors")
+@pytest.mark.parametrize("instruction_blocks", [False, True])
+def test_check_is_between_the_plp_and_its_successor(instruction_blocks):
+    body = _emit("Switch", instruction_blocks).split("L_8008_M1X1:", 1)[0]
+    pull = body.rindex("cpu_p_to_mirrors")
     check = body.index("if ((cpu->m_flag & 1) != 1 || (cpu->x_flag & 1) != 1)")
     assert pull < check < body.index("goto L_8008_M1X1;")
     # The shadow stack is popped before the hand-over.
     assert body.index("RecompStackPop();", check) < body.index("interp_tier_dispatch_tail", check)
 
 
-def test_executed_switch_to_a_task_with_other_widths(tmp_path):
+def test_no_check_before_a_return():
+    old = get_rom_mapping()
+    try:
+        set_rom_mapping(ROM_MAP_LOROM)
+        rom = make_lorom_bank0({0x8000: bytes.fromhex("08 C2 20 28 60")})  # PHP; REP; PLP; RTS
+        body = emit_function(rom, 0, 0x8000, 1, 1, func_name="Leaf")
+    finally:
+        set_rom_mapping(old)
+    assert "PLP restored other widths" not in body
+
+
+@pytest.mark.parametrize("instruction_blocks", [False, True])
+def test_executed_switch_to_a_task_with_other_widths(tmp_path, instruction_blocks):
     import test_hle_func_seam as seam
     compiler = seam._compiler()
     if not compiler:
@@ -65,7 +78,7 @@ int main(void) {
 }
 '''
     c_file = tmp_path / "plp.c"
-    c_file.write_text(seam._HARNESS.split("/* The C helpers.")[0] + _emit("Switch") + main)
+    c_file.write_text(seam._HARNESS.split("/* The C helpers.")[0] + _emit("Switch", instruction_blocks) + main)
     exe = tmp_path / ("plp.exe" if os.name == "nt" else "plp")
     runner = Path(__file__).resolve().parents[2] / "runner" / "src"
     build = subprocess.run([compiler, "-std=c11", "-O1", "-I", str(runner), str(c_file), "-o", str(exe)],

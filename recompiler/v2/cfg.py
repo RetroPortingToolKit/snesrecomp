@@ -89,6 +89,9 @@ class V2CFG:
     dominance_frontier: Dict[DecodeKey, FrozenSet[DecodeKey]] = field(default_factory=dict)
 
 
+_WIDTH_FREE_RETURNS = ('RTS', 'RTL', 'RTI')
+
+
 def _identify_leaders(graph: FunctionDecodeGraph,
                       preds: Dict[DecodeKey, List[DecodeKey]]) -> Set[DecodeKey]:
     """Block leaders: function entry, successors of block-ender insns,
@@ -108,6 +111,13 @@ def _identify_leaders(graph: FunctionDecodeGraph,
     for key, ps in preds.items():
         if len(ps) > 1 and key in graph.insns:
             leaders.add(key)
+
+    # emit_function checks the live M/X between blocks after a PLP, so the PLP
+    # has to end its block. A return runs the same in every width.
+    for di in graph.insns.values():
+        if di.insn.mnem == 'PLP':
+            leaders.update(s for s in di.successors if s in graph.insns
+                           and graph.insns[s].insn.mnem not in _WIDTH_FREE_RETURNS)
 
     return leaders
 
