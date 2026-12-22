@@ -4932,22 +4932,12 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       snprintf(reason,sizeof(reason),"Unable to start Mods: %s",snes_mod_runtime_last_error_c());
       Die(reason);
     }
-#if defined(RECOMP_LAUNCHER)
-    const RecompLauncherCModProvider *provider = g_mods_ready ?
-        snes_mod_runtime_launcher_provider_c() : NULL;
+    /* Ask the runtime, not the launcher's Mods provider: a build without the
+     * launcher has no provider, and must still refuse a partial extraction. */
     for (const char *const *required = game->required_mod_packages; *required; ++required) {
-      int found = 0;
-      if (provider && provider->feature_count && provider->feature_get) {
-        int count = provider->feature_count(provider->ctx);
-        for (int i = 0; i < count; ++i) {
-          RecompLauncherCModFeature feature = {0};
-          if (provider->feature_get(provider->ctx, i, &feature) &&
-              !strcmp(feature.package_id, *required)) { found = 1; break; }
-        }
-      }
-      if (!found) Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
+      if (snes_mod_runtime_have_package_c(*required, NULL, NULL, 0) != 1)
+        Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
     }
-#endif
   }
 #endif
 
