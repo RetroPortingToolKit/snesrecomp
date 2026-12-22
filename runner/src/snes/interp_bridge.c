@@ -1092,6 +1092,10 @@ static int      s_lle_sched_depth   = 0;
  * a flag only the scheduler frame can clear. Saved/restored per scheduler
  * frame in interp_bridge_run_ex2. */
 static uint32_t s_sched_yield_pc         = 0;
+/* The innermost scheduler is auto-quiescent (run_until_quiescent): no yield PC
+ * to compare, but its host still owns the interrupts a nested frame waits for.
+ * Clear inside an interrupt handler, which must run to its RTI. */
+static int      s_sched_auto             = 0;
 static uint16_t s_sched_yield_flag_addr  = 0;
 static uint8_t  s_sched_yield_flag_value = 0;
 static int      s_lle_unwind_active = 0;
@@ -3321,7 +3325,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         const int _cooperative_poll = s_poll_gate &&
             ((yield_pc && !auto_quiescent) ||
              (!yield_pc && s_lle_sched_depth > 0 &&
-              s_sched_yield_pc && s_sched_yield_pc != 0xFFFFFFFEu &&
+              ((s_sched_yield_pc && s_sched_yield_pc != 0xFFFFFFFEu) ||
+               s_sched_auto) &&
               s_interp_bridge_depth > 1));
         const uint8_t _poll_op =
             _cooperative_poll
@@ -3936,6 +3941,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 bridge_apu_flush(cpu);
                 return 1;
             }
+            /* Nested: the scheduler runs this WAI again and yields on it. */
+            if (s_sched_auto && s_interp_bridge_depth > 1)
+                return bridge_cooperative_yield(cpu, &in, pc_before, 0,
+                                                INTERP_RESUME_SITE_WAI);
         }
 
         /* A host-invoked architectural interrupt handler is paired with the
@@ -4455,6 +4464,8 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
     const uint32_t _saved_sched_yield_pc    = s_sched_yield_pc;
     const uint16_t _saved_sched_flag_addr   = s_sched_yield_flag_addr;
     const uint8_t  _saved_sched_flag_value  = s_sched_yield_flag_value;
+    const int      _saved_sched_auto        = s_sched_auto;
+    if (yield_pc || stop_on_rti) s_sched_auto = yield_pc == 0xFFFFFFFEu;
     if (yield_pc && yield_pc != 0xFFFFFFFEu) {
         s_sched_yield_pc         = yield_pc;
         s_sched_yield_flag_addr  = yield_flag_addr;
@@ -4487,6 +4498,7 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
     s_interp_owner_exit_valid = _saved_owner_exit_valid;
     s_interp_owner_is_scheduler = _saved_owner_is_scheduler;
     s_sched_yield_pc         = _saved_sched_yield_pc;
+    s_sched_auto             = _saved_sched_auto;
     s_sched_yield_flag_addr  = _saved_sched_flag_addr;
     s_sched_yield_flag_value = _saved_sched_flag_value;
     if (yield_pc) {

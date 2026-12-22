@@ -80,6 +80,7 @@ static int      g_aot_poll_i;
 static int      g_aot_nested_deadline;
 static int      g_after_nested_deadline;
 static int      g_aot_gap_walks_into_wait;
+static int      g_aot_runs_interrupt, g_aot_interrupt_rc;
 static int      g_owner_target_result;
 static int      g_aot_tail_chain_probe;
 static int      g_aot_skips_root;
@@ -569,6 +570,13 @@ RecompReturn cpu_dispatch_pc_paired(CpuState *cpu, uint32 pc24,
         g_recomp_stack_top = base;
         if (g_owner_target_result)
             return interp_bridge_lle_yield_unwind(cpu, 0x008003);
+        return RECOMP_RETURN_NORMAL;
+    }
+    if (g_aot_runs_interrupt && (pc24 & 0xFFFFFF) == FAKE_AOT) {
+        g_aot_called++;
+        cpu_push_interrupt_frame_at(cpu, 0x008100);
+        g_aot_interrupt_rc = interp_bridge_run_interrupt(cpu, 0x008300);
+        cpu->S = (uint16)(cpu->S + frame_size);
         return RECOMP_RETURN_NORMAL;
     }
     if (g_aot_gap_walks_into_wait && (pc24 & 0xFFFFFF) == FAKE_AOT) {
@@ -1277,6 +1285,61 @@ static int native_yield_budget_test(void) {
     return g_fail ? 1 : 0;
 }
 
+/* A nested gap frame (yield_pc == 0) under run_until_quiescent. A wait only an
+ * interrupt can end belongs to the scheduler: no abandon, no caller running
+ * early, and at most one field of guest time spent. */
+static void nested_auto_wait_cases(void) {
+    static const char *const names[] = {
+        "WAI", "RAM poll", "routine that returns", "interrupt handler"};
+    static const uint8_t routines[][12] = {
+        { 0x08, 0xCB, 0xAD,0x10,0x00, 0xF0,0xFA, 0xE6,0x22, 0x28, 0x6B },
+        { 0x08, 0xAD,0x10,0x00, 0xF0,0xFB, 0xE6,0x22, 0x28, 0x6B },
+        { 0x08, 0xE6,0x22, 0x28, 0x6B },
+        { 0xCB, 0xE6,0x22, 0x40 },
+    };
+    static const uint8_t root[] = {
+        0x22,0x00,0x81,0x00, 0xA9,0x5A, 0x85,0x21,   /* JSL; LDA; STA $21 */
+        0xAD,0x20,0x00, 0xF0,0xFB };                 /* $8008: outer wait */
+    const uint64_t field = 357368u;
+    printf("S8a nested waits under the auto-quiescent scheduler\n");
+    for (int kind = 0; kind < 4; ++kind) {
+        const char *name = names[kind];
+        const int waits = kind < 2;
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0; g_abandon_called = 0;
+        g_c.emulation = 0; g_c.m_flag = 1; cpu_mirrors_to_p(&g_c);
+        g_aot_gap_walks_into_wait = kind != 3;
+        g_aot_runs_interrupt = kind == 3; g_aot_interrupt_rc = 0;
+        interp_bridge_reset_dynamic_cache();
+        load(0x8000, root, sizeof root);
+        load(0x8300, routines[kind], sizeof routines[kind]);
+        const uint64_t start = g_c.master_cycles;
+        interp_bridge_set_master_deadline(start + field);
+        int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+        interp_bridge_set_master_deadline(0);
+        CHECK(rc == 1 && !g_abandon_called && g_aot_called == 1,
+              "%s: rc=%d abandon=%d aot=%d", name, rc, g_abandon_called, g_aot_called);
+        CHECK(g_c.master_cycles - start < field + 200u, "%s: spent %llu clocks",
+              name, (unsigned long long)(g_c.master_cycles - start));
+        if (waits) {
+            const uint32_t pc = interp_bridge_lle_resume_pc();
+            CHECK(pc >= 0x008301 && pc <= 0x008306 && g_c.S == 0x01FB,
+                  "%s: resume=$%06X S=%04X", name, (unsigned)pc, g_c.S);
+            CHECK(interp_bridge_lle_took_wai() == (kind == 0), "%s: WAI report", name);
+            CHECK(RAM[0x21] == 0 && RAM[0x22] == 0, "%s: ran past the wait", name);
+            RAM[0x10] = 1;                           /* the interrupt ran */
+            interp_bridge_set_master_deadline(g_c.master_cycles + field);
+            (void)interp_bridge_run_until_quiescent(&g_c, pc);
+            interp_bridge_set_master_deadline(0);
+        }
+        if (kind == 3)
+            CHECK(g_aot_interrupt_rc == 1, "%s: rc=%d", name, g_aot_interrupt_rc);
+        CHECK(RAM[0x22] == 1 && RAM[0x21] == 0x5A && g_c.S == 0x01FF,
+              "%s: epilogue=%u caller=%02X S=%04X", name, RAM[0x22], RAM[0x21], g_c.S);
+    }
+    (void)interp_bridge_lle_took_wai();
+    g_aot_gap_walks_into_wait = g_aot_runs_interrupt = 0;
+}
+
 int main(int argc, char **argv) {
     const char *journal = "tier2_bridge_test.jsonl";
     remove(journal);
@@ -1302,6 +1365,7 @@ int main(int argc, char **argv) {
     paired_continuation_bank_cases();
     irq_poll_timing_cases();
     compiled_io_cases();
+    nested_auto_wait_cases();
 
     printf("S0 APU timeline policy remains cartridge-scoped\n");
     CHECK(!interp_bridge_use_absolute_apu_timeline(false, false, false),
