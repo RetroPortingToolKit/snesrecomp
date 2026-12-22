@@ -121,19 +121,39 @@ void snes_host_clock_set_presentation_hz(SnesHostClock *c, double now,
   start_presentation(c, to_ticks(c, now));
 }
 
+bool snes_host_clock_presentation_first(const SnesHostClock *c, double now) {
+  return snes_host_clock_presentation_due(c, now) &&
+         c->next_presentation < c->next_simulation;
+}
+
+/* The display deadline of a picture drawn at `now`: the last one not after it.
+ * Leaves `pacer` there and counts the deadlines it passed. */
+static uint64_t presentation_slot(const SnesHostClock *c, double now,
+                                  RetroFramePacer *pacer, uint64_t *missed) {
+  const uint64_t at = to_ticks(c, now);
+  uint64_t slot = c->presentation_deadline;
+  *pacer = c->presentation;
+  for (*missed = 0; pacer->period && pacer->next <= at; ++*missed)
+    slot = retro_frame_pacer_deadline(pacer, pacer->next);
+  return slot;
+}
+
+double snes_host_clock_presentation_time(const SnesHostClock *c, double now) {
+  RetroFramePacer pacer;
+  uint64_t missed;
+  return to_seconds(c, presentation_slot(c, now, &pacer, &missed));
+}
+
 void snes_host_clock_presentation_done(SnesHostClock *c, double now) {
   /* Overdue display deadlines are dropped, never presented as a burst: the
    * next deadline is the first one after `now`, on the original phase. */
-  const uint64_t at = to_ticks(c, now);
-  uint64_t deadline;
-  uint64_t advanced = 0;
-  do {
-    deadline = retro_frame_pacer_deadline(&c->presentation, c->presentation.next);
-    ++advanced;
-  } while (deadline <= at && c->presentation.period);
-  c->missed_presentations += advanced - 1;
-  c->presentation_deadline = deadline;
-  c->next_presentation = to_seconds(c, deadline);
+  RetroFramePacer pacer;
+  uint64_t missed;
+  (void)presentation_slot(c, now, &pacer, &missed);
+  c->presentation = pacer;
+  c->missed_presentations += missed;
+  c->presentation_deadline = retro_frame_pacer_deadline(&c->presentation, c->presentation.next);
+  c->next_presentation = to_seconds(c, c->presentation_deadline);
   ++c->presentations;
 }
 

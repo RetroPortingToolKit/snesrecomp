@@ -34,7 +34,37 @@ static void completed_work_is_not_idle(double work, double present) {
   assert(idle<1e-9 && fabs(now-120*(work+present))<1e-9);
 }
 
+/* Each picture advances the game by the same amount, however uneven the work:
+ * the host loop with drawing costs from `least` to `most` seconds. */
+static void pictures_move_evenly(double hz, double least, double most) {
+  SnesHostClock c;
+  snes_host_clock_reset(&c, 0, SNES_HOST_NTSC_HZ, hz);
+  double now = 0, last = -1;
+  unsigned seed = 1;
+  while (c.presentations < 2000) {
+    if (snes_host_clock_simulation_due(&c, now) && !snes_host_clock_presentation_first(&c, now)) {
+      double started = now;
+      snes_host_clock_simulation_done_from_start(&c, started, now += 0.0012, false, 1);
+    }
+    if (snes_host_clock_presentation_due(&c, now)) {
+      double at = (double)c.simulation_frames +
+                  snes_host_clock_alpha(&c, snes_host_clock_presentation_time(&c, now));
+      if (last >= 0) assert(fabs(at - last - SNES_HOST_NTSC_HZ / hz) < 1e-6);
+      last = at;
+      snes_host_clock_presentation_done(&c, now);
+      seed = seed * 1103515245u + 12345u;
+      now += least + (most - least) * ((seed >> 16) & 0x7fff) / 32767.0;
+    } else {
+      now = fmax(now, snes_host_clock_next_deadline(&c));
+    }
+  }
+  assert(c.missed_presentations == 0);
+}
+
 int main(void) {
+  pictures_move_evenly(119.89, 0.004, 0.008);
+  pictures_move_evenly(90, 0.002, 0.010);
+  pictures_move_evenly(143.98, 0.003, 0.006);
   /* Slow CPU work and serial guest/presentation work must run at their real
    * capacity; re-anchoring after completion adds an artificial idle period. */
   completed_work_is_not_idle(0.018,0);

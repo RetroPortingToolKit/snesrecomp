@@ -6082,12 +6082,15 @@ error_reading:;
       snes_host_clock_reset(&video_clock, video_now, g_simulation_hz, presentation_hz);
       g_reset_clock = false;
     }
-    if (paced_realtime && !snes_host_clock_simulation_due(&video_clock, MonotonicSeconds())) {
+    if (paced_realtime &&
+        (!snes_host_clock_simulation_due(&video_clock, MonotonicSeconds()) ||
+         (paced_custom && snes_host_clock_presentation_first(&video_clock, MonotonicSeconds())))) {
       if (snes_host_clock_presentation_due(&video_clock, MonotonicSeconds())) {
         if (paced_custom) {
           double presented_at = MonotonicSeconds();
           g_present_alpha = presentation_hz != g_simulation_hz
-              ? snes_host_clock_alpha(&video_clock, presented_at) : 1;
+              ? snes_host_clock_alpha(&video_clock,
+                    snes_host_clock_presentation_time(&video_clock, presented_at)) : 1;
           DrawPpuFrameWithPerf();
           ++presentations;
           /* Count deadlines at dispatch, not after the render/upload cost:
@@ -6375,7 +6378,8 @@ error_reading:;
          (run_frames && frameCtr >= run_frames))) {
       double presented_at = MonotonicSeconds();
       g_present_alpha = paced_custom && presentation_hz != g_simulation_hz
-          ? snes_host_clock_alpha(&video_clock, presented_at) : 1;
+          ? snes_host_clock_alpha(&video_clock,
+                snes_host_clock_presentation_time(&video_clock, presented_at)) : 1;
       DrawPpuFrameWithPerf();
       ++presentations;
       snes_host_clock_presentation_done(&video_clock, presented_at);
