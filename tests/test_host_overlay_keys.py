@@ -320,3 +320,94 @@ def test_a_hotkey_does_not_press_the_game_button_on_its_key(tmp_path):
     _build_and_run(tmp_path, cc, 'hotkey',
                    text + HOTKEY_MAIN + _functions('KeysForGame', 'PollLocalControls', 'HandleInput')
                    + HOTKEY_TEST)
+
+
+STATE_KEYS_MAIN = r'''
+/* A player who bound game buttons to F1 and F7. Right Shift is Select. Both
+ * keyboard seats read F1. Shift+F1 saves slot 1, F1 alone loads it, and the
+ * player opens the panel with Shift+F7. */
+#define KEY_F1 0x4000003A
+#define KEY_F7 0x40000040
+#define SC_F1 58
+#define SC_F7 64
+#define SC_RSHIFT 229
+#define PAD_SELECT 0x004u
+#undef KMOD_SHIFT
+#define KMOD_SHIFT 0x0003
+#define KMOD_CTRL 0x00c0
+#define KMOD_ALT 0x0300
+#define SDL_Keymod int
+enum { CMD_LOAD1 = 100, CMD_SAVE1, CMD_PANEL };
+static struct { int quick_state_actions; } game, *g_game = &game;
+static int loads, saves, panels;
+static int ConfigSeatForControl(int cmd) { (void)cmd; return -1; }
+static SDL_Scancode StateScan(SDL_Keycode key) { return key == KEY_F1 ? SC_F1 : key == KEY_F7 ? SC_F7 : 0; }
+static uint16_t StatePad(const uint8_t *keys, uint32 buttons, int player) {
+  (void)buttons;
+  return (uint16_t)((keys[SC_F1] || keys[SC_F7] ? PAD_B : 0) | (player == 1 && keys[SC_RSHIFT] ? PAD_SELECT : 0));
+}
+static int StateCmd(int key, int mod) {
+  return key == KEY_F1 ? (mod & KMOD_SHIFT ? CMD_SAVE1 : CMD_LOAD1) : key == KEY_F7 && mod ? CMD_PANEL : 0;
+}
+static void StateCommand(int cmd, bool pressed) {
+  loads += pressed && cmd == CMD_LOAD1; saves += pressed && cmd == CMD_SAVE1; panels += pressed && cmd == CMD_PANEL;
+}
+#define snesrecomp_sdl_scancode_from_key StateScan
+#define keybinds_read_player_desktop StatePad
+#define FindCmdForSdlKey StateCmd
+#define HandleCommand StateCommand
+'''
+
+STATE_KEYS_TEST = r'''
+static uint32 seat(int n) { PollLocalControls(keyboard); return (g_input_state >> (12 * n)) & 0xfffu; }
+int main(void) {
+  const uint32 both = PAD_B | PAD_SELECT;
+  /* Saving: neither keyboard seat gets the F1 button. Select, on the Shift
+   * that is held, reaches the game as it always did. */
+  keyboard[SC_RSHIFT] = keyboard[SC_F1] = 1;
+  HandleInput(KEY_F1, KMOD_SHIFT, true);
+  assert(saves == 1 && loads == 0 && seat(0) == PAD_SELECT && seat(1) == 0);
+  /* Shift let go first: F1 stays hidden, and nothing loads. */
+  keyboard[SC_RSHIFT] = 0;
+  assert(seat(0) == 0 && seat(1) == 0 && loads == 0);
+  keyboard[SC_F1] = 0; HandleInput(KEY_F1, 0, false);
+  assert(seat(0) == 0 && !g_hotkey_keys_any);
+
+  /* A title's quick action owns the key: the game sees it as before. */
+  game.quick_state_actions = 1; g_config.input_action_key[0] = SC_F1;
+  keyboard[SC_RSHIFT] = keyboard[SC_F1] = 1;
+  HandleInput(KEY_F1, KMOD_SHIFT, true);
+  assert(saves == 1 && seat(0) == both && seat(1) == PAD_B);
+  game.quick_state_actions = 0; g_config.input_action_key[0] = 0;
+  keyboard[SC_RSHIFT] = keyboard[SC_F1] = 0; assert(seat(0) == 0);
+
+  /* The key that opened the panel stays hidden while the panel pumps events
+   * and after it closes, until it is let go; then it plays again. */
+  keyboard[SC_F7] = 1; HandleInput(KEY_F7, KMOD_SHIFT, true);
+  assert(panels == 1);
+  bool running = true;
+  for (int i = 0; i < 3; ++i) { PumpOverlayEvents(&running, SavestateMenuKeyDown); assert(!(g_input_state & PAD_B)); }
+  assert(seat(0) == 0);
+  /* Let go inside the panel. */
+  keyboard[SC_F7] = 0; push_key(SDL_KEYUP, KEY_F7); PumpOverlayEvents(&running, SavestateMenuKeyDown);
+  keyboard[SC_F7] = 1; assert(seat(0) == PAD_B);
+  /* A key held from play when the panel opens is not a hotkey: it stays held. */
+  PumpOverlayEvents(&running, SavestateMenuKeyDown);
+  assert(g_input_state & PAD_B);
+  puts("ok");
+  return 0;
+}
+'''
+
+
+def test_state_keys_do_not_press_game_buttons_on_the_same_key(tmp_path):
+    cc = _compiler()
+    stubs = ''.join(line for line in STUBS.splitlines(True) if not line.startswith('static void HandleInput('))
+    stubs = stubs.replace('static void PollLocalControls(',
+                          'static void HandleInput(int key, int mod, bool pressed);\nstatic void PollLocalControls(')
+    text = '#pragma GCC diagnostic ignored "-Wunused-function"\n' \
+           '#pragma GCC diagnostic ignored "-Wunused-variable"\n' + stubs
+    text = text.replace('static void RewindKeyDown(int key, int repeat);\n', '')
+    _build_and_run(tmp_path, cc, 'state_keys', text + STATE_KEYS_MAIN +
+                   _functions('KeysForGame', 'PollLocalControls', 'KeyIsPadControl', 'PumpOverlayEvents',
+                              'HandleInput', 'SavestateMenuKeyDown') + STATE_KEYS_TEST)
