@@ -122,6 +122,76 @@ int main(void) {
     assert run.returncode == 0, run.stdout + run.stderr
 
 
+def test_shortcut_button_reaches_the_game_only_without_a_shortcut(tmp_path):
+    cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
+    if not cc:
+        pytest.skip('C compiler required')
+    source = (ROOT / 'runner/src/desktop/host_main.c').read_text(encoding='utf-8')
+    stubs = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+enum { kGamepadBtn_X, kGamepadBtn_Start, kGamepadBtn_Back, kGamepadBtn_R3, kGamepadBtn_Count };
+enum { kCmd_X = 1, kCmd_Start, kCmd_Select, kCmd_Save };
+typedef struct { uint32 modifiers; uint8 index, withheld; uint16 last_cmd[kGamepadBtn_Count]; } GamepadInfo;
+static uint32 game;
+static int saves;
+static int ConfigSeatForControl(int cmd) { return cmd >= kCmd_X && cmd <= kCmd_Select ? 0 : -1; }
+static int FindCmdForGamepadButton(int button, uint32 modifiers) {
+  if (button == kGamepadBtn_X && (modifiers & (1u << kGamepadBtn_Back))) return kCmd_Save;
+  return button == kGamepadBtn_R3 ? 0 : button + kCmd_X;
+}
+static bool GamepadButtonStartsShortcut(int button) { return button == kGamepadBtn_Back; }
+static void SetPadButtonOrFallthrough(uint32 cmd, bool pressed) {
+  if (cmd == kCmd_Save) saves += pressed;
+  else game = pressed ? game | (1u << cmd) : game & ~(1u << cmd);
+}
+static uint16 g_pad_tap;
+'''
+    functions = '\n'.join(_function(source, name) for name in ('EndPadTap', 'HandleGamepadInput'))
+    cfile = tmp_path / 'shortcut.c'
+    cfile.write_text(stubs + functions + r'''
+int main(void) {
+  const uint32 select = 1u << kCmd_Select, start = 1u << kCmd_Start, x = 1u << kCmd_X;
+  GamepadInfo pad = {0};
+  HandleGamepadInput(&pad, kGamepadBtn_Back, true); assert(!game);
+  HandleGamepadInput(&pad, kGamepadBtn_X, true); assert(!game && saves == 1);
+  HandleGamepadInput(&pad, kGamepadBtn_X, false);
+  HandleGamepadInput(&pad, kGamepadBtn_X, true); assert(!game && saves == 2);
+  HandleGamepadInput(&pad, kGamepadBtn_Back, false); assert(!game && !g_pad_tap);
+  HandleGamepadInput(&pad, kGamepadBtn_X, false);
+  /* Alone: one guest frame of Select on release. */
+  HandleGamepadInput(&pad, kGamepadBtn_Back, true); EndPadTap(); assert(!game);
+  HandleGamepadInput(&pad, kGamepadBtn_Back, false); assert(game == select);
+  EndPadTap(); assert(!game);
+  /* With another control or an unmapped button: an ordinary hold. */
+  const int others[] = {kGamepadBtn_Start, kGamepadBtn_R3};
+  for (int i = 0; i < 2; ++i) {
+    HandleGamepadInput(&pad, kGamepadBtn_Back, true);
+    HandleGamepadInput(&pad, others[i], true); EndPadTap();
+    assert(game == (select | (i ? 0 : start)));
+    HandleGamepadInput(&pad, kGamepadBtn_Back, false); assert(game == (i ? 0 : start));
+    HandleGamepadInput(&pad, others[i], false); assert(!game);
+  }
+  /* The run button held first stays held and starts nothing. */
+  HandleGamepadInput(&pad, kGamepadBtn_X, true);
+  HandleGamepadInput(&pad, kGamepadBtn_Back, true); assert(game == x);
+  HandleGamepadInput(&pad, kGamepadBtn_Back, false); assert(game == (x | select));
+  EndPadTap(); assert(game == x && saves == 2);
+  return 0;
+}
+''', encoding='utf-8')
+    exe = tmp_path / ('shortcut.exe' if os.name == 'nt' else 'shortcut')
+    build = subprocess.run([cc, '-std=c11', str(cfile), '-o', str(exe)],
+                           capture_output=True, text=True)
+    assert build.returncode == 0, build.stdout + build.stderr
+    run = subprocess.run([str(exe)], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
 def test_live_physical_selection_without_source_kind_change(tmp_path):
     cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
     if not cc:

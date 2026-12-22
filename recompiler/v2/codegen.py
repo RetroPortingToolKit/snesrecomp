@@ -64,9 +64,9 @@ _UNRESOLVED_CALL_TARGETS: set = set()
 # JSR/JSL target addresses against the LoROM mapping. Targets that
 # resolve to RAM (pc < $8000) or beyond the ROM extent arise from the
 # decoder following unreachable bytes past an RTS (the bytes happen to
-# look like a JSL with garbage operands) — they would crash on real
-# hardware too. Skipping the call emit avoids the need for hand-written
-# stub functions in cfg.
+# look like a JSL with garbage operands; they would crash on real
+# hardware too) or from a game that runs code it copied to RAM. Neither has
+# a body to compile, so the site hands the target to the interpreter.
 from v2.source_reads import recorded_length
 
 _ROM_SIZE: int = 0
@@ -307,6 +307,19 @@ def has_exact_variant(addr_24: int, m: int, x: int) -> bool:
         # must not authorize a symbol that was never emitted at this PC.
         return ((m & 1), (x & 1)) in _VALID_VARIANTS.get(addr_24 & 0xFFFFFF, ())
     return ((m & 1), (x & 1)) in set(valid_variant_list(addr_24))
+
+
+def _propagate_status_lines(indent: str, var: str) -> List[str]:
+    """A call's non-NORMAL status leaves this function as SKIP-(N-1), the
+    same as pb_save_restore_envelope's propagation (the per-line scanner adds
+    RecompStackPop() before the `return`)."""
+    return [
+        f"{indent}if ({var} != RECOMP_RETURN_NORMAL) {{",
+        f"{indent}  cpu_trace_event(cpu, 0, CPU_TR_NLR_PROPAGATE, (uint8){var}, 0);",
+        f"{indent}  cpu_trace_mark_nlr_exit(BD_EXIT_KIND_SKIP_PROPAGATION);",
+        f"{indent}  return (RecompReturn)((int){var} - 1);",
+        f"{indent}}}",
+    ]
 
 
 def variant_dispatch_case_lines(addr_24: int, base_name: str,
@@ -1055,6 +1068,8 @@ def _emit_sepflags(op: SepFlags) -> List[str]:
 
 
 def _emit_xce(op: XCE) -> List[str]:
+    # Entering emulation forces M=X=1, clears the index high bytes and pins
+    # the stack to page 1 (S high = $01). W65C816S datasheet, emulation mode.
     return [
         "{",
         "  uint8 _old_p = cpu->P;",
@@ -1062,6 +1077,7 @@ def _emit_xce(op: XCE) -> List[str]:
         "  cpu->emulation = cpu->_flag_C;",
         "  cpu->_flag_C = _t;",
         "  if (cpu->emulation) { cpu->m_flag = 1; cpu->x_flag = 1; cpu->X &= 0xFFu; cpu->Y &= 0xFFu;",
+        "                        cpu->S = (uint16)(0x0100u | (cpu->S & 0xFFu));",
         "                        cpu_mirrors_to_p(cpu); }",
         "  cpu_trace_px_record(cpu, 0, 7 /*XCE*/, _old_p, cpu->P);",
         "}",
@@ -1801,12 +1817,23 @@ def _emit_indirect_dispatch(insn) -> List[str]:
             # form pushed it above; the PEA+JMP form's PEA pushed it) so
             # the fall-through resumes balanced — as if the unreached
             # handler had returned immediately.
-            lines.append("    default:")
+            # The loaded pointer is concrete, so run it on the interpreter
+            # tier (as the indexed form's out-of-range arm does) instead of
+            # unpopping the frame and silently skipping the handler; its
+            # status propagates like an in-range LLE handler's.
+            unknown_target = (
+                "_target" if kind == 'long'
+                else "((uint32)cpu->PB << 16) | _target")
+            lines.append("    default: {")
             lines.append(
                 f"      (void)cpu_trace_dispatch_oob(cpu, 0x{site_pc24:06x}, _target);")
             lines.append(
-                f"      cpu->S = (uint16)(cpu->S + {miss_cleanup_size});  /* unpop unconsumed call frame */")
+                f"      RecompReturn _r_oob = interp_tier_run_call_frame(cpu, {unknown_target}, "
+                f"0x{site_pc24:06x}u, {2 if is_jsr else call_frame_size}, NULL);"
+                "  /* unknown pointer: run it on the interpreter tier */")
+            lines.extend(_propagate_status_lines("      ", "_r_oob"))
             lines.append("      break;")
+            lines.append("    }")
         else:
             lines.append("    default: break;")
         lines.append("  }")
@@ -1874,10 +1901,17 @@ def _emit_indirect_dispatch(insn) -> List[str]:
         out = [f"{indent}(void)cpu_trace_dispatch_oob(cpu, 0x{site_pc24:06x}, _idx);"]
         if is_jsr or is_call:
             if live_target:
+                # The handler can yield (a frame wait unwinds through here) or
+                # return non-locally, exactly like an in-range LLE handler, so
+                # its status propagates the same way. Discarding it ran the
+                # post-JSR code while the handler was still suspended
+                # (Breath of Fire $8A:C400 map-event dispatcher hang).
                 out.append(
-                    f"{indent}(void)interp_tier_run_call_frame(cpu, {live_target}, "
+                    f"{indent}{{ RecompReturn _r_oob = interp_tier_run_call_frame(cpu, {live_target}, "
                     f"0x{site_pc24:06x}u, {call_frame_size}, NULL);"
                     f"  /* {reason}: run the live pointer on the interpreter tier */")
+                out.extend(_propagate_status_lines(f"{indent}  ", "_r_oob"))
+                out.append(f"{indent}}}")
             else:
                 out.append(
                     f"{indent}cpu->S = (uint16)(cpu->S + {miss_cleanup_size});"
@@ -1896,8 +1930,9 @@ def _emit_indirect_dispatch(insn) -> List[str]:
 
     lines.append(f"  static const uint16 _disp_n = {n};")
     lines.append("  if (_idx >= _disp_n) {")
-    # CALL-form: run the live pointer, then fall through to the post-dispatch
-    # block (interp_tier_run_call_frame is always balanced and always NORMAL).
+    # CALL-form: run the live pointer, propagate a non-NORMAL status (a yield
+    # or non-local return) like the in-range arms, else fall through to the
+    # post-dispatch block.
     # With no recoverable pointer it degrades to the historical behavior —
     # unpop the unconsumed call frame, as if the handler returned immediately.
     # Terminal form: tail-transfer to the live pointer, else abandon balanced.
@@ -2270,21 +2305,25 @@ def _emit_call(op: Call) -> List[str]:
     if op.target is None:
         return ["/* Call: target unknown — caller dispatches */"]
     addr = op.target & 0xFFFFFF
-    # Reject Calls whose target is structurally out of LoROM AND has no
-    # cfg name. With a cfg name the user has explicitly declared an HLE
-    # or hand-written backing (e.g. SmwRunDecompressFromWRAM at $7F:8000
-    # is implemented in src/gen_stubs.c). Without a name, the JSL was
-    # emitted because the decoder followed unreachable bytes past an
-    # RTS and the operand bytes happened to look like a JSL — skipping
-    # the emit avoids generating a trap stub for code that will never
-    # actually run. To clean up the cfg `name`+`void` stub blocks for
-    # similar dead-code targets, delete the cfg entries and re-regen —
-    # this gate then rejects them in subsequent runs.
-    if _is_invalid_lorom_call_target(addr) and addr not in _NAME_RESOLVER:
+    # A target outside the ROM with no cfg name has no body to call: it is
+    # code the game copied to RAM, or an operand decoded from data past an
+    # RTS, which never runs. The interpreter runs it. With a cfg name the
+    # user has declared an HLE or hand-written backing (e.g.
+    # SmwRunDecompressFromWRAM at $7F:8000 in src/gen_stubs.c).
+    outside_rom = (_is_invalid_lorom_call_target(addr)
+                   and addr not in _NAME_RESOLVER)
+    if outside_rom:
         _REJECTED_CALL_TARGETS.add(addr)
-        return [f"/* Call: target ${addr:06X} not a valid LoROM code "
-                f"address and no cfg name — skipped (decoder followed "
-                f"garbage operand past an RTS) */"]
+
+    def dispatch_lines(indent, lle_fallback, pre_call=None):
+        if outside_rom:
+            return [f"{indent}_r = {lle_fallback};  "
+                    f"/* ${addr:06X}, outside the ROM -> interpreter */"]
+        return [f"{indent}switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {{",
+                *variant_dispatch_case_lines(
+                    addr, base_name, indent=indent + "  ", pre_call=pre_call,
+                    lle_fallback=lle_fallback),
+                f"{indent}}}"]
     base_name = _NAME_RESOLVER.get(addr)
     if base_name is None:
         bank = (addr >> 16) & 0xFF
@@ -2322,8 +2361,9 @@ def _emit_call(op: Call) -> List[str]:
             "}",
         ]
         return lines
-    for em, ex in valid_variant_list(addr):
-        _UNRESOLVED_CALL_TARGETS.add((addr, em, ex))
+    if not outside_rom:
+        for em, ex in valid_variant_list(addr):
+            _UNRESOLVED_CALL_TARGETS.add((addr, em, ex))
     if op.terminal:
         if op.long:
             raise ValueError("terminal call contract is only valid for direct JSR")
@@ -2338,18 +2378,15 @@ def _emit_call(op: Call) -> List[str]:
         lines += [
             "  cpu->host_return_valid = _hrv;",
             "  RecompReturn _r;",
-            "  switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {",
         ]
-        lines += variant_dispatch_case_lines(
-            addr, base_name,
+        lines += dispatch_lines(
+            "  ",
+            f"interp_tier_dispatch_tail(cpu, {_transfer_target_expr(addr, op.long)}, "
+            f"{call_trace_pc}, _entry_s, _hrv)",
             pre_call=[
                 "cpu_tailcall_inherit_return_context(_entry_s, _hrv);"
-            ],
-            lle_fallback=(
-                f"interp_tier_dispatch_tail(cpu, {_transfer_target_expr(addr, op.long)}, "
-                f"{call_trace_pc}, _entry_s, _hrv)"))
+            ])
         lines.extend([
-            "  }",
             "  return _r;  /* terminal JSR transfers outer return ownership */",
             "}",
         ])
@@ -2397,16 +2434,11 @@ def _emit_call(op: Call) -> List[str]:
         # correct on the SKIP_N return path.
         lines = ["{"]
         lines += _emit_return_frame_push(op)
-        body = [
-            "RecompReturn _r;",
-            "switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {",
-        ]
-        body += variant_dispatch_case_lines(
-            addr, base_name, indent="  ",
-            lle_fallback=(
-                f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
-                f"{call_trace_pc}, 3, NULL)"))
-        body.append("}")
+        body = ["RecompReturn _r;"]
+        body += dispatch_lines(
+            "",
+            f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
+            f"{call_trace_pc}, 3, NULL)")
         env = emitter_helpers.pb_save_restore_envelope(
             target_bank, body, trace_pc24=op.source_pc24 or 0)
         lines += [f"  {stmt}" for stmt in env]
@@ -2418,17 +2450,12 @@ def _emit_call(op: Call) -> List[str]:
     # "return" — that includes the SKIP propagation `return` below.
     lines = ["{"]
     lines += _emit_return_frame_push(op)
-    lines += [
-        "  RecompReturn _r;",
-        "  switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {",
-    ]
-    lines += variant_dispatch_case_lines(
-        addr, base_name,
-        lle_fallback=(
-            f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
-            f"{call_trace_pc}, 2, NULL)"))
+    lines.append("  RecompReturn _r;")
+    lines += dispatch_lines(
+        "  ",
+        f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
+        f"{call_trace_pc}, 2, NULL)")
     lines.extend([
-        "  }",
         "  if (_r != RECOMP_RETURN_NORMAL) {",
         "    cpu_trace_event(cpu, 0, CPU_TR_NLR_PROPAGATE, (uint8)_r, 0);",
         # Mark this exit as SKIP-PROPAGATION so the stack-drift

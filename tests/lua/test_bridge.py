@@ -32,6 +32,16 @@ try:
             except RuntimeError as error: assert message in str(error), error
             else: raise AssertionError(source)
         assert c.command("status")["frame"] == 0
+        # A second client is refused while this one is connected.
+        with socket.create_connection(("127.0.0.1", port), 5) as second:
+            second.settimeout(5)
+            try: assert second.recv(1) == b""
+            except ConnectionError: pass
+        assert c.command("status")["frame"] == 0
+    # One connection per command: the bridge must notice the last client left.
+    for _ in range(200):
+        with LuaClient(port=port) as c: assert c.command("status")["ok"]
+    with LuaClient(port=port) as c:
         assert values("return game.command('test.echo','hello')") == ["hello"]
         fails("game.command('bad')", "unknown test command")
         assert values("memory.write_u32_le(0x120,0x89abcdef); return memory.read_u32_be(0x120),memory.read_s8(0x120)") == ["4023233417", "-17"]
@@ -61,7 +71,21 @@ try:
         c.eval("event.onframeend(function() error('callback failed') end,'bad')")
         assert "callback failed" in c.step(1)["error"]
         assert values("return event.unregisterbyname('bad')") == [False]
-    print("PASS: Lua TCP framing, memory, limits, callbacks, input/reset and host commands")
+        # Host actions: recorded by Lua, taken by the host at its next boundary.
+        fails("savestate.saveslot(5) savestate.loadslot(1)", "already pending")
+        c.step(1)
+        assert values("return game.command('test.hostreq')") == ["1:5:"]
+        c.eval("savestate.load('state.bin')"); c.step(1)
+        assert values("return game.command('test.hostreq')") == ["4:5:state.bin"]
+        c.eval("savestate.load('missing')"); time.sleep(.1)
+        assert "could not load" in c.command("status")["error"]
+        fails("savestate.saveslot(16)", "0..15")
+        fails("savestate.save('')", "invalid save-state path")
+        c.eval("client.reboot_core()"); c.step(1)
+        assert values("return game.command('test.hostreq')")[0].startswith("5:")
+        assert c.eval("client.exit()")["ok"]
+    assert process.wait(timeout=5) == 0, "client.exit did not end the host cleanly"
+    print("PASS: Lua TCP framing, memory, limits, callbacks, input/reset, host commands and host actions")
 finally:
     process.terminate()
     process.wait(timeout=5)

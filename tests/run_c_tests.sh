@@ -125,6 +125,28 @@ echo "=== PPU sprite geometry (rectangular sizes, X=-256) ==="
     -lm -o "$OUT/ppu_sprite_geometry_test"
 "$OUT/ppu_sprite_geometry_test"
 
+echo "=== Widescreen: side art from a finite picture's own tiles ==="
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ws_picture_extend_test.c" \
+    "$ROOT/runner/src/snes/ws_picture_extend.c" \
+    -lm -o "$OUT/ws_picture_extend_test"
+"$OUT/ws_picture_extend_test"
+
+echo "=== Widescreen: margin source checked against the screen ==="
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ws_guard_test.c" "$ROOT/runner/src/snes/ws_guard.c" \
+    -o "$OUT/ws_guard_test"
+"$OUT/ws_guard_test"
+
+echo "=== Widescreen: rooms that share a map sheet ==="
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ws_region_test.c" "$ROOT/runner/src/snes/ws_region.c" \
+    -o "$OUT/ws_region_test"
+"$OUT/ws_region_test"
+
 echo "=== PPU modes 4-6 fall back to the compatibility renderer ==="
 "$CC" -std=c11 -Wall -Wextra -O1     -DSNESRECOMP_REVERSE_DEBUG=0     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes"     "$ROOT/tests/ppu/ppu_hires_mode_test.c"     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/execution_mode.c"     "$ROOT/runner/src/snes/ppu_legacy.c"     -lm -o "$OUT/ppu_hires_mode_test"
 "$OUT/ppu_hires_mode_test"
@@ -841,6 +863,19 @@ if [ -n "$KB_SDL_LIBS" ]; then
         "$ROOT/runner/src/keybinds.c" \
         $KB_SDL_LIBS -o "$OUT/keybinds_appimage_test"
     "$OUT/keybinds_appimage_test"
+else
+    echo "  (skipped: no SDL headers)"
+fi
+
+echo "=== save-state panel: every slot, by pad and by keyboard ==="
+if [ -n "$KB_SDL_LIBS" ]; then
+    "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS \
+        -I "$ROOT/runner/src" -I "$ROOT/recompiler/runtime" \
+        "$ROOT/tests/host/savestate_menu_test.c" \
+        "$ROOT/runner/src/snes_savestate_menu.c" \
+        "$ROOT/runner/src/snes_overlay_draw.c" \
+        $KB_SDL_LIBS -o "$OUT/savestate_menu_test"
+    ( cd "$OUT" && ./savestate_menu_test )
 else
     echo "  (skipped: no SDL headers)"
 fi

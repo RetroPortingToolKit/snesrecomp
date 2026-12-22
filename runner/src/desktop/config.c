@@ -27,7 +27,6 @@ int ConfigPlayerDeadzone(int player) {
       g_config.gamepad_deadzone_player[player] >= 0
       ? g_config.gamepad_deadzone_player[player] : g_config.gamepad_deadzone;
 }
-static bool s_state_menu_defaults;
 /* Set when a [KeyMap] line carried a binding this framework used to GENERATE
  * as its default and has since changed; the line is read as the new default
  * and WriteConfigFile rewrites it, so the file stops disagreeing with the
@@ -57,7 +56,7 @@ bool ConfigHasPlayerSource(int player) {
 static bool s_widescreen_seen;
 bool ConfigHasWidescreen(void) { return s_widescreen_seen; }
 
-#define REMAP_SDL_KEYCODE(key) ((key) & SDLK_SCANCODE_MASK ? kKeyMod_ScanCode : 0) | (key) & (kKeyMod_ScanCode - 1)
+#define REMAP_SDL_KEYCODE(key) (((key) & SDLK_SCANCODE_MASK ? kKeyMod_ScanCode : 0) | ((key) & (kKeyMod_ScanCode - 1)))
 #define _(x) REMAP_SDL_KEYCODE(x)
 #define S(x) REMAP_SDL_KEYCODE(x) | kKeyMod_Shift
 #define A(x) REMAP_SDL_KEYCODE(x) | kKeyMod_Alt
@@ -69,26 +68,21 @@ static uint16 kDefaultKbdControls[kKeys_Total] = {
   _(SDLK_UP), _(SDLK_DOWN), _(SDLK_LEFT), _(SDLK_RIGHT), _(SDLK_RSHIFT), _(SDLK_RETURN), _(SDLK_x), _(SDLK_z), _(SDLK_s), _(SDLK_a), _(SDLK_c), _(SDLK_v),
   // ControlsP2
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-  // LoadState
-  _(SDLK_F1), _(SDLK_F2), _(SDLK_F3), _(SDLK_F4), _(SDLK_F5), _(SDLK_F6), _(SDLK_F7), _(SDLK_F8), _(SDLK_F9), _(SDLK_F10), N, N, N, N, N, N, N, N, N, N,
+  // LoadState: four quick slots; the save-state panel has all of them.
+  _(SDLK_F1), _(SDLK_F2), _(SDLK_F3), _(SDLK_F4), N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
   // SaveState
-  S(SDLK_F1), S(SDLK_F2), S(SDLK_F3), S(SDLK_F4), S(SDLK_F5), S(SDLK_F6), S(SDLK_F7), S(SDLK_F8), S(SDLK_F9), S(SDLK_F10), N, N, N, N, N, N, N, N, N, N,
+  S(SDLK_F1), S(SDLK_F2), S(SDLK_F3), S(SDLK_F4), N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
   // Fullscreen, Reset, Pause, PauseDimmed, Turbo, WindowBigger, WindowSmaller, DisplayPerf, ToggleRenderer, ToggleWidescreen
   A(SDLK_RETURN), C(SDLK_r), S(SDLK_p), _(SDLK_p), _(SDLK_TAB), N, N, _(SDLK_f), _(SDLK_r), A(SDLK_w),
   // VolumeUp VolumeDown: the keypad's + and -, which collide with nothing
   // else in this table. They were unbound, so a player had no way to change
   // the volume in-game unless their config.ini said otherwise.
   _(SDLK_KP_PLUS), _(SDLK_KP_MINUS),
-  /* SaveStateMenu / Rewind. recomp-ui offers F7 / F8, but on SNES F1..F10
-   * are the ten LoadState slots above, so those would collide and
-   * KeyMapHash_Add would drop one with a "Duplicate key" line. They were
-   * left UNBOUND for that reason, which meant a keyboard player had no way
-   * into either overlay unless the port's config.ini said otherwise -- and
-   * Super Metroid's did not, so its rewind could not be opened at all. F11
-   * and F12 collide with nothing in this table. A port's [KeyMap] can still
-   * move them. */
-  _(SDLK_F11),
-  _(SDLK_F12),
+  /* SaveStateMenu / Rewind: the keys recomp-ui shows for them, and the same
+   * in every title. F12 is not a default for anything: Steam takes its
+   * screenshots with it. */
+  _(SDLK_F7),
+  _(SDLK_F8),
   /* Desktop capture has its own key, without taking a state/rewind F-key. */
 #if defined(__ANDROID__) || SNESRECOMP_SDL_GLES2_ONLY
   N,
@@ -96,14 +90,6 @@ static uint16 kDefaultKbdControls[kKeys_Total] = {
   _(SDLK_PRINTSCREEN),
 #endif
 };
-/* Opt in before parsing: existing hosts keep their legacy slot defaults. */
-void ConfigUseStateMenuDefaults(void) {
-  s_state_menu_defaults = true;
-  kDefaultKbdControls[kKeys_Load + 6] = _(SDLK_F11);
-  kDefaultKbdControls[kKeys_Load + 7] = _(SDLK_F12);
-  kDefaultKbdControls[kKeys_SaveStateMenu] = _(SDLK_F7);
-  kDefaultKbdControls[kKeys_Rewind] = _(SDLK_F8);
-}
 /* Ctrl+L collides with nothing in the table above. Unbound for a host that
  * does not offer the in-game launcher, so its KeyMap is unchanged. */
 void ConfigUseInGameLauncherDefaults(void) {
@@ -151,6 +137,35 @@ static KeyMapHashEnt *keymap_hash;
 static int keymap_hash_size;
 static bool has_keynameid[countof(kKeyNameId)];
 
+static bool IsMenuCmd(int cmd) {
+  return cmd == kKeys_SaveStateMenu || cmd == kKeys_Rewind;
+}
+
+static bool IsSlotCmd(int cmd) {
+  return cmd >= kKeys_Load && cmd <= kKeys_Save_Last;
+}
+
+static bool s_adding_defaults;
+
+static const char *CmdLabel(int cmd, char *buf, size_t size) {
+  for (int i = 1; i < countof(kKeyNameId); i++) {
+    if (cmd < kKeyNameId[i].id || cmd >= kKeyNameId[i].id + kKeyNameId[i].size) continue;
+    if (kKeyNameId[i].size == 1) snprintf(buf, size, "%s", kKeyNameId[i].name);
+    else snprintf(buf, size, "%s %d", kKeyNameId[i].name, cmd - kKeyNameId[i].id + 1);
+    return buf;
+  }
+  return "?";
+}
+
+static const char *KeyLabel(uint16 key, char *buf, size_t size) {
+  SDL_Keycode code = key & (kKeyMod_ScanCode - 1);
+  if (key & kKeyMod_ScanCode) code |= SDLK_SCANCODE_MASK;
+  snprintf(buf, size, "%s%s%s%s", key & kKeyMod_Ctrl ? "Ctrl+" : "",
+           key & kKeyMod_Alt ? "Alt+" : "", key & kKeyMod_Shift ? "Shift+" : "",
+           SDL_GetKeyName(code));
+  return buf;
+}
+
 static bool KeyMapHash_Add(uint16 key, uint16 cmd) {
   if (!key)
     return false;
@@ -176,15 +191,21 @@ static bool KeyMapHash_Add(uint16 key, uint16 cmd) {
   while (*cur) {
     KeyMapHashEnt *ent = &keymap_hash[*cur - 1];
     if (ent->key == key) {
-      /* Launcher-editable menu actions take precedence over legacy slot
-       * shortcuts, independently of config line/default registration order. */
-      bool new_menu = cmd == kKeys_SaveStateMenu || cmd == kKeys_Rewind;
-      bool old_menu = ent->cmd == kKeys_SaveStateMenu || ent->cmd == kKeys_Rewind;
-      bool new_slot = cmd >= kKeys_Load && cmd <= kKeys_Save_Last;
-      bool old_slot = ent->cmd >= kKeys_Load && ent->cmd <= kKeys_Save_Last;
-      if (new_menu && old_slot) ent->cmd = cmd;
+      /* Launcher-editable menu actions the file names take precedence over
+       * slot shortcuts, independently of line order. Their defaults do not
+       * take a key the file gives to a slot. */
+      const uint16 holder = ent->cmd;
       keymap_hash_size--;
-      return (new_menu && old_slot) || (old_menu && new_slot);
+      if ((IsMenuCmd(cmd) && IsSlotCmd(holder) && !s_adding_defaults) ||
+          (IsMenuCmd(holder) && IsSlotCmd(cmd))) {
+        const uint16 menu = IsMenuCmd(cmd) ? cmd : holder, slot = IsMenuCmd(cmd) ? holder : cmd;
+        char k[48], c[32], m[32];
+        ent->cmd = menu;
+        fprintf(stderr, "[KeyMap] %s is %s; %s has no key\n", KeyLabel(key, k, sizeof(k)),
+                CmdLabel(menu, m, sizeof(m)), CmdLabel(slot, c, sizeof(c)));
+        return true;
+      }
+      return holder == cmd;
     }
     cur = &ent->next;
   }
@@ -217,30 +238,104 @@ int FindCmdForSdlKey(SDL_Keycode code, SDL_Keymod mod) {
   return KeyMapHash_Find(key);
 }
 
+/* Defaults for every action the file does not mention. A key the file already
+ * uses stays with the file, and the action left without one is named. */
+static void AddDefaultKeyboardControls(void) {
+  s_adding_defaults = true;
+  for (int i = 1; i < countof(kKeyNameId); i++) {
+    if (has_keynameid[i]) continue;
+    int size = kKeyNameId[i].size, k = kKeyNameId[i].id;
+    for (int j = 0; j < size; j++, k++) {
+      const uint16 key = kDefaultKbdControls[k];
+      if (key && !KeyMapHash_Add(key, k)) {
+        char kb[48], c[32], h[32];
+        fprintf(stderr, "[KeyMap] %s is %s; %s has no key\n", KeyLabel(key, kb, sizeof(kb)),
+                CmdLabel(KeyMapHash_Find(key), h, sizeof(h)), CmdLabel(k, c, sizeof(c)));
+      }
+    }
+  }
+  s_adding_defaults = false;
+}
+
+/* "Ctrl+", "Alt+" and "Shift+" before an SDL key name; 0 for an unknown one. */
+static uint16 ParseKeyCombo(const char *s) {
+  int mod = 0;
+  for (;;) {
+    if (StringStartsWithNoCase(s, "Shift+")) mod |= kKeyMod_Shift, s += 6;
+    else if (StringStartsWithNoCase(s, "Ctrl+")) mod |= kKeyMod_Ctrl, s += 5;
+    else if (StringStartsWithNoCase(s, "Alt+")) mod |= kKeyMod_Alt, s += 4;
+    else break;
+  }
+  const SDL_Keycode key = SDL_GetKeyFromName(s);
+  return key == SDLK_UNKNOWN ? 0 : (uint16)(mod | REMAP_SDL_KEYCODE(key));
+}
+
+/* Keys the save-state panel and rewind were shipped with before F7 and F8.
+ * config.ini files written then name them, so a file from before
+ * KeyMapVersion 2 that still does is read as the current default and those
+ * lines are rewritten once. Any other key is the player's and stays, and so
+ * does one of these set after that. */
+#define KEYMAP_VERSION 2
+static uint16 s_title_old_rewind;    /* what this title shipped, if different */
+static uint16 s_old_state_key[2];    /* read from the file being parsed */
+static bool s_state_key_moved[2];
+static int s_keymap_version;
+void ConfigSetOldRewindKey(const char *name) {
+  s_title_old_rewind = name ? ParseKeyCombo(name) : 0;
+}
+bool ConfigStateKeysMigrated(void) { return s_state_key_moved[0] || s_state_key_moved[1]; }
+
+static bool IsOldStateKey(int cmd, uint16 key) {
+  if (cmd == kKeys_SaveStateMenu) return key == (REMAP_SDL_KEYCODE(SDLK_F11));
+  return cmd == kKeys_Rewind &&
+         (key == (REMAP_SDL_KEYCODE(SDLK_F12)) || (key && key == s_title_old_rewind));
+}
+
+/* Called at the end of each file, when its version and every other key are
+ * known. `move` is false for a file whose keys are all the player's. */
+static void SettleOldStateKeys(bool move) {
+  for (int i = 0; i < 2; i++) {
+    const uint16 cmd = i ? kKeys_Rewind : kKeys_SaveStateMenu, old = s_old_state_key[i];
+    const uint16 now = kDefaultKbdControls[cmd];
+    char k[48], n[48], c[32];
+    s_old_state_key[i] = 0;
+    if (!old) continue;
+    const int holder = KeyMapHash_Find(now);
+    if (move && s_keymap_version < KEYMAP_VERSION && (!holder || holder == cmd)) {
+      KeyMapHash_Add(now, cmd);
+      s_state_key_moved[i] = true;
+      fprintf(stderr, "[KeyMap] %s moved from %s to %s\n", CmdLabel(cmd, c, sizeof(c)),
+              KeyLabel(old, k, sizeof(k)), KeyLabel(now, n, sizeof(n)));
+    } else if (!KeyMapHash_Add(old, cmd)) {
+      fprintf(stderr, "Duplicate key: '%s'\n", KeyLabel(old, k, sizeof(k)));
+    }
+  }
+}
+
+/* Slots 5 and up have no hotkeys, on the keyboard or a pad. Older files list
+ * up to ten; the rest of the line is ignored and stays as it is in the file. */
+static bool NoHotkeyForSlot(int first_cmd, int index, const char *entry) {
+  static bool said;
+  if ((first_cmd != kKeys_Load && first_cmd != kKeys_Save) || index < kSlotHotkeys) return false;
+  if (*entry && !StringEqualsNoCase(entry, "None") && !StringEqualsNoCase(entry, "(unbound)") && !said) {
+    said = true;
+    fprintf(stderr, "[KeyMap] Only slots 1-4 have hotkeys. Keys for other slots are ignored; "
+                    "the save-state panel (F7) has every slot.\n");
+  }
+  return true;
+}
+
 static void ParseKeyArray(char *value, int cmd, int size) {
   char *s;
   int i = 0;
+  const int first = cmd;
   for (; (i < size || size == 1) && (s = NextDelim(&value, ',')) != NULL;
        i++, cmd += (cmd != 0 && size != 1)) {
     if (*s == 0 || StringEqualsNoCase(s, "None") || StringEqualsNoCase(s, "(unbound)"))
       continue;
-    int key_with_mod = 0;
-    for (;;) {
-      if (StringStartsWithNoCase(s, "Shift+")) {
-        key_with_mod |= kKeyMod_Shift, s += 6;
-      } else if (StringStartsWithNoCase(s, "Ctrl+")) {
-        key_with_mod |= kKeyMod_Ctrl, s += 5;
-      } else if (StringStartsWithNoCase(s, "Alt+")) {
-        key_with_mod |= kKeyMod_Alt, s += 4;
-      } else {
-        break;
-      }
-    }
-    SDL_Keycode key = SDL_GetKeyFromName(s);
-    /* Old config.ini files loaded slots 7/8 on the new shared menu keys.
-     * Migrate those two defaults without rewriting the user's config. */
-    if (s_state_menu_defaults && !key_with_mod && cmd == kKeys_Load + 6 && key == SDLK_F7) key = SDLK_F11;
-    if (s_state_menu_defaults && !key_with_mod && cmd == kKeys_Load + 7 && key == SDLK_F8) key = SDLK_F12;
+    if (NoHotkeyForSlot(first, i, s))
+      continue;
+    uint16 key = ParseKeyCombo(s);
     /* Volume keys. The config.ini this host wrote on a first launch said
      * "VolumeUp = Shift+=" / "VolumeDown = Shift+-" for years; the defaults
      * are Keypad + / Keypad - now (they collide with nothing, and Shift+=
@@ -249,16 +344,20 @@ static void ParseKeyArray(char *value, int cmd, int size) {
      * every existing install keeps the old keys forever and "the volume keys
      * do nothing" is the report. A deliberate Shift+= can be kept by binding
      * VolumeDown to anything but Shift+-. */
-    if (key_with_mod == kKeyMod_Shift && cmd == kKeys_VolumeUp && key == SDLK_EQUALS) {
-      key_with_mod = 0; key = SDLK_KP_PLUS; s_keymap_migrated = true;
-    } else if (key_with_mod == kKeyMod_Shift && cmd == kKeys_VolumeDown && key == SDLK_MINUS) {
-      key_with_mod = 0; key = SDLK_KP_MINUS; s_keymap_migrated = true;
+    if (cmd == kKeys_VolumeUp && key == (kKeyMod_Shift | REMAP_SDL_KEYCODE(SDLK_EQUALS))) {
+      key = REMAP_SDL_KEYCODE(SDLK_KP_PLUS); s_keymap_migrated = true;
+    } else if (cmd == kKeys_VolumeDown && key == (kKeyMod_Shift | REMAP_SDL_KEYCODE(SDLK_MINUS))) {
+      key = REMAP_SDL_KEYCODE(SDLK_KP_MINUS); s_keymap_migrated = true;
     }
-    if (key == SDLK_UNKNOWN) {
+    if (!key) {
       fprintf(stderr, "Unknown key: '%s'\n", s);
       continue;
     }
-    if (!KeyMapHash_Add(key_with_mod | REMAP_SDL_KEYCODE(key), cmd))
+    if (IsOldStateKey(cmd, key)) {
+      s_old_state_key[cmd == kKeys_Rewind] = key;
+      continue;
+    }
+    if (!KeyMapHash_Add(key, cmd))
       fprintf(stderr, "Duplicate key: '%s'\n", s);
   }
 }
@@ -317,6 +416,15 @@ int FindCmdForGamepadButton(int button, uint32 modifiers) {
   return 0;
 }
 
+bool GamepadButtonStartsShortcut(int button) {
+  const int held = button % kGamepadBtn_Count, first = button - held;
+  for (int i = first; i < first + kGamepadBtn_Count; i++)
+    for (int e = joymap_first[i]; e != 0; e = joymap_ents[e - 1].next)
+      if (joymap_ents[e - 1].modifiers & (1u << held))
+        return true;
+  return false;
+}
+
 static int ParseGamepadButtonName(const char **value) {
   const char *s = *value;
   // Longest substring first
@@ -358,8 +466,9 @@ static void AddDefaultGamepadControls(void) {
 static void ParseGamepadArray(int gamepad, char *value, int cmd, int size) {
   char *s;
   int i = 0;
+  const int first = cmd;
   for (; i < size && (s = NextDelim(&value, ',')) != NULL; i++, cmd += (cmd != 0)) {
-    if (*s == 0)
+    if (*s == 0 || NoHotkeyForSlot(first, i, s))
       continue;
     int gamepad_cur = gamepad;
     uint32 modifiers = 0;
@@ -384,13 +493,7 @@ static void ParseGamepadArray(int gamepad, char *value, int cmd, int size) {
 }
 
 static void RegisterDefaultKeys(void) {
-  for (int i = 1; i < countof(kKeyNameId); i++) {
-    if (!has_keynameid[i]) {
-      int size = kKeyNameId[i].size, k = kKeyNameId[i].id;
-      for (int j = 0; j < size; j++, k++)
-        KeyMapHash_Add(kDefaultKbdControls[k], k);
-    }
-  }
+  AddDefaultKeyboardControls();
   AddDefaultGamepadControls();
 }
 
@@ -480,6 +583,10 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
     return true;
   }
   if (section == 0) {
+    if (StringEqualsNoCase(key, "KeyMapVersion")) {
+      s_keymap_version = (int)strtol(value, NULL, 10);
+      return true;
+    }
     for (int i = 0; i < countof(kKeyNameId); i++) {
       if (StringEqualsNoCase(key, kKeyNameId[i].name)) {
         has_keynameid[i] = true;
@@ -859,8 +966,11 @@ void ParseConfigFile(const char *filename) {
    * search: the pre-1.0.7 config.user.ini layer is gone. */
   if (filename == NULL)
     filename = "config.ini";
+  s_keymap_version = 0;
   if (!ParseOneConfigFile(filename, 0))
     fprintf(stderr, "Warning: Unable to read config file %s\n", filename);
+  /* No title ever shipped a config.local.ini: its keys are the player's. */
+  SettleOldStateKeys(strcmp(filename, "config.local.ini") != 0);
   RegisterDefaultKeys();
 }
 
@@ -885,6 +995,7 @@ static void ReloadSection(const char *filename, const char *section, int id,
       continue;
     char *iter = filedata, *p;
     int in_section = 0;
+    s_keymap_version = 0;
     while ((p = NextLineStripComments(&iter)) != NULL) {
       if (*p == 0)
         continue;
@@ -903,6 +1014,10 @@ static void ReloadSection(const char *filename, const char *section, int id,
         continue;
       HandleIniConfig(id, p, v);
     }
+    /* A key set in the launcher since the file was first read stays, even one
+     * of the old defaults. The file still names an old default itself only
+     * when it could not be rewritten. */
+    if (id == 0) SettleOldStateKeys(f == 0 && ConfigStateKeysMigrated());
     free(filedata);
   }
 }
@@ -920,13 +1035,7 @@ void ConfigReloadKeyMap(const char *filename) {
   /* Keyboard defaults for anything [KeyMap] didn't mention (the keyboard
    * half of RegisterDefaultKeys; the joypad half is deliberately not
    * re-run — the gamepad map was untouched above). */
-  for (int i = 1; i < countof(kKeyNameId); i++) {
-    if (!has_keynameid[i]) {
-      int size = kKeyNameId[i].size, k = kKeyNameId[i].id;
-      for (int j = 0; j < size; j++, k++)
-        KeyMapHash_Add(kDefaultKbdControls[k], k);
-    }
-  }
+  AddDefaultKeyboardControls();
 }
 
 /* The [GamepadMap] counterpart of ConfigReloadKeyMap. The launcher's
@@ -1085,6 +1194,9 @@ void WriteConfigFile(const char *filename) {
      * player's, and left exactly as written. */
     { "KeyMap",     "VolumeUp" },
     { "KeyMap",     "VolumeDown" },
+    { "KeyMap",     "KeyMapVersion" },
+    { "KeyMap",     "SaveStateMenu" },
+    { "KeyMap",     "Rewind" },
   };
   CfgKV kvs[countof(core_kvs)+kConfigExtraBindings];
   memset(kvs,0,sizeof(kvs));
@@ -1191,6 +1303,12 @@ void WriteConfigFile(const char *filename) {
     CfgSkip(kvs, N, "KeyMap", "VolumeUp");
     CfgSkip(kvs, N, "KeyMap", "VolumeDown");
   }
+  CfgSet(kvs, N, "KeyMap", "KeyMapVersion", "%d", KEYMAP_VERSION);
+  for (int i = 0; i < 2; i++) {
+    const char *name = i ? "Rewind" : "SaveStateMenu";
+    if (s_state_key_moved[i]) CfgSet(kvs, N, "KeyMap", name, "%s", i ? "F8" : "F7");
+    else CfgSkip(kvs, N, "KeyMap", name);
+  }
 
   char *data = NULL;
   long sz = 0;
@@ -1274,6 +1392,8 @@ void WriteConfigFile(const char *filename) {
   if (o) {
     if (out.p) fwrite(out.p, 1, out.len, o);
     fclose(o);
+    /* Once: from here on the file says which keys the player chose. */
+    s_state_key_moved[0] = s_state_key_moved[1] = false;
   } else {
     fprintf(stderr, "Warning: unable to write config file %s\n", filename);
   }

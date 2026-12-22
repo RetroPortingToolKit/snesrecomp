@@ -44,9 +44,28 @@ static void snesrecomp_write_rebuild_script(FILE* f,
           "  ping -n 2 127.0.0.1 >NUL\r\n"
           "  goto waitloop\r\n"
           ")\r\n"
-          /* The pack's env.bat is its own statement of how to use it
-           * (PATH, CC/CXX, SDL3_DIR); calling it beats a second copy. */
-          "if exist \"%PACK%\\env.bat\" call \"%PACK%\\env.bat\"\r\n"
+          /* The settings the pack's env.bat makes, set here instead of calling
+           * it: cmake-clang-v1 1.0.14 ships it with LF line endings and a
+           * non-ASCII comment, and on a UTF-8 console cmd loses its place in
+           * such a file and ends the CALLER, so nothing was built. */
+          "if \"%PACK%\"==\"\" goto envready\r\n"
+          "set \"PATH=%PACK%\\python;%PACK%\\bin;%PATH%\"\r\n"
+          "set \"CC=%PACK%\\bin\\clang.exe\"\r\n"
+          "set \"CXX=%PACK%\\bin\\clang++.exe\"\r\n"
+          "set \"AR=%PACK%\\bin\\llvm-ar.exe\"\r\n"
+          "set \"RANLIB=%PACK%\\bin\\llvm-ranlib.exe\"\r\n"
+          "set \"RETCOMM_TOOLCHAIN_DIR=%PACK%\"\r\n"
+          "set \"RETCOMM_PYTHON=%PACK%\\python\\python.exe\"\r\n"
+          "set \"PYTHONHOME=\"\r\n"
+          "set \"PYTHONPATH=\"\r\n"
+          "set \"PYTHONNOUSERSITE=1\"\r\n"
+          "if exist \"%PACK%\\deps\\include\\zlib.h\" "
+          "set \"ZLIB_ROOT=%PACK%\\deps\"\r\n"
+          "if exist \"%PACK%\\deps\\lib\\cmake\\SDL3\\SDL3Config.cmake\" "
+          "set \"SDL3_DIR=%PACK%\\deps\\lib\\cmake\\SDL3\"\r\n"
+          "if exist \"%PACK%\\deps\\lib\\cmake\\SDL3\\SDL3-config.cmake\" "
+          "set \"SDL3_DIR=%PACK%\\deps\\lib\\cmake\\SDL3\"\r\n"
+          ":envready\r\n"
           "cd /d \"%ROOT%\"\r\n"
           /* A setup zip ships no build tree: configure on first rebuild. */
           "if exist \"%BUILD_DIR%\\CMakeCache.txt\" goto build\r\n"

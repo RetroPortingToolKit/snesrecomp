@@ -181,6 +181,7 @@ typedef struct GamepadInfo {
   bool raw_joystick;
   uint8 index;
   uint8 axis_buttons;
+  uint8 withheld;   /* button + 1 that may still start a shortcut, or 0 */
   uint16 last_cmd[kGamepadBtn_Count];
   Sint16 last_axis_x, last_axis_y;
   /* Read by mod input transforms only (SnesModInputContext). */
@@ -215,6 +216,7 @@ bool g_config_dirty;
 static void HandleGamepadAxisInput(GamepadInfo *gi, int axis, Sint16 value);
 static int RemapSdlButton(int button);
 static void HandleGamepadInput(GamepadInfo *gi, int button, bool pressed);
+static void EndPadTap(void);
 static void HandleInput(int keyCode, int keyMod, bool pressed);
 static void HandleCommand(uint32 j, bool pressed);
 static void PollLocalControls(const uint8_t *keys);
@@ -2283,9 +2285,26 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
     if (gi && gi->raw_joystick)
       HandleGamepadAxisInput(gi, event->jaxis.axis, event->jaxis.value);
     return true;
+  /* DirectInput-style pads often report the D-pad as hat 0, not buttons.
+   * Each direction is set or released on every change, so moving from up
+   * to left releases up (HandleGamepadInput ignores unchanged bits). */
+  case SDL_JOYHATMOTION:
+    gi = GetGamepadInfo(event->jhat.which);
+    if (gi && gi->raw_joystick && event->jhat.hat == 0) {
+      const unsigned v = event->jhat.value;
+      HandleGamepadInput(gi, kGamepadBtn_DpadUp, (v & SDL_HAT_UP) != 0);
+      HandleGamepadInput(gi, kGamepadBtn_DpadDown, (v & SDL_HAT_DOWN) != 0);
+      HandleGamepadInput(gi, kGamepadBtn_DpadLeft, (v & SDL_HAT_LEFT) != 0);
+      HandleGamepadInput(gi, kGamepadBtn_DpadRight, (v & SDL_HAT_RIGHT) != 0);
+    }
+    return true;
   case SDL_JOYBUTTONDOWN:
   case SDL_JOYBUTTONUP:
     gi = GetGamepadInfo(event->jbutton.which);
+    /* Raw buttons 0-14 follow the Xbox order below. 15 and up have no
+     * logical button to land on: kGamepadBtn_L2/R2 are the triggers' axis
+     * thresholds, and a new logical button would need its own [GamepadMap]
+     * name, so higher buttons are ignored rather than guessed. */
     if (gi && gi->raw_joystick && event->jbutton.button < 15) {
       static const uint8 raw_buttons[] = {
         kGamepadBtn_A, kGamepadBtn_B, kGamepadBtn_X, kGamepadBtn_Y,
@@ -2394,6 +2413,13 @@ static bool KeyIsPadControl(int key) {
   return keybinds_read_player_runner(keys, 1) != 0;
 }
 
+/* A key press for the save-state panel. The panel is the only way to most
+ * slots, so its keys work whoever plays with the keyboard. */
+static void SavestateMenuKeyDown(int key, int repeat) {
+  if (!KeyIsPadControl(key)) snes_savestate_menu_handle_nav_key(key, repeat);
+  snes_savestate_menu_handle_key(key, repeat);
+}
+
 /* Controller gestures, from config.ini [Controller]: RewindGesture (default
  * Select+R3) and, for a host that offers the in-game launcher,
  * LauncherGesture (default Select+L3); "none" disables either. Pad buttons
@@ -2487,6 +2513,24 @@ static bool PadGesturePressed(PadGesture *g) {
   return pressed;
 }
 
+/* Keys that fired a hotkey with Alt, Ctrl or Shift held (Alt+Return for full
+ * screen). The game does not see them until they are let go, or the hotkey
+ * would press the button bound to the same key (Return is Start). */
+static uint8_t g_hotkey_keys[SDL_SCANCODE_COUNT];
+static bool g_hotkey_keys_any;
+
+static const uint8_t *KeysForGame(const uint8_t *keys) {
+  static uint8_t seen[SDL_SCANCODE_COUNT];
+  if (!g_hotkey_keys_any) return keys;
+  g_hotkey_keys_any = false;
+  for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
+    if (!keys[i]) g_hotkey_keys[i] = 0;
+    g_hotkey_keys_any |= g_hotkey_keys[i] != 0;
+    seen[i] = g_hotkey_keys[i] ? 0 : keys[i];
+  }
+  return seen;
+}
+
 static uint16_t PollTitleActions(void) {
   static uint16_t previous_quick;
   if (!g_game->input_action_labels || g_game->input_action_count <= 0 ||
@@ -2529,7 +2573,7 @@ static uint16_t PollTitleActions(void) {
 #endif
     }
   }
-  const uint8_t *keys = snesrecomp_sdl_get_keyboard_state();
+  const uint8_t *keys = KeysForGame(snesrecomp_sdl_get_keyboard_state());
   uint16_t actions = 0;
   for (int i = 0; i < g_game->input_action_count && i < SNES_INPUT_ACTION_COUNT; ++i) {
     const bool key = (g_game->quick_state_actions || g_config.player_src[0] == 1) && keybinds_binding_down(
@@ -2993,7 +3037,7 @@ static void RunSavestateMenuLoop(bool *running) {
      * game's own hotkeys must not fire while a panel owns the screen (F1
      * would load a state behind the browser that is asking which state to
      * load). */
-    PumpOverlayEvents(running, &snes_savestate_menu_handle_key);
+    PumpOverlayEvents(running, &SavestateMenuKeyDown);
     if (!*running)
       snes_savestate_menu_close();
     OverlaySelftestPadTick(frames);
@@ -3876,8 +3920,8 @@ static void netplay_poll_events(void *ctx, int *want_soft_exit) {
       g_netplay_from_lobby = 0; /* Closing the window exits the application. */
     }
     if (event.type == SDL_KEYDOWN && snes_savestate_menu_is_open()) {
-      snes_savestate_menu_handle_key(SNESRECOMP_SDL_EVENT_KEY(event),
-                                    SNESRECOMP_SDL_EVENT_REPEAT(event));
+      SavestateMenuKeyDown(SNESRECOMP_SDL_EVENT_KEY(event),
+                           SNESRECOMP_SDL_EVENT_REPEAT(event));
     } else if (event.type == SDL_KEYDOWN &&
                SNESRECOMP_SDL_EVENT_KEY(event) == SDLK_ESCAPE)
       *want_soft_exit = 1;
@@ -4791,9 +4835,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
   }
   if (game->editable_state_menu_controller) ConfigEnableStateMenuPadBinding();
-  if (game->state_menu_hotkeys) ConfigUseStateMenuDefaults();
   ConfigUsePresentationDebugDefaults();
   if (game->in_game_launcher) ConfigUseInGameLauncherDefaults();
+  ConfigSetOldRewindKey(game->old_rewind_key);
   /* Before parsing: default [GamepadMap] rows exist for each routed seat. */
   ConfigSetPadSeats(HostConfiguredSeats());
   ParseConfigFile(config_file);
@@ -4886,6 +4930,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
                            "to Keypad + / Keypad - (rewriting config.ini)");
     WriteConfigFile(config_file);
   }
+  if (ConfigStateKeysMigrated()) {
+    host_report_breadcrumb("config: save-state panel and rewind keys moved to F7 and F8 "
+                           "(rewriting config.ini)");
+    WriteConfigFile(config_file);
+  }
   if (ConfigDeadzoneMigrated()) {
     host_report_breadcrumb("config: GamepadDeadzone moved from the former default "
                            "10000 (30%%) to %d (10%%) (rewriting config.ini)",
@@ -4943,19 +4992,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       snprintf(reason,sizeof(reason),"Unable to start Mods: %s",snes_mod_runtime_last_error_c());
       Die(reason);
     }
-    const RecompLauncherCModProvider *provider = g_mods_ready ?
-        snes_mod_runtime_launcher_provider_c() : NULL;
+    /* Ask the runtime, not the launcher's Mods provider: a build without the
+     * launcher has no provider, and must still refuse a partial extraction. */
     for (const char *const *required = game->required_mod_packages; *required; ++required) {
-      int found = 0;
-      if (provider && provider->feature_count && provider->feature_get) {
-        int count = provider->feature_count(provider->ctx);
-        for (int i = 0; i < count; ++i) {
-          RecompLauncherCModFeature feature = {0};
-          if (provider->feature_get(provider->ctx, i, &feature) &&
-              !strcmp(feature.package_id, *required)) { found = 1; break; }
-        }
-      }
-      if (!found) Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
+      if (snes_mod_runtime_have_package_c(*required, NULL, NULL, 0) != 1)
+        Die("Required mod files are missing. Extract the complete download into a new folder and try again. Keep your existing saves and settings.");
     }
   }
 #endif
@@ -5780,8 +5821,8 @@ error_reading:;
 #endif
 #if defined(SNES_HAS_LOBBY_CLIENT)
         if (g_netplay_session && snes_savestate_menu_is_open()) {
-          snes_savestate_menu_handle_key(SNESRECOMP_SDL_EVENT_KEY(event),
-                                        SNESRECOMP_SDL_EVENT_REPEAT(event));
+          SavestateMenuKeyDown(SNESRECOMP_SDL_EVENT_KEY(event),
+                               SNESRECOMP_SDL_EVENT_REPEAT(event));
           HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), true);
           break;
         }
@@ -5850,6 +5891,41 @@ error_reading:;
       int ss = debug_server_consume_savestate();
       if (ss >= 0 && !g_netplay_session)
         snes_savestate_menu_write_slot(ss);
+    }
+    /* Lua host actions (savestate.*, client.reboot_core, client.exit): the
+     * same calls as the script's savestate/loadstate/reset, applied at this
+     * frame boundary. The bridge never runs during netplay. */
+    {
+      int lua_slot = 0;
+      char lua_path[1024];
+      switch (lua_bridge_take_host_request(&lua_slot, lua_path, sizeof(lua_path))) {
+      case LUA_HOST_SAVE_SLOT:
+        if (!snes_savestate_menu_write_slot(lua_slot))
+          lua_bridge_host_request_failed("savestate.saveslot failed");
+        break;
+      case LUA_HOST_LOAD_SLOT:
+        RtlSaveLoad(kSaveLoad_Load, lua_slot);
+        GameReset();
+        break;
+      case LUA_HOST_SAVE_PATH:
+        if (!RtlSaveSnapshot(lua_path))
+          lua_bridge_host_request_failed("savestate.save could not write the file");
+        break;
+      case LUA_HOST_LOAD_PATH:
+        if (RtlLoadSnapshot(lua_path)) GameReset();
+        else lua_bridge_host_request_failed("savestate.load could not load the file");
+        break;
+      case LUA_HOST_RESET:
+        ConsoleReset();
+        break;
+      case LUA_HOST_EXIT:
+        running = false;
+        exit_reason = "lua client.exit";
+        break;
+      default:
+        break;
+      }
+      if (!running) break;
     }
     SnesReviewPublish(frameCtr, g_paused);
     const bool pause_audio = g_paused || lua_bridge_paused();
@@ -5952,6 +6028,7 @@ error_reading:;
         break;
       }
       if (admitted) {
+        EndPadTap(); /* the admitted frame has sampled the pad */
         int burst = 0;
         for (;;) {
           uint32 inputs = snes_netplay_published_inputs() | snes_netplay_active_mask();
@@ -6026,12 +6103,15 @@ error_reading:;
       snes_host_clock_reset(&video_clock, video_now, g_simulation_hz, presentation_hz);
       g_reset_clock = false;
     }
-    if (paced_realtime && !snes_host_clock_simulation_due(&video_clock, MonotonicSeconds())) {
+    if (paced_realtime &&
+        (!snes_host_clock_simulation_due(&video_clock, MonotonicSeconds()) ||
+         (paced_custom && snes_host_clock_presentation_first(&video_clock, MonotonicSeconds())))) {
       if (snes_host_clock_presentation_due(&video_clock, MonotonicSeconds())) {
         if (paced_custom) {
           double presented_at = MonotonicSeconds();
           g_present_alpha = presentation_hz != g_simulation_hz
-              ? snes_host_clock_alpha(&video_clock, presented_at) : 1;
+              ? snes_host_clock_alpha(&video_clock,
+                    snes_host_clock_presentation_time(&video_clock, presented_at)) : 1;
           DrawPpuFrameWithPerf();
           ++presentations;
           /* Count deadlines at dispatch, not after the render/upload cost:
@@ -6208,6 +6288,7 @@ error_reading:;
       for (int seat = 0; seat < kSnesHostPadSeats; ++seat) RtlSetPadState(seat, 0);
     } else {
       PushExtraSeats(frameCtr + 1);
+      EndPadTap();
     }
     if (game->before_run_frame) game->before_run_frame();
     /* Turbo keeps only the newest PCM that fits the delivery cushion, so its
@@ -6319,7 +6400,8 @@ error_reading:;
          (run_frames && frameCtr >= run_frames))) {
       double presented_at = MonotonicSeconds();
       g_present_alpha = paced_custom && presentation_hz != g_simulation_hz
-          ? snes_host_clock_alpha(&video_clock, presented_at) : 1;
+          ? snes_host_clock_alpha(&video_clock,
+                snes_host_clock_presentation_time(&video_clock, presented_at)) : 1;
       DrawPpuFrameWithPerf();
       ++presentations;
       snes_host_clock_presentation_done(&video_clock, presented_at);
@@ -6558,6 +6640,7 @@ error_reading:;
  * player who pressed the key saw two counters that disagreed. */
 
 static void PollLocalControls(const uint8_t *keys) {
+  keys = KeysForGame(keys);
   /* Replace the whole keyboard word so changing a seat to Gamepad/None also
    * releases keys held under its previous assignment. Hotkeys remain separate. */
   uint32 p1 = g_config.player_src[0] == 1
@@ -6708,6 +6791,11 @@ static void HandleInput(int keyCode, int keyMod, bool pressed) {
         return; /* The shared quick action owns this key, ahead of slot keys. */
   }
   int j = FindCmdForSdlKey(keyCode, (SDL_Keymod)keyMod);
+  if (pressed && j != 0 && ConfigSeatForControl(j) < 0 && (keyMod & (KMOD_ALT | KMOD_CTRL | KMOD_SHIFT))) {
+    const SDL_Scancode sc = snesrecomp_sdl_scancode_from_key((SDL_Keycode)keyCode);
+    if (sc > SDL_SCANCODE_UNKNOWN && sc < SDL_SCANCODE_COUNT)
+      g_hotkey_keys[sc] = 1, g_hotkey_keys_any = true;
+  }
   if (j != 0)
     HandleCommand(j, pressed);
 }
@@ -6905,12 +6993,39 @@ static void SetPadButtonOrFallthrough(uint32 j, bool pressed) {
   HandleCommand(j, pressed);
 }
 
+/* The control of a withheld button released alone, down for one guest frame. */
+static uint16 g_pad_tap;
+static void EndPadTap(void) {
+  if (g_pad_tap) SetPadButtonOrFallthrough(g_pad_tap, false);
+  g_pad_tap = 0;
+}
+
+/* Back must not press Select in the game while Back+X may still follow. */
 static void HandleGamepadInput(GamepadInfo *gi, int button, bool pressed) {
   if (!!(gi->modifiers & (1 << button)) == pressed)
     return;
   gi->modifiers ^= 1 << button;
-  if (pressed)
-    gi->last_cmd[button] = FindCmdForGamepadButton(button + gi->index * kGamepadBtn_Count, gi->modifiers);
+  if (pressed) {
+    const int id = button + gi->index * kGamepadBtn_Count;
+    const uint16 cmd = (uint16)FindCmdForGamepadButton(id, gi->modifiers);
+    const bool control = ConfigSeatForControl(cmd) >= 0;
+    gi->last_cmd[button] = cmd;
+    if (gi->withheld) {
+      uint16 *held = &gi->last_cmd[gi->withheld - 1];
+      if (cmd && !control) *held = 0;
+      else SetPadButtonOrFallthrough(*held, true);
+      gi->withheld = 0;
+    }
+    if (control && GamepadButtonStartsShortcut(id)) {
+      gi->withheld = (uint8)(button + 1);
+      return;
+    }
+  } else if (gi->withheld == button + 1) {
+    gi->withheld = 0;
+    EndPadTap();
+    g_pad_tap = gi->last_cmd[button];
+    pressed = true;
+  }
   if (gi->last_cmd[button] != 0)
     SetPadButtonOrFallthrough(gi->last_cmd[button], pressed);
 }
@@ -7071,13 +7186,16 @@ static const char kDefaultConfigIniContent[] =
   "VolumeDown = Keypad -\n"
   "DisplayPerf = f\n"
   "ToggleRenderer = r\n"
-  "SaveStateMenu = F11\n"
-  "Rewind = F12\n"
+  "# The save-state panel holds every slot. F1-F4 and Shift+F1-F4 are\n"
+  "# shortcuts to load and save its first four; no other slot has a key.\n"
+  "KeyMapVersion = 2\n"
+  "SaveStateMenu = F7\n"
+  "Rewind = F8\n"
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   "Screenshot = PrintScreen\n"
 #endif
-  "Load =      F1,     F2,     F3,     F4,     F5,     F6,     F7,     F8,     F9,     F10\n"
-  "Save = Shift+F1,Shift+F2,Shift+F3,Shift+F4,Shift+F5,Shift+F6,Shift+F7,Shift+F8,Shift+F9,Shift+F10\n"
+  "Load =      F1,     F2,     F3,     F4\n"
+  "Save = Shift+F1,Shift+F2,Shift+F3,Shift+F4\n"
   "\n"
   "[GamepadMap]\n"
   "# Enable each player's gamepad slot. SDL_GameController-compatible\n"
@@ -7094,9 +7212,8 @@ static const char kDefaultConfigIniContent[] =
 
 static const char *DefaultConfigIni(void) {
   if (g_game->default_config_ini) return g_game->default_config_ini;
-  if (!g_game->state_menu_hotkeys && !g_game->native_widescreen)
+  if (!g_game->native_widescreen)
     return kDefaultConfigIniContent;
-  static char menu_config[sizeof(kDefaultConfigIniContent) + 192];
   static char ws_buf[sizeof(kDefaultConfigIniContent) + 64];
   const char *src = kDefaultConfigIniContent;
   if (g_game->native_widescreen) {
@@ -7107,18 +7224,6 @@ static const char *DefaultConfigIni(void) {
                (int)split, src, src + split);
       src = ws_buf;
     }
-  }
-  if (g_game->state_menu_hotkeys) {
-    const char *keys = strstr(src, "SaveStateMenu = F11\n");
-    const char *after_load = strchr(strstr(keys, "Load ="), '\n') + 1;
-    snprintf(menu_config, sizeof(menu_config), "%.*s%s%s",
-        (int)(keys - src), src,
-        "SaveStateMenu = F7\nRewind = F8\n"
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-        "Screenshot = PrintScreen\n"
-#endif
-        "Load = F1,F2,F3,F4,F5,F6,F11,F12,F9,F10\n", after_load);
-    return menu_config;
   }
   return src;
 }

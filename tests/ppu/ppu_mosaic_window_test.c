@@ -1,6 +1,7 @@
 /* A clipping window hides output; it must not move the source mosaic grid.
  * The reference is the unwindowed non-mosaic source at each block's origin.
- * This keeps the first sample observable even when that origin is hidden. */
+ * This keeps the first sample observable even when that origin is hidden.
+ * The widened line at scroll 255 crosses two tilemap pages. */
 #define main composition_fixture_main
 #include "ppu_composition_regression_test.c"
 #undef main
@@ -66,8 +67,10 @@ int main(void) {
     /* The wider source also covers a mosaic origin to the left of the
      * candidate's first visible margin column. */
     PpuSetExtraSpaceCentered(p, 64);
+    PpuSetExtraSideSpace(p, 64, 64, 0);
     draw(p, &reference, layer, sub, 0);
     PpuSetExtraSpaceCentered(p, extra);
+    PpuSetExtraSideSpace(p, extra, extra, 0);
     p->mosaic = (uint8_t)(((size - 1) << 4) | (1u << layer));
     for (int i = 0; i < 256; ++i) p->mosaicModulo[i] = (uint8_t)(i - i % size);
     /* Line 1 starts a fresh vertical block: source row 1. */

@@ -49,7 +49,99 @@ static void open_menu(void) {
     snes_savestate_menu_poll_nav(0, 1);
 }
 
+/* States a player already has in any numbered slot show up, load and can be
+ * saved over, with a pad alone and with the footer's keys alone. */
+static void test_every_slot(void) {
+    char path[96], thumb[128];
+    for (int keys = 0; keys < 2; ++keys) {
+        for (int slot = 0; slot < SNES_SAVESTATE_SLOTS; ++slot) {
+            value = 100 + slot;
+            RtlSaveSlotPath(slot, path, sizeof(path));
+            assert(RtlSaveSnapshot(path));
+        }
+        for (int slot = 0; slot < SNES_SAVESTATE_SLOTS; ++slot) {
+            for (int save = 0; save < 2; ++save) {
+                open_menu();
+                const int from = snes_savestate_menu_selected();
+                for (int i = 0; i < (slot - from + SNES_SAVESTATE_SLOTS + 1) %
+                                    (SNES_SAVESTATE_SLOTS + 1); ++i) {
+                    if (keys) snes_savestate_menu_handle_nav_key(SDLK_DOWN, 0);
+                    else {
+                        snes_savestate_menu_poll_nav(1u << 5, 20);
+                        snes_savestate_menu_poll_nav(0, 21);
+                    }
+                }
+                assert(snes_savestate_menu_selected() == slot);
+                value = 200 + slot;
+                if (keys) snes_savestate_menu_handle_nav_key(save ? SDLK_s : SDLK_x, 0);
+                else snes_savestate_menu_poll_nav(save ? 1u << 9 : 1u << 8, 22);
+                if (!save) assert(!snes_savestate_menu_is_open() && value == 100 + slot);
+                else {
+                    int stored = 0;
+                    RtlSaveSlotPath(slot, path, sizeof(path));
+                    FILE *f = fopen(path, "rb");
+                    assert(f && fread(&stored, sizeof(stored), 1, f) == 1);
+                    fclose(f);
+                    assert(stored == 200 + slot);
+                    snes_savestate_menu_close();
+                }
+            }
+        }
+    }
+    /* The number row jumps to each slot: 1-9, 0, - and =. */
+    const int row[SNES_SAVESTATE_SLOTS] = { SDLK_1, SDLK_2, SDLK_3, SDLK_4, SDLK_5, SDLK_6,
+        SDLK_7, SDLK_8, SDLK_9, SDLK_0, SDLK_MINUS, SDLK_EQUALS };
+    open_menu();
+    for (int slot = 0; slot < SNES_SAVESTATE_SLOTS; ++slot) {
+        snes_savestate_menu_handle_key(row[slot], 0);
+        assert(snes_savestate_menu_selected() == slot);
+    }
+    snes_savestate_menu_handle_key(SDLK_1, 0);
+    snes_savestate_menu_close();
+    for (int slot = 0; slot < SNES_SAVESTATE_SLOTS; ++slot) {
+        RtlSaveSlotPath(slot, path, sizeof(path));
+        snprintf(thumb, sizeof(thumb), "%s.thumb", path);
+        remove(path); remove(thumb);
+    }
+    value = 7;
+}
+
+/* A state in a slot above the quick one, saved with a key the player once
+ * typed into config.ini, is listed after it. Empty ones are not, and netplay
+ * keeps its twelve. */
+static void test_slot_above_the_quick_one(void) {
+    char path[96];
+    value = 55;
+    RtlSaveSlotPath(16, path, sizeof(path));
+    assert(RtlSaveSnapshot(path));
+    open_menu();
+    snes_savestate_menu_handle_key(SDLK_q, 0);
+    snes_savestate_menu_handle_nav_key(SDLK_DOWN, 0);
+    assert(snes_savestate_menu_selected() == 16);
+    snes_savestate_menu_handle_nav_key(SDLK_DOWN, 0);
+    assert(snes_savestate_menu_selected() == 0);
+    snes_savestate_menu_handle_nav_key(SDLK_UP, 0);
+    assert(snes_savestate_menu_selected() == 16);
+    const uint32_t *pixels; int w, h;
+    assert(snes_savestate_menu_overlay_image(&pixels, &w, &h));
+    value = 7;
+    snes_savestate_menu_poll_nav(1u << 8, 2);
+    assert(value == 55 && !snes_savestate_menu_is_open());
+    online = 1;
+    open_menu();
+    assert(snes_savestate_menu_selected() == 0);
+    snes_savestate_menu_poll_nav(1u << 4, 3);
+    assert(snes_savestate_menu_selected() == SNES_SAVESTATE_SLOTS - 1);
+    snes_savestate_menu_handle_key(SDLK_1, 0);
+    snes_savestate_menu_close();
+    online = 0;
+    remove(path);
+    value = 7;
+}
+
 int main(void) {
+    test_every_slot();
+    test_slot_above_the_quick_one();
     int x, y, w, h;
     snes_savestate_menu_viewport(1920, 1080, &x, &y, &w, &h);
     assert(x == 240 && y == 0 && w == 1440 && h == 1080);

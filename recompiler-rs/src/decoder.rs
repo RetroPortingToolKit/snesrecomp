@@ -237,6 +237,9 @@ pub struct DecodeEnv<'a> {
     pub hle_entry_pcs: Option<&'a std::collections::BTreeSet<u32>>,
     pub reloc_regions: Option<&'a [RelocRegion]>,
     pub callee_inline_skip: Option<&'a HashMap<u32, i32>>,
+    /// cfg `func ... stack_args:N` (24-bit target, mirrors included): bytes the
+    /// callee removes from the caller's stack on return. See Insn::callee_stack_args.
+    pub callee_stack_args: Option<&'a HashMap<u32, u8>>,
     pub inline_dispatch_loop_pcs: Option<&'a std::collections::BTreeSet<u32>>,
     pub terminal_jsr_sites: Option<&'a std::collections::BTreeSet<u32>>,
     /// cfg `live_operand` sites (24-bit): immediates read from the ROM image
@@ -1185,6 +1188,18 @@ pub fn decode_function(
                 insn.addr & 0xFFFFFF
             );
             insn.terminal_jsr = true;
+        }
+        if let Some(args) = env.callee_stack_args {
+            let target = if insn.mnem == "JSL" {
+                Some(insn.operand & 0xFFFFFF)
+            } else if insn.mnem == "JSR" && insn.length == 3 && insn.mode != Mode::IndirX {
+                Some(addr24(bank, insn.operand & 0xFFFF))
+            } else {
+                None
+            };
+            if let Some(n) = target.and_then(|t| args.get(&t)) {
+                insn.callee_stack_args = *n;
+            }
         }
 
         // JSL/JML dispatch-helper table.
@@ -2398,6 +2413,9 @@ fn stack_delta_states(
         if ins.dispatch_consumed_stack_bytes != 0 {
             return Some(-(ins.dispatch_consumed_stack_bytes as i32));
         }
+        if ins.callee_stack_args != 0 {
+            return Some(-(ins.callee_stack_args as i32));
+        }
         if ins.mnem == "PEI" && ins.dispatch_stack_pointer {
             return Some(0);
         }
@@ -3006,6 +3024,12 @@ pub fn classify_dispatch_helper_with_barrier(
 /// Instructions that clobber the tracked carrier register reset that carrier,
 /// which keeps ordinary routines that merely inspect their return address from
 /// being classified as inline-argument callees.
+///
+/// `INC A` / `DEC A` step the carrier by one each (Breath of Fire's shared
+/// tail at $8B:F2B1: LDA $04,S / INC A / STA $00 / INC A / STA $04,S, two
+/// bytes). The scan follows an unconditional `JMP abs` or `BRA` to its
+/// target, so a routine that sets up and then jumps into a shared tail is
+/// read along the path it runs; stack depth and widths carry across.
 pub fn detect_inline_arg_bytes(
     rom: &[u8],
     mapping: RomMapping,
@@ -3488,6 +3512,21 @@ pub fn detect_inline_arg_bytes_with_barrier(
                 x_pulled = false;
                 x_pulled_size = 0;
                 x_added = 0;
+            }
+            "INC" | "DEC"
+                if matches!(ins.opcode, 0x1A | 0x3A) && (a_slot.is_some() || a_pulled) =>
+            {
+                // +-1, carry neither read nor written.
+                let width_mask = if m != 0 { 0xFF } else { 0xFFFF };
+                a_added = if ins.opcode == 0x1A {
+                    (a_added + 1) & width_mask
+                } else {
+                    a_added.wrapping_sub(1) & width_mask
+                };
+            }
+            "JMP" | "BRA" if matches!(ins.opcode, 0x4C | 0x80) => {
+                pc = ins.operand & 0xFFFF;
+                continue;
             }
             "TXS" | "TCS" | "XCE" => return None,
             _ if breaks_carrier_flow(ins.opcode) => {
@@ -4356,6 +4395,77 @@ mod tests {
         }
     }
 
+    /// Bank 0 LoROM with code at $8000, a helper at $9000 and a tail at $A000.
+    fn rom_with_tail(entry: &[u8], tail: &[u8]) -> Vec<u8> {
+        let mut rom = vec![0u8; 0x8000];
+        rom[..entry.len()].copy_from_slice(entry);
+        rom[0x1000] = 0x60; // $9000: RTS
+        rom[0x2000..0x2000 + tail.len()].copy_from_slice(tail);
+        rom
+    }
+
+    /// Breath of Fire's $8B:F2B1 shape: steps the return address with INC A.
+    const SHARED_TAIL: [u8; 19] = [
+        0x08, // PHP
+        0x0B, // PHD
+        0xC2, 0x20, // REP #$20
+        0xA9, 0x00, 0x00, // LDA #$0000
+        0x5B, // TCD
+        0xA3, 0x04, // LDA $04,S (the return address, past P and D)
+        0x1A, // INC A
+        0x85, 0x00, // STA $00 (pointer to the inline bytes)
+        0x1A, // INC A
+        0x83, 0x04, // STA $04,S
+        0x2B, // PLD
+        0x28, // PLP
+        0x60, // RTS
+    ];
+
+    #[test]
+    fn follows_jmp_into_a_shared_tail_that_steps_with_inc_a() {
+        let rom = rom_with_tail(
+            &[0x20, 0x00, 0x90, 0x4C, 0x00, 0xA0], // JSR $9000 / JMP $A000
+            &SHARED_TAIL,
+        );
+        for m in 0..2 {
+            for x in 0..2 {
+                assert_eq!(
+                    detect_inline_arg_bytes(&rom, RomMapping::LoRom, 0, 0x8000, m, x),
+                    Some(2)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn follows_bra_and_reads_the_path_that_runs() {
+        // The bytes after the BRA spell an idiom that never runs.
+        let rom = rom_at_8000(&[
+            0x80, 0x0A, // BRA $800C
+            0xC2, 0x20, // REP #$20 (skipped)
+            0xA3, 0x01, // LDA $01,S (skipped)
+            0x18, // CLC (skipped)
+            0x69, 0x03, 0x00, // ADC #$0003 (skipped)
+            0x83, 0x01, // STA $01,S (skipped)
+            0x60, // $800C: RTS
+        ]);
+        assert_eq!(
+            detect_inline_arg_bytes(&rom, RomMapping::LoRom, 0, 0x8000, 1, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn inc_a_into_another_slot_is_not_a_return_adjustment() {
+        let mut tail = SHARED_TAIL;
+        tail[15] = 0x06; // STA $06,S: not the return address
+        let rom = rom_with_tail(&[0x4C, 0x00, 0xA0], &tail);
+        assert_eq!(
+            detect_inline_arg_bytes(&rom, RomMapping::LoRom, 0, 0x8000, 1, 1),
+            None
+        );
+    }
+
     #[test]
     fn detects_sec_adc_return_adjustment() {
         let rom = rom_at_8000(&[
@@ -4567,6 +4677,41 @@ mod tests {
         assert!(jump.insn.dispatch_pointer_match);
         assert_eq!(jump.successors, vec![k(0x8009)]);
         assert!(graph.get(&k(0x8010)).is_none());
+    }
+
+    #[test]
+    fn callee_stack_args_balance_a_pushed_argument() {
+        // PHP ; PEA $8020 ; JSL $009000 ; PLP ; RTS -- the callee consumes
+        // the PEA'd word (FFMQ's $00:97BE inline-table dispatcher). Without
+        // `stack_args` the RTS looks two bytes deep: a pushed-address return.
+        let rom = rom_at_8000(&[
+            0x08, // PHP
+            0xF4, 0x20, 0x80, // PEA $8020
+            0x22, 0x00, 0x90, 0x00, // JSL $009000
+            0x28, // PLP
+            0x60, // RTS
+        ]);
+        let plain = decode_function(&rom, 0, 0x8000, 1, 1, None, &DecodeEnv::default());
+        assert_eq!(
+            function_return_stack_delta_states(&plain).get(&0x008009),
+            Some(&vec![Some(2)])
+        );
+        let args = HashMap::from([(0x009000u32, 2u8)]);
+        let env = DecodeEnv {
+            callee_stack_args: Some(&args),
+            ..DecodeEnv::default()
+        };
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &env);
+        let jsl = graph
+            .insns()
+            .iter()
+            .find(|d| d.insn.addr & 0xFFFF == 0x8004)
+            .unwrap();
+        assert_eq!(jsl.insn.callee_stack_args, 2);
+        assert_eq!(
+            function_return_stack_delta_states(&graph).get(&0x008009),
+            Some(&vec![Some(0)])
+        );
     }
 
     #[test]

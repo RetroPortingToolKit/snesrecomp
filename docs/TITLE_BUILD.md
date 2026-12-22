@@ -212,6 +212,19 @@ PresentationStepBack (Ctrl+F7). These controls freeze pictures and do not
 rewind the simulation. They are unavailable during netplay and compile to
 no-ops in player builds. Save states and rewind are separate controls.
 
+Every title has the same state keys: F1-F4 load slots 1-4, Shift+F1-F4 save
+them, F7 opens the save-state panel and F8 opens rewind. Slots 5 and up have no
+hotkeys, on the keyboard or a pad; the panel loads and saves every slot. States in
+slots 14 to 20, saved with keys a player once added by hand, are listed too. F5, F6
+and F9-F12 have no default; leave F12 free, Steam takes its screenshots with it.
+Players can rebind these keys in the `[KeyMap]` section of `config.ini`.
+
+An older file is read like this: entries after the fourth on its `Load` and
+`Save` lines are ignored, with one log line. A panel or rewind key that an earlier
+version shipped (F11, F12, and the title's own `old_rewind_key`) becomes F7 or F8,
+once; the host then writes `KeyMapVersion = 2`, and any key set after that stays.
+Every other key in the file is the player's and stays.
+
 Declared `content_helpers` entries in `title.json` name a Python content extractor
 (`name`, `entry`, optional `exclude` and `notices` arrays). The shared build freezes
 it with the build environment's PyInstaller; the shared packager verifies its

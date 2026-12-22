@@ -125,6 +125,7 @@ struct Inputs {
     indirect_dispatch: HashMap<u32, IndirectDispatchSite>,
     hle_dispatch: HashMap<u32, String>,
     inline_skip: HashMap<u32, i32>,
+    stack_args: HashMap<u32, u8>,
     terminal_jsr_sites: BTreeSet<u32>,
     live_operand_sites: BTreeSet<u32>,
     /// cfg `mod_hook` sites / `mod_hook_target` PCs (24-bit, mirrors
@@ -299,6 +300,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
     let mut indirect_dispatch = HashMap::new();
     let mut hle_dispatch = HashMap::new();
     let mut inline_skip = HashMap::new();
+    let mut stack_args: HashMap<u32, u8> = HashMap::new();
     let mut terminal_jsr_sites = BTreeSet::new();
     let mut live_operand_sites = BTreeSet::new();
     let mut mod_hook_sites = BTreeSet::new();
@@ -380,6 +382,12 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
                 inline_skip.insert(pc24, skip);
                 if let Some(mirror) = mirror_pc24(mapping, pc24) {
                     inline_skip.insert(mirror, skip);
+                }
+            }
+            if let Some(n) = entry.stack_args {
+                stack_args.insert(pc24, n);
+                if let Some(mirror) = mirror_pc24(mapping, pc24) {
+                    stack_args.insert(mirror, n);
                 }
             }
         }
@@ -551,6 +559,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
         indirect_dispatch,
         hle_dispatch,
         inline_skip,
+        stack_args,
         terminal_jsr_sites,
         live_operand_sites,
         mod_hook_barrier: mod_hook_sites
@@ -913,8 +922,14 @@ fn discover_helpers(
     result
 }
 
+/// Inline-argument counts for every routine the node consumes one for: the
+/// targets of its calls, and its own entry, whose dispatch row and host
+/// return carry the count. Probing the entry keeps the answer a property of
+/// the routine's own bytes; otherwise it would depend on whether some other
+/// node happens to call it.
 fn discover_inline_args(
     graph: &FunctionDecodeGraph,
+    entry_pc24: u32,
     rom: &[u8],
     mapping: RomMapping,
     known: &HashMap<u32, i32>,
@@ -922,16 +937,18 @@ fn discover_inline_args(
     barrier: &BTreeSet<u32>,
 ) -> HashMap<u32, i32> {
     let mut result = HashMap::new();
-    for decoded in graph.insns() {
+    let calls = graph.insns().iter().filter_map(|decoded| {
         let insn = &decoded.insn;
         let bank = (insn.addr >> 16) & 0xFF;
-        let target = if insn.mnem == "JSL" {
-            insn.operand & 0xFFFFFF
+        if insn.mnem == "JSL" {
+            Some(insn.operand & 0xFFFFFF)
         } else if insn.mnem == "JSR" && insn.length == 3 {
-            (bank << 16) | (insn.operand & 0xFFFF)
+            Some((bank << 16) | (insn.operand & 0xFFFF))
         } else {
-            continue;
-        };
+            None
+        }
+    });
+    for target in std::iter::once(entry_pc24 & 0xFFFFFF).chain(calls) {
         if known.contains_key(&target) || result.contains_key(&target) || !probed.insert(target) {
             continue;
         }
@@ -1408,6 +1425,7 @@ fn analyze_certified(
                 sibling_entry_pcs: Some(&siblings),
                 hle_entry_pcs: hle_pcs,
                 callee_inline_skip: Some(&inline_args),
+                callee_stack_args: Some(&inputs.stack_args),
                 inline_dispatch_loop_pcs: inline_loops,
                 terminal_jsr_sites: Some(&inputs.terminal_jsr_sites),
                 live_operand_sites: Some(&inputs.live_operand_sites),
@@ -1512,6 +1530,7 @@ fn analyze_certified(
             }
             let inline_additions = discover_inline_args(
                 &graph,
+                key.pc24,
                 rom,
                 mapping,
                 &inline_args,

@@ -240,7 +240,6 @@ extern Config g_config;
  * without pulling in the desktop host's API header. */
 extern bool g_config_dirty;
 
-void ConfigUseStateMenuDefaults(void);
 void ConfigUsePresentationDebugDefaults(void);
 /* Opt in before parsing: binds [KeyMap] OpenLauncher to Ctrl+L by default. */
 void ConfigUseInGameLauncherDefaults(void);
@@ -258,6 +257,14 @@ void ConfigReloadGamepadMap(const char *filename);
  * generated default and mapped it to the current one; WriteConfigFile then
  * rewrites that line. The host writes the file once when this is set. */
 bool ConfigKeyMapMigrated(void);
+/* The same for the save-state panel and rewind lines that still named a key
+ * shipped before F7 and F8. */
+bool ConfigStateKeysMigrated(void);
+/* A rewind key this title shipped before F8, other than F12 ("Shift+F12").
+ * Call before ParseConfigFile. */
+void ConfigSetOldRewindKey(const char *name);
+/* Hotkeys to load and save a slot exist for slots 1-4 only. */
+enum { kSlotHotkeys = 4 };
 /* True when the file carried the former generated GamepadDeadzone (10000 raw
  * units, 30%) and it was read as the current default instead. The caller
  * rewrites config.ini once so the file says what the game is using. */
@@ -332,3 +339,5 @@ void ConfigSetBindings(const SnesConfigBinding *bindings, int count);
 int ConfigPlayerDeadzone(int player);
 int FindCmdForSdlKey(SDL_Keycode code, SDL_Keymod mod);
 int FindCmdForGamepadButton(int button, uint32 modifiers);
+/* True when a [GamepadMap] line such as Back+X uses `button` as the held half. */
+bool GamepadButtonStartsShortcut(int button);

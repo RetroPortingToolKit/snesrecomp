@@ -330,6 +330,11 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
     rom_sha256_hex = hashlib.sha256(rom).hexdigest()
     rom_image_size = len(rom)
     parsed = _load_cfgs(cfg_dir)
+    from v2.cfg_loader import verify_expected_bytes
+    try:
+        verify_expected_bytes(parsed, rom)
+    except ValueError as exc:
+        parser.error(str(exc))
     # cfg entry_mx_at/manual func overrides remain authoritative when a
     # symbol requests an AOT root at an already configured entry.
     entry_modes = {

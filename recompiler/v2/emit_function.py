@@ -1567,6 +1567,14 @@ def emit_function(rom: bytes, bank: int, start: int,
                 prefix=prefix,
             )
 
+        from v2.codegen import _is_invalid_lorom_call_target
+        if _is_invalid_lorom_call_target(target_pc24):
+            # Code the game copied to RAM: the interpreter runs it.
+            return _lle_tail_stmt(
+                target_pc24, src_pc24,
+                f"/* jump to ${target_pc24:06X}, outside the ROM -> "
+                "interpreter */", prefix=prefix)
+
         # Unresolvable cross-function jump.
         #
         # With the inline-cross-fn-blocks model (2026-05-02), the decoder
@@ -1576,7 +1584,6 @@ def emit_function(rom: bytes, bank: int, start: int,
         # labels above. Anything that reaches HERE is one of:
         #   - a cross-BANK jump (JML/long-JMP — the decoder doesn't decode
         #     other banks; out of scope for in-bank inlining),
-        #   - a target outside [0x8000, 0xFFFF] (data/header region),
         #   - a pathological cfg setup we couldn't import.
         #
         # We do NOT auto-promote the target into a separate C function:
@@ -1928,65 +1935,59 @@ def emit_function(rom: bytes, bank: int, start: int,
                             src_pc24 = blk_pc24
                             tgt_str = (f"0x{target_pc24:06X}"
                                        if target_pc24 is not None else "0x000000")
+                            from v2.codegen import (
+                                register_call_demand,
+                                _is_invalid_lorom_call_target,
+                                get_name_for_pc,
+                                has_exact_variant)
                             if (target_pc24 is not None
+                                    and _is_invalid_lorom_call_target(target_pc24)
+                                    and get_name_for_pc(target_pc24) is None):
+                                # Code the game copied to RAM (or an operand
+                                # decoded from data, which never runs). There is
+                                # no body to compile: the interpreter runs it.
+                                tgt_bank = (target_pc24 >> 16) & 0xFF
+                                lines.append(
+                                    f"cpu->PB = 0x{tgt_bank:02X}; /* JML "
+                                    f"into bank ${tgt_bank:02X} */")
+                                lines.append(_lle_tail_stmt(
+                                    target_pc24, insn.addr,
+                                    f"/* JML to ${target_pc24:06X}, outside "
+                                    f"the ROM -> interpreter */"))
+                            elif (target_pc24 is not None
                                     and ((target_pc24 >> 16) & 0xFF) != bank):
                                 jml_m = getattr(insn, 'm_flag', key.m) & 1
                                 jml_x = getattr(insn, 'x_flag', key.x) & 1
-                                from v2.codegen import (
-                                    register_call_demand,
-                                    _is_invalid_lorom_call_target,
-                                    get_name_for_pc,
-                                    has_exact_variant)
-                                if (_is_invalid_lorom_call_target(target_pc24)
-                                        and get_name_for_pc(target_pc24)
-                                        is None):
-                                    # Cross-bank JML to a non-code address
-                                    # (beyond ROM extent or < $8000 RAM):
-                                    # the decoder followed a garbage operand
-                                    # past an RTS — data decoded as code.
-                                    # Don't auto-promote a function at a
-                                    # non-code target; emit a no-op return,
-                                    # mirroring _emit_call's skip for this
-                                    # exact class. (Would crash on real HW
-                                    # too — never reached in correct play.)
-                                    lines.append(
-                                        f"return RECOMP_RETURN_NORMAL; "
-                                        f"/* cross-bank JML to "
-                                        f"${target_pc24:06X} skipped — not a "
-                                        f"valid LoROM code address (decoder "
-                                        f"followed garbage operand past an "
-                                        f"RTS) */")
+                                register_call_demand(target_pc24,
+                                                     jml_m, jml_x)
+                                exact_aot = has_exact_variant(
+                                    target_pc24, jml_m, jml_x)
+                                sib_suffix = _variant_suffix(jml_m, jml_x)
+                                tgt_bank = (target_pc24 >> 16) & 0xFF
+                                tgt16 = target_pc24 & 0xFFFF
+                                synth_name = (
+                                    f"bank_{tgt_bank:02X}_{tgt16:04X}"
+                                )
+                                lines.append(
+                                    f"cpu->PB = 0x{tgt_bank:02X}; /* JML "
+                                    f"into bank ${tgt_bank:02X} */"
+                                )
+                                if exact_aot:
+                                    lines.append(_tail_call_stmt(
+                                        f"{synth_name}{sib_suffix}(cpu)",
+                                        f"/* tail-call cross-bank into "
+                                        f"{synth_name}{sib_suffix} at "
+                                        f"${target_pc24:06X} "
+                                        f"(auto-promoted via Call "
+                                        f"demand) */",
+                                        nlr_info,
+                                    ))
                                 else:
-                                    register_call_demand(target_pc24,
-                                                         jml_m, jml_x)
-                                    exact_aot = has_exact_variant(
-                                        target_pc24, jml_m, jml_x)
-                                    sib_suffix = _variant_suffix(jml_m, jml_x)
-                                    tgt_bank = (target_pc24 >> 16) & 0xFF
-                                    tgt16 = target_pc24 & 0xFFFF
-                                    synth_name = (
-                                        f"bank_{tgt_bank:02X}_{tgt16:04X}"
-                                    )
-                                    lines.append(
-                                        f"cpu->PB = 0x{tgt_bank:02X}; /* JML "
-                                        f"into bank ${tgt_bank:02X} */"
-                                    )
-                                    if exact_aot:
-                                        lines.append(_tail_call_stmt(
-                                            f"{synth_name}{sib_suffix}(cpu)",
-                                            f"/* tail-call cross-bank into "
-                                            f"{synth_name}{sib_suffix} at "
-                                            f"${target_pc24:06X} "
-                                            f"(auto-promoted via Call "
-                                            f"demand) */",
-                                            nlr_info,
-                                        ))
-                                    else:
-                                        lines.append(_lle_tail_stmt(
-                                            target_pc24, insn.addr,
-                                            f"/* cross-bank JML missing exact "
-                                            f"M{jml_m}X{jml_x} body -> "
-                                            f"authoritative LLE */"))
+                                    lines.append(_lle_tail_stmt(
+                                        target_pc24, insn.addr,
+                                        f"/* cross-bank JML missing exact "
+                                        f"M{jml_m}X{jml_x} body -> "
+                                        f"authoritative LLE */"))
                             else:
                                 # Account the hit, then abandon balanced —
                                 # the bare `return ..._goto_trap(...)` this
@@ -2238,6 +2239,22 @@ def emit_function(rom: bytes, bank: int, start: int,
             succs = block.successors
             blk_pc24 = (bank << 16) | (key.pc & 0xFFFF)
             if len(succs) == 1:
+                if pairs and pairs[-1][0].mnem == 'PLP':
+                    # The successor was decoded for the M/X the PHP history
+                    # predicts. A PLP can restore another P: a task switcher
+                    # moves S to the next task's stack first (Demon's Crest
+                    # $80:8295 TCS, PLB, PLP). Going on in this body would then
+                    # run instructions of the wrong length, so continue at the
+                    # next instruction in the live widths instead.
+                    nxt = succs[0]
+                    nxt_pc24 = ((bank & 0xFF) << 16) | (nxt.pc & 0xFFFF)
+                    lines.append(f"if ((cpu->m_flag & 1) != {nxt.m & 1} || "
+                                 f"(cpu->x_flag & 1) != {nxt.x & 1}) {{")
+                    lines.append(
+                        f"  return interp_tier_dispatch_tail(cpu, "
+                        f"{_transfer_target_expr(nxt_pc24, False)}, "
+                        f"0x{nxt_pc24:06X}u, _entry_s, _hrv); /* PLP restored other widths */")
+                    lines.append("}")
                 lines.append(_goto_or_return(succs[0], source_pc24=blk_pc24)
                              + " /* implicit fall-through */")
             elif (len(succs) > 1 and pairs

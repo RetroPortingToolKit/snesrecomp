@@ -174,6 +174,45 @@ static int emu_advance(lua_State *L) {
 static int client_pause(lua_State *L) { (void)L; paused = 1; steps = 0; return 0; }
 static int client_unpause(lua_State *L) { (void)L; paused = 0; steps = 0; return 0; }
 static int client_paused(lua_State *L) { lua_pushboolean(L, paused); return 1; }
+/* Host actions: recorded here, applied by the host at its next frame boundary
+ * (lua_bridge_take_host_request), never in the middle of a guest frame. */
+static int host_request, host_slot;
+static char host_path[1024];
+static int request_host(lua_State *L, int kind) {
+    if (host_request) return luaL_error(L, "a host request is already pending; advance a frame first");
+    if (kind == LUA_HOST_SAVE_SLOT || kind == LUA_HOST_LOAD_SLOT) {
+        lua_Integer slot = luaL_checkinteger(L, 1);
+        if (slot < 0 || slot > 15) return luaL_error(L, "save-state slot must be 0..15");
+        host_slot = (int)slot;
+    } else if (kind == LUA_HOST_SAVE_PATH || kind == LUA_HOST_LOAD_PATH) {
+        size_t n; const char *path = luaL_checklstring(L, 1, &n);
+        if (!n || n >= sizeof(host_path) || strlen(path) != n) return luaL_error(L, "invalid save-state path");
+        memcpy(host_path, path, n + 1);
+    }
+    host_request = kind;
+    return 0;
+}
+static int state_save(lua_State *L) { return request_host(L, LUA_HOST_SAVE_PATH); }
+static int state_load(lua_State *L) { return request_host(L, LUA_HOST_LOAD_PATH); }
+static int state_saveslot(lua_State *L) { return request_host(L, LUA_HOST_SAVE_SLOT); }
+static int state_loadslot(lua_State *L) { return request_host(L, LUA_HOST_LOAD_SLOT); }
+static int client_reboot(lua_State *L) { return request_host(L, LUA_HOST_RESET); }
+static int client_exit(lua_State *L) { return request_host(L, LUA_HOST_EXIT); }
+int lua_bridge_take_host_request(int *slot, char *path, size_t capacity) {
+    int kind = host_request;
+    if (!vm || !kind) return LUA_HOST_NONE;
+    /* Quit only once the reply to the request has left, or the client sees
+     * a dropped connection instead of an answer. */
+    if (kind == LUA_HOST_EXIT && peer != BAD_SOCKET && tx_sent < tx_len) return LUA_HOST_NONE;
+    host_request = 0;
+    if (slot) *slot = host_slot;
+    if (path && capacity) snprintf(path, capacity, "%s", host_path);
+    return kind;
+}
+void lua_bridge_host_request_failed(const char *message) {
+    fprintf(stderr, "[lua] %s\n", message);
+    snprintf(last_error, sizeof(last_error), "%s", message);
+}
 static int console_log(lua_State *L) {
     for (int i = 1; i <= lua_gettop(L); ++i) {
         size_t n; const char *s = luaL_tolstring(L, i, &n);
@@ -305,7 +344,13 @@ static int create_vm(void) {
     function(vm, "frameadvance", emu_advance, 0); lua_setglobal(vm, "emu");
     lua_newtable(vm);
     function(vm, "pause", client_pause, 0); function(vm, "unpause", client_unpause, 0);
-    function(vm, "ispaused", client_paused, 0); lua_setglobal(vm, "client");
+    function(vm, "ispaused", client_paused, 0);
+    function(vm, "reboot_core", client_reboot, 0); function(vm, "exit", client_exit, 0);
+    lua_setglobal(vm, "client");
+    lua_newtable(vm);
+    function(vm, "save", state_save, 0); function(vm, "load", state_load, 0);
+    function(vm, "saveslot", state_saveslot, 0); function(vm, "loadslot", state_loadslot, 0);
+    lua_setglobal(vm, "savestate");
     lua_newtable(vm); function(vm, "log", console_log, 0); lua_setglobal(vm, "console");
     lua_pushcfunction(vm, console_log); lua_setglobal(vm, "print");
     lua_newtable(vm); function(vm, "set", joy_set, 0); function(vm, "get", joy_get, 0); lua_setglobal(vm, "joypad");
@@ -411,7 +456,7 @@ static void process(char *line) {
         stop_script();
         for (int i = 0; i < CALLBACK_CAP; ++i) remove_callback(i);
         lua_close(vm); vm = NULL;
-        input_mask = input_values = current_inputs = 0; selected_bus = 0; steps = 0;
+        input_mask = input_values = current_inputs = 0; selected_bus = 0; steps = 0; host_request = 0;
         if (create_vm()) { lua_bridge_shutdown(); return; }
     } else if (strcmp(line, "status") && strcmp(line, "ping")) {
         ok = 0; snprintf(last_error, sizeof(last_error), "commands: eval HEX, run HEX, status, pause, resume, step N, stop, reset");
@@ -455,10 +500,19 @@ int lua_bridge_init(uint8_t *wram, uint32_t size, uint8_t *cart, uint32_t cart_s
     paused = start_paused && !strcmp(start_paused, "1");
     return 0;
 }
+/* The current client has closed its connection and left nothing unread. */
+static int peer_gone(void) {
+    char c;
+    int n = recv(peer, &c, 1, MSG_PEEK);
+    return n == 0 || (n < 0 && !would_block());
+}
 void lua_bridge_poll(void) {
     if (!vm || listener == BAD_SOCKET) return;
     Socket incoming = accept(listener, NULL, NULL);
     if (incoming != BAD_SOCKET) {
+        /* A script that connects once per command can be back before the poll
+         * that would have noticed it leave; only a live client keeps the seat. */
+        if (peer != BAD_SOCKET && peer_gone()) disconnect();
         if (peer != BAD_SOCKET || nonblocking(incoming)) close_socket(incoming);
         else { peer = incoming; rx_len = tx_len = tx_sent = 0; }
     }
@@ -518,7 +572,7 @@ void lua_bridge_shutdown(void) {
     if (vm) lua_close(vm);
     vm = script = NULL; script_ref = LUA_NOREF;
     memset(callbacks, 0, sizeof(callbacks));
-    input_mask = input_values = current_inputs = 0; paused = steps = 0;
+    input_mask = input_values = current_inputs = 0; paused = steps = 0; host_request = 0;
     selected_bus = 0; frame = next_id = 0; last_error[0] = output[0] = 0;
 #ifdef _WIN32
     WSACleanup();

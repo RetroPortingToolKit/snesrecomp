@@ -71,6 +71,10 @@ void snes_savestate_menu_poll_nav(uint32_t inputs, uint32_t ticks_ms);
 /* Keyboard navigation while open. key is an SDL keycode; repeat is nonzero
  * for auto-repeat events, which are ignored. */
 void snes_savestate_menu_handle_key(int key, int repeat);
+/* The footer's keys (arrows, X load, S save) for a key press the input word
+ * does not carry: player 1 plays on a pad, or bound its buttons elsewhere.
+ * Never call it for a key that is one of player 1's buttons. */
+void snes_savestate_menu_handle_nav_key(int key, int repeat);
 
 void snes_savestate_menu_close(void);
 

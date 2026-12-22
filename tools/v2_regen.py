@@ -99,6 +99,10 @@ _STUB_MARKERS = (
     'COP: software interrupt',               # wrong-width decode or unsupported interrupt opcode
 )
 
+# Real output, but in a variant with a clean sibling it means a wrong-width
+# decode: a same-bank jump that leaves the ROM (emit_function).
+_DIRTY_MARKERS = _STUB_MARKERS + ('/* jump to $',)
+
 
 def _lint_stubs(out_dir: pathlib.Path) -> list[tuple[str, int, str, str]]:
     """Scan the .c files THIS regen writes for stub markers.
@@ -173,7 +177,7 @@ def _scan_dirty_variants(results, parsed) -> tuple:
                 continue
             if cur is None:
                 continue
-            for mk in _STUB_MARKERS:
+            for mk in _DIRTY_MARKERS:
                 if mk in line:
                     dirty.add(cur)
                     break
@@ -2728,8 +2732,9 @@ def main() -> int:
     rejected = cumulative_rejected_calls | take_rejected_call_targets()
     if rejected:
         print()
-        print(f"Rejected JSR/JSL targets (out-of-LoROM, decoder followed "
-              f"garbage operands) — {len(rejected)} unique addresses:")
+        print(f"JSR/JSL targets outside the ROM, run by the interpreter "
+              f"(code in RAM, or operands decoded from data) — "
+              f"{len(rejected)} unique addresses:")
         for addr in sorted(rejected):
             print(f"  ${addr:06X}")
 
