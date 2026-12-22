@@ -245,6 +245,34 @@ renders as their oracle, including both extremes and physical HUD placement.
 Ordinary 9-bit OBJ coordinates still require title-owned positioning/hints;
 larger background buffers alone do not establish ultra-wide sprite coverage.
 
+### P2f. Check the margin source against what is on screen, every frame
+
+Inside the native 256 pixels VRAM holds the right answer, so a resolver can be
+tested on every frame it is used. Two ports wrote this proof by hand, on 40
+sampled cells; `WsGuard` (`snes/ws_guard.h`) is the shared one, on every whole
+visible cell. Wrap the port's `WsShadowWorldProvider` in `WsGuardCheck` and
+register `WsGuardProvide` in its place:
+
+- When the source reads the wrong room, base or scroll, the check returns false
+  on that same frame: keep that layer clamped instead of showing another room.
+- Tiles the game writes straight into VRAM (an opened door, a lowered bridge)
+  are remembered by world cell and served in the margins once they have been on
+  screen, until the map's own answer for the cell changes.
+- With `WsGuardConfig.offscreen_writes` on, so are tiles the game draws while
+  their place is still in the margins: a bridge that extends before the player
+  reaches it. On a map 512 pixels wide or more, a margin cell that held the
+  map's own tile and then changes in place was drawn over; a streamer writing
+  the next column there is told apart, because that tile is the map's own one
+  map width away. Off by default: proved by the unit test, not yet in a game.
+
+Measured on Breath of Fire at 16:9: 69 saves, a 510-frame walk each, 6.0 million
+side tiles compared with what the game itself drew in the same place. With the
+port's own patch reader removed, wrong tiles at places the player had already
+seen fell from 10,754 to 218 (656 with the port's reader and no guard; the rest
+is animation a step out of phase). Tiles at places not seen yet stayed at 6,201:
+the guard cannot know a bridge the player has never seen, so a port still needs
+the game's own patch data for those. Cost: about 0.1 ms a layer per drawn frame.
+
 ### P3. Periodic layers fold; world-anchored layers use history
 
 **Defect:** treating a horizontally periodic layer (sky, repeating city glow) as
