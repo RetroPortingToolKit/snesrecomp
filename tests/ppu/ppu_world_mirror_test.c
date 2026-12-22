@@ -394,6 +394,29 @@ static void render_world_repeat(Ppu *ppu, uint32_t *out, int layer,
     ppu->hScroll[layer]=(uint16_t)scroll;ppu_runLine(ppu,kLine);
 }
 
+/* Which way a mirrored margin moves when the camera does. The world band
+ * reflects about a place on the map, so its margins move with the picture; the
+ * viewport mirror reflects about the screen edge, so its margins move against
+ * it (and suits only a layer that does not scroll). */
+static void check_mirror_motion(Ppu *ppu) {
+    enum { kStep = 4 };
+    uint32_t before[kWide], after[kWide];
+    int world_bad = 0, fold_with = 0, fold_against = 0;
+    render_wide(ppu, before, 192 - kStep, true, false, false);
+    render_wide(ppu, after, 192, true, false, false);
+    for (int i = 0; i < kWide - kStep; i++)
+        world_bad += after[i] != before[i + kStep];
+    render_wide(ppu, before, 192 - kStep, false, false, true);
+    render_wide(ppu, after, 192, false, false, true);
+    for (int i = kExtra + kPpuXPixels + kStep; i < kWide - kStep; i++) {
+        fold_with += after[i] == before[i + kStep];
+        fold_against += after[i] == before[i - kStep];
+    }
+    check(world_bad == 0, "world mirror: margins move with the picture");
+    check(fold_against == kExtra - 2 * kStep && fold_with < fold_against,
+          "viewport mirror: margins move against the picture");
+}
+
 static void check_world_repeat(Ppu *ppu) {
     enum { extra=214,width=256+extra*2 };
     uint32_t raw[width],repeated[width],slot1[width];
@@ -517,6 +540,7 @@ int main(void) {
     }
 
     check_world_clip(ppu);
+    check_mirror_motion(ppu);
     check_world_repeat(ppu);
     ppu_free(ppu);
     printf("ppu_world_mirror_test: %s\n", failures ? "FAIL" : "PASS");
