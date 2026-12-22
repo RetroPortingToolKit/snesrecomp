@@ -94,6 +94,13 @@ other per-line policy (clamp band, layer mask, mirror/repeat/stretch, BG3
 widen) therefore wins over this one, so a status band is excluded simply by
 clamping it.
 
+**Which way the margins move.** A world band's margins move with the picture. The
+viewport mirror (`PpuSetWidescreenLayerMirror`) turns the picture round at the
+screen edge, so its margins move against it: use that one only for a layer that
+does not scroll. Correcting its direction in screen space instead tears a seam at
+the edge that grows with the scroll. A layer that really scrolls round its own
+map needs no band at all, since the map's wrap is already right.
+
 **Case:** GWED (`GundamWingEndlessDuelSNESRecomp`). BG1 is a 64x64 map authored
 only in map px [64,448); the camera X clamp is [64,192], so the native 256 view
 spans exactly [64,448) at the walls and the 43px margins are the only thing
