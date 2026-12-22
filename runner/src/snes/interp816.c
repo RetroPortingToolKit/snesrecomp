@@ -550,19 +550,18 @@ static void interp816_writeWord(Interp816* cpu, uint32_t adrl, uint32_t adrh, ui
 }
 
 static void interp816_doInterrupt(Interp816* cpu, bool irq) {
-  interp816_pushByte(cpu, cpu->k);
+  /* As COP and BRK: emulation mode stacks no program bank and has its own
+   * vectors. A hardware interrupt also stacks P with B (bit 4) clear there,
+   * which is how a handler sharing $FFFE tells it from BRK. */
+  if(!cpu->e) interp816_pushByte(cpu, cpu->k);
   interp816_pushWord(cpu, cpu->pc);
-  interp816_pushByte(cpu, interp816_getFlags(cpu));
-  cpu->cyclesUsed++; // native mode: 1 extra cycle
+  interp816_pushByte(cpu, interp816_getFlags(cpu) & (cpu->e ? 0xef : 0xff));
+  if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle
   cpu->i = true;
   cpu->d = false;
   cpu->k = 0;
-  if(irq) {
-    cpu->pc = interp816_readWord(cpu, 0xffee, 0xffef);
-  } else {
-    // nmi
-    cpu->pc = interp816_readWord(cpu, 0xffea, 0xffeb);
-  }
+  const uint32_t vector = cpu->e ? (irq ? 0xfffe : 0xfffa) : (irq ? 0xffee : 0xffea);
+  cpu->pc = interp816_readWord(cpu, vector, vector + 1);
 }
 
 // addressing modes

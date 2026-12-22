@@ -255,6 +255,28 @@ int main(void) {
     CHECK(cycles==(native?7:6),"RTI cycles=%d exp %d",cycles,native?7:6);
   }
 
+  /* A hardware NMI or IRQ (the SA-1 takes both here) follows the mode as well, and in emulation mode stacks P with B
+   * clear. RTI then returns to the interrupted instruction with S where it was. */
+  for(unsigned kind=0;kind<4;++kind) {
+    const bool native=kind&1,irq=kind&2;
+    uint8_t code[]={0xEA};
+    Interp816 *p=prep(code,sizeof code);
+    p->e=!native;p->sp=0x01ff;p->i=false;
+    MEM[0xfffa]=0x00;MEM[0xfffb]=0x91;MEM[0xfffe]=0x00;MEM[0xffff]=0x92;
+    MEM[0xffea]=0x00;MEM[0xffeb]=0x93;MEM[0xffee]=0x00;MEM[0xffef]=0x94;
+    MEM[0x9100]=MEM[0x9200]=MEM[0x9300]=MEM[0x9400]=0x40;
+    if(irq) p->irqWanted=true; else p->nmiWanted=true;
+    int cycles=interp816_runOpcode(p);
+    const uint16_t want=(uint16_t)((native?0x9300:0x9100)+(irq?0x100:0));
+    printf("%s, %s mode\n",irq?"IRQ":"NMI",native?"native":"emulation");
+    CHECK(p->pc==want,"pc=%04X exp %04X",p->pc,want);
+    CHECK(p->sp==(native?0x01fb:0x01fc),"sp=%04X exp %04X",p->sp,native?0x01fb:0x01fc);
+    CHECK(cycles==(native?8:7),"cycles=%d exp %d",cycles,native?8:7);
+    if(!native) CHECK(!(MEM[0x01fd]&0x10),"stacked P=%02X exp B clear",MEM[0x01fd]);
+    interp816_runOpcode(p);
+    CHECK(p->pc==0x8000 && p->k==0 && p->sp==0x01ff,"RTI: pc=%04X k=%02X sp=%04X exp 8000 00 01FF",p->pc,p->k,p->sp);
+  }
+
   printf("\n==== interp816 Phase-0: %d/%d checks passed ====\n", g_check - g_fail, g_check);
   if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
   printf("RESULT: PASS\n");
