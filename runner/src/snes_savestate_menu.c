@@ -382,7 +382,7 @@ static void set_status(const char *fmt, int slot)
 static void set_local_status(const char *fmt, const char *quick)
 {
     if (s_selected != SNES_SAVESTATE_QUICK_SLOT) {
-        set_status(fmt, s_selected);
+        set_status(fmt, s_selected + 1);
         return;
     }
     snprintf(s_status, sizeof(s_status), "%s", quick);
@@ -440,14 +440,14 @@ static void menu_submit(int save)
         /* Every peer saves or loads in step; netplay reports the result. */
         if (!snes_netplay_is_host() || !snes_netplay_menu_ready()) return;
         if (!save && !slot_exists(s_selected)) {
-            set_status("SLOT %02d IS EMPTY", s_selected);
+            set_status("SLOT %02d IS EMPTY", s_selected + 1);
             return;
         }
         if (save ? snes_netplay_menu_save(s_selected) : snes_netplay_menu_load(s_selected))
             set_status(save ? "SAVING SLOT %02d ON EVERY PEER" : "LOADING SLOT %02d ON EVERY PEER",
-                       s_selected);
+                       s_selected + 1);
         else
-            set_status("BUSY - TRY AGAIN: SLOT %02d", s_selected);
+            set_status("BUSY - TRY AGAIN: SLOT %02d", s_selected + 1);
         return;
     }
     RtlEnsureSaveDir();
@@ -557,7 +557,7 @@ void snes_savestate_menu_netplay_cursor(int slot)
 void snes_savestate_menu_netplay_status(const char *fmt, int slot)
 {
     s_thumbs_scanned = 0; /* a slot file or its thumbnail may have changed */
-    set_status(fmt, slot);
+    set_status(fmt, slot + 1); /* shown as the row labels: SLOT 01 is index 0 */
 }
 
 int snes_savestate_menu_netplay_write_slot(int slot)

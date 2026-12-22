@@ -16,6 +16,7 @@
  */
 
 #include "snes_osd.h"
+#include "save_state_slots.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -291,21 +292,27 @@ void snes_osd_push(const char *msg, int duration_ms) {
     s_img_dirty = 1;
 }
 
+/* Toasts number slots as the save-state menu does: SLOT 01 is index 0. */
+static void slot_toast(char *buf, size_t cap, int slot, const char *verb) {
+    if (slot == SNES_SAVESTATE_QUICK_SLOT) snprintf(buf, cap, "Quick slot %s", verb);
+    else snprintf(buf, cap, "Slot %02d %s", slot + 1, verb);
+}
+
 void snes_osd_push_slot_saved(int slot) {
     char buf[OSD_MAX_CHARS];
-    snprintf(buf, sizeof(buf), "Slot %d saved", slot);
+    slot_toast(buf, sizeof(buf), slot, "saved");
     snes_osd_push(buf, 0);
 }
 
 void snes_osd_push_slot_loaded(int slot) {
     char buf[OSD_MAX_CHARS];
-    snprintf(buf, sizeof(buf), "Slot %d loaded", slot);
+    slot_toast(buf, sizeof(buf), slot, "loaded");
     snes_osd_push(buf, 0);
 }
 
 void snes_osd_push_slot_empty(int slot) {
     char buf[OSD_MAX_CHARS];
-    snprintf(buf, sizeof(buf), "Slot %d empty", slot);
+    slot_toast(buf, sizeof(buf), slot, "empty");
     snes_osd_push(buf, 0);
 }
 
