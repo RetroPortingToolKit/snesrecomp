@@ -75,6 +75,12 @@ It falls back before charging the current instruction for:
 - Effective addresses in system-bank MMIO windows, unusual stack windows,
   and word accesses crossing a bank boundary.
 
+A `PLP` also leaves the body, after it has run, when it restores other M/X
+widths than the code after it was compiled for. A task switcher does this: it
+moves S to another task's stack and pulls that task's P. Execution continues at
+the next instruction in the live widths
+([test](../tests/v2/test_plp_width_check.py)).
+
 The optional cached-pointer recipe supports load/store and accumulator ALU
 operations through `(dp)`, `(dp,X)`, `(dp),Y`, `[dp]`, `[dp],Y` and `(sr,S),Y`.
 It first requires the entire pointer in plain low WRAM and previews that host

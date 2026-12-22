@@ -2224,6 +2224,22 @@ def emit_function(rom: bytes, bank: int, start: int,
             succs = block.successors
             blk_pc24 = (bank << 16) | (key.pc & 0xFFFF)
             if len(succs) == 1:
+                if pairs and pairs[-1][0].mnem == 'PLP':
+                    # The successor was decoded for the M/X the PHP history
+                    # predicts. A PLP can restore another P: a task switcher
+                    # moves S to the next task's stack first (Demon's Crest
+                    # $80:8295 TCS, PLB, PLP). Going on in this body would then
+                    # run instructions of the wrong length, so continue at the
+                    # next instruction in the live widths instead.
+                    nxt = succs[0]
+                    nxt_pc24 = ((bank & 0xFF) << 16) | (nxt.pc & 0xFFFF)
+                    lines.append(f"if ((cpu->m_flag & 1) != {nxt.m & 1} || "
+                                 f"(cpu->x_flag & 1) != {nxt.x & 1}) {{")
+                    lines.append(
+                        f"  return interp_tier_dispatch_tail(cpu, "
+                        f"{_transfer_target_expr(nxt_pc24, False)}, "
+                        f"0x{nxt_pc24:06X}u, _entry_s, _hrv); /* PLP restored other widths */")
+                    lines.append("}")
                 lines.append(_goto_or_return(succs[0], source_pc24=blk_pc24)
                              + " /* implicit fall-through */")
             elif (len(succs) > 1 and pairs
