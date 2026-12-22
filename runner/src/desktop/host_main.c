@@ -2411,6 +2411,13 @@ static bool KeyIsPadControl(int key) {
   return keybinds_read_player_runner(keys, 1) != 0;
 }
 
+/* A key press for the save-state panel. The panel is the only way to most
+ * slots, so its keys work whoever plays with the keyboard. */
+static void SavestateMenuKeyDown(int key, int repeat) {
+  if (!KeyIsPadControl(key)) snes_savestate_menu_handle_nav_key(key, repeat);
+  snes_savestate_menu_handle_key(key, repeat);
+}
+
 /* Controller gestures, from config.ini [Controller]: RewindGesture (default
  * Select+R3) and, for a host that offers the in-game launcher,
  * LauncherGesture (default Select+L3); "none" disables either. Pad buttons
@@ -3010,7 +3017,7 @@ static void RunSavestateMenuLoop(bool *running) {
      * game's own hotkeys must not fire while a panel owns the screen (F1
      * would load a state behind the browser that is asking which state to
      * load). */
-    PumpOverlayEvents(running, &snes_savestate_menu_handle_key);
+    PumpOverlayEvents(running, &SavestateMenuKeyDown);
     if (!*running)
       snes_savestate_menu_close();
     OverlaySelftestPadTick(frames);
@@ -3893,8 +3900,8 @@ static void netplay_poll_events(void *ctx, int *want_soft_exit) {
       g_netplay_from_lobby = 0; /* Closing the window exits the application. */
     }
     if (event.type == SDL_KEYDOWN && snes_savestate_menu_is_open()) {
-      snes_savestate_menu_handle_key(SNESRECOMP_SDL_EVENT_KEY(event),
-                                    SNESRECOMP_SDL_EVENT_REPEAT(event));
+      SavestateMenuKeyDown(SNESRECOMP_SDL_EVENT_KEY(event),
+                           SNESRECOMP_SDL_EVENT_REPEAT(event));
     } else if (event.type == SDL_KEYDOWN &&
                SNESRECOMP_SDL_EVENT_KEY(event) == SDLK_ESCAPE)
       *want_soft_exit = 1;
@@ -4808,9 +4815,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
   }
   if (game->editable_state_menu_controller) ConfigEnableStateMenuPadBinding();
-  if (game->state_menu_hotkeys) ConfigUseStateMenuDefaults();
   ConfigUsePresentationDebugDefaults();
   if (game->in_game_launcher) ConfigUseInGameLauncherDefaults();
+  ConfigSetOldRewindKey(game->old_rewind_key);
   /* Before parsing: default [GamepadMap] rows exist for each routed seat. */
   ConfigSetPadSeats(HostConfiguredSeats());
   ParseConfigFile(config_file);
@@ -4901,6 +4908,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
      * is the current one and the file is made to agree, once. */
     host_report_breadcrumb("config: VolumeUp/VolumeDown moved from Shift+= / Shift+- "
                            "to Keypad + / Keypad - (rewriting config.ini)");
+    WriteConfigFile(config_file);
+  }
+  if (ConfigStateKeysMigrated()) {
+    host_report_breadcrumb("config: save-state panel and rewind keys moved to F7 and F8 "
+                           "(rewriting config.ini)");
     WriteConfigFile(config_file);
   }
   if (ConfigDeadzoneMigrated()) {
@@ -5789,8 +5801,8 @@ error_reading:;
 #endif
 #if defined(SNES_HAS_LOBBY_CLIENT)
         if (g_netplay_session && snes_savestate_menu_is_open()) {
-          snes_savestate_menu_handle_key(SNESRECOMP_SDL_EVENT_KEY(event),
-                                        SNESRECOMP_SDL_EVENT_REPEAT(event));
+          SavestateMenuKeyDown(SNESRECOMP_SDL_EVENT_KEY(event),
+                               SNESRECOMP_SDL_EVENT_REPEAT(event));
           HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), true);
           break;
         }
@@ -7115,13 +7127,16 @@ static const char kDefaultConfigIniContent[] =
   "VolumeDown = Keypad -\n"
   "DisplayPerf = f\n"
   "ToggleRenderer = r\n"
-  "SaveStateMenu = F11\n"
-  "Rewind = F12\n"
+  "# The save-state panel holds every slot. F1-F4 and Shift+F1-F4 are\n"
+  "# shortcuts to load and save its first four; no other slot has a key.\n"
+  "KeyMapVersion = 2\n"
+  "SaveStateMenu = F7\n"
+  "Rewind = F8\n"
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   "Screenshot = PrintScreen\n"
 #endif
-  "Load =      F1,     F2,     F3,     F4,     F5,     F6,     F7,     F8,     F9,     F10\n"
-  "Save = Shift+F1,Shift+F2,Shift+F3,Shift+F4,Shift+F5,Shift+F6,Shift+F7,Shift+F8,Shift+F9,Shift+F10\n"
+  "Load =      F1,     F2,     F3,     F4\n"
+  "Save = Shift+F1,Shift+F2,Shift+F3,Shift+F4\n"
   "\n"
   "[GamepadMap]\n"
   "# Enable each player's gamepad slot. SDL_GameController-compatible\n"
@@ -7138,9 +7153,8 @@ static const char kDefaultConfigIniContent[] =
 
 static const char *DefaultConfigIni(void) {
   if (g_game->default_config_ini) return g_game->default_config_ini;
-  if (!g_game->state_menu_hotkeys && !g_game->native_widescreen)
+  if (!g_game->native_widescreen)
     return kDefaultConfigIniContent;
-  static char menu_config[sizeof(kDefaultConfigIniContent) + 192];
   static char ws_buf[sizeof(kDefaultConfigIniContent) + 64];
   const char *src = kDefaultConfigIniContent;
   if (g_game->native_widescreen) {
@@ -7151,18 +7165,6 @@ static const char *DefaultConfigIni(void) {
                (int)split, src, src + split);
       src = ws_buf;
     }
-  }
-  if (g_game->state_menu_hotkeys) {
-    const char *keys = strstr(src, "SaveStateMenu = F11\n");
-    const char *after_load = strchr(strstr(keys, "Load ="), '\n') + 1;
-    snprintf(menu_config, sizeof(menu_config), "%.*s%s%s",
-        (int)(keys - src), src,
-        "SaveStateMenu = F7\nRewind = F8\n"
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-        "Screenshot = PrintScreen\n"
-#endif
-        "Load = F1,F2,F3,F4,F5,F6,F11,F12,F9,F10\n", after_load);
-    return menu_config;
   }
   return src;
 }

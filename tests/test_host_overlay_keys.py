@@ -99,6 +99,9 @@ static void HandleCommand(uint32 j, bool pressed) {
 }
 static void HandleInput(int key, int mod, bool pressed) { HandleCommand(FindCmdForSdlKey(key, mod), pressed); }
 static void snes_savestate_menu_handle_key(int key, int repeat) { (void)key; (void)repeat; ++browser_keys; }
+static int browser_nav;
+static void snes_savestate_menu_handle_nav_key(int key, int repeat) { (void)key; (void)repeat; ++browser_nav; }
+static void SavestateMenuKeyDown(int key, int repeat);
 static void snes_rewind_step(int dir) { rewind_steps += dir; }
 static bool rewind_open;
 static int commits, closes;
@@ -117,7 +120,7 @@ static void pump(void (*key_down)(int, int)) {
 }
 
 int main(void) {
-  void (*panels[2])(int, int) = { snes_savestate_menu_handle_key, RewindKeyDown };
+  void (*panels[2])(int, int) = { SavestateMenuKeyDown, RewindKeyDown };
   for (int p = 0; p < 2; ++p) {
     /* The key labelled Y is the game's B: it reaches both panels. */
     keyboard[SC_LABEL_Y] = 1; push_key(SDL_KEYDOWN, 'y');
@@ -153,6 +156,15 @@ int main(void) {
   left_bound = true; g_config.player_src[0] = 0;
   RewindKeyDown(SDLK_LEFT, 0);
   assert(rewind_steps == -2);
+  /* The save-state panel: a key that is one of player 1's buttons moves it
+   * through the pad word only; any other, or any key while player 1 plays on
+   * a pad, works directly. */
+  g_config.player_src[0] = 1; browser_nav = browser_keys = 0;
+  SavestateMenuKeyDown('y', 0);
+  assert(browser_nav == 0 && browser_keys == 1);
+  g_config.player_src[0] = 2;
+  SavestateMenuKeyDown('y', 0);
+  assert(browser_nav == 1 && browser_keys == 2);
   puts("ok");
   return 0;
 }
@@ -196,7 +208,7 @@ static void OverlaySelftestPadTick(unsigned pump) {
 
 LOOP_MAIN = r'''
 int main(void) {
-  (void)push_key; (void)snes_savestate_menu_handle_key;   /* used by the other test */
+  (void)push_key; (void)SavestateMenuKeyDown;   /* used by the other test */
   /* The game's B is held (a dash) when the rewind hotkey opens the strip;
    * the main loop's poll has it in the word already. */
   keyboard[SC_LABEL_Y] = 1;
@@ -241,12 +253,12 @@ def _functions(*names):
 def test_overlay_keys_follow_keybinds(tmp_path):
     cc = _compiler()
     functions = _functions('PollLocalControls', 'KeyIsPadControl', 'PumpOverlayEvents',
-                           'RewindKeyDown')
+                           'RewindKeyDown', 'SavestateMenuKeyDown')
     _build_and_run(tmp_path, cc, 'overlay_keys', STUBS + functions + MAIN)
 
 
 def test_rewind_ignores_a_button_held_at_open(tmp_path):
     cc = _compiler()
     functions = _functions('PollLocalControls', 'KeyIsPadControl', 'PumpOverlayEvents',
-                           'RewindKeyDown', 'SetOverlayModal', 'RunRewindLoop')
+                           'RewindKeyDown', 'SavestateMenuKeyDown', 'SetOverlayModal', 'RunRewindLoop')
     _build_and_run(tmp_path, cc, 'rewind_held', STUBS + LOOP_STUBS + functions + LOOP_MAIN)
