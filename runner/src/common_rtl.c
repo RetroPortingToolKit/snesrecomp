@@ -1469,7 +1469,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 10u
+#define RTL_RB_RESIDUE_VERSION 11u
 
 typedef struct RtlRollbackResidue {
   uint32 magic;

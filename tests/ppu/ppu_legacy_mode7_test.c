@@ -26,7 +26,7 @@ int main(void) {
     a->setini = (uint8_t)rng_next(&random);
     a->m7sel = (uint8_t)rng_next(&random);
     a->mosaic = (uint8_t)rng_next(&random);
-    a->mosaicStartLine = rng_next(&random) % 225;
+    a->mosaicVoffset = (int8_t)(rng_next(&random) % PPU_mosaicSize(a));
     for (unsigned i = 0; i < 8; ++i) a->m7matrix[i] = (int16_t)rng_next(&random);
     /* Identity and zero transforms, map overflow and transparent texels
      * complement arbitrary signed/fractional matrices. */

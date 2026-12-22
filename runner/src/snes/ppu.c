@@ -998,12 +998,19 @@ static void PpuPrepareMosaic(Ppu *ppu) {
  * producer (live, beam replay, captured and detached) funnels through. */
 static void PpuAdvanceMosaic(Ppu *ppu, int line) {
   const int size = PPU_mosaicSize(ppu);
-  const bool enabled = (ppu->mosaic & 0x0f) != 0;
-  if (line == 1)
-    ppu->mosaicVcounter = enabled ? size + 1 : 0;
-  if (ppu->mosaicVcounter && !--ppu->mosaicVcounter)
-    ppu->mosaicVcounter = enabled ? size : 0;
-  ppu->mosaicVoffset = enabled ? size - ppu->mosaicVcounter : 0;
+  if (!(ppu->mosaic & 0x0f)) {
+    /* Enabling reloads the counter, so its value while off is never seen.
+     * Clearing it makes a copied register file (raster image, a title's own
+     * Ppu) that turns mosaic on without ppu_write start a fresh block too. */
+    ppu->mosaicVcounter = 0;
+    ppu->mosaicVoffset = 0;
+    return;
+  }
+  if (line == 1 || !ppu->mosaicVcounter)
+    ppu->mosaicVcounter = size + 1;
+  if (!--ppu->mosaicVcounter)
+    ppu->mosaicVcounter = size;
+  ppu->mosaicVoffset = size - ppu->mosaicVcounter;
 }
 
 static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {

@@ -84,6 +84,71 @@ static void draw_mos(Ppu *p, PpuPixelPrioBufs *out, int y) {
   PpuDrawBackground_4bpp_mosaic(p, out, y, 0, 0, 0xc000, 0x8000);
 }
 
+/* A register file copied per line (raster_image.h, a title's detached Ppu)
+ * carries $2106 but no ppu_write, so no reload. Turning mosaic on that way must
+ * still start a fresh block at that line, also when it was on before. */
+static unsigned check_register_copy(void) {
+  static const struct { int line; uint8_t mosaic; } steps[] = {
+      {1, 0x00}, {50, 0x71}, {90, 0x00}, {93, 0x31}, {120, 0x51}};
+  Ppu *live = ppu_init(), *copy = ppu_init();
+  unsigned failures = 0, step = 0;
+  setup(live); setup(copy);
+  for (int line = 1; line <= 224; ++line) {
+    if (step < countof(steps) && steps[step].line == line)
+      ppu_write(live, MOSAIC, steps[step++].mosaic);
+    memcpy(copy, live, PPU_SAVESTATE_REGS_SIZE);
+    PpuAdvanceMosaic(live, line);
+    PpuAdvanceMosaic(copy, line);
+    if (live->mosaicVoffset != copy->mosaicVoffset ||
+        (line == 50 && live->mosaicVoffset != 0)) {
+      if (failures++ < 8)
+        fprintf(stderr, "copy line=%d: live offset %d, copied %d\n", line,
+                live->mosaicVoffset, copy->mosaicVoffset);
+    }
+  }
+  ppu_free(live); ppu_free(copy);
+  return failures;
+}
+
+/* The compatibility renderer reads its rows from the same counter. Each block
+ * origin column must equal the unmosaicked picture of the source row. */
+static unsigned check_compatibility_renderer(int mode) {
+  static uint32_t mosaic_px[256 * 240], plain_px[256 * 240];
+  Ppu *p = ppu_init(), *plain = ppu_init();
+  VOracle o = {0, 0, 0};
+  unsigned failures = 0;
+  setup(p); setup(plain);
+  for (int i = 0; i < 2; ++i) {
+    Ppu *q = i ? plain : p;
+    q->bgmode = (uint8_t)mode; q->inidisp = 15;
+    for (int c = 0; c < 256; ++c) q->cgram[c] = (uint16_t)(c * 257 & 0x7fff);
+    for (int v = 0; mode == 7 && v < 0x4000; ++v)
+      q->vram[v] = (uint16_t)(v * 2654435761u >> 16);
+    q->m7matrix[0] = q->m7matrix[3] = 0x100;
+    q->renderPitch = 256 * 4;
+    q->renderBuffer = (uint8_t *)(i ? plain_px : mosaic_px);
+  }
+  ppu_write(p, MOSAIC, 0x71); voracle_write(&o, 0x71);
+  for (int line = 1; line <= 200; ++line) {
+    if (line == 30) { ppu_write(p, MOSAIC, 0x41); voracle_write(&o, 0x41); }
+    if (line == 77) { ppu_write(p, MOSAIC, 0xb1); voracle_write(&o, 0xb1); }
+    voracle_line(&o, line);
+    PpuAdvanceMosaic(p, line);
+    ppu_draw_whole_line_legacy(p, line);
+    const int src = line - voracle_offset(&o);
+    ppu_draw_whole_line_legacy(plain, src);
+    for (int x = 0; x < 256; x += o.size) {
+      if (mosaic_px[(line - 1) * 256 + x] == plain_px[(src - 1) * 256 + x]) continue;
+      if (failures++ < 8)
+        fprintf(stderr, "compatibility mode=%d line=%d src=%d x=%d differs\n",
+                mode, line, src, x);
+      break;
+    }
+  }
+  ppu_free(p); ppu_free(plain);
+  return failures;
+}
+
 int main(void) {
   /* (size passed to $2106, line it takes effect from). Line 1 always
    * starts with size 8, layer 0 enabled. */
@@ -156,6 +221,9 @@ int main(void) {
     }
   }
   ppu_free(p);
+  failures += check_register_copy();
+  failures += check_compatibility_renderer(1);
+  failures += check_compatibility_renderer(7);
   if (failures) {
     fprintf(stderr, "ppu_mosaic_vertical_test: %u failures across %u "
                     "cases\n", failures, cases);
