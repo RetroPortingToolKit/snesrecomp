@@ -321,6 +321,27 @@ static void test_multitap_seats_roundtrip(void) {
   ConfigSetPadSeats(2);
 }
 
+static void test_pad_state_shortcuts(void) {
+  write_file("[GamepadMap]\nSave = Back+X, Back+Y\nLoad = Back+A, Back+B\n");
+  ConfigReloadGamepadMap(kPath);
+  const uint32 back = 1u << kGamepadBtn_Back;
+  const struct { int button, cmd; } want[] = {
+    { kGamepadBtn_X, kKeys_Save }, { kGamepadBtn_Y, kKeys_Save + 1 },
+    { kGamepadBtn_A, kKeys_Load }, { kGamepadBtn_B, kKeys_Load + 1 },
+  };
+  for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+    CHECK(FindCmdForGamepadButton(want[i].button, back) == want[i].cmd,
+          "Back + button %d is not its state slot", want[i].button);
+    CHECK(ConfigSeatForControl(FindCmdForGamepadButton(want[i].button, 0)) == 0,
+          "button %d alone lost its control", want[i].button);
+    CHECK(!GamepadButtonStartsShortcut(want[i].button), "button %d is not held first",
+          want[i].button);
+  }
+  CHECK(GamepadButtonStartsShortcut(kGamepadBtn_Back), "Back starts the shortcuts");
+  CHECK(!GamepadButtonStartsShortcut(kGamepadBtn_Back + kGamepadBtn_Count),
+        "player 1's shortcuts withheld player 2's Back");
+}
+
 static void test_state_menu_binding(void) {
   const uint32_t gameplay = (1u << 4) | (1u << 10); /* Back + right shoulder */
   const uint32_t sticks = (1u << 7) | (1u << 8);
@@ -405,6 +426,7 @@ int main(void) {
   test_written_from_nothing();
   test_video_settings_roundtrip();
   test_multitap_seats_roundtrip();
+  test_pad_state_shortcuts();
   /* Last: it flips the process-wide opt-in and never flips it back. */
   test_rewind_opt_in();
   test_state_menu_binding();
