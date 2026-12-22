@@ -500,10 +500,19 @@ int lua_bridge_init(uint8_t *wram, uint32_t size, uint8_t *cart, uint32_t cart_s
     paused = start_paused && !strcmp(start_paused, "1");
     return 0;
 }
+/* The current client has closed its connection and left nothing unread. */
+static int peer_gone(void) {
+    char c;
+    int n = recv(peer, &c, 1, MSG_PEEK);
+    return n == 0 || (n < 0 && !would_block());
+}
 void lua_bridge_poll(void) {
     if (!vm || listener == BAD_SOCKET) return;
     Socket incoming = accept(listener, NULL, NULL);
     if (incoming != BAD_SOCKET) {
+        /* A script that connects once per command can be back before the poll
+         * that would have noticed it leave; only a live client keeps the seat. */
+        if (peer != BAD_SOCKET && peer_gone()) disconnect();
         if (peer != BAD_SOCKET || nonblocking(incoming)) close_socket(incoming);
         else { peer = incoming; rx_len = tx_len = tx_sent = 0; }
     }
