@@ -50,10 +50,17 @@ class Side:
         self.sock = None
 
     def connect(self, timeout=60.0):
+        # One `step 1` command advances a whole checkpoint, i.e. `--stride` GUEST
+        # frames on both sides, and it is bounded by this single recv timeout. The
+        # hardcoded 5 s killed a full-playthrough run at --stride 300 (measured
+        # 2026-12-05): ~300 guest frames of the all-LLE reference exceeds 5 s with
+        # nothing hung, so the tool reported a TimeoutError instead of a result.
+        # Env-tunable so a genuinely hung side is still bounded (default 60 s).
+        sock_timeout = float(os.environ.get("SNESRECOMP_COSIM_SOCK_TIMEOUT", "60"))
         t0 = time.time()
         while time.time() - t0 < timeout:
             try:
-                s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+                s = socket.create_connection(("127.0.0.1", self.port), timeout=sock_timeout)
                 s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.sock = s
                 self.buf = b""
