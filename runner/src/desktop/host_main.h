@@ -144,8 +144,6 @@ typedef struct SnesDesktopHostGame {
   int frame_width, frame_height;
   /* Use the runner's widened PPU field instead of a game-owned compositor. */
   int native_widescreen;
-  /* F7/F8 menus, with legacy slot 7/8 loads moved to F11/F12. */
-  int state_menu_hotkeys;
   int display_aspect_supported; /* expose the three SNES pixel-aspect choices */
   int shader_supported;        /* expose GLSL presets (OpenGL presenter) */
 
@@ -288,6 +286,9 @@ typedef struct SnesDesktopHostGame {
    * Default both stick clicks; the player can capture another chord or clear it.
    * Zero retains the established Select+R behavior for existing consumers. */
   int editable_state_menu_controller;
+  /* Rewind key this title shipped before F8 ("R"), if it was not F12. An old
+   * config.ini that names it is moved to F8. NULL: none. */
+  const char *old_rewind_key;
   /* Compose 2*frame_w physical dots per row when the completed PPU field
    * contains hi-res lines. Geometry arguments retain their logical size;
    * the presenter, capture and OSD share the resulting physical surface.

@@ -33,18 +33,17 @@ int main(int argc, char **argv) {
   check(snesrecomp_sdl_init(SDL_INIT_EVENTS), "SDL initializes");
   g_audio_mutex = SDL_CreateMutex();
   static const SnesDesktopHostGame game = {
-    .native_widescreen = 1, .state_menu_hotkeys = 1,
+    .native_widescreen = 1,
     .prepare_frame = MmxPrepareFrame, .begin_sim_frame = MmxBeginFrame,
   };
   g_game = &game;
-  ConfigUseStateMenuDefaults();
   FILE *f = fopen("config.ini", "w");
   fputs("[KeyMap]\nLoad = F1,F2,F3,F4,F5,F6,F7,F8,F9,F10\n", f); fclose(f);
   ParseConfigFile("config.ini");
   check(FindCmdForSdlKey(SDLK_F7, 0) == kKeys_SaveStateMenu &&
         FindCmdForSdlKey(SDLK_F8, 0) == kKeys_Rewind &&
-        FindCmdForSdlKey(SDLK_F11, 0) == kKeys_Load + 6 &&
-        FindCmdForSdlKey(SDLK_F12, 0) == kKeys_Load + 7, "F7/F8 and legacy config migration");
+        !FindCmdForSdlKey(SDLK_F9, 0) && !FindCmdForSdlKey(SDLK_F11, 0) &&
+        !FindCmdForSdlKey(SDLK_F12, 0), "F7/F8, and no hotkey for slots 5 and up of an old file");
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   check(FindCmdForSdlKey(SDLK_PRINTSCREEN, 0) == kKeys_Screenshot,
         "desktop capture defaults to PrintScreen without taking an F-key");
