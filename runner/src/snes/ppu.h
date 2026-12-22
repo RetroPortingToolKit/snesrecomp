@@ -1034,7 +1034,8 @@ void PpuSetWidescreenLayerStretchBand(Ppu *ppu, uint8_t layer, uint8_t y0,
 
 // On scanlines [y0,y1), anchor [0,left_end) and [right_start,256) of
 // BG(layer+1) to the expanded viewport edges while keeping the middle
-// centered. Intended for HUDs embedded in a 4bpp background layer.
+// centered. Works on 4bpp and 2bpp layers; on a BG3 line that
+// PpuSetWidescreenHudSplit already splits, the HUD split wins.
 void PpuSetWidescreenLayerAnchorBand(Ppu *ppu, uint8_t layer, uint8_t y0,
                                      uint8_t y1, uint8_t left_end,
                                      uint8_t right_start);

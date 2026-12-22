@@ -2029,7 +2029,7 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
     ws_bias[0] = (int16)ppu->extraFrameLeft;
     ws_bias[2] = (int16)-center_shift;
     ws_bias[4] = -(int16)ppu->extraFrameRight;
-  } else {
+  } else if (!PpuApplyLayerAnchorBand(ppu, layer, y, &win, ws_bias)) {
     PpuApplyMarginGap(ppu, layer, &win, ws_bias);
   }
   y += ppu->vScroll[layer];
