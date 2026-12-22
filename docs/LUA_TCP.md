@@ -139,7 +139,8 @@ in Lua or format its contents. Binary/high bytes in strings are escaped as
 4095-byte buffer, drained by each response. `status` retains the last
 asynchronous error; other commands clear it before execution.
 
-The nonblocking server binds only 127.0.0.1 and accepts one client at a time.
+The nonblocking server binds only 127.0.0.1 and accepts one client at a time;
+a client that has disconnected gives up its place to the next one at once.
 Extra clients are closed. Disconnecting leaves scripts and pause state intact
 so short-lived CLI commands compose; use `reset` to stop all automation.
 Partial reads/writes and pipelined commands are handled without blocking the

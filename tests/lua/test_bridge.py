@@ -32,6 +32,16 @@ try:
             except RuntimeError as error: assert message in str(error), error
             else: raise AssertionError(source)
         assert c.command("status")["frame"] == 0
+        # A second client is refused while this one is connected.
+        with socket.create_connection(("127.0.0.1", port), 5) as second:
+            second.settimeout(5)
+            try: assert second.recv(1) == b""
+            except ConnectionError: pass
+        assert c.command("status")["frame"] == 0
+    # One connection per command: the bridge must notice the last client left.
+    for _ in range(200):
+        with LuaClient(port=port) as c: assert c.command("status")["ok"]
+    with LuaClient(port=port) as c:
         assert values("return game.command('test.echo','hello')") == ["hello"]
         fails("game.command('bad')", "unknown test command")
         assert values("memory.write_u32_le(0x120,0x89abcdef); return memory.read_u32_be(0x120),memory.read_s8(0x120)") == ["4023233417", "-17"]
