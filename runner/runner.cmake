@@ -406,6 +406,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/ws_shadow.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/ws_picture_extend.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/ws_guard.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/ws_region.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/snes.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/snes_other.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/spc.c
