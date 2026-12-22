@@ -706,6 +706,22 @@ void snes_savestate_menu_handle_key(int key, int repeat)
     snes_netplay_menu_cursor(s_selected);
 }
 
+void snes_savestate_menu_handle_nav_key(int key, int repeat)
+{
+    if (snes_netplay_active() &&
+        (!snes_netplay_is_host() || !snes_netplay_menu_ready())) return;
+    if (!s_open)
+        return;
+    if (key == (int)SDLK_UP)
+        menu_move(-1);
+    else if (key == (int)SDLK_DOWN)
+        menu_move(1);
+    else if (!repeat && key == (int)SDLK_x)
+        menu_submit(0);
+    else if (!repeat && key == (int)SDLK_s)
+        menu_submit(1);
+}
+
 void snes_savestate_menu_set_compose(SnesSavestateComposeFn compose)
 {
     s_compose = compose;

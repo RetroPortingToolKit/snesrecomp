@@ -845,6 +845,19 @@ else
     echo "  (skipped: no SDL headers)"
 fi
 
+echo "=== save-state panel: every slot, by pad and by keyboard ==="
+if [ -n "$KB_SDL_LIBS" ]; then
+    "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS \
+        -I "$ROOT/runner/src" -I "$ROOT/recompiler/runtime" \
+        "$ROOT/tests/host/savestate_menu_test.c" \
+        "$ROOT/runner/src/snes_savestate_menu.c" \
+        "$ROOT/runner/src/snes_overlay_draw.c" \
+        $KB_SDL_LIBS -o "$OUT/savestate_menu_test"
+    ( cd "$OUT" && ./savestate_menu_test )
+else
+    echo "  (skipped: no SDL headers)"
+fi
+
 echo "=== config.ini round trip (launcher-editable settings) ==="
 # Needs SDL headers for the keycode names config.c resolves [KeyMap] through
 # (no window, no device). Skipped rather than failed where they are absent.

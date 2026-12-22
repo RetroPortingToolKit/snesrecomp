@@ -2394,6 +2394,13 @@ static bool KeyIsPadControl(int key) {
   return keybinds_read_player_runner(keys, 1) != 0;
 }
 
+/* A key press for the save-state panel. The panel is the only way to most
+ * slots, so its keys work whoever plays with the keyboard. */
+static void SavestateMenuKeyDown(int key, int repeat) {
+  if (!KeyIsPadControl(key)) snes_savestate_menu_handle_nav_key(key, repeat);
+  snes_savestate_menu_handle_key(key, repeat);
+}
+
 /* Controller gestures, from config.ini [Controller]: RewindGesture (default
  * Select+R3) and, for a host that offers the in-game launcher,
  * LauncherGesture (default Select+L3); "none" disables either. Pad buttons
@@ -2993,7 +3000,7 @@ static void RunSavestateMenuLoop(bool *running) {
      * game's own hotkeys must not fire while a panel owns the screen (F1
      * would load a state behind the browser that is asking which state to
      * load). */
-    PumpOverlayEvents(running, &snes_savestate_menu_handle_key);
+    PumpOverlayEvents(running, &SavestateMenuKeyDown);
     if (!*running)
       snes_savestate_menu_close();
     OverlaySelftestPadTick(frames);
@@ -3876,8 +3883,8 @@ static void netplay_poll_events(void *ctx, int *want_soft_exit) {
       g_netplay_from_lobby = 0; /* Closing the window exits the application. */
     }
     if (event.type == SDL_KEYDOWN && snes_savestate_menu_is_open()) {
-      snes_savestate_menu_handle_key(SNESRECOMP_SDL_EVENT_KEY(event),
-                                    SNESRECOMP_SDL_EVENT_REPEAT(event));
+      SavestateMenuKeyDown(SNESRECOMP_SDL_EVENT_KEY(event),
+                           SNESRECOMP_SDL_EVENT_REPEAT(event));
     } else if (event.type == SDL_KEYDOWN &&
                SNESRECOMP_SDL_EVENT_KEY(event) == SDLK_ESCAPE)
       *want_soft_exit = 1;
@@ -5785,8 +5792,8 @@ error_reading:;
 #endif
 #if defined(SNES_HAS_LOBBY_CLIENT)
         if (g_netplay_session && snes_savestate_menu_is_open()) {
-          snes_savestate_menu_handle_key(SNESRECOMP_SDL_EVENT_KEY(event),
-                                        SNESRECOMP_SDL_EVENT_REPEAT(event));
+          SavestateMenuKeyDown(SNESRECOMP_SDL_EVENT_KEY(event),
+                               SNESRECOMP_SDL_EVENT_REPEAT(event));
           HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), true);
           break;
         }
