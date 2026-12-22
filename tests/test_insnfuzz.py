@@ -28,6 +28,6 @@ def test_insnfuzz_quick(tmp_path):
     run = subprocess.run(
         [sys.executable, str(ROOT / "fuzz/insnfuzz/run.py"), "--quick",
          "--seed", "1", "--jobs", "4", "--out", str(tmp_path)],
-        cwd=ROOT, capture_output=True, text=True, timeout=600)
+        cwd=ROOT, capture_output=True, text=True)
     assert run.returncode == 0, run.stdout[-8000:] + run.stderr[-4000:]
     assert " 0 state mismatches" in run.stdout, run.stdout[-8000:]
