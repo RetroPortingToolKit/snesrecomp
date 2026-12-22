@@ -282,6 +282,11 @@ palette cycling, fades and flashes reach the sides too.
 6. Optional: `WsPictureExtensionSave` writes the sides as a text file of tile
    numbers, and `WsPictureExtensionTouchUp` lays an edited one back over the
    made sides. Fix the few bad pictures by hand and keep the rest automatic.
+7. Optional: `WsPictureExtendLayerWith(..., &kWsPictureWide, ...)` solves with a
+   second method, made for 32:9 (below). Look at both before choosing.
+8. A picture that moves (animation frames stacked in one tilemap, or a map that
+   scrolls) must keep one side through the fight: extend once, then match each
+   map row to a solved row with the same entries instead of extending again.
 
 Measured on Breath of Fire's 103 battle grounds (32x20 tiles): 9 tiles a side
 (16:9) takes 5 ms on average and 9 ms at worst, once per battle; 22 tiles (32:9)
@@ -290,6 +295,25 @@ ones that look wrong: a pillar cut by the edge, a wall nothing in the picture
 continues. Repeats show towards the outer edge at 32:9. A side made this way is
 invented: it looks like the picture, but says nothing about what is there.
 Sprites, windows and other layers still follow their own rules (P7 to P9).
+
+**The wide method.** Three things differ. A slope that leaves the picture's
+height goes on along the edge row, so the area behind a wall fills with wall
+instead of stairs. A join may also rest on the touching pixels alone, and one
+hard cut costs more than many soft ones. Colours are compared lifted
+(value^0.6), because cuts in dark art show more than their numbers say. It
+solves along rows as well as down columns. All of it came from the Breath of
+Fire II port.
+
+Compared by eye on Breath of Fire's 103 grounds and 56 of Breath of Fire II, it
+looked better in most of those where the two methods differ most, at 16:9 and
+at 28 tiles a side. A few got worse: a rim or a wall that stops where the first
+method carried it on. It takes 11 ms on average and 30 at worst at 9 tiles a
+side (6 and 13 with the first method), and 39 and 89 ms at 28 tiles (19 and
+44), on a desktop PC, once per picture.
+
+Its scores are counted differently. A wall filled from one repeated row can
+score 20 and look right, so do not use the limit of 8 with it; look at the
+pictures.
 
 ### P2f. Check the margin source against what is on screen, every frame
 
