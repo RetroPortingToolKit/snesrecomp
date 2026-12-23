@@ -620,7 +620,7 @@ def _segref_addr_expr(seg: SegRef, pointer_expr: Optional[str] = None) -> tuple:
         return (f"(uint8)({effective} >> 16)", f"(uint16){effective}")
     if k == SegKind.ABS_INDIRECT:
         return ("cpu->PB",
-                f"cpu_read16(cpu, cpu->PB, (uint16){seg.offset:#06x})")
+                f"cpu_read16(cpu, 0x00, (uint16){seg.offset:#06x})")
     if k == SegKind.ABS_INDIRECT_X:
         return ("cpu->PB",
                 f"cpu_read16(cpu, cpu->PB, (uint16)({seg.offset:#06x} + cpu->X))")
@@ -1594,7 +1594,7 @@ def _emit_indirect_dispatch(insn) -> List[str]:
                 "  /* PEI(dp); RTS consumes target-1 as an internal goto */")
         else:
             lines.append(
-                f"  uint16 _target = cpu_read16(cpu, cpu->PB, (uint16)0x{ptr:04x});"
+                f"  uint16 _target = cpu_read16(cpu, 0x00, (uint16)0x{ptr:04x});"
                 "  /* absolute indirect dispatch: switch on the loaded pointer */")
         lines.append("  switch (_target) {")
         seen_cases = set()
@@ -1692,7 +1692,7 @@ def _emit_indirect_dispatch(insn) -> List[str]:
                 "  /* switch on the loaded pointer */")
         else:
             lines.append(
-                f"  uint16 _target = cpu_read16(cpu, cpu->PB, (uint16)0x{ptr:04x});"
+                f"  uint16 _target = cpu_read16(cpu, 0x00, (uint16)0x{ptr:04x});"
                 "  /* absolute indirect dispatch: switch on the loaded pointer */"
             )
         if is_rts_stack_dispatch:

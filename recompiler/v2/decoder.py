@@ -711,9 +711,10 @@ def _resolve_indirect_dispatch_targets(rom: bytes, bank: int, insn,
                    index. Target = (rom[bk+i] << 16) | (rom[hi+i] << 8) | rom[lo+i].
                    This is the Module_MainRouting / JML [DP] form.
 
-    All table reads are in the dispatching insn's bank (`bank`). LoROM
-    range check + ROM-length check applied per entry; out-of-range
-    returns None (cfg/ROM mismatch).
+    Table reads are in the dispatching insn's bank (`bank`), except that
+    `JMP (abs)` / `JML [abs]` read the pointer named by their own operand
+    from bank 0, whatever bank they run in. LoROM range check + ROM-length
+    check applied per entry; out-of-range returns None (cfg/ROM mismatch).
     """
     count = int(auth['count'])
     bases = auth.get('table_bases') or ()
@@ -779,13 +780,15 @@ def _resolve_indirect_dispatch_targets(rom: bytes, bank: int, insn,
     # Entry size: 3 for JML/JSL and for opcode DC (`JMP [abs]`, a
     # 3-byte instruction that loads a 24-bit target); otherwise 2.
     entry_size = 3 if _dispatch_kind(insn) == 'long' else 2
+    table_bank = (0 if insn.mode == INDIR and base == (insn.operand & 0xFFFF)
+                  else bank)
     entries: List[int] = []
     tbl_pc = base
     for _i in range(count):
         if tbl_pc + entry_size - 1 > 0xFFFF:
             return None
         try:
-            off = lorom_offset(bank, tbl_pc & 0xFFFF)
+            off = lorom_offset(table_bank, tbl_pc & 0xFFFF)
         except AssertionError:
             return None
         if off + entry_size - 1 >= image_length(rom):
@@ -2532,7 +2535,8 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                         }
             # Static single-target form: `JMP ($<abs>)` / `JML [$<abs>]`
             # where <abs> is in ROM range ($8000+). The pointer lives
-            # directly in ROM at (bank, abs) — read it once at decode
+            # directly in ROM at (0, abs): the CPU reads this pointer from
+            # bank 0, not from the program bank. Read it once at decode
             # time and treat the site as a 1-entry dispatch. Equivalent
             # to a plain JMP to the read target, but produced as a
             # dispatch so the same emit path applies.
@@ -2541,7 +2545,7 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                 tbl_pc = insn.operand & 0xFFFF
                 entry_size = 3 if _dispatch_kind(insn) == 'long' else 2
                 try:
-                    tbl_off = lorom_offset(bank, tbl_pc)
+                    tbl_off = lorom_offset(0, tbl_pc)
                     rom_ok = tbl_off + entry_size - 1 < image_length(rom)
                 except AssertionError:
                     rom_ok = False
@@ -2600,7 +2604,7 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                     elif is_ptr_call:
                         # Value-matched switch on the pointer loaded from the
                         # operand address (codegen INDIR path keys on a single
-                        # table_base to read `cpu_read16(PB, operand)`).
+                        # table_base to read `cpu_read16(0, operand)`).
                         insn.dispatch_table_bases = (insn.operand & 0xFFFF,)
                         insn.dispatch_call = True
                     elif is_local_goto:
