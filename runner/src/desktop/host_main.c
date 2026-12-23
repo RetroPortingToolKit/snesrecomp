@@ -7160,8 +7160,10 @@ static void SetPadButtonOrFallthrough(uint32 j, bool pressed) {
       return;
     }
   }
-  if (g_overlay_modal)
-    return;   /* a panel owns the screen: no state loads behind it */
+  /* A panel owns the screen: no state loads behind it. A release still goes
+   * through, or fast forward held into a panel stays on after it closes. */
+  if (g_overlay_modal && pressed)
+    return;
   HandleCommand(j, pressed);
 }
 
