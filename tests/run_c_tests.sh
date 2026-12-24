@@ -850,14 +850,15 @@ if [ -n "$KB_SDL_LIBS" ]; then
     # is built with the same flags. On Windows sdl2.pc renames main to
     # SDL_main and SDL_main.h declares SDL_main(int, char **), which clashes
     # with these harnesses' int main(void); handled, it does not, and
-    # SDL2main's WinMain still calls it.
-    "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS \
+    # SDL2main's WinMain still calls it. -Umain also undoes sdl2.pc's rename,
+    # for SDL2 headers that declare SDL_main even when handled.
+    "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS -Umain \
         -I "$ROOT/runner/src" \
         "$ROOT/tests/joypad/keybinds_runner_layout_test.c" \
         "$ROOT/runner/src/keybinds.c" \
         $KB_SDL_LIBS -o "$OUT/keybinds_runner_layout_test"
     ( cd "$OUT" && ./keybinds_runner_layout_test )
-    "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS \
+    "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS -Umain \
         -I "$ROOT/runner/src" \
         "$ROOT/tests/joypad/keybinds_appimage_test.c" \
         "$ROOT/runner/src/keybinds.c" \
@@ -886,7 +887,7 @@ echo "=== config.ini round trip (launcher-editable settings) ==="
 if [ -n "$KB_SDL_LIBS" ]; then
     # SDL_MAIN_HANDLED: config.h reaches SDL through sdl_compat.h, and SDL
     # would otherwise rename main() out from under this harness.
-    "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS \
+    "$CC" -std=c11 -Wall -Wextra -O1 -DSDL_MAIN_HANDLED $KB_SDL_DEF $KB_SDL_CFLAGS -Umain \
         -I "$ROOT/runner/src" -I "$ROOT/runner/src/desktop" \
         "$ROOT/tests/host/config_roundtrip_test.c" \
         -I "$ROOT/external/shared-cores/recomp-input-core/include" \
@@ -903,6 +904,10 @@ echo "=== standalone save-state browser (no netplay helper) ==="
 if [ -n "$KB_SDL_LIBS" ] && command -v cmake >/dev/null; then
     STANDALONE_SDL=SDL2
     if [ -n "$KB_SDL_DEF" ]; then STANDALONE_SDL=SDL3; fi
+    # CMake picks Visual Studio by default on Windows; runner.cmake rejects it.
+    case "$(uname -s)" in
+        MINGW*|MSYS*) export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Ninja}" ;;
+    esac
     cmake -S "$ROOT/tests/netplay/standalone" -B "$OUT/standalone-menu" \
         -DCMAKE_C_COMPILER="$CC" -DSNESRECOMP_SDL_BACKEND="$STANDALONE_SDL"
     cmake --build "$OUT/standalone-menu" --parallel 2
@@ -1170,50 +1175,74 @@ echo "=== Super FX PC hooks ==="
 # -Dmain=SDL_main that sdl2.pc carries on Windows (no SDL2main is linked here
 # to call SDL_main); SDL_MAIN_HANDLED keeps SDL_main.h from renaming main()
 # again.
-RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include -I $ROOT/external/shared-cores/recomp-audio-core/include"
-# common_rtl.c delivers host audio through recomp-audio-core.
-RTL_AUDIO_CORE="$ROOT/external/shared-cores/recomp-audio-core/src/recomp_audio.c"
+# Skipped rather than failed where SDL headers are absent, like the keybinds
+# test above.
+if pkg-config --exists sdl2 2>/dev/null; then
+    RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include -I $ROOT/external/shared-cores/recomp-audio-core/include"
+    # clang ignores -fwhole-program, and lld's PE linker reports the unused
+    # entry points' references as undefined even though --gc-sections drops
+    # them. Link anyway on Windows; reaching one would fault the test.
+    case "$(uname -s)" in
+        MINGW*|MSYS*)
+            if echo 'int main(void){return 0;}' | "$CC" -x c - \
+                    -Wl,-Xlink=-force:unresolved -o "$OUT/rtl_link_probe" 2>/dev/null; then
+                RTL_UNIT_FLAGS="$RTL_UNIT_FLAGS -Wl,-Xlink=-force:unresolved"
+            fi ;;
+    esac
+    # common_rtl.c delivers host audio through recomp-audio-core.
+    RTL_AUDIO_CORE="$ROOT/external/shared-cores/recomp-audio-core/src/recomp_audio.c"
 
-echo "=== audio delivery + console reset ==="
-"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/audio_delivery_test.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    "$ROOT/runner/src/execution_mode.c" \
-    -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
-"$OUT/audio_delivery_test"
+    echo "=== audio delivery + console reset ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/audio_delivery_test.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        "$ROOT/runner/src/execution_mode.c" \
+        -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test"
+    "$OUT/audio_delivery_test"
 
-echo "=== SA-1 window access after a DRAM refresh stall ==="
-"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
-    "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
-    "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    -Wl,--gc-sections -lm -o "$OUT/sa1_access_refresh_test"
-"$OUT/sa1_access_refresh_test"
+    echo "=== SA-1 window access after a DRAM refresh stall ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
+        "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
+        "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        -Wl,--gc-sections -lm -o "$OUT/sa1_access_refresh_test"
+    "$OUT/sa1_access_refresh_test"
 
-echo "=== APU port word writes on the master-clock timeline ==="
-"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/audio_apu_word_write_test.c" \
-    "$ROOT/runner/src/execution_mode.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
-    -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
-"$OUT/audio_apu_word_write_test"
+    echo "=== APU port word writes on the master-clock timeline ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/audio_apu_word_write_test.c" \
+        "$ROOT/runner/src/execution_mode.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
+        -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
+    "$OUT/audio_apu_word_write_test"
 
-echo "=== master-clock APU timeline default and opt-out ==="
-"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/apu_master_clock_default_test.c" \
-    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
-    -Wl,--gc-sections -lm -o "$OUT/apu_master_clock_default_test"
-for mode in default env0 env1 envempty api_false api_over_env; do
-    "$OUT/apu_master_clock_default_test" "$mode"
-done
+    echo "=== master-clock APU timeline default and opt-out ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/apu_master_clock_default_test.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        -Wl,--gc-sections -lm -o "$OUT/apu_master_clock_default_test"
+    for mode in default env0 env1 envempty api_false api_over_env; do
+        "$OUT/apu_master_clock_default_test" "$mode"
+    done
 
-echo "=== DMA snapshot layouts ==="
-"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/dma_snapshot_test.c" \
-    "$ROOT/runner/src/snes/dma.c" \
-    -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
-"$OUT/dma_snapshot_test"
+    echo "=== DMA snapshot layouts ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/dma_snapshot_test.c" \
+        "$ROOT/runner/src/snes/dma.c" \
+        -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
+    "$OUT/dma_snapshot_test"
 
-echo "=== 16-bit VRAM stores reach the raster journal ==="
-"$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/ppu/vram_word_store_test.c" \
-    "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
-    "$ROOT/runner/src/snes/hd_jobs.c" \
-    -Wl,--gc-sections -lm -o "$OUT/vram_word_store_test"
-"$OUT/vram_word_store_test"
+    echo "=== 16-bit VRAM stores reach the raster journal ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/ppu/vram_word_store_test.c" \
+        "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
+        "$ROOT/runner/src/snes/hd_jobs.c" \
+        -Wl,--gc-sections -lm -o "$OUT/vram_word_store_test"
+    "$OUT/vram_word_store_test"
+else
+    for t in "audio delivery + console reset" \
+             "SA-1 window access after a DRAM refresh stall" \
+             "APU port word writes on the master-clock timeline" \
+             "master-clock APU timeline default and opt-out" \
+             "DMA snapshot layouts" \
+             "16-bit VRAM stores reach the raster journal"; do
+        echo "=== $t ==="
+        echo "  (skipped: no SDL headers)"
+    done
+fi
