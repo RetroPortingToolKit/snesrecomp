@@ -146,6 +146,61 @@ int main(void) {
     run_c(tmp_path, source)
 
 
+def test_host_drawn_raster_time_does_not_lengthen_frames(tmp_path):
+    rtl = (ROOT / "runner/src/common_rtl.c").read_text(encoding="utf-8")
+    source = r'''
+#include <assert.h>
+#include <stdbool.h>
+''' + (ROOT / "runner/src/apu_frame_clock.h").read_text(encoding="utf-8") + r'''
+static struct { uint64_t master_cycles, coprocessor_master_cycles; } g_cpu;
+static struct { bool ppuBeamState; } machine, *g_snes = &machine;
+static bool master_clock = true, owner;
+static bool rtl_apu_master_clock(void) { return master_clock; }
+static bool rtl_driver_owns_master_clock(void) { return owner; }
+static void snes_refresh_exempt(void) {}
+static void snes_rebase_master_clock(void *snes, uint64_t master) { (void)snes; (void)master; }
+static RtlApuFrameClock g_apu_frame_clock;
+static uint64_t g_apu_frame_start_master;
+static bool g_apu_frame_time_valid;
+'''
+    source += function(rtl, "rtl_host_draws_frame")
+    source += function(rtl, "rtl_frame_time_begin")
+    source += function(rtl, "rtl_frame_time_end")
+    source += r'''
+static uint64_t frame(uint64_t body, uint64_t raster) {
+  rtl_frame_time_begin();
+  g_cpu.master_cycles += body;
+  rtl_frame_time_end();
+  rtl_apu_clock_finish(&g_apu_frame_clock, g_cpu.master_cycles);
+  g_cpu.master_cycles += raster;
+  return g_apu_frame_clock.last_duration;
+}
+int main(void) {
+  const uint64_t whole = RTL_MASTER_CYCLES_PER_FRAME, raster = 2200;
+  g_cpu.master_cycles = 12345;
+  for (int i = 0; i < 600; ++i) assert(frame(100000, raster) == RTL_APU_CYCLES_PER_FRAME);
+  assert(g_cpu.master_cycles == 12345 + 600*whole + raster);
+  /* A frame that runs long keeps its length, and the next starts at its end. */
+  assert(frame(2*whole - raster, raster) == 2*RTL_APU_CYCLES_PER_FRAME);
+  assert(frame(100000, raster) == RTL_APU_CYCLES_PER_FRAME);
+  assert(g_cpu.master_cycles == 12345 + 603*whole + raster);
+  /* A reset starts a new timeline, and a driver with its own clock keeps it. */
+  g_apu_frame_time_valid = false;
+  g_cpu.master_cycles = 500;
+  rtl_frame_time_begin();
+  assert(g_apu_frame_start_master == 500);
+  owner = true;
+  g_cpu.master_cycles = 900;
+  rtl_frame_time_end();
+  assert(g_cpu.master_cycles == 900);
+  rtl_frame_time_begin();
+  assert(g_apu_frame_start_master == 900);
+  return 0;
+}
+'''
+    run_c(tmp_path, source)
+
+
 def test_long_frame_streams_without_fifo_loss_and_keeps_guest_time(tmp_path):
     host = (ROOT / "runner/src/desktop/host_main.c").read_text(encoding="utf-8")
     rtl = (ROOT / "runner/src/common_rtl.c").read_text(encoding="utf-8")

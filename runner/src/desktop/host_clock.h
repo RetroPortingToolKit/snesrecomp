@@ -9,12 +9,12 @@
  * display's refresh rate while simulating at the guest's, interpolating
  * between simulated frames; `alpha` is the interpolation weight.
  *
- * Debt policy: an ordinary slow frame drops its wall-time debt (the next
- * deadline is re-anchored to now) so the guest never bursts forward to catch
- * up. A game may ask to PRESERVE the debt for phases where bursting is the
- * right thing -- Super Metroid's door transitions, whose non-interactive
- * frames refill the guest-driven audio queue -- through the host descriptor's
- * keep_pacing_debt hook.
+ * Debt policy: a frame that starts a whole period late or more drops its
+ * wall-time debt (the next deadline is re-anchored to now) so the guest never
+ * bursts forward to catch up. A game may ask to PRESERVE the debt for phases
+ * where bursting is the right thing -- Super Metroid's door transitions, whose
+ * non-interactive frames refill the guest-driven audio queue -- through the
+ * host descriptor's keep_pacing_debt hook.
  *
  * Moved up from SuperMetroidRecomp's sm_video.c, where it was called SmClock
  * and hardwired to that title's frame rate. Nothing in it was Super Metroid.
