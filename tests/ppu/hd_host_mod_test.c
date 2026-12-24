@@ -20,7 +20,7 @@ int main(void) {
   parent.feature_count=Count; parent.feature_get=Feature;
   parent.feature_enable=Enable; parent.commit=parent.commit_netplay=Commit;
   g_config.mode7=SnesHdDefaultSettings();
-  const RecompLauncherCModProvider *p=HdHostProvider(&parent);
+  const RecompLauncherCModProvider *p=HdHostProvider(&parent,true);
   assert(p->ctx==&token && p->feature_count(p->ctx)==2 && p->commit_netplay==Commit);
   RecompLauncherCModFeature f;
   assert(p->feature_get(p->ctx,0,&f) && !strcmp(f.id,"parent"));
@@ -38,7 +38,11 @@ int main(void) {
   assert(p->feature_option_get(p->ctx,f.package_id,f.id,1,&o) && !strcmp(o.value,"4"));
   assert(p->feature_enable(p->ctx,f.package_id,f.id,0) && !g_config.mode7.enabled);
   assert(p->commit(p->ctx,"test.sfc") && p->commit_netplay(p->ctx,"test.sfc") && commits==2);
-  p=HdHostProvider(NULL);
+  /* An executable that cannot show it offers nothing of it. */
+  p=HdHostProvider(&parent,false);
+  assert(p==&parent && p->feature_count(p->ctx)==1);
+  assert(!HdHostProvider(NULL,false));
+  p=HdHostProvider(NULL,true);
   assert(p->package_count(NULL)==1 && p->feature_count(NULL)==1 && p->commit(NULL,"test.sfc"));
   assert(!p->feature_enable(NULL,"unknown","unknown",1));
   return 0;

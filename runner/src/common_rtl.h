@@ -11,6 +11,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct SimpleHdma {
   const uint8 *table;
@@ -285,7 +288,33 @@ enum {
   kSaveLoad_Load = 2,
 };
 
-void RtlSaveLoad(int cmd, int slot);
+/* Save or load a slot. Returns false when a load changed nothing (no file,
+ * damaged, or saved by another build or game; reported on stderr
+ * and to g_rtl_load_refused_observer) -- callers then skip their post-load
+ * resets. */
+bool RtlSaveLoad(int cmd, int slot);
+
+/* Why a refused state load changed nothing, read from the file alone. */
+typedef enum RtlLoadRefusal {
+  kRtlLoadRefusal_NoState = 1,     /* no file at that path */
+  kRtlLoadRefusal_OtherSelection,  /* saved under another game/content identity
+                                    * (another build, or another game) */
+  kRtlLoadRefusal_Unreadable,      /* damaged, truncated or not a state */
+  kRtlLoadRefusal_Unguarded,       /* a state without a game identity (saved
+                                    * before states carried one), refused by a
+                                    * game that checks identities */
+  kRtlLoadRefusal_OlderFormat,     /* this game's, in a state format this build
+                                    * no longer reads */
+  kRtlLoadRefusal_NewerFormat,     /* this game's, saved by a newer build */
+  kRtlLoadRefusal_Unavailable,     /* the game allows no state load right now;
+                                    * nothing is wrong with the file */
+} RtlLoadRefusal;
+/* Classify a load of `path` that RtlLoadSnapshot refused. saved_as (32 bytes,
+ * may be NULL) receives the identity the file was saved under, or "". */
+RtlLoadRefusal RtlClassifyLoadRefusal(const char *path, char *saved_as);
+/* Called by RtlSaveLoad after it refuses a slot load, so the host can show it
+ * on screen (desktop host: an OSD toast). NULL = log only. */
+extern void (*g_rtl_load_refused_observer)(int slot, RtlLoadRefusal why);
 void RtlApuLock();
 void RtlApuUnlock();
 /* Host audio delivery: drains the DSP's native 32040 Hz FIFO into the
@@ -401,10 +430,25 @@ size_t RtlSaveSnapshotToMemory(void *data, size_t capacity);
  * modified. No save callback is called to validate input. Input must remain
  * stable until this synchronous call returns. */
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size);
+/* The same for a snapshot this session made (rewind): restored state is not
+ * foreign (g_rtl_state_restored_observer's from_file is false). */
+bool RtlLoadSessionSnapshotFromMemory(const void *data, size_t size);
 /* True only while a rollback restore invokes the game's load callbacks.
  * Preserve presentation cue acknowledgements in this context; an ordinary
  * save-state load still ends the old presentation timeline. */
 bool RtlIsRollbackLoad(void);
+/* Host-level observer of every successful state restore (file, slot, rewind,
+ * rollback, replay), run once the restore is complete: after the guest and
+ * game chunks, the game's on_state_loaded and, for a rollback, its
+ * exec_state_load -- each may copy saved host state back, and the observer
+ * must see what will resume. Once per restore. The desktop host sets it to
+ * the mod feature groups' restore step (mod_group.h
+ * snes_mod_group_state_restored). */
+/* `from_file`: the state may come from another session (a file, a replay
+ * recording, a netplay peer's snapshot); false for this session's own
+ * snapshots (rewind via RtlLoadSessionSnapshotFromMemory, rollback and
+ * run-ahead via RtlRollbackLoadFromMemory). */
+extern void (*g_rtl_state_restored_observer)(bool from_file);
 /* True while rollback/canonical capture invokes title save callbacks. Local
  * presentation (streaming music, etc.) must be neutral in those snapshots. */
 bool RtlIsRollbackSave(void);
@@ -573,3 +617,7 @@ enum {
 
   kJoypadH_AnyDir = 0xf,
 };
+
+#ifdef __cplusplus
+}
+#endif

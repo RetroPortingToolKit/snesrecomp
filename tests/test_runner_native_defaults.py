@@ -20,6 +20,7 @@ class NativeDefaultsTest(unittest.TestCase):
         start = production.index('set(_SNESRECOMP_FRAME_DEFAULT ')
         providers = production[start:production.index('set(SNESRECOMP_INTERP_READ_IMPL')]
         profile = (ROOT / 'cmake/SnesBuildProfile.cmake').as_posix()
+        definitions = (ROOT / 'cmake/SnesSourceDefinitions.cmake').as_posix()
         with tempfile.TemporaryDirectory(prefix='snes-native-defaults-') as folder:
             work = Path(folder)
             (work / 'CMakeLists.txt').write_text(
@@ -28,6 +29,7 @@ class NativeDefaultsTest(unittest.TestCase):
                 'set(MINGW TRUE)\n'
                 f'set(CMAKE_SYSTEM_PROCESSOR {processor})\nset(CMAKE_SIZEOF_VOID_P {pointer})\n'
                 f'include("{profile}")\nsnesrecomp_configure_build_profile()\n'
+                f'include("{definitions}")\n'
                 + providers + '\nfile(WRITE "${CMAKE_BINARY_DIR}/selected.txt" '
                 '"${SNESRECOMP_FRAME_IMPL};${SNESRECOMP_APU_TIME_IMPL};'
                 '${SNESRECOMP_DSP_MIX_IMPL};${SNESRECOMP_EXECUTION_DEFAULT};${SNESRECOMP_CRC32_IMPL}")\n',

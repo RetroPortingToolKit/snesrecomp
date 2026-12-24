@@ -73,6 +73,14 @@ int snes_program_module_rom_matches(const SnesProgramModule *module,
  * when one is linked. Never call mid-frame. */
 void snes_program_module_select(const SnesProgramModule *module);
 const SnesProgramModule *snes_program_module_active(void);
+/* Symbol prefix of the active module; "" when the unprefixed (stock) tables
+ * run. Per-module registries (mod_hook, mod_operand) key on it. */
+const char *snes_program_module_active_prefix(void);
+/* Called after every snes_program_module_select (host bookkeeping only, e.g.
+ * per-module mod sites re-deciding which declarations may be live). Returns 0
+ * when the listener table is full. */
+typedef void (*SnesProgramModuleListener)(const SnesProgramModule *module);
+int snes_program_module_add_select_listener(SnesProgramModuleListener listener);
 
 /* Constructor plumbing shared with mod_runtime.h's SNES_MOD_CONSTRUCTOR; kept
  * separate so generated code depends on nothing but this header. */

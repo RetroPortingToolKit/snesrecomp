@@ -47,6 +47,16 @@ bool RtlLoadSnapshot(const char *path)
 void snes_osd_push_slot_saved(int slot) { (void)slot; saved_toast++; }
 void snes_osd_push_slot_loaded(int slot) { (void)slot; loaded_toast++; }
 void snes_osd_push_slot_empty(int slot) { (void)slot; }
+RtlLoadRefusal RtlClassifyLoadRefusal(const char *path, char *saved_as)
+{
+    (void)path; (void)saved_as;
+    return kRtlLoadRefusal_Unreadable;
+}
+void snes_osd_push_slot_other_game(int slot) { (void)slot; }
+void snes_osd_push_slot_older_build(int slot) { (void)slot; }
+void snes_osd_push_slot_newer_build(int slot) { (void)slot; }
+void snes_osd_push_slot_unavailable(int slot) { (void)slot; }
+void snes_osd_push_slot_damaged(int slot) { (void)slot; }
 void snes_osd_push(const char *message, int duration_ms)
 {
     (void)message; (void)duration_ms;

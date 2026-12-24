@@ -39,6 +39,7 @@ echo "=== launcher ==="
     "$ROOT/runner/src/launcher.c" \
     "$ROOT/runner/src/launcher_cache.c" \
     "$ROOT/runner/src/launcher_picker.c" \
+    "$ROOT/runner/src/host_notice.c" \
     "$ROOT/runner/src/rom_image_verify.c" \
     "$ROOT/runner/src/rom_identity.c" \
     "$ROOT/runner/src/host_paths.c" \

@@ -50,6 +50,25 @@ typedef struct SnesRomIdentityPolicy {
     int catalog_count;
     const char *subject;   /* NULL: "This game" */
     const char *help;      /* NULL: none */
+    /* Unattended launch (the host's SnesHostUnattended: a script, a frame
+     * dump or capture, a hidden window, the dummy video driver; NOT --paused):
+     * nobody can answer a file picker or message box, so a missing or refused
+     * cached ROM fails at once with the reason on stderr instead of waiting
+     * on an invisible dialog. Appended: positional
+     * initializers of the older five fields stay valid and interactive. */
+    int non_interactive;
+    /* This executable only plays the required dump (a title with fixed
+     * content): a ROM that does not match ends the start, also one named on
+     * the command line -- no "continuing anyway", nothing remembered. Only a
+     * file just chosen in the picker may be chosen again. */
+    int strict;
+    /* The caller remembers the ROM (snesrecomp_rom_cache_write) once the start
+     * has succeeded; resolution itself leaves rom.cfg alone. */
+    int defer_remember;
+    /* Strict: receives why the ROM was refused, "" when the resolver failed
+     * for another reason (no ROM given, picker closed). May be NULL. */
+    char *refusal;
+    size_t refusal_cap;
 } SnesRomIdentityPolicy;
 
 /*

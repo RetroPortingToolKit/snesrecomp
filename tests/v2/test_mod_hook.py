@@ -16,6 +16,7 @@ import tempfile
 
 import pytest
 from shared_mod_core import link_flags
+from c_toolchain import find_c_compiler
 
 from _helpers import make_lorom_bank0
 from v2.cfg_loader import load_bank_cfg  # noqa: E402
@@ -377,6 +378,12 @@ bool interp_bridge_remove_pre_opcode_hook(uint32_t pc24, InterpPreOpcodeHook h) 
   (void)pc24; (void)h; g_removes++; return true;
 }
 void interp_bridge_pre_opcode_redirect(uint32_t pc24) { (void)pc24; abort(); }
+/* No cartridge in this harness; its hook table carries no byte guards. */
+#include "snes/snes.h"
+Snes *g_snes;
+uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
+  (void)cart; (void)bank; (void)adr; return NULL;
+}
 '''
 
 _COMPILED_PRELUDE = r'''
@@ -509,7 +516,8 @@ def _run_compiled(tmp_path, *args, strict=True):
     c_file = tmp_path / 'mod_hook_compiled.c'
     c_file.write_text(_compiled_source(), encoding='utf-8')
     exe = _build(tmp_path, 'mod_hook_compiled' + ('' if strict else '_prod'),
-                 [c_file, _REPO / 'runner' / 'src' / 'mod_hook.c'],
+                 [c_file, _REPO / 'runner' / 'src' / 'mod_hook.c',
+                  _REPO / 'tests' / 'v2' / 'single_module_stub.c'],
                  () if strict else ('-DSNESRECOMP_MOD_HOOK_STRICT=0',))
     return subprocess.run([str(exe), *args], capture_output=True, text=True,
                           cwd=tmp_path)
@@ -634,9 +642,8 @@ int main(void) {
 def test_interpreter_tier_matches_compiled_tier(tmp_path):
     """The same scenarios through interp_bridge (pre-opcode hook installed by
     arming) end in exactly the state the compiled bodies reach."""
-    if os.name == 'nt' and not pathlib.Path(
-            'C:/msys64/mingw64/bin/gcc.exe').is_file():
-        pytest.skip('MinGW GCC is not installed')
+    if not find_c_compiler():
+        pytest.skip('C compiler required')
     bridge = (_REPO / 'tests' / 'interp816' / 'bridge_test.c').read_text(
         encoding='utf-8')
     prelude = bridge.split('static int g_fail = 0, g_check = 0;')[0]
@@ -656,6 +663,7 @@ def test_interpreter_tier_matches_compiled_tier(tmp_path):
         c_file, src / 'snes' / 'interp816.c', src / 'snes' / 'interp_bridge.c',
         src / 'snes' / 'tier2_capture.c', src / 'sha256.c',
         src / 'snes' / 'cx4.c', src / 'mod_hook.c',
+        _REPO / 'tests' / 'v2' / 'single_module_stub.c',
         *link_flags()],
         ('-DSNESRECOMP_TIER2_TEST=1',
          '-I' + str(_REPO / 'external/shared-cores/recomp-mod-core/include')))
@@ -728,8 +736,12 @@ def test_program_emission_hooks_every_body_mirror_and_table(tmp_path):
     assert 0x80 in hooked                  # the JML $80:8100 mirror body
     table = (out_dir / 'mod_hooks_v2.c').read_text(encoding='utf-8')
     assert ('{ HostMod, "HostMod", {0x008104u, 0x808104u}, 2u, '
-            'k_mod_hook_targets_0, 1u, 0u },') in table
+            'k_mod_hook_targets_0, 1u, 0u, k_mod_hook_guards_0, 2u },') in table
     assert 'static const uint16 k_mod_hook_targets_0[] = {0x8108u};' in table
+    # Expected-byte guards: the hooked BEQ +2 and the RTS it may redirect to.
+    assert ('static const SnesModHookGuard k_mod_hook_guards_0[] = { '
+            '{ 0x008104u, 2u, { 0xF0, 0x02 } }, '
+            '{ 0x008108u, 1u, { 0x60 } } };') in table
     for path in out_dir.glob('bank*_v2*.c'):
         text = path.read_text(encoding='utf-8')
         for bank in (0x00, 0x80):

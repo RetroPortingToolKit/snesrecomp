@@ -1130,6 +1130,12 @@ static int      s_irq_hold = 0;
  * AOT bounce. A rewritten/non-local return from that AOT root must resume the
  * owning interpreter's guest call chain. */
 static int      s_interp_bridge_depth = 0;
+/* interp_tier_dispatch_host_root: exits of the root being interpreted. */
+static const SnesHostRootExit *s_host_exit_ranges;
+static unsigned s_host_exit_count;
+static int s_host_exit_depth;
+static uint32_t s_host_exit_hit;    /* the running host root's own exit, 0 while it has none */
+static uint32_t s_host_exit_last;   /* the exit of the host root that returned last */
 static int      s_interp_bounce_owner_depth = 0;
 /* Region-paced AOT reports each actual instruction-clock increment once.
  * Queue it beside interpreted instruction credit; elapsed bounce spans also
@@ -1282,6 +1288,10 @@ void interp_bridge_guest_scope_unwind(void) {
     s_lle_unwind_pc24 = 0;
     s_lle_unwind_is_deadline = s_lle_next_unwind_is_deadline = 0;
     s_aot_resume_n = 0;
+    s_host_exit_ranges = NULL;
+    s_host_exit_count = 0;
+    s_host_exit_depth = 0;
+    s_host_exit_hit = 0;
     g_interp_wlog_pc24 = 0;
 }
 
@@ -1700,6 +1710,13 @@ void interp_bridge_with_host_context(CpuState *cpu, void (*host)(void *), void *
     const uint32_t resume_skip=s_aot_resume_skip;
     const uint32_t wlog_pc=g_interp_wlog_pc24, redirect_pc=s_pre_opcode_redirect_pc24;
     const int redirect_valid=s_pre_opcode_redirect_valid, redirect_return=s_pre_opcode_redirect_is_return;
+    /* What the host runs here (an interrupt handler, say) starts at depth 0
+     * again: it is not the suspended host root's frame, so none of that
+     * root's exits apply to it (cleared by the unwind below). */
+    const SnesHostRootExit *const exits=s_host_exit_ranges;
+    const unsigned exit_count=s_host_exit_count;
+    const int exit_depth=s_host_exit_depth;
+    const uint32_t exit_hit=s_host_exit_hit;
     AotResumeRec resumes[AOT_RESUME_RECS];
     memcpy(resumes,s_aot_resume,sizeof resumes);
     interp_bridge_guest_scope_unwind();
@@ -1712,6 +1729,8 @@ void interp_bridge_with_host_context(CpuState *cpu, void (*host)(void *), void *
         abort();
     }
     s_interp_bridge_depth=depth; s_lle_sched_depth=sched_depth;
+    s_host_exit_ranges=exits; s_host_exit_count=exit_count; s_host_exit_depth=exit_depth;
+    s_host_exit_hit=exit_hit;
     s_interp_bounce_owner_depth=bounce_depth; s_interp_bounce_recomp_base=bounce_base;
     s_interp_owner_exit_s=owner_s; s_interp_owner_exit_valid=owner_valid;
     s_interp_owner_is_scheduler=owner_sched;
@@ -2139,6 +2158,16 @@ static int lle_bounce_target_excluded(uint32_t target_pc24) {
  * loop and bails early — future work.) Native host suspension ends an
  * uninterrupted run: a resumed task receives a fresh budget, so this guard
  * cannot limit a correctly yielding coroutine's lifetime. */
+/* Always-on evidence for the cap: the longest uninterrupted run any bridge
+ * entry made (steps) and how many runs hit the cap. Reported at exit. */
+static long s_interp_steps_hwm;
+static unsigned long s_interp_step_cap_bails;
+static long interp_step_cap(void);
+void interp_bridge_step_stats(long *longest_run, long *cap, unsigned long *bails) {
+    if (longest_run) *longest_run = s_interp_steps_hwm;
+    if (cap) *cap = interp_step_cap();
+    if (bails) *bails = s_interp_step_cap_bails;
+}
 static long interp_step_cap(void) {
     static long v = 0;
     if (v == 0) {
@@ -2678,6 +2707,14 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
 
     const long step_cap = interp_step_cap();
     long steps = 0;
+    /* Host-root exits apply only in the root's own frame: a JSR/JSL/BRK/COP
+     * the root executes opens a call that lasts until S is back where it was
+     * before the call (an RTS/RTL, or a paired native body that returned).
+     * S itself may move in the root frame (TXS in a reset handler). */
+    const int host_root_run = s_host_exit_count && s_interp_bridge_depth == s_host_exit_depth;
+    int host_root_in_call = 0, host_root_have_prev = 0;
+    uint16_t host_root_return_s = 0, host_root_prev_s = 0;
+    uint8_t host_root_prev_op = 0xEA;
     uint64_t cap_host_resume_epoch = s_native_host_resume_epoch;
     uint64_t progress_write_epoch=g_interp_bridge_write_epoch;
     uint64_t progress_dynamic_epoch=s_interp_dynamic_progress_epoch;
@@ -2707,8 +2744,22 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             steps = 0;
         }
         if (steps >= step_cap) break;
+        if (steps > s_interp_steps_hwm) s_interp_steps_hwm = steps;
         RtlGuestScopeCheckpoint();
         const uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
+        if (host_root_run) {
+            if (host_root_in_call) {
+                if (in.sp == host_root_return_s) host_root_in_call = 0;
+            } else if (host_root_have_prev && (host_root_prev_op == 0x20 || host_root_prev_op == 0x22 ||
+                                 host_root_prev_op == 0xFC || host_root_prev_op == 0x00 ||
+                                 host_root_prev_op == 0x02) && in.sp != host_root_prev_s) {
+                host_root_in_call = 1;
+                host_root_return_s = host_root_prev_s;
+            }
+            host_root_prev_op = bridge_bus_read(cpu, pc_before);
+            host_root_prev_s = in.sp;
+            host_root_have_prev = 1;
+        }
         /* Settle the DRAM refresh tax owed by clocks generated code charged
          * after its last per-block settlement: the interpreter settles after
          * each of its own opcodes, so without this the first interpreted step
@@ -3525,6 +3576,34 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 return 1;
             }
         }
+        /* Host-root exits (interp_tier_dispatch_host_root): the compiled
+         * body of a host-called root returns to the host when control
+         * reaches a cfg exclude_range (HLE-replaced asm, e.g. a reset
+         * handler falling into the main loop the host drives) and runs an
+         * hle_func body in place of its asm. The interpreter fallback for
+         * that root keeps the same exits, at the owner's depth only and only
+         * in the root's own frame: a JSR/JSL from the root into such a range
+         * is a call that returns into the root, so the interpreter keeps
+         * running it as the hardware would (host_root_in_call above). */
+        if (host_root_run && !host_root_in_call) {
+            const uint32_t pc_norm = pc_before & 0x7FFFFF;
+            for (unsigned hi = 0; hi < s_host_exit_count; hi++) {
+                const SnesHostRootExit *ex = &s_host_exit_ranges[hi];
+                if (pc_norm < (ex->lo & 0x7FFFFF) || pc_norm >= (ex->hi & 0x7FFFFF))
+                    continue;
+                sync_interp_to_cpu(&in, cpu);
+                bridge_apu_flush(cpu);
+                s_host_exit_hit = pc_before;
+                if (ex->run_body && cpu_dispatch_has_entry(cpu, pc_before)) {
+                    cpu_dispatch_pc_paired(cpu, pc_before, 0);
+                    if (s_apu_pending_master) {
+                        snes_refresh_charge();
+                        cpu_aot_instruction_boundary(cpu);
+                    }
+                }
+                return 1;
+            }
+        }
         /* Stop-PC intercept (task-resume mode): JMP/BRA arrival at a PC whose
          * real asm is incompatible with interpretation (fiber-HLE'd machinery
          * like MMX's task-die $80F8). Run its registered HLE body instead and
@@ -4313,6 +4392,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         }
     }
 idle_replay_step_cap:
+    ++s_interp_step_cap_bails;
     if (trace) {
         itrace_dump(entry_pc24, head, (int)(itn < 8 ? itn : 8), ring, itn);
         interp_bridge_dump_recent_edges(64, stderr);
@@ -4878,6 +4958,33 @@ RecompReturn interp_tier_dispatch(CpuState *cpu, uint32_t target_pc24) {
         return propagated;
     return RECOMP_RETURN_NORMAL;
 }
+
+RecompReturn interp_tier_dispatch_host_root(CpuState *cpu, uint32_t target_pc24,
+                                            const SnesHostRootExit *exits,
+                                            unsigned exit_count) {
+    if (!exit_count) {
+        const RecompReturn r = interp_tier_dispatch(cpu, target_pc24);
+        s_host_exit_last = 0;
+        return r;
+    }
+    const SnesHostRootExit *saved_ranges = s_host_exit_ranges;
+    const unsigned saved_count = s_host_exit_count;
+    const int saved_depth = s_host_exit_depth;
+    const uint32_t saved_hit = s_host_exit_hit;   /* this root may run inside another */
+    s_host_exit_ranges = exits;
+    s_host_exit_count = exit_count;
+    s_host_exit_depth = s_interp_bridge_depth + 1;   /* the run below */
+    s_host_exit_hit = 0;
+    RecompReturn r = interp_tier_dispatch(cpu, target_pc24);
+    s_host_exit_ranges = saved_ranges;
+    s_host_exit_count = saved_count;
+    s_host_exit_depth = saved_depth;
+    s_host_exit_last = s_host_exit_hit;
+    s_host_exit_hit = saved_hit;
+    return r;
+}
+
+uint32_t interp_tier_host_root_exit_pc(void) { return s_host_exit_last; }
 
 RecompReturn interp_tier_dispatch_interrupt(CpuState *cpu,
                                             uint32_t target_pc24) {

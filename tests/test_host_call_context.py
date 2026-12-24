@@ -26,7 +26,8 @@ class HostContext(unittest.TestCase):
           's_sched_yield_flag_value','s_lle_unwind_active','s_lle_unwind_pc24',
           's_lle_unwind_owner_depth','s_lle_unwind_is_deadline','s_lle_next_unwind_is_deadline',
           'g_interp_wlog_pc24','s_pre_opcode_redirect_valid','s_pre_opcode_redirect_pc24',
-          's_pre_opcode_redirect_is_return')
+          's_pre_opcode_redirect_is_return','s_host_exit_ranges','s_host_exit_count','s_host_exit_depth',
+          's_host_exit_hit')
         for name in names:
             source+=re.search(r'^(?:static )?[^\n;]*\b'+name+r'\b[^\n;]*;',bridge,re.M)[0]+'\n'
         start=bridge.index('typedef struct AotResumeRec')
@@ -47,6 +48,7 @@ static void clean_host(void *arg) {
   CHECK(interp_bridge_guest_scope_idle() && g_recomp_stack_top==0 && !cpu_interrupt_context_active());
   CHECK(!g_tailcall_context_valid && !g_aot_resume_pc && c->host_return_valid==0);
   CHECK(!g_interp_apu_driving && !s_pre_opcode_redirect_valid && pending==0);
+  CHECK(!s_host_exit_ranges && !s_host_exit_count && !s_host_exit_depth && !s_host_exit_hit); /* a new task is no host root's run */
   CHECK(!aot_resume_take_handback(0x808888) && !aot_resume_take_handback(0x809000));
   c->ram[0]++;c->master_cycles+=100;
 }
@@ -54,7 +56,7 @@ static void second_task(void *arg) {
   CpuState *c=arg;clean_host(c);
   g_recomp_stack_top=1;g_recomp_stack[0]="second";g_cpu_entry_s[0]=0x2bd;
   g_cpu_entry_s_valid[0]=1;g_cpu_entry_hrv[0]=2;g_cpu_entry_tailcall[0]=0;
-  s_interp_bridge_depth=1;s_interp_bounce_owner_depth=1;s_interp_bounce_recomp_base=0;
+  s_interp_bridge_depth=1;s_interp_bounce_owner_depth=1;s_interp_bounce_recomp_base=0;s_host_exit_hit=0x809010;
   s_interp_owner_exit_s=0x2bd;s_interp_owner_exit_valid=1;
   s_aot_resume_n=1;s_aot_resume[0].pc=0x809000;
   aot_resume_note_handback(0x809000,0x809000);
@@ -86,7 +88,9 @@ int main(void) {
   aot_resume_note_handback(0x808888,0x808888);
   s_pre_opcode_redirect_valid=1;s_pre_opcode_redirect_pc24=0;s_pre_opcode_redirect_is_return=1;
   g_interp_wlog_pc24=0x808100;pending=10;
+  static const SnesHostRootExit exits[1];s_host_exit_ranges=exits;s_host_exit_count=1;s_host_exit_depth=2;s_host_exit_hit=0x808020;
   interp_bridge_with_host_context(&c,second_task,&c);
+  CHECK(s_host_exit_ranges==exits && s_host_exit_count==1 && s_host_exit_depth==2 && s_host_exit_hit==0x808020);
   CHECK(g_recomp_stack_top==2 && !strcmp(g_recomp_stack[0],"outer") && !strcmp(g_recomp_stack[1],"tail"));
   CHECK(g_cpu_entry_s[0]==0x13d && g_cpu_entry_s[1]==0x139 && g_cpu_entry_return_frame[0]==3);
   CHECK(g_cpu_entry_tailcall[1] && g_cpu_entry_hrv[0]==3 && g_cpu_entry_s_valid[1]);

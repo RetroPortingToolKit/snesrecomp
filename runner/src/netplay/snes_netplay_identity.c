@@ -15,8 +15,13 @@
 
 static void ident_path(char *out, size_t cap)
 {
-    if (!snesrecomp_exe_dir_path("config.ini", out, cap))
+    if (!snesrecomp_exe_dir_path("config.ini", out, cap)) {
+#if defined(SNESRECOMP_TITLE_DATA_DIR)
+        out[0] = '\0';   /* never another executable's config.ini */
+#else
         snprintf(out, cap, "config.ini");
+#endif
+    }
 }
 
 static char *ident_trim(char *s)

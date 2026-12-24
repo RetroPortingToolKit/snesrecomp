@@ -198,6 +198,28 @@ static RomPatchStatus apply_bps(const uint8_t *source, size_t source_size,
     return kRomPatch_Ok;
 }
 
+int snes_rom_patch_cut_short(const uint8_t *patch, size_t patch_size) {
+    if (!patch || !patch_size) return 1;
+    switch (snes_rom_patch_detect(patch, patch_size)) {
+    case kRomPatchFormat_Ips:
+        for (size_t at = 5;;) {
+            if (patch_size - at < 3) return 1;
+            if (!memcmp(patch + at, "EOF", 3)) return 0;
+            if (patch_size - at < 5) return 1;
+            const uint32_t size = be16(patch + at + 3);
+            at += 5;
+            if (patch_size - at < (size ? size : 3u)) return 1;
+            at += size ? size : 3u;
+        }
+    case kRomPatchFormat_Bps:
+        return patch_size < 4 + 12 ||
+               crc32_compute(patch, patch_size - 4) != le32(patch + patch_size - 4);
+    default:   /* too short to hold a patch, but starting like one */
+        return !memcmp(patch, "PATCH", patch_size < 5 ? patch_size : 5) ||
+               !memcmp(patch, "BPS1", patch_size < 4 ? patch_size : 4);
+    }
+}
+
 RomPatchStatus snes_rom_patch_apply(const uint8_t *source, size_t source_size,
                                const uint8_t *patch, size_t patch_size,
                                size_t max_size,

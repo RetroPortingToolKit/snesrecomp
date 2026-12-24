@@ -1,5 +1,6 @@
 # Shared service implementations. SNES serializers, scheduling and UI remain
 # in their existing adapters; repository-relative pins are the default.
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesSourceDefinitions.cmake")
 set(RECOMP_SHARED_CORE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../external/shared-cores"
     CACHE PATH "Pinned shared runtime service source root")
 # Restore exactly: a title that includes the runtime before include(CTest)
@@ -92,6 +93,6 @@ if(SNESRECOMP_STANDARD_REVIEW)
             set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_review_ref}")
         endif()
     endforeach()
-    set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/desktop/host_main.c"
-        APPEND PROPERTY COMPILE_DEFINITIONS SNESRECOMP_REVIEW_SOURCE="${_review_source}")
+    snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/desktop/host_main.c"
+        DEFINITIONS SNESRECOMP_REVIEW_SOURCE="${_review_source}")
 endif()

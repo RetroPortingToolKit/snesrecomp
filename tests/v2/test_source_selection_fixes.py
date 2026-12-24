@@ -14,7 +14,7 @@ def selection_probe(tmp_path_factory):
     runner=ROOT/'runner/src';auth=ROOT/'lib/recomp-net/src/auth'
     subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-I',str(runner),
         '-I',str(auth),str(Path(__file__).with_name('source_selection_fixes.c')),
-        str(runner/'program_sources.c'),str(auth/'rnet_sha256.c'),'-o',str(out)],check=True)
+        str(runner/'program_sources.c'),str(runner/'program_source_cover.c'),str(auth/'rnet_sha256.c'),'-o',str(out)],check=True)
     return out
 
 @pytest.mark.parametrize('case',[

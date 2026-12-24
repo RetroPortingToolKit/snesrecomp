@@ -41,3 +41,11 @@ bool snes_snapshot_guard_open(const void *data,size_t size,const char *id,const 
     *payload=p+SNES_SNAPSHOT_GUARD_PREFIX;*length=(size_t)n;
     return true;
 }
+bool snes_snapshot_guard_peek_identity(const void *data,size_t size,char out[32]) {
+    const uint8_t *p=data;
+    if (!out) return false;
+    out[0]=0;
+    if (!p || size<SNES_SNAPSHOT_GUARD_PREFIX || memcmp(p,magic,8)) return false;
+    memcpy(out,p+16,31);out[31]=0;
+    return true;
+}

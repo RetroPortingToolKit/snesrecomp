@@ -149,6 +149,12 @@ void interp_bridge_set_pre_opcode_hook(uint32_t pc24, InterpPreOpcodeHook hook) 
   (void)pc24; (void)hook; abort();
 }
 long interp_tier_hit_count(void) { abort(); }
+void interp_bridge_step_stats(long *longest_run, long *cap, unsigned long *bails) {
+  (void)longest_run; (void)cap; (void)bails; abort();
+}
+/* cpu_state.h charges a pending DMA inline; SnesInit installs the grant. */
+uint8 g_cpu_dma_pending;
+void snes_grant_dma(Snes *snes) { (void)snes; abort(); }
 void cpu_dispatch_found_totals(uint64_t *found1, uint64_t *found0) {
   (void)found1; (void)found0; abort();
 }

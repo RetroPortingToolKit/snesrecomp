@@ -102,7 +102,9 @@ def emit_bank(rom: bytes, bank: int,
               hle_dispatch=None,
               inline_arg_map=None,
               declared_entry_pcs=None,
-              host_alias_entries=None) -> str:
+              host_alias_entries=None,
+              guard_width_sites=None,
+              guard_width_collector=None) -> str:
     """Emit one bank's C source.
 
     Args:
@@ -216,6 +218,8 @@ def emit_bank(rom: bytes, bank: int,
             mod_operand_sites=mod_operand_sites,
             entry_hooks=entry_hooks,
             mod_hooks=mod_hooks,
+            guard_width_sites=guard_width_sites,
+            guard_width_collector=guard_width_collector,
             brk_rti_sites=brk_rti_sites,
             instruction_blocks=instruction_blocks,
             region_paced=region_paced,
@@ -243,8 +247,9 @@ def emit_bank(rom: bytes, bank: int,
 
     # Aliases for cfg-named entries. Hand-written entry-point shims (e.g.
     # smw_rtl.c calling `I_RESET(&g_cpu)`) bind to these. An unsuffixed host
-    # call does not prove a canonical width, so the wrapper selects the exact
-    # live M/X body and dispatches an absent slot through authoritative LLE.
+    # call does not prove a canonical width, so the wrapper runs the exact
+    # live M/X body the current program selection publishes and dispatches
+    # an absent or excluded slot through authoritative LLE (emit_host_alias).
     # Aliases stay `void` for ABI compatibility with hand-written
     # callers (smw_rtl.c calls `I_RESET(&g_cpu)` etc.). They abort
     # loudly if a non-NORMAL RecompReturn propagates up to the v2
@@ -254,81 +259,108 @@ def emit_bank(rom: bytes, bank: int,
     alias_entries = {}
     for entry in entries:
         if entry.name:
-            spec = alias_entries.setdefault(entry.name, {
+            alias_entries.setdefault(entry.name, {
                 "pc24": ((bank & 0xFF) << 16) | (entry.start & 0xFFFF),
-                "modes": set(),
                 "interrupt": False,
             })
-            spec["modes"].add((entry.entry_m & 1, entry.entry_x & 1))
     # A host ABI alias must exist even when every exact variant tiers to LLE.
     # Otherwise an optional hand-written HLE caller cannot link against the
     # authoritative interpreter fallback. The manifest emitter supplies only
     # aliases for actual roots, so this does not manufacture dead entrypoints.
     for name, raw_spec in (host_alias_entries or {}).items():
-        pc24, raw_modes, is_interrupt = raw_spec
+        pc24, _raw_modes, is_interrupt = raw_spec
         if ((pc24 >> 16) & 0xFF) != (bank & 0xFF):
             continue
         spec = alias_entries.setdefault(name, {
             "pc24": pc24 & 0xFFFFFF,
-            "modes": set(),
             "interrupt": False,
         })
-        spec["modes"].update(
-            (m & 1, x & 1) for m, x in raw_modes)
         spec["interrupt"] = spec["interrupt"] or bool(is_interrupt)
+    # Where the compiled bodies of this bank hand control back to the host:
+    # cfg exclude_range targets lower to `return` (HLE-replaced asm) and an
+    # hle_func entry runs its host body. A host-called root's interpreter
+    # fallback must stop at the same places (interp_tier_dispatch_host_root);
+    # interrupt roots end at their RTI instead.
+    host_exits = [((bank & 0xFF) << 16 | (lo & 0xFFFF),
+                   (bank & 0xFF) << 16 | (hi & 0xFFFF), False)
+                  for lo, hi in sorted(exclude_ranges or ())]
+    host_exits += [((bank & 0xFF) << 16 | (pc & 0xFFFF),
+                    ((bank & 0xFF) << 16 | (pc & 0xFFFF)) + 1, True)
+                   for pc in sorted(hle_func or ())]
     for name, spec in alias_entries.items():
-        modes = spec["modes"]
-        pc24 = spec["pc24"]
-        tier_dispatch = (
-            "interp_tier_dispatch_interrupt"
-            if spec["interrupt"] else "interp_tier_dispatch")
-        body = [
-            f"void {name}(CpuState *cpu) {{",
-            "  RecompReturn _r;",
-        ]
-        if spec["interrupt"]:
-            body.extend([
-                "  uint8 _interrupted_hrv = cpu->host_return_valid;",
-                "  cpu->host_return_valid = 0;",
-                "  cpu_interrupt_context_enter();",
-            ])
-        body.extend([
-            "  switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {",
-        ])
-        for m in (0, 1):
-            for x in (0, 1):
-                index = (m << 1) | x
-                if (m, x) in modes:
-                    body.append(
-                        f"    case {index}: _r = {name}_M{m}X{x}(cpu); break;")
-                else:
-                    body.append(
-                        f"    case {index}: _r = {tier_dispatch}(cpu, "
-                        f"0x{pc24:06x}u); break; /* exact M{m}X{x} LLE */")
-        body.extend([
-            f"    default: _r = {tier_dispatch}(cpu, "
-            f"0x{pc24:06x}u); break;",
-            "  }",
-        ])
-        if spec["interrupt"]:
-            body.extend([
-                "  cpu_interrupt_context_leave();",
-                "  cpu->host_return_valid = _interrupted_hrv;",
-            ])
-        body.extend([
-            "  if (_r != RECOMP_RETURN_NORMAL) {",
-            "    fprintf(stderr,",
-            "      \"[recomp] non-local-return SKIP_%d leaked past void alias %s\\n\",",
-            f"      (int)_r, \"{name}\");",
-            "    abort();",
-            "  }",
-            "}",
-        ])
-        parts.append("\n".join(body))
+        parts.append(emit_host_alias(name, spec["pc24"], spec["interrupt"],
+                                     () if spec["interrupt"] else host_exits))
     if alias_entries:
         parts.append("")
 
     return "\n".join(parts)
+
+
+def emit_host_alias(name: str, pc24: int, interrupt: bool,
+                    host_exits=()) -> str:
+    """One unsuffixed host entry alias (`void I_NMI(CpuState *cpu)`).
+
+    The alias runs the exact live-M/X body the CURRENT program selection
+    publishes for its row -- never a fixed direct call. A body that native
+    source selection excluded (program_sources.c NULLs its dispatch slot), an
+    interpreter-only selection, or a slot this build never compiled all run
+    the authoritative interpreter tier from the same PC. The four row
+    pointers are cached per alias and refreshed only when
+    g_cpu_program_generation changes, so compiled bodies carry no per-call
+    guard. WRAM routines are re-resolved per call through the RAM-routine
+    guard, because their validity follows live bytes, not the selection.
+    """
+    pc24 &= 0xFFFFFF
+    ram = ((pc24 >> 16) & 0xFF) in (0x7E, 0x7F)
+    body = [f"void {name}(CpuState *cpu) {{"]
+    if interrupt:
+        fallback = f"interp_tier_dispatch_interrupt(cpu, 0x{pc24:06x}u)"
+    elif host_exits:
+        rows = ", ".join(f"{{0x{lo:06x}u, 0x{hi:06x}u, {1 if run else 0}}}"
+                         for lo, hi, run in host_exits)
+        body.append(f"  static const SnesHostRootExit _exits[] = {{{rows}}};")
+        fallback = (f"interp_tier_dispatch_host_root(cpu, 0x{pc24:06x}u, _exits, "
+                    f"{len(host_exits)}u)")
+    else:
+        fallback = f"interp_tier_dispatch(cpu, 0x{pc24:06x}u)"
+    if not ram:
+        body.extend([
+            "  static uint32 _sel_generation;",
+            "  static RecompReturn (*_sel[4])(CpuState *);",
+            "  if (_sel_generation != g_cpu_program_generation)",
+            f"    _sel_generation = cpu_selected_variants(0x{pc24:06x}u, _sel);",
+        ])
+    body.append("  RecompReturn _r;")
+    if interrupt:
+        body.extend([
+            "  uint8 _interrupted_hrv = cpu->host_return_valid;",
+            "  cpu->host_return_valid = 0;",
+            "  cpu_interrupt_context_enter();",
+        ])
+    if ram:
+        body.append(
+            f"  RecompReturn (*_fn)(CpuState *) = "
+            f"cpu_selected_variant_guarded(cpu, 0x{pc24:06x}u);")
+    else:
+        body.append(
+            "  RecompReturn (*_fn)(CpuState *) = "
+            "_sel[((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)];")
+    body.append(f"  _r = _fn ? _fn(cpu) : {fallback};")
+    if interrupt:
+        body.extend([
+            "  cpu_interrupt_context_leave();",
+            "  cpu->host_return_valid = _interrupted_hrv;",
+        ])
+    body.extend([
+        "  if (_r != RECOMP_RETURN_NORMAL) {",
+        "    fprintf(stderr,",
+        "      \"[recomp] non-local-return SKIP_%d leaked past void alias %s\\n\",",
+        f"      (int)_r, \"{name}\");",
+        "    abort();",
+        "  }",
+        "}",
+    ])
+    return "\n".join(body)
 
 
 def _default_file_header(bank: int) -> str:

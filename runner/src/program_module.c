@@ -53,15 +53,36 @@ int snes_program_module_rom_matches(const SnesProgramModule *module,
     return memcmp(digest, module->rom_sha256, sizeof(digest)) == 0;
 }
 
+enum { kMaxSelectListeners = 8 };
+static SnesProgramModuleListener s_listeners[kMaxSelectListeners];
+static unsigned s_listener_count;
+
+int snes_program_module_add_select_listener(SnesProgramModuleListener listener) {
+    if (!listener) return 0;
+    for (unsigned i = 0; i < s_listener_count; ++i)
+        if (s_listeners[i] == listener) return 1;
+    if (s_listener_count >= kMaxSelectListeners) {
+        fprintf(stderr, "[program-module] select listener table full\n");
+        return 0;
+    }
+    s_listeners[s_listener_count++] = listener;
+    return 1;
+}
+
 void snes_program_module_select(const SnesProgramModule *module) {
     s_active = module;
     if (!module) {
         cpu_select_program(NULL, 0, NULL, 0);
-        return;
+    } else {
+        cpu_select_program(module->dispatch, module->dispatch_count,
+                           module->guards, module->guard_count);
+        cpu_select_program_resumes(module->resumes,module->resume_count);
     }
-    cpu_select_program(module->dispatch, module->dispatch_count,
-                       module->guards, module->guard_count);
-    cpu_select_program_resumes(module->resumes,module->resume_count);
+    for (unsigned i = 0; i < s_listener_count; ++i) s_listeners[i](module);
+}
+
+const char *snes_program_module_active_prefix(void) {
+    return s_active && s_active->symbol_prefix ? s_active->symbol_prefix : "";
 }
 
 const SnesProgramModule *snes_program_module_active(void) { return s_active; }

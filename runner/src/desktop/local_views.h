@@ -19,14 +19,17 @@ enum {
 static inline SnesDisplayFrame SnesLocalViews_ComputePane(
     int native_width, int height, double native_aspect, double target_aspect) {
   if (native_width <= 0 || native_width > kSnesDesktopMaxViewWidth ||
-      height <= 0 || height > 240 || !(native_aspect > 0))
-    return (SnesDisplayFrame){0};
+      height <= 0 || height > 240 || !(native_aspect > 0)) {
+    SnesDisplayFrame none = {0, 0, 0.0};
+    return none;
+  }
   int max_width = kSnesDesktopMaxViewWidth - ((kSnesDesktopMaxViewWidth - native_width) & 1);
   double maximum = native_aspect * max_width / native_width;
   if (!(target_aspect >= native_aspect)) target_aspect = native_aspect;
   if (target_aspect > maximum) target_aspect = maximum;
   int extra = (int)((native_width * target_aspect / native_aspect - native_width) / 2 + .5);
-  return (SnesDisplayFrame){native_width + 2 * extra, extra, target_aspect};
+  SnesDisplayFrame frame = {native_width + 2 * extra, extra, target_aspect};
+  return frame;
 }
 
 static inline SnesDisplayViewport SnesLocalViews_Viewport(

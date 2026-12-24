@@ -29,6 +29,45 @@ function(snesrecomp_register_build_identity target)
     endif()
 endfunction()
 
+# Revision and uncommitted changes of one source checkout. A repository whose
+# first commit is not made yet ("unborn" HEAD) is identified by its files: the
+# status and the SHA-256 of every file Git would add (nested checkouts are
+# identified separately, as a base title).
+function(_snesrecomp_checkout_identity root out_revision out_changes)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --verify -q HEAD
+        WORKING_DIRECTORY "${root}" RESULT_VARIABLE _born OUTPUT_QUIET ERROR_QUIET)
+    if(_born EQUAL 0)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" describe --always --dirty --abbrev=12
+            WORKING_DIRECTORY "${root}" OUTPUT_VARIABLE _revision
+            OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" diff --binary HEAD
+            WORKING_DIRECTORY "${root}" OUTPUT_VARIABLE _changes
+            COMMAND_ERROR_IS_FATAL ANY)
+    else()
+        execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=all
+            WORKING_DIRECTORY "${root}" OUTPUT_VARIABLE _changes
+            COMMAND_ERROR_IS_FATAL ANY)
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -c core.quotepath=false ls-files
+                --cached --others --exclude-standard
+            WORKING_DIRECTORY "${root}" OUTPUT_VARIABLE _files
+            OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+        string(REPLACE "\n" ";" _files "${_files}")
+        list(SORT _files)
+        foreach(_name IN LISTS _files)
+            if(NOT IS_SYMLINK "${root}/${_name}" AND NOT IS_DIRECTORY "${root}/${_name}"
+               AND EXISTS "${root}/${_name}")
+                file(SHA256 "${root}/${_name}" _hash)
+                string(APPEND _changes "${_name}=${_hash};")
+            endif()
+        endforeach()
+        string(SHA256 _revision "${_changes}")
+        string(SUBSTRING "${_revision}" 0 12 _revision)
+        set(_revision "unborn-${_revision}")
+    endif()
+    set(${out_revision} "${_revision}" PARENT_SCOPE)
+    set(${out_changes} "${_changes}" PARENT_SCOPE)
+endfunction()
+
 function(_snesrecomp_finalize_build_identity target)
     get_target_property(_title_root ${target} SOURCE_DIR)
     get_target_property(_output_root ${target} BINARY_DIR)
@@ -45,13 +84,17 @@ function(_snesrecomp_finalize_build_identity target)
         else()
             set(_root "${_engine_root}")
         endif()
-        execute_process(COMMAND "${GIT_EXECUTABLE}" describe --always --dirty --abbrev=12
-            WORKING_DIRECTORY "${_root}" OUTPUT_VARIABLE _${_kind}_revision
-            OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-        execute_process(COMMAND "${GIT_EXECUTABLE}" diff --binary HEAD
-            WORKING_DIRECTORY "${_root}" OUTPUT_VARIABLE _${_kind}_changes
-            COMMAND_ERROR_IS_FATAL ANY)
+        _snesrecomp_checkout_identity("${_root}" _${_kind}_revision _${_kind}_changes)
     endforeach()
+    # A derived title (title.json "base_title") is built from its base title's
+    # checkout as well: that checkout's revision and changes are part of what
+    # was compiled.
+    get_target_property(_base_root ${target} SNESRECOMP_IDENTITY_BASE_ROOT)
+    if(_base_root)
+        _snesrecomp_checkout_identity("${_base_root}" _base_revision _base_changes)
+        string(APPEND _game_revision "+${_base_revision}")
+        string(APPEND _game_changes "${_base_changes}")
+    endif()
     set(_build_id "${_version} ${_game_revision} ${_engine_revision} ${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}-${CMAKE_C_COMPILER_ID}-${CMAKE_C_COMPILER_VERSION}-${CMAKE_BUILD_TYPE}-${SNESRECOMP_BUILD_PROFILE}-${SNESRECOMP_ENGINE_PATH}")
     set(_identity_inputs "${_build_id};${target};${_game_changes};${_engine_changes}")
     get_cmake_property(_cache_variables CACHE_VARIABLES)

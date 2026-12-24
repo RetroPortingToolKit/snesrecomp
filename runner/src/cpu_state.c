@@ -1090,8 +1090,14 @@ static unsigned s_program_dispatch_count;
 static const RamRoutineGuard *s_program_guards;
 static unsigned s_program_guard_count;
 
+/* Bumped by every program selection (never 0, so a zero-initialized cache in
+ * a generated host alias always refreshes on its first call). */
+uint32 g_cpu_program_generation = 1;
+static unsigned s_selected_variant_refreshes;
+
 void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
                         const RamRoutineGuard *guards, unsigned guard_count) {
+    if (++g_cpu_program_generation == 0) g_cpu_program_generation = 1;
     s_program_dispatch = dispatch;
     cpu_select_program_resumes(NULL,0);
     s_program_dispatch_count = count;
@@ -1232,6 +1238,32 @@ int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
     b &= 0xFFFFFFu;
     return a == b || ((a ^ b) == 0x800000u && dispatch_has_rom_mirror(a));
 }
+
+static const DispatchEntry *_cpu_dispatch_find_selected(uint32 pc24) {
+    const DispatchEntry *row = _cpu_dispatch_find(pc24);
+    if (!row && dispatch_has_rom_mirror(pc24))
+        row = _cpu_dispatch_find(pc24 ^ 0x800000u);
+    return row;
+}
+
+uint32 cpu_selected_variants(uint32 pc24, RecompReturn (*out[4])(CpuState *)) {
+    const DispatchEntry *row = _cpu_dispatch_find_selected(pc24 & 0xFFFFFFu);
+    for (unsigned mx = 0; mx < 4; ++mx) out[mx] = row ? row->variant[mx] : NULL;
+    ++s_selected_variant_refreshes;
+    return g_cpu_program_generation;
+}
+
+RecompReturn (*cpu_selected_variant_guarded(CpuState *cpu, uint32 pc24))(CpuState *) {
+    pc24 &= 0xFFFFFFu;
+    const DispatchEntry *row = _cpu_dispatch_find_selected(pc24);
+    if (!row) return NULL;
+    RecompReturn (*fn)(CpuState *) =
+        row->variant[((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)];
+    if (fn && _ram_guard_blocks(cpu, pc24)) return NULL;
+    return fn;
+}
+
+unsigned cpu_selected_variant_refreshes(void) { return s_selected_variant_refreshes; }
 
 const char *cpu_dispatch_entry_reason(uint32_t pc24, uint8_t mx) {
     const DispatchEntry *row = _cpu_dispatch_find(pc24);

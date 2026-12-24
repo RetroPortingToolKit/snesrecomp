@@ -9,6 +9,7 @@ $args = @(
     "$root\runner\src\launcher.c",
     "$root\runner\src\launcher_cache.c",
     "$root\runner\src\launcher_picker.c",
+    "$root\runner\src\host_notice.c",
     "$root\runner\src\rom_image_verify.c",
     "$root\runner\src\rom_identity.c",
     "$root\runner\src\host_paths.c",

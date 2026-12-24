@@ -51,6 +51,27 @@ int main(void) {
     check(a.resume_state == NULL, "no --resume-state means none");
   }
   {
+    /* A fixed-content executable's patch. */
+    char *argv[] = { "game", "--patch", "hack/the.ips", "--rom", "game.sfc", NULL };
+    int argc = 5;
+    char **av = argv;
+    check(snesrecomp_host_args_parse(&argc, &av, &a), "--patch parses");
+    check(is_absolute(a.patch) && ends_with(a.patch, "the.ips"), "--patch is absolutized");
+    check(argc == 1, "--patch is consumed");
+  }
+  {
+    char *argv[] = { "game", "game.sfc", NULL };
+    int argc = 2;
+    char **av = argv;
+    check(snesrecomp_host_args_parse(&argc, &av, &a) && a.patch == NULL, "no --patch means none");
+  }
+  {
+    char *argv[] = { "game", "--patch", NULL };
+    int argc = 2;
+    char **av = argv;
+    check(!snesrecomp_host_args_parse(&argc, &av, &a), "--patch without a path is a usage error");
+  }
+  {
     char *argv[] = { "game", "--resume-state", NULL };
     int argc = 2;
     char **av = argv;

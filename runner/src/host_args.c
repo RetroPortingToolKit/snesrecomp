@@ -25,6 +25,10 @@ void snesrecomp_host_args_usage(const char *program, const char *extra) {
           "                        cached rom.cfg supplies one otherwise.\n"
           "  --rom <path>          the same thing under a flag, for callers\n"
           "                        that build a command line programmatically.\n"
+          "  --patch <path>        for an executable built for fixed content\n"
+          "                        (a ROM hack): the player's patch file. Like\n"
+          "                        the ROM it is remembered once the game has\n"
+          "                        started.\n"
           "  --no-launcher         boot straight into the game.\n"
           "  --launcher            force the launcher even with a ROM given.\n"
           "  --config <path>       use this config.ini instead of anchoring to\n"
@@ -72,6 +76,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
   const char *program = (argc > 0 && argv[0]) ? argv[0] : "<game>";
 
   const char *rom_flag = NULL;   /* --rom */
+  const char *patch_raw = NULL;  /* --patch */
   const char *rom_pos = NULL;    /* first bare positional */
   const char *config_raw = NULL;
   const char *script_raw = NULL;
@@ -141,7 +146,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
     /* Flags taking a value. A missing value is a usage error rather than a
      * silently dropped flag, which is how `--script` with nothing after it
      * used to behave. */
-    if (strcmp(a, "--rom") == 0 || strcmp(a, "--config") == 0 ||
+    if (strcmp(a, "--rom") == 0 || strcmp(a, "--config") == 0 || strcmp(a, "--patch") == 0 ||
         strcmp(a, "--script") == 0 || strcmp(a, "--framedump") == 0 ||
         strcmp(a, "--resume-state") == 0 || strcmp(a, "--load-state") == 0) {
       if (i + 1 >= argc || !argv[i + 1]) {
@@ -151,6 +156,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
       }
       const char *v = argv[++i];
       if (strcmp(a, "--rom") == 0) rom_flag = v;
+      else if (strcmp(a, "--patch") == 0) patch_raw = v;
       else if (strcmp(a, "--config") == 0) config_raw = v;
       else if (strcmp(a, "--script") == 0) script_raw = v;
       else if (strcmp(a, "--resume-state") == 0) resume_raw = v;
@@ -184,6 +190,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
             rom_flag, rom_pos);
 
   out->rom = absolutize(rom_raw, out->rom_buf, sizeof(out->rom_buf));
+  out->patch = absolutize(patch_raw, out->patch_buf, sizeof(out->patch_buf));
   out->config_file = absolutize(config_raw, out->config_buf,
                                 sizeof(out->config_buf));
   out->script_file = absolutize(script_raw, out->script_buf,

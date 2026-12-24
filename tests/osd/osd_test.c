@@ -121,6 +121,28 @@ int main(int argc, char **argv) {
     SDL_Delay(60);
     check(snes_osd_image(&px, &w, &h), "and still visible well before expiry");
 
+    /* A refused load says so and why, in one row; numbered-slot refusals fit
+     * a 512-px window (OSD drawn at x 8). Width = (2 pads + chars) * 8 * 2. */
+    snes_osd_push_slot_other_game(3);
+    check(snes_osd_image(&px, &w, &h) &&
+          w == (4 + (int)strlen("Slot 04 not loaded: other game") * 8) * 2 && w + 8 <= 512,
+          "a load refused for another game selection is a toast naming the slot");
+    snes_osd_push_slot_damaged(11);
+    check(snes_osd_image(&px, &w, &h) &&
+          w == (4 + (int)strlen("Slot 12 not loaded: damaged") * 8) * 2,
+          "a damaged state is a toast naming the slot");
+
+    static const struct { void (*push)(int); const char *text; } refused[] = {
+        {snes_osd_push_slot_older_build, "Slot 04 not loaded: older build"},
+        {snes_osd_push_slot_newer_build, "Slot 04 not loaded: newer build"},
+        {snes_osd_push_slot_unavailable, "Slot 04 not loaded: unavailable"},
+    };
+    for (int i = 0; i < 3; ++i) {
+        refused[i].push(3);
+        check(snes_osd_image(&px, &w, &h) &&
+              w == (4 + (int)strlen(refused[i].text) * 8) * 2 && w + 8 <= 512, refused[i].text);
+    }
+
     snes_osd_push("brief", 30);
     SDL_Delay(120);
     check(!snes_osd_image(&px, &w, &h), "a short toast expires by itself");

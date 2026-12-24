@@ -25,7 +25,9 @@ rendering cannot publish into the live presenter.
 
 Custom compositors publish through `SnesDesktopHostGame.hd_frame`; their native
 output, camera and widescreen policy remain authoritative. Do not stretch the
-stock PPU packet over a different game-owned image. Prepared affine cameras and
+stock PPU packet over a different game-owned image. An executable whose
+compositor never publishes one returns 0 from
+`SnesDesktopHostGame.hd_mode7_supported`, and the feature is not offered. Prepared affine cameras and
 owned character maps use the same job contract as register-based PPU rows.
 
 `SnesHdGpuRender` owns a bounded offscreen target. VRAM/maps stay resident and

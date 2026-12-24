@@ -26,9 +26,28 @@ def run(argv, *, cwd, env):
 
 
 def tracked_inputs(root, paths):
-    result = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", *paths], cwd=root)
-    return [root / os.fsdecode(p) for p in result.split(b"\0") if p]
+    """Tracked files under PATHS of ROOT. A path inside a nested checkout (a
+    derived title's base title, a submodule) is listed by that checkout."""
+    files = []
+    plain = []
+    for path in paths:
+        where = root / path
+        folder = where if where.is_dir() else where.parent
+        if not folder.is_dir():
+            continue
+        top = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
+                                           cwd=folder).decode().strip()).resolve()
+        if top == root.resolve():
+            plain.append(path)
+            continue
+        result = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", where.resolve().relative_to(top).as_posix()], cwd=top)
+        files += [top / os.fsdecode(p) for p in result.split(b"\0") if p]
+    if plain:
+        result = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", *plain], cwd=root)
+        files = [root / os.fsdecode(p) for p in result.split(b"\0") if p] + files
+    return files
 
 
 def generation_key(title, rom, metadata):
@@ -67,7 +86,7 @@ def generation_key(title, rom, metadata):
             # inputs; the cfg and symbols reproduce them.
             if path.name == "funcs.h" or not path.is_file() or (
                     root == ENGINE and path.name in
-                    ("build_game.py", "package_game.py", "build_requirements.cmake")):
+                    ("build_game.py", "package_game.py", "title_sources.py", "build_requirements.cmake")):
                 continue
             digest.update(path.relative_to(root).as_posix().encode())
             digest.update(path.read_bytes())
@@ -212,14 +231,17 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
             raise ValueError(f"Use the named profile/path arguments: {definition}")
         configure.append(definition)
     from build_identity import sources,save
-    ui=title/'recomp-ui'
+    from title_sources import resolve
+    ui=None
     for definition in definitions:
-        if definition.startswith('-DRECOMP_UI_ROOT='):ui=Path(definition.split('=',1)[1]).resolve()
-    source_identity=sources(title,ENGINE,ui)
+        if definition.startswith('-DRECOMP_UI_ROOT='):ui=definition.split('=',1)[1]
+    checkouts=resolve(title,metadata,ui)
+    ui,base=checkouts.ui,checkouts.base
+    source_identity=sources(title,ENGINE,ui,base)
     run(configure, cwd=title, env=env)
     run([cmake, "--build", build_dir, "--config", configuration, "--target",
          metadata["executable"], *native_helpers, "--parallel", jobs], cwd=title, env=env)
-    if sources(title,ENGINE,ui)!=source_identity:
+    if sources(title,ENGINE,ui,base)!=source_identity:
         raise ValueError('Sources changed while the candidate was compiling')
     executable=build_dir/(metadata.get('program_name',metadata['executable'])+('.exe' if os.name=='nt' else ''))
     save(build_dir,source_identity,executable)
@@ -234,10 +256,19 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
     content=prepare(title,build_dir,rom,metadata,variant=content_variant,inputs=content_inputs,python=python)
     if content:
         (build_dir/'generated-content-current.json').write_text(json.dumps({'root':str(content)}),encoding='utf-8')
-    hint = build_dir / "rom.cfg"
-    if not hint.exists():
-        hint.write_text(str(rom) + "\n", encoding="utf-8")
+    write_rom_hint(build_dir, metadata, rom)
     return metadata
+
+
+def write_rom_hint(build_dir, metadata, rom):
+    """Remember the ROM where the executable reads it: rom.cfg in its writable
+    folder (data_dir, host_paths.h), else beside it. A pick already remembered
+    there stays."""
+    from package_game import writable_dir
+    hint = build_dir / writable_dir(metadata) / "rom.cfg"
+    if not hint.exists():
+        hint.parent.mkdir(parents=True, exist_ok=True)
+        hint.write_text(str(rom) + "\n", encoding="utf-8")
 
 
 def main():

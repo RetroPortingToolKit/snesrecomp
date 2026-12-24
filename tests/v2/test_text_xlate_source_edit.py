@@ -11,7 +11,7 @@ def test_translation_image_write_updates_native_selection(tmp_path):
     if not cc or not cxx:pytest.skip('C and C++ compilers required')
     runner=ROOT/'runner/src';auth=ROOT/'lib/recomp-net/src/auth'
     objects=[]
-    for source in [runner/'program_sources.c',auth/'rnet_sha256.c']:
+    for source in [runner/'program_sources.c',runner/'program_source_cover.c',auth/'rnet_sha256.c']:
         obj=tmp_path/(source.stem+'.o');objects.append(obj)
         subprocess.run([cc,'-std=c11','-O1','-ffunction-sections','-fdata-sections',
             '-I',str(runner),'-I',str(auth),'-c',str(source),'-o',str(obj)],check=True)

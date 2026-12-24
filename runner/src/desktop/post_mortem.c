@@ -58,6 +58,9 @@
 #ifndef SNESRECOMP_POST_MORTEM_TIER2
 #define SNESRECOMP_POST_MORTEM_TIER2 0
 #endif
+#if defined(SNESRECOMP_TITLE_DATA_DIR)
+#include "host_paths.h"           /* snesrecomp_leave_shared_dir */
+#endif
 #if SNESRECOMP_POST_MORTEM_TIER2
 #include "common_cpu_infra.h"     /* g_rtl_game_info (manifest rom_title) */
 #include "snes/interp_bridge.h"   /* Tier2CoverageDumpJson / WriteManifest */
@@ -712,6 +715,15 @@ static void dump_all_threads_json(FILE *f, void *fault_info_void) {
 
 void recomp_post_mortem_dump(const char *reason, void *fault_info) {
     dump_lock();
+#if defined(SNESRECOMP_TITLE_DATA_DIR)
+    /* A run that ends before (or without) entering its own folder must not
+     * replace the report of the executable it shares a folder with. */
+    if (!snesrecomp_leave_shared_dir()) {
+        fprintf(stderr, "[post_mortem] no folder for %s\n", kReportPath);
+        dump_unlock();
+        return;
+    }
+#endif
 
     /* Crash paths get a minidump FIRST — it is the most robust artifact
      * (dbghelp serializes the process from OS-side state), so write it

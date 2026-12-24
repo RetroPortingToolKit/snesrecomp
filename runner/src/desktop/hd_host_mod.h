@@ -44,7 +44,9 @@ static int HdLegacySetOption(void *c, const char *p, const char *o, const char *
 static int HdCommit(void *c, const char *image) {
   return g_hd_parent.commit ? g_hd_parent.commit(c, image) : 1;
 }
-static const RecompLauncherCModProvider *HdHostProvider(const RecompLauncherCModProvider *parent) {
+static const RecompLauncherCModProvider *HdHostProvider(const RecompLauncherCModProvider *parent, bool supported) {
+  /* Nothing here could show it (SnesDesktopHostGame.hd_mode7_supported). */
+  if (!supported) return parent;
   /* A prepared renderer may already declare the shared HD feature, with its
    * own capability/status data. Do not add a duplicate package or control. */
   if (parent && parent->feature_count && parent->feature_get) {

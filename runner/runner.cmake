@@ -1,6 +1,7 @@
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildProfile.cmake)
 snesrecomp_configure_build_profile()
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildPaths.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesSourceDefinitions.cmake)
 get_filename_component(_snes_engine_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 get_filename_component(_snes_toolchain_bin "${CMAKE_C_COMPILER}" DIRECTORY)
 get_filename_component(_snes_toolchain_root "${_snes_toolchain_bin}/.." ABSOLUTE)
@@ -27,13 +28,11 @@ set_property(CACHE SNESRECOMP_FRAME_IMPL PROPERTY STRINGS REFERENCE AUTO)
 if(NOT SNESRECOMP_FRAME_IMPL MATCHES "^(REFERENCE|AUTO)$")
     message(FATAL_ERROR "SNESRECOMP_FRAME_IMPL must be AUTO or REFERENCE")
 endif()
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/desktop/host_main.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_FRAME_STAGING=$<STREQUAL:${SNESRECOMP_FRAME_IMPL},AUTO>)
+snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/desktop/host_main.c"
+    DEFINITIONS SNESRECOMP_FRAME_STAGING=$<STREQUAL:${SNESRECOMP_FRAME_IMPL},AUTO>)
 message(STATUS "SNES frame provider routing: ${SNESRECOMP_FRAME_IMPL}")
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/ppu.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_PPU_SPAN_RENDERER=$<STREQUAL:${SNESRECOMP_FRAME_IMPL},AUTO>)
+snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/snes/ppu.c"
+    DEFINITIONS SNESRECOMP_PPU_SPAN_RENDERER=$<STREQUAL:${SNESRECOMP_FRAME_IMPL},AUTO>)
 # Portable native audio is independent of the host-specific CRC choice.
 set(_SNESRECOMP_APU_DEFAULT "NATIVE")
 set(_SNESRECOMP_CRC_DEFAULT "SLICE8")
@@ -43,19 +42,18 @@ set_property(CACHE SNESRECOMP_APU_TIME_IMPL PROPERTY STRINGS LLE NATIVE)
 if(NOT SNESRECOMP_APU_TIME_IMPL MATCHES "^(LLE|NATIVE)$")
     message(FATAL_ERROR "SNESRECOMP_APU_TIME_IMPL must be LLE or NATIVE")
 endif()
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/apu.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_APU_NATIVE=$<STREQUAL:${SNESRECOMP_APU_TIME_IMPL},NATIVE>)
+snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/snes/apu.c"
+    DEFINITIONS SNESRECOMP_APU_NATIVE=$<STREQUAL:${SNESRECOMP_APU_TIME_IMPL},NATIVE>)
 message(STATUS "SNES audio time advancement: ${SNESRECOMP_APU_TIME_IMPL}")
 set(SNESRECOMP_DSP_MIX_IMPL "NATIVE" CACHE STRING "DSP voice mixing (LLE or NATIVE)")
 set_property(CACHE SNESRECOMP_DSP_MIX_IMPL PROPERTY STRINGS LLE NATIVE)
 if(NOT SNESRECOMP_DSP_MIX_IMPL MATCHES "^(LLE|NATIVE)$")
     message(FATAL_ERROR "SNESRECOMP_DSP_MIX_IMPL must be LLE or NATIVE")
 endif()
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/dsp.c"
-    "${CMAKE_CURRENT_LIST_DIR}/src/snes/dsp_clock.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_DSP_NATIVE_MIX=$<STREQUAL:${SNESRECOMP_DSP_MIX_IMPL},NATIVE>)
+snesrecomp_source_definitions(SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/src/snes/dsp.c"
+        "${CMAKE_CURRENT_LIST_DIR}/src/snes/dsp_clock.c"
+    DEFINITIONS SNESRECOMP_DSP_NATIVE_MIX=$<STREQUAL:${SNESRECOMP_DSP_MIX_IMPL},NATIVE>)
 message(STATUS "SNES DSP voice mixing: ${SNESRECOMP_DSP_MIX_IMPL}")
 set(SNESRECOMP_INTERP_READ_IMPL "FUSED" CACHE STRING
     "Interpreter ROM read decoding (REFERENCE or FUSED)")
@@ -63,17 +61,15 @@ set_property(CACHE SNESRECOMP_INTERP_READ_IMPL PROPERTY STRINGS REFERENCE FUSED)
 if(NOT SNESRECOMP_INTERP_READ_IMPL MATCHES "^(REFERENCE|FUSED)$")
     message(FATAL_ERROR "SNESRECOMP_INTERP_READ_IMPL must be REFERENCE or FUSED")
 endif()
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_INTERP_FUSED_ROM_READ=$<STREQUAL:${SNESRECOMP_INTERP_READ_IMPL},FUSED>)
+snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
+    DEFINITIONS SNESRECOMP_INTERP_FUSED_ROM_READ=$<STREQUAL:${SNESRECOMP_INTERP_READ_IMPL},FUSED>)
 message(STATUS "SNES interpreter ROM read decoding: ${SNESRECOMP_INTERP_READ_IMPL}")
 # Frameless entry into compiled resume variants (docs/FRAME_MODEL_HOSTS.md):
 # a title whose region-paced host slices often turns it on.
 option(SNESRECOMP_AOT_FRAMELESS
     "Enter compiled resume variants where no frame was recorded" OFF)
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_AOT_FRAMELESS=$<BOOL:${SNESRECOMP_AOT_FRAMELESS}>)
+snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/snes/interp_bridge.c"
+    DEFINITIONS SNESRECOMP_AOT_FRAMELESS=$<BOOL:${SNESRECOMP_AOT_FRAMELESS}>)
 message(STATUS "SNES frameless compiled entry: ${SNESRECOMP_AOT_FRAMELESS}")
 set(SNESRECOMP_LEGACY_MODE7_IMPL "NATIVE" CACHE STRING
     "Legacy Mode 7 line image service (REFERENCE or NATIVE)")
@@ -81,9 +77,8 @@ set_property(CACHE SNESRECOMP_LEGACY_MODE7_IMPL PROPERTY STRINGS REFERENCE NATIV
 if(NOT SNESRECOMP_LEGACY_MODE7_IMPL MATCHES "^(REFERENCE|NATIVE)$")
     message(FATAL_ERROR "SNESRECOMP_LEGACY_MODE7_IMPL must be REFERENCE or NATIVE")
 endif()
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/ppu_legacy.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_LEGACY_MODE7_NATIVE=$<STREQUAL:${SNESRECOMP_LEGACY_MODE7_IMPL},NATIVE>)
+snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/snes/ppu_legacy.c"
+    DEFINITIONS SNESRECOMP_LEGACY_MODE7_NATIVE=$<STREQUAL:${SNESRECOMP_LEGACY_MODE7_IMPL},NATIVE>)
 message(STATUS "SNES legacy Mode 7 line image: ${SNESRECOMP_LEGACY_MODE7_IMPL}")
 set(SNESRECOMP_SA1_TIMER_IMPL "NATIVE" CACHE STRING
     "SA-1 timer advancement (REFERENCE or NATIVE event spans)")
@@ -91,9 +86,8 @@ set_property(CACHE SNESRECOMP_SA1_TIMER_IMPL PROPERTY STRINGS REFERENCE NATIVE)
 if(NOT SNESRECOMP_SA1_TIMER_IMPL MATCHES "^(REFERENCE|NATIVE)$")
     message(FATAL_ERROR "SNESRECOMP_SA1_TIMER_IMPL must be REFERENCE or NATIVE")
 endif()
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/sa1.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_SA1_TIMER_NATIVE=$<STREQUAL:${SNESRECOMP_SA1_TIMER_IMPL},NATIVE>)
+snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/snes/sa1.c"
+    DEFINITIONS SNESRECOMP_SA1_TIMER_NATIVE=$<STREQUAL:${SNESRECOMP_SA1_TIMER_IMPL},NATIVE>)
 message(STATUS "SA-1 timer advancement: ${SNESRECOMP_SA1_TIMER_IMPL}")
 set(SNESRECOMP_SUPERFX_IDLE_IMPL "NATIVE" CACHE STRING
     "Super FX halted clock advancement (LLE or NATIVE)")
@@ -101,9 +95,8 @@ set_property(CACHE SNESRECOMP_SUPERFX_IDLE_IMPL PROPERTY STRINGS LLE NATIVE)
 if(NOT SNESRECOMP_SUPERFX_IDLE_IMPL MATCHES "^(LLE|NATIVE)$")
     message(FATAL_ERROR "SNESRECOMP_SUPERFX_IDLE_IMPL must be LLE or NATIVE")
 endif()
-set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/snes/superfx.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_SUPERFX_IDLE_NATIVE=$<STREQUAL:${SNESRECOMP_SUPERFX_IDLE_IMPL},NATIVE>)
+snesrecomp_source_definitions(SOURCES "${CMAKE_CURRENT_LIST_DIR}/src/snes/superfx.c"
+    DEFINITIONS SNESRECOMP_SUPERFX_IDLE_NATIVE=$<STREQUAL:${SNESRECOMP_SUPERFX_IDLE_IMPL},NATIVE>)
 message(STATUS "SNES Super FX halted clocks: ${SNESRECOMP_SUPERFX_IDLE_IMPL}")
 option(SNESRECOMP_EXPOSE_COVERAGE_MOD "Show the default-off Coverage Capture mod" OFF)
 add_compile_definitions(SNESRECOMP_EXPOSE_COVERAGE_MOD=$<BOOL:${SNESRECOMP_EXPOSE_COVERAGE_MOD}>)
@@ -132,19 +125,17 @@ elseif(SNESRECOMP_CRC32_IMPL STREQUAL "BYTE")
 else()
     message(FATAL_ERROR "SNESRECOMP_CRC32_IMPL must be BYTE or SLICE8")
 endif()
-set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/crc32.c" APPEND PROPERTY
-    COMPILE_DEFINITIONS SNESRECOMP_CRC32_SLICES=${_SNESRECOMP_CRC32_SLICES})
+snesrecomp_source_definitions(SOURCES "${SNESRECOMP_RUNNER_ROOT}/src/crc32.c"
+    DEFINITIONS SNESRECOMP_CRC32_SLICES=${_SNESRECOMP_CRC32_SLICES})
 message(STATUS "SNES IEEE CRC: ${SNESRECOMP_CRC32_IMPL}")
 unset(_SNESRECOMP_CRC32_SLICES)
 include(${SNESRECOMP_RUNNER_ROOT}/dsp1_backend.cmake)
 # The existing named reference build retains the instruction-level Cx4 floor.
 # All other hosts use the shared semantic graphics provider by default.
-set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/snes/cx4.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_CX4_GRAPHICS_HLE=$<NOT:$<STREQUAL:${SNESRECOMP_ENGINE_PATH},lle>>)
-set_property(SOURCE "${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx.c"
-    APPEND PROPERTY COMPILE_DEFINITIONS
-    SNESRECOMP_SUPERFX_TASK_HLE=$<NOT:$<STREQUAL:${SNESRECOMP_ENGINE_PATH},lle>>)
+snesrecomp_source_definitions(SOURCES "${SNESRECOMP_RUNNER_ROOT}/src/snes/cx4.c"
+    DEFINITIONS SNESRECOMP_CX4_GRAPHICS_HLE=$<NOT:$<STREQUAL:${SNESRECOMP_ENGINE_PATH},lle>>)
+snesrecomp_source_definitions(SOURCES "${SNESRECOMP_RUNNER_ROOT}/src/snes/superfx.c"
+    DEFINITIONS SNESRECOMP_SUPERFX_TASK_HLE=$<NOT:$<STREQUAL:${SNESRECOMP_ENGINE_PATH},lle>>)
 # The framework checkout itself (runner/..). Derived, not taken from the
 # caller's SNESRECOMP_ROOT: that one is the includer's own spelling and a
 # project is free not to define it at all.
@@ -342,6 +333,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/host_args.c
     ${SNESRECOMP_RUNNER_ROOT}/src/desktop/headless_capture.c
     ${SNESRECOMP_RUNNER_ROOT}/src/desktop/headless_tas.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/host_notice.c
     ${SNESRECOMP_RUNNER_ROOT}/src/launcher.c
     ${SNESRECOMP_RUNNER_ROOT}/src/launcher_cache.c
     ${SNESRECOMP_RUNNER_ROOT}/src/launcher_picker.c
@@ -363,7 +355,9 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/cpu_state.c
     ${SNESRECOMP_RUNNER_ROOT}/src/program_module.c
     ${SNESRECOMP_RUNNER_ROOT}/src/program_sources.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/program_source_cover.c
     ${SNESRECOMP_RUNNER_ROOT}/src/rom_patch.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/fixed_content.c
     ${SNESRECOMP_RUNNER_ROOT}/src/generic_frame_driver.c
     ${SNESRECOMP_RUNNER_ROOT}/src/beam_frame_driver.c
     ${SNESRECOMP_RUNNER_ROOT}/src/beam_frame_driver_state.c
@@ -377,6 +371,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/execution_mode.c
     ${SNESRECOMP_RUNNER_ROOT}/src/mod_audio.c
     ${SNESRECOMP_RUNNER_ROOT}/src/mod_hook.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/mod_group.c
     ${SNESRECOMP_RUNNER_ROOT}/src/mod_provider_compose.c
     ${SNESRECOMP_RUNNER_ROOT}/src/mod_operand.c
     ${SNESRECOMP_RUNNER_ROOT}/src/host_mesh.c
@@ -616,7 +611,13 @@ function(snesrecomp_target_mod_catalog target preloaded_dir)
         message(FATAL_ERROR
             "snesrecomp_target_mod_catalog: no such target '${target}'")
     endif()
-    set_property(GLOBAL APPEND PROPERTY SNESRECOMP_MOD_CATALOG_TARGETS "${target}")
+    # What was declared, for the guard below: the title it was declared in, and
+    # the catalog by path when another directory's CMakeLists.txt does it.
+    set_property(GLOBAL APPEND PROPERTY SNESRECOMP_MOD_CATALOG_DECLARED "${PROJECT_SOURCE_DIR}")
+    if(NOT preloaded_dir STREQUAL "NONE")
+        get_filename_component(_declared "${preloaded_dir}/packages" ABSOLUTE)
+        set_property(GLOBAL APPEND PROPERTY SNESRECOMP_MOD_CATALOG_DECLARED "${_declared}")
+    endif()
 
     if(preloaded_dir STREQUAL "NONE")
         # An explicit "this title ships no catalog". Recorded, so the guard
@@ -647,10 +648,11 @@ function(snesrecomp_target_mod_catalog target preloaded_dir)
         # library output directories are not Android's writable data root.
         return()
     endif()
+    _snesrecomp_writable_dir(${target} _dir)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${_pkg_src}"
-            "$<TARGET_FILE_DIR:${target}>/${SNESRECOMP_MOD_CATALOG_DEST}"
+            "${_dir}/${SNESRECOMP_MOD_CATALOG_DEST}"
         COMMENT "${target}: staging the mod catalog into ${SNESRECOMP_MOD_CATALOG_DEST}/"
         VERBATIM)
 
@@ -662,7 +664,7 @@ function(snesrecomp_target_mod_catalog target preloaded_dir)
         list(JOIN _ids "|" _ids_arg)
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${CMAKE_COMMAND}
-                "-DSNES_MOD_DEST=$<TARGET_FILE_DIR:${target}>/${SNESRECOMP_MOD_CATALOG_DEST}"
+                "-DSNES_MOD_DEST=${_dir}/${SNESRECOMP_MOD_CATALOG_DEST}"
                 "-DSNES_MOD_IDS=${_ids_arg}"
                 "-DSNES_MOD_TARGET=${target}"
                 -P "${SNESRECOMP_RUNNER_ROOT}/snes_check_mod_catalog.cmake"
@@ -671,17 +673,18 @@ function(snesrecomp_target_mod_catalog target preloaded_dir)
     endif()
 endfunction()
 
-# Runs at the end of the directory that included runner.cmake, i.e. after the
-# title has had every chance to declare its catalog.
+# Runs at the end of each title directory that includes the engine, i.e. after
+# the title has had every chance to declare its catalog. A derived title's build
+# has two (its base title's is nested): each answers for its own catalog.
 function(_snesrecomp_finalize_mod_catalog_guard)
-    get_property(_declared GLOBAL PROPERTY SNESRECOMP_MOD_CATALOG_TARGETS)
-    if(_declared)
+    set(_packages "${PROJECT_SOURCE_DIR}/mods/preloaded/packages")
+    get_property(_declared GLOBAL PROPERTY SNESRECOMP_MOD_CATALOG_DECLARED)
+    if("${PROJECT_SOURCE_DIR}" IN_LIST _declared OR "${_packages}" IN_LIST _declared)
         return()
     endif()
     set(_ids "")
-    if(IS_DIRECTORY "${CMAKE_SOURCE_DIR}/mods/preloaded/packages")
-        _snesrecomp_package_ids(
-            "${CMAKE_SOURCE_DIR}/mods/preloaded/packages" _ids)
+    if(IS_DIRECTORY "${_packages}")
+        _snesrecomp_package_ids("${_packages}" _ids)
     endif()
     if(NOT _ids)
         return()
@@ -689,14 +692,14 @@ function(_snesrecomp_finalize_mod_catalog_guard)
     list(JOIN _ids "\n    " _pretty)
     message(FATAL_ERROR
         "This project has a mod catalog at "
-        "${CMAKE_SOURCE_DIR}/mods/preloaded/packages:\n"
+        "${_packages}:\n"
         "    ${_pretty}\n"
         "but no target declared it, so those packages would never be staged "
         "beside the executable and the Mods page would be empty in every "
         "build and every release zip.\n\n"
         "Add, after the target exists:\n\n"
         "    snesrecomp_target_mod_catalog(<target>\n"
-        "        \"\${CMAKE_SOURCE_DIR}/mods/preloaded\")\n\n"
+        "        \"\${CMAKE_CURRENT_SOURCE_DIR}/mods/preloaded\")\n\n"
         "and DELETE any snesrecomp_target_stage_dir(... mods) or "
         "add_custom_command(... copy_directory ... /mods) block: the framework "
         "owns the destination layout now, so a future rename touches "
@@ -708,9 +711,12 @@ endfunction()
 # a newer cmake binary, so gate on what is running rather than on the policy
 # version -- and when it is genuinely unavailable, the per-call checks above
 # still apply; only the "never called it at all" guard is lost.
-if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
-    cmake_language(DEFER CALL _snesrecomp_finalize_mod_catalog_guard)
-endif()
+function(_snesrecomp_guard_mod_catalog)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+        cmake_language(DEFER CALL _snesrecomp_finalize_mod_catalog_guard)
+    endif()
+endfunction()
+_snesrecomp_guard_mod_catalog()
 
 # â”€â”€ ROM identity â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 #
@@ -1021,11 +1027,27 @@ endfunction()
 # ROM, and a rebuild must not undo their choice.
 #
 #   snesrecomp_target_rom_cache(<target>)
+# The folder beside the executable that holds what the player's copy writes
+# (config, rom.cfg, saves, the mod catalog and its state): the executable's
+# directory, or its <data_dir>/ subfolder when the title's metadata declares
+# one (snesrecomp_add_game sets SNESRECOMP_DATA_DIR; host_paths.c
+# SNESRECOMP_TITLE_DATA_DIR). Seeding and staging follow the runtime.
+function(_snesrecomp_writable_dir target out_var)
+    get_target_property(_data_dir ${target} SNESRECOMP_DATA_DIR)
+    if(_data_dir)
+        set(${out_var} "$<TARGET_FILE_DIR:${target}>/${_data_dir}" PARENT_SCOPE)
+    else()
+        set(${out_var} "$<TARGET_FILE_DIR:${target}>" PARENT_SCOPE)
+    endif()
+endfunction()
+
 function(snesrecomp_target_rom_cache target)
+    _snesrecomp_writable_dir(${target} _dir)
     add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_dir}"
         COMMAND ${CMAKE_COMMAND}
-            -DSRC=${CMAKE_SOURCE_DIR}/rom.cfg
-            -DDST=$<TARGET_FILE_DIR:${target}>/rom.cfg
+            -DSRC=$<TARGET_PROPERTY:${target},SOURCE_DIR>/rom.cfg
+            -DDST=${_dir}/rom.cfg
             -P ${SNESRECOMP_RUNNER_ROOT}/stage_if_missing.cmake
         VERBATIM)
 endfunction()
@@ -1034,14 +1056,18 @@ endfunction()
 # audio) seeds the config the host reads beside the executable -- only when
 # none is there yet, as with rom.cfg: after that the file is the player's.
 # Without this a fresh build tree got the framework's generic default text
-# instead of the project's own.
+# instead of the project's own. "The project" is the directory that defines the
+# target: a derived title's build also builds its base title, whose files are
+# its own.
 #
 #   snesrecomp_target_config_seed(<target>)
 function(snesrecomp_target_config_seed target)
+    _snesrecomp_writable_dir(${target} _dir)
     add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_dir}"
         COMMAND ${CMAKE_COMMAND}
-            -DSRC=${CMAKE_SOURCE_DIR}/config.ini
-            -DDST=$<TARGET_FILE_DIR:${target}>/config.ini
+            -DSRC=$<TARGET_PROPERTY:${target},SOURCE_DIR>/config.ini
+            -DDST=${_dir}/config.ini
             -P ${SNESRECOMP_RUNNER_ROOT}/stage_if_missing.cmake
         VERBATIM)
 endfunction()

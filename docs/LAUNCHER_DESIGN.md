@@ -78,6 +78,8 @@ restart path. The guest must come back bit-identical.
 - `runner/src/launcher_picker.c` — native platform file selection
 - `runner/src/rom_image_verify.c` — copier-header stripping and CRC/SHA checks
   (console-agnostic helpers used when the GUI is skipped with `--no-launcher`)
+- `runner/src/host_notice.c` — the one way a refusal reaches the player: stderr
+  always, a message box only when someone is there to close it
 - `runner/src/rom_identity.c` — names a refused ROM from the port's catalog of
   known dumps (`SnesDesktopHostGame.rom_revisions`), describes an unknown one
   by its internal header and checksum, and recognizes archives. The launcher

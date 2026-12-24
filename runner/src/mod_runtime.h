@@ -73,6 +73,24 @@ void snes_mod_runtime_activate_plugins_c(void);
 const struct RecompLauncherCModProvider*
 snes_mod_runtime_launcher_provider_c(void);
 const char* snes_mod_runtime_last_error_c(void);
+/* For the player, after a successful install: what the archive held that this
+ * game does not offer and was left out, or "" when all of it is there. */
+const char* snes_mod_runtime_install_notice_c(void);
+/* The built-in mods this executable offers. `program`: the manifest.toml texts
+ * of every built-in mod its code implements; `offered`: those of the ones the
+ * title offers (fewer packages, features, options or choices). Called once,
+ * before main, by the source snesrecomp_add_game generates from title.json
+ * "builtin_mods" and "mods" (docs/TITLE_BUILD.md); the texts are borrowed.
+ * What `program` lists and `offered` does not is absent: a package, feature,
+ * option or choice of a manifest found in the mods folder is dropped (and
+ * logged once). The match is by package and feature id: mods `program` does
+ * not name are not affected, whichever plugins they use. Never called: every
+ * built-in is offered. */
+int snes_mod_runtime_set_builtin_offer_c(const char* const* program, int program_count,
+                                         const char* const* offered, int offered_count);
+/* 0 when the title withholds this built-in feature, else 1 -- on or off,
+ * installed or not. For support code a feature needs also while it is off. */
+int snes_mod_runtime_builtin_offered_c(const char* package_id, const char* feature_id);
 int snes_mod_runtime_feature_enabled_c(const char* package_id,
                                        const char* feature_id);
 /* The committed path of an [[external_rom]]/[[resource]] the player selected

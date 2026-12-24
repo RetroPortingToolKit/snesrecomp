@@ -1,6 +1,8 @@
 """Verify a qualified native Linux build before reusing its ELF."""
 from pathlib import Path
 import hashlib, json, re, subprocess, sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from title_sources import resolve
 artifact, expected, receipt, version, repo, target, config, lua, sdl, raster = sys.argv[1:]
 def require(value, message):
     if not value: raise SystemExit('prebuilt: ' + message)
@@ -14,8 +16,11 @@ require(hashlib.sha256(data).hexdigest() == expected == record['artifactSha256']
 require(data[:6] == b'\x7fELF\x02\x01' and int.from_bytes(data[18:20], 'little') == 62, 'expected Linux x86-64 ELF')
 require(version not in ('', 'dev') and identity['target'] == target and identity['version'] == version and version.encode() in data, 'target/version mismatch')
 require(identity['titleSource'] == git(repo), 'title source mismatch')
-require(identity['sdkSource'] == git(Path(repo) / 'snesrecomp'), 'SDK source mismatch')
-require(identity['uiSource'] == git(Path(repo) / 'recomp-ui'), 'UI source mismatch')
+sources = resolve(repo)
+# A derived title's receipt names its base title's commit as well.
+require(sources.base is None or identity.get('baseSource') == git(sources.base), 'base title source mismatch')
+require(identity['sdkSource'] == git(sources.engine_checkout), 'SDK source mismatch')
+require(identity['uiSource'] == git(sources.ui), 'UI source mismatch')
 profile = identity['profile']
 require(not raster or profile['raster'] == raster, 'native raster mismatch')
 require(profile['frame'] == 'HLE' and profile['apuTime'] == 'NATIVE' and profile['dspMix'] == 'NATIVE', 'native provider mismatch')

@@ -106,7 +106,9 @@ cd "$REPO"
   echo "ERROR: snesrecomp is not initialized; run 'git submodule update --init --recursive' first." >&2
   exit 1
 }
-[ -f "$REPO/recomp-ui/recomp_ui.cmake" ] || {
+# A derived title's launcher is its base title's submodule.
+UI_ROOT="$(python3 -B "$ENGINE_ROOT/tools/title_sources.py" --title "$REPO" ui)"
+[ -f "$UI_ROOT/recomp_ui.cmake" ] || {
   echo "ERROR: recomp-ui is not initialized; run 'git submodule update --init --recursive' first." >&2
   exit 1
 }

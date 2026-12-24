@@ -18,7 +18,6 @@ import json
 import os
 import pathlib
 import re
-import shutil
 import subprocess
 import sys
 
@@ -204,13 +203,8 @@ def test_analyzer_models_hle_pc_as_a_boundary(tmp_path, declare_func):
 # ── Execution: the helper owns the return frame ────────────────────────────
 
 def _compiler():
-    cc = os.environ.get("CC")
-    if cc:
-        return cc
-    mingw = pathlib.Path("C:/msys64/mingw64/bin/gcc.exe")
-    if mingw.is_file():
-        return str(mingw)
-    return shutil.which("cc") or shutil.which("gcc")
+    from c_toolchain import find_c_compiler
+    return find_c_compiler()
 
 
 _HARNESS = r'''

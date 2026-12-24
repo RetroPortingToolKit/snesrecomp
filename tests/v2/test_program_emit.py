@@ -124,7 +124,12 @@ def test_all_lle_host_alias_still_links_to_authoritative_dispatch(tmp_path):
     source = (out_dir / "bank00_v2.c").read_text(encoding="utf-8")
     assert "void I_RESET(CpuState *cpu)" in source
     assert "I_RESET_M" not in source
-    assert source.count("interp_tier_dispatch(cpu, 0x008000u)") == 5
+    # Every exact slot of the row is LLE, so the selection-driven alias can
+    # only reach the authoritative interpreter entry.
+    dispatch = (out_dir / "dispatch_v2.c").read_text(encoding="utf-8")
+    assert "0x008000u, { NULL, NULL, NULL, NULL }" in dispatch
+    assert "cpu_selected_variants(0x008000u, _sel)" in source
+    assert source.count("interp_tier_dispatch(cpu, 0x008000u)") == 1
 
 
 def test_all_lle_interrupt_alias_uses_rti_aware_dispatch(tmp_path):
@@ -142,7 +147,8 @@ def test_all_lle_interrupt_alias_uses_rti_aware_dispatch(tmp_path):
     source = (out_dir / "bank00_v2.c").read_text(encoding="utf-8")
     assert "void Interrupt_NMI(CpuState *cpu)" in source
     assert source.count(
-        "interp_tier_dispatch_interrupt(cpu, 0x008000u)") == 5
+        "interp_tier_dispatch_interrupt(cpu, 0x008000u)") == 1
+    assert "interp_tier_dispatch(cpu, 0x008000u)" not in source
 
 
 def test_aot_interrupt_tail_to_lle_preserves_rti_boundary(tmp_path):
@@ -417,10 +423,15 @@ def test_host_alias_dispatches_live_mx_and_missing_exact_slot_to_lle(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
     source = (out_dir / "bank00_v2.c").read_text(encoding="utf-8")
-    assert "switch (((cpu->m_flag & 1) << 1)" in source
-    assert "case 3: _r = I_RESET_M1X1(cpu);" in source
-    # Wrong-width reset decodes are structural and intentionally remain LLE.
-    assert "interp_tier_dispatch(cpu, 0x008000u)" in source
+    dispatch = (out_dir / "dispatch_v2.c").read_text(encoding="utf-8")
+    # The alias indexes the selected row by the live M/X...
+    assert "_sel[((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)]" in source
+    assert "cpu_selected_variants(0x008000u, _sel)" in source
+    # ...whose M1 slots are compiled and whose wrong-width reset decodes are
+    # structural and intentionally remain LLE (NULL -> interpreter entry).
+    assert ("0x008000u, { NULL, NULL, I_RESET_M1X0, I_RESET_M1X1 }"
+            in dispatch)
+    assert "_r = _fn ? _fn(cpu) : interp_tier_dispatch(cpu, 0x008000u);" in source
 
 
 def _function_def_counts(source: str) -> Counter:

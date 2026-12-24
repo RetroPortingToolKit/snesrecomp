@@ -213,6 +213,20 @@ Those checks validate operations and must never become a blanket prohibition
 on guest-RAM or in-memory image writes. Package order is not an implicit patch
 priority, and runtime capabilities do not authorize arbitrary downloaded code.
 
+An executable normally offers every built-in mod whose manifest it finds. A
+title that offers only some of them names the full catalog in `title.json`
+(`builtin_mods`, [TITLE_BUILD.md](TITLE_BUILD.md)); the rest are then absent
+for it, whatever is in its mods folder. This concerns the program's own
+(package, feature) pairs only, in every version its catalog holds. Other
+packages are never filtered, also when a feature of theirs uses the plugin of
+a built-in the title leaves out: the plugin is in the program, and its own
+guards decide on the loaded image. A feature whose guards do not hold there is
+off with a reason; the plan, the other features and Play are not affected.
+What was left out of a package is logged once per package and version
+(`mods: <package> <version>: this game does not offer ...`), and installing
+such a package says so in the launcher. `snes_mod_runtime_builtin_offered_c`
+tells support code whether a built-in feature exists for this title.
+
 ## Temporary session selections
 
 `snes_mod_runtime_begin_temporary_c()` snapshots the current feature choices

@@ -87,6 +87,8 @@ instructions.
 
 ```c
 bool snes_mod_hook_arm(uint32 pc24, bool armed);  /* false: no hook declared there */
+SnesModHookState snes_mod_hook_state(uint32 pc24, const char **reason);
+bool snes_mod_hook_add_observer(SnesModHookObserver observer);
 void snes_mod_hook_disarm_all(void);
 bool snes_mod_hook_is_armed(uint32 pc24);
 unsigned snes_mod_hook_count(void);
@@ -95,14 +97,82 @@ const SnesModHookDecl *snes_mod_hook_at(unsigned index);
 
 Every hook starts disarmed. `pc24` may be any alias (`$00:A3F2` and
 `$80:A3F2` arm the same hook). Arm during a mod plugin's activation and
-disarm it in its reset callback (docs/MOD_AUTHORING.md). A port linking
-several program modules arms the PC in every module that declares it.
+disarm it in its reset callback (docs/MOD_AUTHORING.md).
+
+`arm` records the owner's INTENT; `false` means only "no program declares a
+hook there" (a build defect). Whether the hook fires is
+`snes_mod_hook_state`: `LIVE`, `OFF` (not requested), `REFUSED` (requested;
+expected bytes differ, reason returned) or `INACTIVE_PROGRAM` (declared only
+by a program module that is not running). A feature whose hooks are not all
+`LIVE` must treat itself as off for this image and say why -- never abort and
+never run half-armed (Super Metroid's `SmModArmFeature` is one such policy).
+
+A port linking several program modules registers each module's table with
+its symbol prefix (`snes_mod_hook_register_module`, generated). Only the
+active module's declarations can be live; switching modules
+(`snes_program_module_select`) re-decides every intended hook. Two modules
+may declare the same site with different expected bytes.
+
+### Expected-byte guards
+
+The generator records, per hook, the bytes of the hooked instruction and of
+every `mod_hook_target` (`SnesModHookDecl.guards`): the full instruction for
+fixed-length opcodes, the opcode and low immediate byte for M/X-dependent
+immediates, every byte of the widest form that any emitted variant decodes
+there (variants that disagree, or a site no variant reaches, guard the widest
+possible form: a narrow reach then also checks the next opcode byte, which can
+only refuse more, never miss a changed operand byte). A hook whose loaded
+cartridge (`g_snes->cart`) bytes differ is `REFUSED` (site, offending byte and
+expected value logged once). After any guarded image edit the desktop host
+calls `snes_mod_hook_revalidate_counts()`: intended hooks whose bytes changed
+stop, intended hooks whose bytes match again resume, and observers
+(`snes_mod_hook_add_observer`) hear both transitions. Observers hear only what an image edit or a module change did; an owner's own `snes_mod_hook_arm` call is not echoed back -- it reads the outcome from `snes_mod_hook_state`.
+`snes_mod_hook_refusal(pc24)` returns the reason; the boot log lists every
+refusal. Image edits elsewhere never affect a hook: this validates the hook's
+target, it does not reject mods that write the in-memory cartridge or guest
+RAM. `tests/v2/test_mod_site_guards.py` covers site, target, restore and
+unrelated-edit cases.
 
 Arming also registers the interpreter pre-opcode hook at every alias of the
 PC (`interp_bridge_add_pre_opcode_hook`). Disarming removes exactly that
 registration with `interp_bridge_remove_pre_opcode_hook`; other owners'
 hooks at the same PC stay. A hook may disarm itself or another hook from its
 callback.
+
+### Reviewed differences
+
+A title may play an image that is not the verified original (a patched game
+built in memory at boot, `fixed_content.h`) and still offer features written
+for the original. Where the image differs, the title declares what it reviewed,
+before the machine loads the image:
+
+```c
+static const SnesModReviewed reviewed[] = {
+  {"connected rooms", SNES_MOD_REVIEWED_GUARD, 0xA09923, 3, {/* sha256 */}, "damage 80 instead of 96"},
+  {"connected rooms", SNES_MOD_REVIEWED_CODE,  0xA09923, 3, {/* sha256 */}, "the same, in its routine"},
+};
+snes_mod_group_set_reviewed(image_sha256, reviewed, 2);
+```
+
+An entry names the feature group (`mod_group.h`), the kind of check, the span
+and the SHA-256 of the bytes that were reviewed. A group whose checks fail only
+on such bytes is on; any other difference turns off that group and no other,
+with the address in its reason. The table counts only while the image the
+machine loaded, before any mod edited it, is the one it names; each entry only
+while its own bytes are in place. A hook on reviewed guard bytes goes live for
+the groups that reviewed it, never for a plain `snes_mod_hook_arm`.
+
+`CODE` covers certified routines and declared original-code ranges, `DATA` the
+ROM ranges a group reads, `GUARD` the expected bytes of one hook or operand
+site (it needs a `CODE` entry too). An operand site (`mod_operand.h`) works the
+same way, but must keep its opcode: a value for `LDA #` means nothing elsewhere.
+`ADDED` covers bytes no check reaches because the original does not use them:
+the content's own code or tables that a reviewed difference runs. The group is
+on only while they are as reviewed.
+Checks that are not about bytes (image size, mapping, vectors, RAM claims)
+cannot be reviewed away. The run
+report counts the entries each group relies on and names those nothing needs.
+A title without a table behaves as before.
 
 ## Placement in generated code
 

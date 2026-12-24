@@ -250,6 +250,22 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
   wchar_t *slash = wcsrchr(root, L'\\');
   if (!slash) return;
   *slash = 0;
+#if defined(SNESRECOMP_TITLE_DATA_DIR)
+  /* A data_dir title's logging.ini and logs/ are its own, in its writable
+   * folder (host_paths.h), never shared with another executable beside it. */
+  {
+    static const char data_dir[] = SNESRECOMP_TITLE_DATA_DIR;
+    size_t at = wcslen(root);
+    if (at + 1 + sizeof(data_dir) >= 32768) return;
+    root[at++] = L'\\';
+    for (size_t i = 0; data_dir[i]; ++i) root[at++] = (wchar_t)(unsigned char)data_dir[i];
+    root[at] = 0;
+    /* If it cannot be made, open_log fails below and the session is logged
+     * under <temp>/<application id>: the host then refuses to start, and
+     * that refusal must be on record. */
+    (void)CreateDirectoryW(root, NULL);
+  }
+#endif
   int count = swprintf(config, 32768, L"%ls\\logging.ini", root);
   if (count < 0 || count >= 32768) return;
   int console = console_override(env_prefix,

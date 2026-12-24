@@ -135,6 +135,9 @@ static void rtl_report_execution_at_exit(void) {
   cx4_report_services(stderr);
   InterpExecutionShare share;
   uint64_t native_dispatches, misses;
+  long longest_run = 0, step_cap = 0;
+  unsigned long cap_bails = 0;
+  interp_bridge_step_stats(&longest_run, &step_cap, &cap_bails);
   InterpExecutionShareGet(&share);
   cpu_dispatch_found_totals(&native_dispatches, &misses);
   /* interpreted_*, native_bus_cycles: S-CPU only (g_cpu.cycles units). The
@@ -151,7 +154,9 @@ static void rtl_report_execution_at_exit(void) {
       "\"scpu_idle_replayed_cycles\":%llu,"
       "\"sa1_interpreted_cycles\":%llu,"
       "\"sa1_interpreted_instructions\":%llu,"
-      "\"native_resumes\":%llu}}\n",
+      "\"native_resumes\":%llu,"
+      "\"interp_longest_run_steps\":%ld,\"interp_step_cap\":%ld,"
+      "\"interp_step_cap_bails\":%lu}}\n",
       share.frame, (unsigned long long)native_dispatches,
       (unsigned long long)misses, (unsigned long long)share.native_cycles,
       (unsigned long long)share.interp_cycles,
@@ -163,7 +168,8 @@ static void rtl_report_execution_at_exit(void) {
       (unsigned long long)share.scpu_replayed_cycles,
       (unsigned long long)share.sa1_interp_cycles,
       (unsigned long long)share.sa1_interp_insns,
-      (unsigned long long)share.native_resumes);
+      (unsigned long long)share.native_resumes,
+      longest_run, step_cap, cap_bails);
   rtl_report_processors(stderr, &share);
 }
 

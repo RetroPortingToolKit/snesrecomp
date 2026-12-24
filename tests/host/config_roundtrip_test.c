@@ -12,6 +12,9 @@
  * the value the way the host does, write, parse again, compare. A future key
  * added to the launcher and forgotten in WriteConfigFile fails here.
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L   /* dup, dup2, fileno */
+#endif
 #include "config.h"
 #include "host_pad_binding.h"
 #include "display_aspect.h"
@@ -19,6 +22,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#define dup _dup
+#define dup2 _dup2
+#define close _close
+#define fileno _fileno
+#else
+#include <unistd.h>
+#endif
 
 /* The host supplies Die(); the config code only calls it on allocation
  * failure and on a kvs lookup that names a key the table does not have --
@@ -535,6 +547,41 @@ static void test_state_keys(void) {
         FindCmdForGamepadButton(kGamepadBtn_R1, back) != kKeys_Save + 4, "a pad button loads slot 5");
 }
 
+/* The renderer keys of older files: the build chooses the PPU renderer, so
+ * they load without a complaint, bind nothing and leave the player's other
+ * keys theirs; nothing the host writes brings them back. */
+static void test_retired_renderer_keys(void) {
+  static const char old[] = "[Graphics]\nNewRenderer = 0\nWindowScale = 4\n"
+                            "[KeyMap]\nKeyMapVersion = 2\nToggleRenderer = r\nTurbo = Tab\n";
+  static const char *log_path = "config_roundtrip_test.log";
+  g_config.new_renderer = true;
+  fflush(stderr);
+  const int saved = dup(2);
+  FILE *log = fopen(log_path, "wb");
+  if (saved < 0 || !log) { CHECK(0, "no log for the parser's complaints"); return; }
+  dup2(fileno(log), 2);
+  read_keys(old);
+  fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  fclose(log);
+  char said[1024] = "";
+  log = fopen(log_path, "rb");
+  if (log) { said[fread(said, 1, sizeof(said) - 1, log)] = 0; fclose(log); }
+  remove(log_path);
+  CHECK(!said[0], "an old file is complained about: %s", said);
+  CHECK(g_config.window_scale == 4 && cmd_for(SDLK_TAB, 0) == kKeys_Turbo, "the rest of the file was not read");
+  CHECK(g_config.new_renderer, "NewRenderer still switches something");
+  CHECK(!cmd_for(SDLK_r, 0), "ToggleRenderer still takes R");
+  read_keys("[KeyMap]\nKeyMapVersion = 2\n");
+  CHECK(!cmd_for(SDLK_r, 0), "ToggleRenderer has a default key");
+  read_keys("[KeyMap]\nKeyMapVersion = 2\nToggleRenderer = r\nRewind = r\n");
+  CHECK(cmd_for(SDLK_r, 0) == kKeys_Rewind, "a retired key keeps R from another action");
+  write_file("[General]\nAutosave = 0\n");
+  WriteConfigFile(kPath);
+  CHECK(!strstr(read_file(), "Renderer = r") && !strstr(read_file(), "NewRenderer"), "the host writes a retired key");
+}
+
 int main(void) {
   test_guid_preference_roundtrip();
   ConfigEnableInputActions(1);
@@ -561,6 +608,7 @@ int main(void) {
   test_rewind_opt_in();
   test_state_menu_binding();
   test_state_keys();
+  test_retired_renderer_keys();
   remove(kPath);
   if (g_failures) {
     fprintf(stderr, "config round-trip: %d failure(s)\n", g_failures);

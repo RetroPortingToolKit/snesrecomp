@@ -1026,7 +1026,24 @@ static void RtlApplyMultitapEnv(void) {
 
 bool RtlRunFrame(uint32 inputs) {
   s_guest_main_thread = true;
-  if (g_rtl_game_info->frame_begin && !g_rtl_game_info->frame_begin(&inputs)) return false;
+  if (g_rtl_game_info->frame_begin) {
+    /* A false frame_begin stops the simulation without the host noticing
+     * (callers ignore the result): legitimate at the end of a playback, a
+     * silent freeze otherwise. Say so once per stopped stretch. */
+    static uint64_t s_stopped;
+    if (!g_rtl_game_info->frame_begin(&inputs)) {
+      if (s_stopped++ == 0)
+        fprintf(stderr, "[rtl] the game's frame_begin hook declined to run "
+                "the frame; the simulation is stopped until it accepts one "
+                "(end of playback, or a game-side refusal)\n");
+      return false;
+    }
+    if (s_stopped) {
+      fprintf(stderr, "[rtl] frame_begin accepted a frame again after %llu "
+              "declined frame(s)\n", (unsigned long long)s_stopped);
+      s_stopped = 0;
+    }
+  }
   recomp_dspout_begin_frame();
 #ifdef SNES_COSIM
   /* Co-sim (dev/diagnostics only): connect the coordinator once, before the
@@ -1382,11 +1399,25 @@ static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_ms
 
 static bool s_rollback_load;
 bool RtlIsRollbackLoad(void) {return s_rollback_load;}
+void (*g_rtl_state_restored_observer)(bool from_file);
+static bool s_own_snapshot_load;
+/* Set while RtlRollbackLoadFromMemory restores: it notifies the observer
+ * itself, once the game's execution state is back too. */
+static bool s_restore_observer_deferred;
 static bool s_rollback_save;
 bool RtlIsRollbackSave(void) {return s_rollback_save;}
 
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
   return rtl_load_snapshot_memory(data, size, false);
+}
+
+/* A snapshot this session made (rewind): the restore observer is told the
+ * state is not foreign (s_own_snapshot_load). */
+bool RtlLoadSessionSnapshotFromMemory(const void *data, size_t size) {
+  s_own_snapshot_load = true;
+  bool ok = rtl_load_snapshot_memory(data, size, false);
+  s_own_snapshot_load = false;
+  return ok;
 }
 
 static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file) {
@@ -1461,6 +1492,10 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
   if (g_rtl_game_info && g_rtl_game_info->on_state_loaded)
     g_rtl_game_info->on_state_loaded(hdr[1]);
   ++s_state_generation;
+  /* Last: the game's own restore (on_state_loaded) may copy saved host state
+   * back, and the observer must see the machine exactly as it will resume. */
+  if (!s_restore_observer_deferred && g_rtl_state_restored_observer)
+    g_rtl_state_restored_observer(!s_own_snapshot_load && !s_rollback_load);
   return true;
 }
 
@@ -1916,12 +1951,15 @@ bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
    * rewind ring EVERY FRAME -- rewind kept no history at all while run-ahead
    * was on, and said so once per frame in the log. Netplay rollback had the
    * same shape waiting for it. Keep the counter across the load. */
+  const bool previous_deferred = s_restore_observer_deferred;
+  s_restore_observer_deferred = true;
   { const uint64_t generation = s_state_generation;
     const bool previous_rollback_load=s_rollback_load;
     s_rollback_load=true;
     ok = RtlLoadSnapshotFromMemory(data, guest);
     s_rollback_load=previous_rollback_load;
     s_state_generation = generation; }
+  const bool guest_restored = ok;
 
   /* The game's execution position goes back BEFORE the residue is applied and
    * after the guest blob: it is the thing that has to agree with the RAM the
@@ -1939,6 +1977,12 @@ bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
   if (ok)
     rtl_rb_residue_apply(&residue);
   RtlApuUnlock();
+  s_restore_observer_deferred = previous_deferred;
+  /* After the game's execution state (exec_state_load restores host state of
+   * its own) -- and even when that failed, since the guest and the game's
+   * load callbacks already ran. */
+  if (guest_restored && !previous_deferred && g_rtl_state_restored_observer)
+    g_rtl_state_restored_observer(false);
   return ok;
 }
 
@@ -1960,7 +2004,7 @@ void RtlAudioRewindProducer(uint32_t cursor) {
   RtlApuUnlock();
 }
 
-void RtlSaveLoad(int cmd, int slot) {
+bool RtlSaveLoad(int cmd, int slot) {
   char name[RTL_SAVE_PATH_MAX];
   RtlEnsureSaveDir();
   RtlSaveSlotPath(slot, name, sizeof(name));
@@ -1969,7 +2013,7 @@ void RtlSaveLoad(int cmd, int slot) {
       cmd == kSaveLoad_Save ? "Saving" : "Loading", slot);
     host_report_breadcrumb("savestate %s FAILED: path too long",
       cmd == kSaveLoad_Save ? "save" : "load");
-    return;
+    return false;
   }
   printf("*** %s slot %d: %s\n",
     cmd == kSaveLoad_Save ? "Saving" : "Loading", slot, name);
@@ -1978,10 +2022,105 @@ void RtlSaveLoad(int cmd, int slot) {
    * needs to distinguish them without the user remembering. */
   host_report_breadcrumb("savestate %s: %s",
       cmd == kSaveLoad_Save ? "save" : "load", name);
-  if (cmd == kSaveLoad_Save)
+  if (cmd == kSaveLoad_Save) {
     RtlSaveSnapshot(name);
+    return true;
+  }
+  if (RtlLoadSnapshot(name)) return true;
+  /* A refused load changes nothing; say so, and why when the file names the
+   * game/content identity it was saved under (snapshot_guard.h). */
+  char saved_as[32];
+  RtlLoadRefusal why = RtlClassifyLoadRefusal(name, saved_as);
+  const char *current = g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
+      ? g_rtl_game_info->snapshot_guard_identity() : NULL;
+  if (why == kRtlLoadRefusal_NoState)
+    fprintf(stderr, "*** Loading slot %d: no state saved in %s\n", slot, name);
+  else if (why == kRtlLoadRefusal_OtherSelection)
+    fprintf(stderr, "*** Loading slot %d refused: %s was saved by \"%s\", this session is \"%s\" "
+            "(another build or game); the running game is unchanged\n",
+            slot, name, saved_as, current ? current : "(none)");
+  else if (why == kRtlLoadRefusal_Unguarded)
+    fprintf(stderr, "*** Loading slot %d refused: %s was saved by an older build, before states "
+            "carried a game identity; the running game is unchanged\n", slot, name);
+  else if (why == kRtlLoadRefusal_OlderFormat)
+    fprintf(stderr, "*** Loading slot %d refused: %s was saved by an older build, in a state format "
+            "this build no longer reads; the running game is unchanged\n", slot, name);
+  else if (why == kRtlLoadRefusal_NewerFormat)
+    fprintf(stderr, "*** Loading slot %d refused: %s was saved by a newer build; "
+            "the running game is unchanged\n", slot, name);
+  else if (why == kRtlLoadRefusal_Unavailable)
+    fprintf(stderr, "*** Loading slot %d refused: the game takes no save states right now; "
+            "%s is untouched\n", slot, name);
   else
-    RtlLoadSnapshot(name);
+    fprintf(stderr, "*** Loading slot %d refused: %s is damaged or not a state of this game; "
+            "the running game is unchanged\n", slot, name);
+  host_report_breadcrumb("savestate load refused: %s", name);
+  if (g_rtl_load_refused_observer) g_rtl_load_refused_observer(slot, why);
+  return false;
+}
+
+void (*g_rtl_load_refused_observer)(int slot, RtlLoadRefusal why);
+
+/* The whole of `path`, malloc-owned; NULL with *found telling a missing file
+ * from one that is empty, too large or unreadable. */
+static uint8_t *rtl_read_state_file(const char *path, size_t *size, bool *found) {
+  FILE *f = path ? fopen(path, "rb") : NULL;
+  uint8_t *bytes = NULL;
+  *size = 0;
+  *found = f != NULL;
+  if (!f) return NULL;
+  long end = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+  if (end > 0 && (uint64_t)end <= RTL_SAV_MAX_SIZE && !fseek(f, 0, SEEK_SET) &&
+      (bytes = malloc((size_t)end)) != NULL) {
+    *size = fread(bytes, 1, (size_t)end, f);
+    if (*size != (size_t)end) { free(bytes); bytes = NULL; }
+  }
+  fclose(f);
+  return bytes;
+}
+
+static RtlLoadRefusal rtl_classify_state(const uint8_t *data, size_t size, char identity[32]) {
+  const char *current = g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
+      ? g_rtl_game_info->snapshot_guard_identity() : NULL;
+  if (current && !current[0]) current = NULL;
+  const void *state = data;
+  size_t state_size = size;
+  if (snes_snapshot_guard_peek_identity(data, size, identity)) {
+    /* The envelope is checked under the identity it names: a file that fails
+     * its own length or checksum is damaged, whichever game it names. */
+    if (!snes_snapshot_guard_open(data, size, identity, &state, &state_size)) {
+      identity[0] = 0;
+      return kRtlLoadRefusal_Unreadable;
+    }
+    if (!current || strcmp(identity, current)) return kRtlLoadRefusal_OtherSelection;
+  }
+  uint32_t header[2];
+  if (state_size < sizeof(header)) return kRtlLoadRefusal_Unreadable;
+  memcpy(header, state, sizeof(header));
+  if (header[0] != RTL_SAV_MAGIC || !header[1]) return kRtlLoadRefusal_Unreadable;
+  if (current && state == data) return kRtlLoadRefusal_Unguarded;
+  /* The versions rtl_load_snapshot_memory takes. */
+  if (header[1] > RTL_SAV_VERSION) return kRtlLoadRefusal_NewerFormat;
+  if (header[1] < RTL_SAV_VERSION_MIN ||
+      (g_rtl_game_info && header[1] < g_rtl_game_info->minimum_state_version))
+    return kRtlLoadRefusal_OlderFormat;
+  /* A state this build would load: refused because the game takes none now,
+   * or for its contents (a plain state has no checksum to blame). */
+  if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed && !g_rtl_game_info->snapshot_allowed())
+    return kRtlLoadRefusal_Unavailable;
+  return kRtlLoadRefusal_Unreadable;
+}
+
+RtlLoadRefusal RtlClassifyLoadRefusal(const char *path, char *saved_as) {
+  char identity[32] = "";
+  size_t size;
+  bool found;
+  uint8_t *data = rtl_read_state_file(path, &size, &found);
+  RtlLoadRefusal why = !found ? kRtlLoadRefusal_NoState
+      : data ? rtl_classify_state(data, size, identity) : kRtlLoadRefusal_Unreadable;
+  free(data);
+  if (saved_as) memcpy(saved_as, identity, sizeof(identity));
+  return why;
 }
 
 

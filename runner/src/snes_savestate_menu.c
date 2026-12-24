@@ -499,7 +499,25 @@ static void menu_submit(int save)
         return;
     }
     if (!RtlLoadSnapshot(path)) {
-        set_local_status("LOAD FAILED: SLOT %02d", "QUICK LOAD FAILED");
+        /* The menu stays open with the reason; the toast says the same for
+         * a player who closes it at once. */
+        const RtlLoadRefusal why = RtlClassifyLoadRefusal(path, NULL);
+        if (why == kRtlLoadRefusal_OtherSelection) {
+            set_local_status("SLOT %02d: OTHER GAME", "QUICK SLOT: OTHER GAME");
+            snes_osd_push_slot_other_game(s_selected);
+        } else if (why == kRtlLoadRefusal_Unguarded || why == kRtlLoadRefusal_OlderFormat) {
+            set_local_status("SLOT %02d: OLDER BUILD", "QUICK SLOT: OLDER BUILD");
+            snes_osd_push_slot_older_build(s_selected);
+        } else if (why == kRtlLoadRefusal_NewerFormat) {
+            set_local_status("SLOT %02d: NEWER BUILD", "QUICK SLOT: NEWER BUILD");
+            snes_osd_push_slot_newer_build(s_selected);
+        } else if (why == kRtlLoadRefusal_Unavailable) {
+            set_local_status("SLOT %02d: UNAVAILABLE", "QUICK SLOT: UNAVAILABLE");
+            snes_osd_push_slot_unavailable(s_selected);
+        } else {
+            set_local_status("LOAD FAILED: SLOT %02d", "QUICK LOAD FAILED");
+            snes_osd_push_slot_damaged(s_selected);
+        }
         return;
     }
     /* A load CLOSES the menu, so set_status() here would draw one frame of a

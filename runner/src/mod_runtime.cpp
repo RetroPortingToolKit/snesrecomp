@@ -7,6 +7,7 @@
 #include "sha256.h"
 #include "program_sources.h"
 #include "mod_paths.h"
+#include "mod_group.h"
 
 #include <algorithm>
 #include <array>
@@ -301,6 +302,7 @@ struct Runtime {
     Validation validation;
     Validation committed;
     std::string error;
+    std::string install_notice;   /* snes_mod_runtime_install_notice_c */
     bool initialized = false;
 
     /* The cosmetic allowlist in force for this session -- see
@@ -593,13 +595,7 @@ bool parse_boot_pokes(const std::string& text,
     return true;
 }
 
-bool read_manifest(const fs::path& path, Package& out, std::string* error) {
-    std::ifstream file(ModPaths::for_io(path));
-    if (!file) {
-        set_error(error, "cannot open manifest: " + path_utf8(path));
-        return false;
-    }
-
+bool parse_manifest(std::istream& file, Package& out, std::string* error) {
     enum class Section {
         Package,
         Target,
@@ -1028,6 +1024,176 @@ bool read_manifest(const fs::path& path, Package& out, std::string* error) {
     return true;
 }
 
+bool read_manifest(const fs::path& path, Package& out, std::string* error) {
+    std::ifstream file(ModPaths::for_io(path));
+    if (!file) {
+        set_error(error, "cannot open manifest: " + path_utf8(path));
+        return false;
+    }
+    return parse_manifest(file, out, error);
+}
+
+/* The built-in mods this executable offers, when its title declares them
+ * (snes_mod_runtime_set_builtin_offer_c): the manifests of every built-in mod
+ * the program implements, and those of the ones the title offers, every
+ * version of each. A built-in feature, option or choice in the first and not
+ * in the second is withheld: it is not there, whatever manifest lies in the
+ * mods folder. That is all: the match is by package AND feature id, so a
+ * package the program's list does not name is never filtered, also when a
+ * feature of it uses the plugin of a withheld one -- the plugin's own guards
+ * (mod_group.h) then decide whether it runs on this image. */
+using PackageVersions = std::vector<Package>;
+
+const Feature* find_feature(const PackageVersions* versions, const std::string& feature) {
+    if (versions)
+        for (auto package = versions->rbegin(); package != versions->rend(); ++package)
+            if (const Feature* found = find_feature(*package, feature)) return found;
+    return nullptr;
+}
+const Option* find_option(const PackageVersions* versions, const std::string& feature, const std::string& id) {
+    if (versions)
+        for (auto package = versions->rbegin(); package != versions->rend(); ++package)
+            if (const Option* found = find_option(*package, feature, id)) return found;
+    return nullptr;
+}
+bool has_choice(const Option& option, const std::string& value) {
+    return std::any_of(option.choices.begin(), option.choices.end(),
+                       [&](const Choice& choice) { return choice.value == value; });
+}
+bool has_choice(const PackageVersions* versions, const std::string& feature, const std::string& id,
+                const std::string& value) {
+    return versions && std::any_of(versions->begin(), versions->end(), [&](const Package& package) {
+        const Option* option = find_option(package, feature, id);
+        return option && has_choice(*option, value);
+    });
+}
+
+struct BuiltinOffer {
+    struct Listed { const PackageVersions* program; const PackageVersions* offered; };
+    std::map<std::string, PackageVersions> program;
+    std::map<std::string, PackageVersions> offered;
+    std::string error;
+
+    Listed find(const std::string& id) const {
+        const auto known = program.find(id), kept = offered.find(id);
+        return {known == program.end() ? nullptr : &known->second,
+                kept == offered.end() ? nullptr : &kept->second};
+    }
+    bool feature_withheld(const std::string& package, const std::string& feature) const {
+        const Listed listed = find(package);
+        return find_feature(listed.program, feature) && !find_feature(listed.offered, feature);
+    }
+};
+
+struct BuiltinOfferText {
+    const char* const* program = nullptr;
+    int program_count = 0;
+    const char* const* offered = nullptr;
+    int offered_count = 0;
+};
+/* Set before main (a constructor of the title's program). */
+BuiltinOfferText& builtin_offer_text() {
+    static BuiltinOfferText value;
+    return value;
+}
+
+const BuiltinOffer& builtin_offer() {
+    static const BuiltinOffer value = [] {
+        const BuiltinOfferText& text = builtin_offer_text();
+        BuiltinOffer offer;
+        const auto read = [&](const char* const* manifests, int count, std::map<std::string, PackageVersions>& out) {
+            for (int i = 0; i < count; ++i) {
+                std::istringstream manifest(manifests[i]);
+                Package package;
+                if (!parse_manifest(manifest, package, &offer.error)) return;
+                out[package.id].push_back(std::move(package));
+            }
+        };
+        read(text.program, text.program_count, offer.program);
+        read(text.offered, text.offered_count, offer.offered);
+        return offer;
+    }();
+    return value;
+}
+
+/* A plugin this executable runs. */
+const RegisteredPlugin* available_plugin(const std::string& id) {
+    const auto found = registered_plugins().find(id);
+    return found == registered_plugins().end() || !found->second.activation ? nullptr : &found->second;
+}
+
+/* Take what the title withholds out of a manifest just read. `dropped` gets
+ * what that was: features, and "feature.option" / "feature.option=choice" of
+ * the features that stay. False when nothing is left: the package is a
+ * built-in one this title does not offer. */
+bool keep_offered(Package& package, std::vector<std::string>& dropped) {
+    const BuiltinOffer& offer = builtin_offer();
+    const BuiltinOffer::Listed listed = offer.find(package.id);
+    if (!listed.program) return true;
+    const auto erase = [](auto& rows, const auto& gone) {
+        rows.erase(std::remove_if(rows.begin(), rows.end(), gone), rows.end());
+    };
+    const auto withheld = [&](const auto& row) {
+        return offer.feature_withheld(package.id, row.feature_id);
+    };
+    erase(package.options, withheld);
+    erase(package.resources, withheld);
+    erase(package.variants, withheld);
+    erase(package.patches, withheld);
+    erase(package.features, [&](const Feature& f) {
+        if (!offer.feature_withheld(package.id, f.id)) return false;
+        dropped.push_back(f.id);
+        return true;
+    });
+    erase(package.options, [&](const Option& option) {
+        if (!find_option(listed.program, option.feature_id, option.id) ||
+            find_option(listed.offered, option.feature_id, option.id))
+            return false;
+        dropped.push_back(option.feature_id + "." + option.id);
+        return true;
+    });
+    for (Option& option : package.options) {
+        const Option* kept = find_option(listed.offered, option.feature_id, option.id);
+        if (!kept) continue;
+        erase(option.choices, [&](const Choice& c) {
+            if (!has_choice(listed.program, option.feature_id, option.id, c.value) ||
+                has_choice(listed.offered, option.feature_id, option.id, c.value))
+                return false;
+            dropped.push_back(option.feature_id + "." + option.id + "=" + c.value);
+            return true;
+        });
+        if (option.type == OptionType::Choice && !has_choice(option, option.default_value))
+            option.default_value = kept->default_value;
+    }
+    for (Feature& feature : package.features)
+        erase(feature.distinct_options, [&](const std::string& id) {
+            return !find_option(package, feature.id, id);
+        });
+    return !package.features.empty();
+}
+
+/* Ids for a log line or a message, cut after `limit` characters. */
+std::string id_list(const std::vector<std::string>& ids, size_t limit) {
+    std::string text;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (!text.empty() && text.size() + ids[i].size() > limit)
+            return text + " and " + std::to_string(ids.size() - i) + " more";
+        text += (i ? ", " : "") + ids[i];
+    }
+    return text;
+}
+
+/* What the title withholds from a package in the mods folder: said once per
+ * package version in a run, however often the folder is read. */
+void log_withheld(const Package& package, const std::vector<std::string>& dropped) {
+    if (dropped.empty()) return;
+    static std::set<std::string> said;
+    if (!said.insert(package.id + "@" + package.version).second) return;
+    std::fprintf(stderr, "mods: %s %s: this game does not offer %s%s\n", package.id.c_str(),
+                 package.version.c_str(), package.features.empty() ? "this built-in package: " : "",
+                 id_list(dropped, 2000).c_str());
+}
+
 const Package* selected_package(const Runtime& runtime,
                                 const std::string& id) {
     const auto packages = runtime.packages.find(id);
@@ -1316,10 +1482,8 @@ bool claim_admissible(Runtime& runtime, const Package& package,
                       const Feature& feature) {
     if (!feature.presentation_only) return false;
     for (const std::string& plugin_id : feature.plugins) {
-        const auto registered = registered_plugins().find(plugin_id);
-        if (registered == registered_plugins().end() ||
-            !registered->second.activation ||
-            !registered->second.presentation) {
+        const RegisteredPlugin* registered = available_plugin(plugin_id);
+        if (!registered || !registered->presentation) {
             /* Loud, because this is what an attempt to smuggle a
              * simulation-affecting feature past the mod comparison looks
              * like, and it is otherwise indistinguishable from a typo. */
@@ -1366,8 +1530,13 @@ std::string option_value(Runtime& runtime, const Package& package,
     PackageSelection& package_state = package_selection(runtime, package);
     FeatureSelection& selection = package_state.features[feature.id];
     const auto value = selection.values.find(option.id);
-    return value == selection.values.end() ? option.default_value :
-                                             value->second;
+    if (value == selection.values.end()) return option.default_value;
+    /* A saved choice of a built-in this title withholds (the state of another
+     * executable, say) is not one it can run. */
+    if (builtin_offer().find(package.id).program &&
+        !validate_option_value(option, value->second, nullptr))
+        return option.default_value;
+    return value->second;
 }
 
 std::string resource_path(Runtime& runtime, const Package& package,
@@ -1654,9 +1823,8 @@ Validation validate(Runtime& runtime) {
                 }
             }
             for (const std::string& plugin_id : feature.plugins) {
-                const auto registered = registered_plugins().find(plugin_id);
-                if (registered == registered_plugins().end() ||
-                    !registered->second.activation) {
+                const RegisteredPlugin* registered = available_plugin(plugin_id);
+                if (!registered) {
                     result.ok = false;
                     result.diagnostics.push_back({
                         package->id, feature.id, {}, {},
@@ -1667,7 +1835,7 @@ Validation validate(Runtime& runtime) {
                 }
                 ResolvedPlugin candidate{
                     plugin_id, package->id, feature.id,
-                    registered->second.activation
+                    registered->activation
                 };
                 const auto prior = claimed.find(plugin_id);
                 if (prior != claimed.end()) {
@@ -1699,6 +1867,10 @@ Validation validate(Runtime& runtime) {
 
 bool scan(Runtime& runtime, std::string* error) {
     runtime.packages.clear();
+    if (!builtin_offer().error.empty()) {
+        set_error(error, "this build's list of built-in mods is invalid: " + builtin_offer().error);
+        return false;
+    }
     const fs::path packages_root = runtime.root / "packages";
     std::error_code ec;
     if (!ModPaths::create_directories(packages_root, ec)) {
@@ -1727,6 +1899,10 @@ bool scan(Runtime& runtime, std::string* error) {
                 set_error(error, "Coverage Capture is an engine-owned mod; it cannot be replaced by a package.");
                 return false;
             }
+            std::vector<std::string> dropped;
+            const bool any_left = keep_offered(package, dropped);
+            log_withheld(package, dropped);
+            if (!any_left) continue;
             package.root = version_dir;
             runtime.packages[package.id][package.version] = std::move(package);
         }
@@ -2193,6 +2369,7 @@ bool install_archive(Runtime& runtime, const fs::path& archive,
                      std::string* installed_version,
                      std::string* error,
                      bool replace_existing = false) {
+    runtime.install_notice.clear();
     if (archive.extension() != ".snesmod") {
         set_error(error, "SNES mod archives must use the .snesmod extension");
         return false;
@@ -2229,6 +2406,13 @@ bool install_archive(Runtime& runtime, const fs::path& archive,
         cleanup();
         return false;
     }
+    std::vector<std::string> dropped;
+    if (Package offered = package; !keep_offered(offered, dropped)) {
+        cleanup();
+        set_error(error, "\"" + (package.name.empty() ? package.id : package.name) +
+                         "\" is part of the program, and this game does not offer it.");
+        return false;
+    }
     const fs::path destination =
         runtime.root / "packages" / package.id / package.version;
     if (fs::exists(destination)) {
@@ -2258,6 +2442,8 @@ bool install_archive(Runtime& runtime, const fs::path& archive,
     }
     if (installed_id) *installed_id = package.id;
     if (installed_version) *installed_version = package.version;
+    if (!dropped.empty())
+        runtime.install_notice = "Installed without what this game does not offer: " + id_list(dropped, 160) + ".";
     return true;
 }
 
@@ -2973,19 +3159,47 @@ void mod_runtime_activate_plugins() {
     apu_write_callbacks().clear();
     input_transforms().clear();
     synthetic_sram_size() = 0;
+    /* Feature groups belong to the plan being replaced (mod_group.h). */
+    snes_mod_group_reset();
+    /* The plan's groups are decided together once all are requested. */
+    snes_mod_group_defer(true);
     for (SNESModActivationCallback callback : reset_callbacks())
         if (callback) callback();
     for (const ResolvedPlugin& plugin : runtime.committed.plugins)
         if (plugin.callback) plugin.callback();
+    snes_mod_group_defer(false);
 }
 
 #if defined(RECOMP_LAUNCHER)
 const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
+#if defined(RECOMP_LAUNCHER_HAS_MOD_INSTALL_NOTICE)
+    provider.install_notice = [](void*) { return snes_mod_runtime_install_notice_c(); };
+#endif
     return &provider;
 }
 #endif
 
 }  // namespace SNESRecomp
+
+extern "C" int snes_mod_runtime_set_builtin_offer_c(
+    const char* const* program, int program_count,
+    const char* const* offered, int offered_count) {
+    SNES_MOD_C_BEGIN
+    SNESRecomp::BuiltinOfferText& text = SNESRecomp::builtin_offer_text();
+    if (text.program || !program || program_count < 0 || (offered_count > 0 && !offered) || offered_count < 0)
+        return 0;
+    text = {program, program_count, offered, offered_count};
+    return 1;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_builtin_offered_c(
+    const char* package_id, const char* feature_id) {
+    SNES_MOD_C_BEGIN
+    if (!package_id || !feature_id) return 0;
+    return SNESRecomp::builtin_offer().feature_withheld(package_id, feature_id) ? 0 : 1;
+    SNES_MOD_C_END(0)
+}
 
 extern "C" int snes_mod_register_activation_plugin(
     const char* id, SNESModActivationCallback callback) {
@@ -3137,6 +3351,10 @@ extern "C" void snes_mod_runtime_set_rom_catalog_c(const SnesRomRevision* catalo
     SNESRecomp::g_rom_catalog_count = count > 0 && catalog ? count : 0;
     ++SNESRecomp::g_rom_catalog_generation;
     SNES_MOD_C_END()
+}
+
+extern "C" const char* snes_mod_runtime_install_notice_c(void) {
+    return SNESRecomp::state().install_notice.c_str();
 }
 
 extern "C" const char* snes_mod_runtime_last_error_c(void) {

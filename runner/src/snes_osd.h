@@ -102,6 +102,18 @@ void snes_osd_push(const char *msg, int duration_ms);
 void snes_osd_push_slot_saved(int slot);
 void snes_osd_push_slot_loaded(int slot);
 void snes_osd_push_slot_empty(int slot);
+/* A refused load (the running game is unchanged): "Slot N not loaded: other
+ * game" when the state was saved under another game identity (another build
+ * or another game), older_build for a state saved before states carried an
+ * identity or in an older format, newer_build for a newer format, unavailable
+ * for a good state while the game accepts none, damaged only when the file
+ * itself is bad (RtlClassifyLoadRefusal). Kept short: the toast is one row of
+ * the 8x8 OSD font. */
+void snes_osd_push_slot_other_game(int slot);
+void snes_osd_push_slot_older_build(int slot);
+void snes_osd_push_slot_newer_build(int slot);
+void snes_osd_push_slot_unavailable(int slot);
+void snes_osd_push_slot_damaged(int slot);
 
 /* ---- presenting --------------------------------------------------------- */
 

@@ -41,22 +41,36 @@ static unsigned s_requirement_count;
 static struct { uint32_t offset, length; const char *entry; } s_origins[1024];
 static unsigned s_origin_count;
 static const SnesProgramSources *s_active;
+/* Exclusion reasons: room for a span, its edit origin and a routine name. */
+#define SOURCE_REASON_LEN 192
 static uint8_t *s_image, *s_span_bad, *s_own_bad, *s_bad;
 static size_t s_image_size;
-static char (*s_reasons)[96];
+static char (*s_reasons)[SOURCE_REASON_LEN];
 static DispatchEntry *s_dispatch;
 static AotResumeEntry *s_resumes;
 static unsigned s_invalidated, s_last_checks;
 static char s_fingerprint[65];
 static uint8_t s_image_hash[32];
+/* The digest the first selection after _begin saw: the image as loaded. */
+static uint8_t s_loaded_hash[32];
+static int s_loaded_known;
 static const SnesProgramModule *s_selected_program;
 static unsigned s_last_image_hashes, s_unsafe_commits, s_selection_generation;
 /* Host cache lifetime only; never reset to a reused machine's initial value. */
 static uint64_t s_image_data_generation;
 static unsigned s_dropped_labels;
 static int s_forced_interpreter, s_program_bad, s_warned;
-static char s_fallback_reason[96], s_program_reason[96];
-static char (*s_span_reasons)[96];
+static char s_fallback_reason[SOURCE_REASON_LEN], s_program_reason[SOURCE_REASON_LEN];
+static char (*s_span_reasons)[SOURCE_REASON_LEN];
+/* Byte-derived exclusion only (no interpreter-callback requirements); the
+ * own verdict feeds snes_program_sources_code_state, with a coverage index
+ * built on first use (program_source_cover.c). */
+static uint8_t *s_image_own_bad;
+static char (*s_image_reasons)[SOURCE_REASON_LEN];
+static SnesSourceCoverIndex *s_cover;
+/* Process-lifetime: not cleared by snes_program_sources_begin. */
+static SnesImageEditObserver s_observers[8];
+static unsigned s_observer_count;
 static const DispatchEntry interpreter_dispatch[1] = {{0}};
 static const AotResumeEntry interpreter_resumes[1] = {{0}};
 static const RamRoutineGuard interpreter_guards[1] = {{0}};
@@ -89,7 +103,7 @@ static void interpreter_tables(const char *reason) {
     s_invalidated = 0;
     if (s_active) for (unsigned i = 0; i < s_active->node_count; ++i) {
         if (s_bad) { if (!s_bad[i]) ++s_selection_generation; s_bad[i] = 1; }
-        if (s_reasons) snprintf(s_reasons[i], 96, "%s", reason);
+        if (s_reasons) snprintf(s_reasons[i], SOURCE_REASON_LEN, "%s", reason);
         if (s_active->nodes[i].flags & SNES_SOURCE_COMPILED) ++s_invalidated;
     }
     uint8_t key[96] = {0}, digest[32];
@@ -120,12 +134,16 @@ void snes_program_sources_begin(void) {
     }
     free(s_span_bad); free(s_own_bad); free(s_bad); free(s_reasons);
     free(s_dispatch); free(s_resumes); free(s_span_reasons);
+    free(s_image_own_bad); free(s_image_reasons); snes_source_cover_index_free(s_cover);
+    s_image_own_bad = NULL; s_image_reasons = NULL;
+    s_cover = NULL;
     s_span_bad = s_own_bad = s_bad = NULL; s_reasons = NULL;
     s_dispatch = NULL; s_resumes = NULL; s_active = NULL; s_image = NULL;
     s_selected_program = NULL; s_span_reasons = NULL;
     s_image_size = 0; s_origin_count = s_requirement_count = s_invalidated = s_last_checks = 0;
     s_fingerprint[0] = 0;
     memset(s_image_hash, 0, sizeof(s_image_hash));
+    s_loaded_known = 0;
     s_last_image_hashes = s_unsafe_commits = s_selection_generation = s_dropped_labels = 0;
     s_forced_interpreter = s_program_bad = s_warned = 0;
     s_fallback_reason[0] = s_program_reason[0] = 0;
@@ -161,8 +179,8 @@ static void select_tables(const uint8_t image_hash[32]) {
                 unsigned dep = s->dependencies[n->dependency_start + j];
                 if (s_bad[dep]) {
                     s_bad[i] = 1; changed = 1;
-                    char cause[96]; memcpy(cause, s_reasons[dep], sizeof(cause));
-                    snprintf(s_reasons[i], 96, "%.38s via %.48s", cause, s->nodes[dep].name);
+                    char cause[SOURCE_REASON_LEN]; memcpy(cause, s_reasons[dep], sizeof(cause));
+                    snprintf(s_reasons[i], SOURCE_REASON_LEN, "%.100s via %.48s", cause, s->nodes[dep].name);
                     break;
                 }
             }
@@ -225,10 +243,10 @@ static void check_program_facts(void) {
     s_program_bad = 0; s_program_reason[0] = 0;
     if (mapping == 4 && s_image_size != s_active->image_size) {
         s_program_bad = 1;
-        snprintf(s_program_reason, 96, "ExHiROM image size changed physical mirrors");
+        snprintf(s_program_reason, SOURCE_REASON_LEN, "ExHiROM image size changed physical mirrors");
     } else if (mapping != facts->mapping) {
         s_program_bad = 1;
-        snprintf(s_program_reason, 96, "program mapping changed (%u -> %u)", facts->mapping, mapping);
+        snprintf(s_program_reason, SOURCE_REASON_LEN, "program mapping changed (%u -> %u)", facts->mapping, mapping);
     } else {
         static const unsigned relative[] = {0x1c, 0x0a, 0x0e, 0x1a, 0x1e};
         size_t base = mapping == 4 ? 0x40ffe0 : mapping == 1 ? 0xffe0 : 0x7fe0;
@@ -237,7 +255,7 @@ static void check_program_facts(void) {
             if (pc == 0xffff) pc = 0;
             if (pc != facts->vectors[i]) {
                 s_program_bad = 1;
-                snprintf(s_program_reason, 96, "program vector/root at 0x%lx changed (%04x -> %04x)",
+                snprintf(s_program_reason, SOURCE_REASON_LEN, "program vector/root at 0x%lx changed (%04x -> %04x)",
                          (unsigned long)(base + relative[i]), facts->vectors[i], pc);
                 break;
             }
@@ -267,7 +285,7 @@ static void refresh(const char *entry, const uint8_t *touched, int bytes_changed
                 if (overlaps(span->offset, span->length, s_origins[k].offset, s_origins[k].length)) {
                     origin = s_origins[k].entry; break;
                 }
-            snprintf(s_span_reasons[i], 96, "span 0x%x+0x%x differs%s%.40s", span->offset, span->length,
+            snprintf(s_span_reasons[i], SOURCE_REASON_LEN, "span 0x%x+0x%x differs%s%.110s", span->offset, span->length,
                      origin ? ": " : "", origin ? origin : "");
         }
         s_span_bad[i] = (uint8_t)bad;
@@ -288,44 +306,53 @@ static void refresh(const char *entry, const uint8_t *touched, int bytes_changed
                     callback = s_requirements[k].entry;
             }
         }
-        if (callback) {
-            s_own_bad[i] = 1;
-            snprintf(s_reasons[i], 96, "interpreter instruction callback: %.60s", callback);
-            continue;
-        }
+        /* The image's own verdict, independent of interpreter callbacks
+         * (snes_program_sources_code_state reports only this one). */
+        char *why = s_image_reasons[i];
+        why[0] = 0;
+        int bad = 0;
         /* Virtual analysis-buffer predicates of a WHOLE node need not hold
          * on raw cartridge length when its original image is unchanged. */
-        if ((n->flags & SNES_SOURCE_WHOLE_IMAGE) && !whole_bad) continue;
-        int bad = 0;
-        if ((n->flags & SNES_SOURCE_WHOLE_IMAGE) && whole_bad) {
-            bad = 1;
-            snprintf(s_reasons[i], 96, "whole-image dependency: %.65s",
-                     n->reason && *n->reason ? n->reason : "uncertified body; image changed");
-        } else if (n->exact_size != UINT32_MAX && n->exact_size != s_image_size) {
-            bad = 1;
-            snprintf(s_reasons[i], 96, "exact image size changed (%u -> %llu)",
-                     n->exact_size, (unsigned long long)s_image_size);
-        }
-        for (unsigned j = 0; j < n->span_count; ++j) {
-            unsigned id = s->node_spans[n->span_start + j];
-            if (s_span_bad[id] && !bad) { bad = 1; snprintf(s_reasons[i], 96, "%s", s_span_reasons[id]); }
-        }
-        for (unsigned j = 0; j < n->bound_count; ++j) {
-            const SnesSourceBound *b = s->bounds + n->bound_start + j;
-            if ((b->end <= s_image_size) != b->present && !bad) {
+        if ((n->flags & SNES_SOURCE_WHOLE_IMAGE) && !whole_bad) {
+            /* unchanged */
+        } else {
+            if ((n->flags & SNES_SOURCE_WHOLE_IMAGE) && whole_bad) {
                 bad = 1;
-                snprintf(s_reasons[i], 96, "image bound 0x%x changed (%s -> %s)", b->end,
-                         b->present ? "present" : "absent", b->end <= s_image_size ? "present" : "absent");
+                snprintf(why, SOURCE_REASON_LEN, "whole-image dependency: %.130s",
+                         n->reason && *n->reason ? n->reason : "uncertified body; image changed");
+            } else if (n->exact_size != UINT32_MAX && n->exact_size != s_image_size) {
+                bad = 1;
+                snprintf(why, SOURCE_REASON_LEN, "exact image size changed (%u -> %llu)",
+                         n->exact_size, (unsigned long long)s_image_size);
+            }
+            for (unsigned j = 0; j < n->span_count; ++j) {
+                unsigned id = s->node_spans[n->span_start + j];
+                if (s_span_bad[id] && !bad) { bad = 1; snprintf(why, SOURCE_REASON_LEN, "%s", s_span_reasons[id]); }
+            }
+            for (unsigned j = 0; j < n->bound_count; ++j) {
+                const SnesSourceBound *b = s->bounds + n->bound_start + j;
+                if ((b->end <= s_image_size) != b->present && !bad) {
+                    bad = 1;
+                    snprintf(why, SOURCE_REASON_LEN, "image bound 0x%x changed (%s -> %s)", b->end,
+                             b->present ? "present" : "absent", b->end <= s_image_size ? "present" : "absent");
+                }
             }
         }
+        s_image_own_bad[i] = (uint8_t)bad;
+        if (callback) {
+            s_own_bad[i] = 1;
+            snprintf(s_reasons[i], SOURCE_REASON_LEN, "interpreter instruction callback: %.120s", callback);
+            continue;
+        }
         s_own_bad[i] = (uint8_t)bad;
+        if (bad) memcpy(s_reasons[i], why, SOURCE_REASON_LEN);
     }
     (void)entry;
     select_tables(s_image_hash);
 }
 
-int snes_program_sources_apply(const SnesProgramModule *program,
-                               uint8_t *image, size_t size, const char *entry) {
+static int apply_selection(const SnesProgramModule *program,
+                           uint8_t *image, size_t size, const char *entry) {
     if (!program) program = snes_program_module_find("main");
     s_selected_program = program;
 #if SNESRECOMP_TRACE
@@ -358,8 +385,11 @@ int snes_program_sources_apply(const SnesProgramModule *program,
     s_span_reasons = calloc(s->span_count ? s->span_count : 1, sizeof(*s_span_reasons));
     s_dispatch = calloc(program->dispatch_count ? program->dispatch_count : 1, sizeof(*s_dispatch));
     s_resumes = calloc(program->resume_count ? program->resume_count : 1, sizeof(*s_resumes));
+    s_image_own_bad = calloc(s->node_count ? s->node_count : 1, 1);
+    s_image_reasons = calloc(s->node_count ? s->node_count : 1, sizeof(*s_image_reasons));
     s_active = s; s_image = image; s_image_size = size;
-    if (!s_span_bad || !s_own_bad || !s_bad || !s_reasons || !s_span_reasons || !s_dispatch || !s_resumes) {
+    if (!s_span_bad || !s_own_bad || !s_bad || !s_reasons || !s_span_reasons || !s_dispatch || !s_resumes ||
+        !s_image_own_bad || !s_image_reasons) {
         image_hash(); snes_program_sources_interpreter_only("source selection allocation failed"); return 1;
     }
     if (s_forced_interpreter) { image_hash(); interpreter_tables(s_fallback_reason); return 1; }
@@ -367,6 +397,16 @@ int snes_program_sources_apply(const SnesProgramModule *program,
     fprintf(stderr, "[program-sources] %s excluded=%u/%u fingerprint=%s\n",
             program->id, s_invalidated, s->node_count, s_fingerprint);
     return 1;
+}
+
+int snes_program_sources_apply(const SnesProgramModule *program,
+                               uint8_t *image, size_t size, const char *entry) {
+    int applied = apply_selection(program, image, size, entry);
+    if (!s_loaded_known) {
+        memcpy(s_loaded_hash, s_image_hash, sizeof(s_loaded_hash));
+        s_loaded_known = 1;
+    }
+    return applied;
 }
 
 int snes_program_sources_require_interpreter(uint32_t offset, const char *entry) {
@@ -397,12 +437,162 @@ int snes_program_sources_describe_range(uint32_t offset, uint32_t length, const 
     return 1;
 }
 
+/* A node's own certified bytes changed (feature verdict). A whole-image node
+ * has no certified equivalence, but its spans are still its own bytes.
+ * `accept` (may be NULL) may take a span that differs; anything else that
+ * makes a node bad (image size, bounds) cannot be taken. */
+static int node_code_changed(unsigned i, SnesSourceSpanAccept accept, void *context,
+                             char *reason, size_t cap) {
+    const SnesSourceNode *n = s_active->nodes + i;
+    const char *name = n->name ? n->name : "routine";
+    const int whole = (n->flags & SNES_SOURCE_WHOLE_IMAGE) != 0;
+    if (!whole && !s_image_own_bad[i]) return 0;
+    if (!whole) {
+        int bytes_only = n->exact_size == UINT32_MAX || n->exact_size == s_image_size;
+        for (unsigned j = 0; j < n->bound_count && bytes_only; ++j) {
+            const SnesSourceBound *b = s_active->bounds + n->bound_start + j;
+            bytes_only = (b->end <= s_image_size) == b->present;
+        }
+        if (!accept || !bytes_only) {
+            snprintf(reason, cap, "%s: %s", name, s_image_reasons[i]);
+            return 1;
+        }
+    }
+    for (unsigned j = 0; j < n->span_count; ++j) {
+        unsigned id = s_active->node_spans[n->span_start + j];
+        const SnesSourceSpan *span = s_active->spans + id;
+        if (!s_span_bad[id]) continue;
+        /* Only bytes the image has can be compared by the caller. */
+        if (accept && span->offset <= s_image_size && span->length <= s_image_size - span->offset &&
+            accept(context, span->offset, span->length)) continue;
+        snprintf(reason, cap, "%s: %s", name, s_span_reasons[id]);
+        return 1;
+    }
+    return 0;
+}
+
+int snes_program_sources_loaded_image_is(const uint8_t sha256[32]) {
+    return s_loaded_known ? !memcmp(s_loaded_hash, sha256, 32) : -1;
+}
+
+int snes_program_sources_image_is(const uint8_t *image, size_t size, const uint8_t sha256[32]) {
+    /* s_image is set together with its digest, by apply only. */
+    if (!s_image || image != s_image || size != s_image_size) return -1;
+    return !memcmp(s_image_hash, sha256, 32);
+}
+
+int snes_program_sources_code_state(uint32_t pc24, uint32_t offset, char *reason, size_t cap) {
+    return snes_program_sources_code_state_accepting(pc24, offset, NULL, NULL, reason, cap);
+}
+
+int snes_program_sources_code_state_accepting(uint32_t pc24, uint32_t offset,
+                                              SnesSourceSpanAccept accept, void *context,
+                                              char *reason, size_t cap) {
+    char none[1];
+    if (!reason || !cap) { reason = none; cap = sizeof(none); }
+    reason[0] = 0;
+    /* A forced interpreter fallback stops refreshing the verdict: unknown. */
+    if (s_forced_interpreter) {
+        snprintf(reason, cap, "no source certificate (%s)", s_fallback_reason);
+        return -1;
+    }
+    if (!s_active) {
+        snprintf(reason, cap, "no program selected yet");
+        return -2;
+    }
+    if (!s_image_own_bad) {
+        snprintf(reason, cap, "no source certificate (selection incomplete)");
+        return -1;
+    }
+    if (s_program_bad) { snprintf(reason, cap, "%s", s_program_reason); return 0; }
+    if (!s_cover && !(s_cover = snes_source_cover_index_build(s_active))) {
+        snprintf(reason, cap, "coverage index allocation failed");
+        return -1;
+    }
+    uint32_t local[64], *nodes = local;
+    unsigned count = snes_source_cover_lookup(s_cover, pc24, offset, local, 64);
+    if (count > 64) {
+        nodes = malloc(count * sizeof(*nodes));
+        if (!nodes) { snprintf(reason, cap, "coverage allocation failed"); return -1; }
+        count = snes_source_cover_lookup(s_cover, pc24, offset, nodes, count);
+    }
+    int result = count ? 1 : -3;
+    for (unsigned k = 0; k < count && result == 1; ++k)
+        if (node_code_changed(nodes[k], accept, context, reason, cap)) result = 0;
+    if (nodes != local) free(nodes);
+    if (result == -3)
+        snprintf(reason, cap, "no certified routine starts at or covers $%06X", (unsigned)pc24);
+    return result;
+}
+
 const char *snes_program_sources_fingerprint(void) { return s_fingerprint; }
 unsigned snes_program_sources_invalidated(void) { return s_invalidated; }
 unsigned snes_program_sources_last_span_checks(void) { return s_last_checks; }
 unsigned snes_program_sources_last_image_hashes(void) { return s_last_image_hashes; }
 unsigned snes_program_sources_unsafe_commits(void) { return s_unsafe_commits; }
 uint64_t snes_loaded_image_generation(void) { return s_image_data_generation; }
+
+static int node_invalidated(unsigned i) {
+    return (s_forced_interpreter || s_program_bad || (s_bad && s_bad[i])) && (s_active->nodes[i].flags & SNES_SOURCE_COMPILED);
+}
+static const char *invalidation_reason(unsigned i) { return s_reasons ? s_reasons[i] : s_fallback_reason; }
+
+/* A reason's own cause: without the callers it reached the routine through. */
+typedef struct ReportCause { const char *text; size_t length; unsigned routines; } ReportCause;
+static int cause_by_text(const void *left, const void *right) {
+    const ReportCause *a = left, *b = right;
+    int order = memcmp(a->text, b->text, a->length < b->length ? a->length : b->length);
+    return order ? order : (a->length > b->length) - (a->length < b->length);
+}
+static int cause_by_count(const void *left, const void *right) {
+    const ReportCause *a = left, *b = right;
+    return a->routines != b->routines ? (a->routines < b->routines) - (a->routines > b->routines) : cause_by_text(a, b);
+}
+
+enum { REPORT_TOP = 8 };
+
+/* The invalidated routines in a few lines, however many there are (a changed
+ * image can exclude thousands): which set it is (a digest of their addresses
+ * and widths, to compare two runs by), the first names and the main causes. */
+static void report_invalidated_summary(FILE *out, unsigned count) {
+    uint8_t *set = malloc((size_t)count * 4);
+    ReportCause *causes = malloc(count * sizeof(*causes));
+    unsigned n = 0, shown = 0;
+    if (!set || !causes) { free(set); free(causes); return; }
+    for (unsigned i = 0; i < s_active->node_count && n < count; ++i) {
+        if (!node_invalidated(i)) continue;
+        const SnesSourceNode *node = &s_active->nodes[i];
+        const char *reason = invalidation_reason(i), *via = strstr(reason, " via ");
+        set[n * 4] = (uint8_t)node->pc24; set[n * 4 + 1] = (uint8_t)(node->pc24 >> 8);
+        set[n * 4 + 2] = (uint8_t)(node->pc24 >> 16); set[n * 4 + 3] = node->mx;
+        causes[n++] = (ReportCause){ reason, via ? (size_t)(via - reason) : strlen(reason), 1 };
+    }
+    uint8_t digest[32];
+    sha256_compute(set, (size_t)n * 4, digest);
+    fprintf(out, "[program-sources] invalidated routines=%u set=", n);
+    for (unsigned i = 0; i < 16; ++i) fprintf(out, "%02x", digest[i]);
+    for (unsigned i = 0; i < s_active->node_count && shown < REPORT_TOP; ++i)
+        if (node_invalidated(i))
+            fprintf(out, "%s%.60s", shown++ ? ", " : " first: ", s_active->nodes[i].name ? s_active->nodes[i].name : "routine");
+    fprintf(out, "\n");
+    qsort(causes, n, sizeof(*causes), cause_by_text);
+    unsigned distinct = 0, rest = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (distinct && !cause_by_text(&causes[distinct - 1], &causes[i])) ++causes[distinct - 1].routines;
+        else causes[distinct++] = causes[i];
+    }
+    qsort(causes, distinct, sizeof(*causes), cause_by_count);
+    for (unsigned i = 0; i < distinct; ++i) {
+        if (i < REPORT_TOP)
+            fprintf(out, "[program-sources] invalidated %ux: %.*s\n", causes[i].routines,
+                    causes[i].length < 120 ? (int)causes[i].length : 120, causes[i].text);
+        else rest += causes[i].routines;
+    }
+    if (rest) fprintf(out, "[program-sources] invalidated %ux: %u other causes (" SNES_PROGRAM_SOURCES_REPORT_ENV
+                      "=full lists every routine)\n", rest, distinct - REPORT_TOP);
+    free(set); free(causes);
+}
+
 void snes_program_sources_report(FILE *out) {
     if (!s_active) {
         if (s_forced_interpreter) fprintf(out, "[program-sources] interpreter-only: %s\n", s_fallback_reason);
@@ -411,10 +601,15 @@ void snes_program_sources_report(FILE *out) {
     fprintf(out, "[program-sources] exit excluded=%u fingerprint=%s\n", s_invalidated, s_fingerprint);
     fprintf(out, "[program-sources] native-depth selection-flipping commits=%u dropped-labels=%u\n",
             s_unsafe_commits, s_dropped_labels);
+    unsigned count = 0;
+    for (unsigned i = 0; i < s_active->node_count; ++i) count += node_invalidated(i);
+    if (!count) return;
+    report_invalidated_summary(out, count);
+    const char *detail = getenv(SNES_PROGRAM_SOURCES_REPORT_ENV);
+    if (!detail || strcmp(detail, "full")) return;
     for (unsigned i = 0; i < s_active->node_count; ++i)
-        if ((s_forced_interpreter || s_program_bad || (s_bad && s_bad[i])) && (s_active->nodes[i].flags & SNES_SOURCE_COMPILED))
-            fprintf(out, "[program-sources] invalidated %s: %s\n", s_active->nodes[i].name,
-                    s_reasons ? s_reasons[i] : s_fallback_reason);
+        if (node_invalidated(i))
+            fprintf(out, "[program-sources] invalidated %s: %s\n", s_active->nodes[i].name, invalidation_reason(i));
 }
 
 int snes_program_sources_capture(const char *prefix) {
@@ -435,7 +630,7 @@ int snes_program_sources_capture(const char *prefix) {
     fprintf(file, "],\"invalidated\":[");
     unsigned count = 0;
     for (unsigned i = 0; i < s_active->node_count; ++i)
-        if ((s_forced_interpreter || s_program_bad || (s_bad && s_bad[i])) && (s_active->nodes[i].flags & SNES_SOURCE_COMPILED))
+        if (node_invalidated(i))
             fprintf(file, "%s\"%06X:M%uX%u\"", count++ ? "," : "",
                 s_active->nodes[i].pc24, s_active->nodes[i].mx >> 1, s_active->nodes[i].mx & 1);
     fprintf(file, "]}\n");
@@ -491,7 +686,7 @@ int snes_image_edit_commit(SnesImageEdit *edit) {
     unsigned previous_generation = s_selection_generation;
     if (edit->size != edit->allocated_size ||
         (s_active && (s_image != edit->image || s_image_size != edit->allocated_size))) {
-        s_image = edit->image; s_image_size = edit->allocated_size;
+        s_image = edit->image; s_image_size = edit->allocated_size; image_hash();
         snes_program_sources_interpreter_only("image edit pointer or size differs from selected image");
         edit->size = edit->allocated_size;
     }
@@ -524,5 +719,18 @@ int snes_image_edit_commit(SnesImageEdit *edit) {
     }
     else s_last_checks = 0;
     if (previous_generation != s_selection_generation && native_callers()) ++s_unsafe_commits;
-    free(touched); snes_image_edit_cancel(edit); return 1;
+    const char *entry = edit->entry;
+    free(touched); snes_image_edit_cancel(edit);
+    if (changed)
+        for (unsigned i = 0; i < s_observer_count; ++i) s_observers[i](entry);
+    return 1;
+}
+
+int snes_image_edit_add_observer(SnesImageEditObserver observer) {
+    if (!observer) return 0;
+    for (unsigned i = 0; i < s_observer_count; ++i)
+        if (s_observers[i] == observer) return 1;
+    if (s_observer_count == sizeof(s_observers) / sizeof(s_observers[0])) return 0;
+    s_observers[s_observer_count++] = observer;
+    return 1;
 }

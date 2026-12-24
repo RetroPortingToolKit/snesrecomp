@@ -11,7 +11,8 @@ The exit line, `interp_stats` (debug server) and the post-mortem
  "scpu_interpreted_cycles":..,"scpu_interpreted_instructions":..,
  "scpu_native_cycles":..,"scpu_idle_replayed_cycles":..,
  "sa1_interpreted_cycles":..,"sa1_interpreted_instructions":..,
- "native_resumes":..}}
+ "native_resumes":..,"interp_longest_run_steps":..,"interp_step_cap":..,
+ "interp_step_cap_bails":..}}
 ```
 
 ## S-CPU, in `g_cpu.cycles` units
@@ -26,6 +27,12 @@ Every observed physical cycle charged to the S-CPU clock is one of three kinds:
 
 `native_resumes` counts compiled resumes taken from a resume record (the
 bridge continues a frame a deadline suspended in generated code).
+
+`interp_longest_run_steps` is the longest uninterrupted interpreter run of
+the process (opcodes between entries/resumes), against `interp_step_cap`
+(`SNESRECOMP_INTERP_STEP_CAP`, default 2,000,000); `interp_step_cap_bails`
+counts runs that hit the cap. Measured evidence for the cap's headroom:
+without it, a cap is a guess (the exit line only, not the post-mortem).
 
 Aliases kept from before the split: `interpreted_bus_cycles` =
 `scpu_interpreted_cycles`, `interpreted_instructions` =

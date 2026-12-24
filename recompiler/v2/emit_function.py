@@ -680,7 +680,9 @@ def emit_function(rom: bytes, bank: int, start: int,
                   region_paced: bool = False,
                   aot_resume: bool = False,
                   entry_s_offset: int = 0,
-                  mod_hooks=None) -> str:
+                  mod_hooks=None,
+                  guard_width_sites=None,
+                  guard_width_collector=None) -> str:
     """Emit a complete v2 C function source for one 65816 function.
 
     Pipeline:
@@ -822,6 +824,15 @@ def emit_function(rom: bytes, bank: int, start: int,
                             live_operand_sites=(set(live_operand_sites or ()) | set(mod_operand_sites or ())) or None,
                             mod_hook_sites=set(mod_by_pc24) or None,
                             mod_hook_target_sites=mod_target_pc24s or None)
+    # Instruction lengths actually decoded at guarded sites (mod_operand,
+    # mod_hook site/targets): the expected-byte guards must cover every
+    # operand byte of every width that reaches the site (beads-8wg.2.291).
+    if guard_width_collector is not None and guard_width_sites:
+        for di in graph.insns.values():
+            pc24 = di.insn.addr & 0xFFFFFF
+            if pc24 in guard_width_sites:
+                guard_width_collector.setdefault(pc24, set()).add(
+                    int(di.insn.length))
     # Forward any suppressed indirect calls upward so emit_bank can
     # aggregate them into the build report. List-of-records.
     if suppressed_collector is not None:

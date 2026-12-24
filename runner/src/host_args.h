@@ -88,6 +88,11 @@ typedef struct SnesrecompHostArgs {
   char capture_out_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char capture_wav_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char input_script_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
+  /* --patch <path>: the patch a fixed-content executable (title.json
+   * "fixed_content", fixed_content.h) builds its image from, in place of the
+   * remembered one. NULL when absent. Absolutized like --rom. */
+  const char *patch;
+  char patch_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
 } SnesrecompHostArgs;
 
 /* Consume the engine-owned arguments from *argc / *argv, in place.

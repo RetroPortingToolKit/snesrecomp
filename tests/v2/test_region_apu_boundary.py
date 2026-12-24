@@ -23,12 +23,13 @@ def test_region_boundary_runs_after_refresh_before_deadline():
     default = emit_function(make_lorom_bank0({0x8000: bytes.fromhex("EA 60")}),
                             0, 0x8000, 1, 1)
     assert "cpu_aot_instruction_boundary(cpu);" not in default
-    # A final native RTS/RTL has no following native label. Both paired
-    # bridge return sites must finalize refresh and observe the boundary
+    # A final native RTS/RTL has no following native label. Every paired
+    # bridge return site must finalize refresh and observe the boundary
     # before another interpreted opcode can add its own clocks.
     bridge = (REPO / "runner/src/snes/interp_bridge.c").read_text()
     paired_calls = list(re.finditer(r"cpu_dispatch_pc_paired\([^;]+;", bridge))
-    assert len(paired_calls) == 2
+    # Stop-PC intercept, host-root hle_func exit, and the bounce.
+    assert len(paired_calls) == 3
     for call in paired_calls:
         assert re.match(r"\s*if \(s_apu_pending_master\) \{\s*snes_refresh_charge\(\);\s*cpu_aot_instruction_boundary\(cpu\);",
                         bridge[call.end():])

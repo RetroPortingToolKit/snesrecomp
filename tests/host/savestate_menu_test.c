@@ -32,8 +32,10 @@ bool RtlSaveSnapshot(const char *path) {
 bool RtlLoadSnapshot(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
-    bool ok = fread(&value, sizeof(value), 1, f) == 1;
+    int loaded;                  /* a refused load changes nothing */
+    bool ok = fread(&loaded, sizeof(loaded), 1, f) == 1;
     fclose(f);
+    if (ok) value = loaded;
     return ok;
 }
 void snes_osd_push(const char *text, int ms) {
@@ -42,6 +44,27 @@ void snes_osd_push(const char *text, int ms) {
 void snes_osd_push_slot_saved(int slot) { (void)slot; }
 void snes_osd_push_slot_loaded(int slot) { (void)slot; }
 void snes_osd_push_slot_empty(int slot) { (void)slot; }
+static int toast_other = -1, toast_damaged = -1, toast_older = -1, toast_newer = -1, toast_unavailable = -1;
+void snes_osd_push_slot_other_game(int slot) { toast_other = slot; }
+void snes_osd_push_slot_damaged(int slot) { toast_damaged = slot; }
+void snes_osd_push_slot_older_build(int slot) { toast_older = slot; }
+void snes_osd_push_slot_newer_build(int slot) { toast_newer = slot; }
+void snes_osd_push_slot_unavailable(int slot) { toast_unavailable = slot; }
+/* The first byte stands for the class: 'B' another game selection, 'P' a
+ * state without an identity, 'O' and 'N' an older and newer format, 'U' the
+ * game takes no states now. */
+RtlLoadRefusal RtlClassifyLoadRefusal(const char *path, char *saved_as) {
+    FILE *f = fopen(path, "rb");
+    int c = f ? fgetc(f) : EOF;
+    if (f) fclose(f);
+    if (saved_as) saved_as[0] = 0;
+    return !f ? kRtlLoadRefusal_NoState
+        : c == 'B' ? kRtlLoadRefusal_OtherSelection
+        : c == 'P' ? kRtlLoadRefusal_Unguarded
+        : c == 'O' ? kRtlLoadRefusal_OlderFormat
+        : c == 'N' ? kRtlLoadRefusal_NewerFormat
+        : c == 'U' ? kRtlLoadRefusal_Unavailable : kRtlLoadRefusal_Unreadable;
+}
 
 static void open_menu(void) {
     snes_savestate_menu_poll_open(0);
@@ -139,8 +162,52 @@ static void test_slot_above_the_quick_one(void) {
     value = 7;
 }
 
+/* A load the loader refuses leaves the menu open with the reason and shows a
+ * toast naming the slot; the running game is unchanged. */
+static void test_refused_load(void) {
+    char path[96];
+    RtlSaveSlotPath(4, path, sizeof(path));
+    FILE *f = fopen(path, "wb");
+    assert(f && fputc('B', f) == 'B');      /* 1 byte: the stub loader refuses it */
+    fclose(f);
+    value = 7;
+    open_menu();
+    snes_savestate_menu_handle_key(SDLK_5, 0);
+    assert(snes_savestate_menu_selected() == 4);
+    snes_savestate_menu_poll_nav(1u << 8, 2);
+    assert(value == 7 && snes_savestate_menu_is_open() && toast_other == 4 && toast_damaged == -1);
+    snes_savestate_menu_close();
+    f = fopen(path, "wb");
+    assert(f && fputc('X', f) == 'X');
+    fclose(f);
+    open_menu();
+    snes_savestate_menu_handle_key(SDLK_5, 0);
+    snes_savestate_menu_poll_nav(1u << 8, 3);
+    assert(value == 7 && snes_savestate_menu_is_open() && toast_damaged == 4);
+    snes_savestate_menu_close();
+    /* States another build wrote, or that the game takes none of now, are
+     * not called damaged. */
+    const struct { char kind; int *toast; } others[] = {
+        {'P', &toast_older}, {'O', &toast_older}, {'N', &toast_newer}, {'U', &toast_unavailable},
+    };
+    for (int i = 0; i < 4; ++i) {
+        toast_older = toast_newer = toast_unavailable = toast_damaged = -1;
+        f = fopen(path, "wb");
+        assert(f && fputc(others[i].kind, f) == others[i].kind);
+        fclose(f);
+        open_menu();
+        snes_savestate_menu_handle_key(SDLK_5, 0);
+        snes_savestate_menu_poll_nav(0, 4);
+        snes_savestate_menu_poll_nav(1u << 8, 5);
+        assert(value == 7 && snes_savestate_menu_is_open() && *others[i].toast == 4 && toast_damaged == -1);
+        snes_savestate_menu_close();
+    }
+    remove(path);
+}
+
 int main(void) {
     test_every_slot();
+    test_refused_load();
     test_slot_above_the_quick_one();
     int x, y, w, h;
     snes_savestate_menu_viewport(1920, 1080, &x, &y, &w, &h);

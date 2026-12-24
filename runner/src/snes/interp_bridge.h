@@ -31,6 +31,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 /* Dump the last n entries of the always-on global interp step ring
  * (pc/op/sp/frame per interpreted opcode) to `out` (NULL = stderr). */
 void interp_bridge_dump_recent_steps(int n, FILE *out);
@@ -219,6 +222,10 @@ int interp_bridge_run_scheduler(CpuState *cpu, uint32_t entry_pc24,
 /* General infinite-loop driver.  This is the scheduler helper with an
  * explicit byte value for games whose vblank wait flag is asserted while
  * waiting (Super Metroid), rather than cleared after a slot walk (MMX). */
+/* Always-on step evidence: the longest uninterrupted interpreter run of this
+ * process (steps), the step cap in force, and how many runs hit it. */
+void interp_bridge_step_stats(long *longest_run, long *cap, unsigned long *bails);
+
 int interp_bridge_run_loop(CpuState *cpu, uint32_t entry_pc24,
                            uint32_t yield_pc, uint16_t flag_addr,
                            uint8_t flag_value);
@@ -401,6 +408,10 @@ void Tier2CoverageWriteDefaultManifest(const char *rom_title);
 #ifdef SNESRECOMP_TIER2_TEST
 void Tier2CoverageTestRecord(uint32_t site, uint32_t target, uint8_t mx,
                              uint8_t kind, int clean);
+#endif
+
+#ifdef __cplusplus
+}
 #endif
 
 #endif /* INTERP_BRIDGE_H */

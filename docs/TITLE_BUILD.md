@@ -74,6 +74,57 @@ compatibility macro consumed by those game hooks.
 `IDENTITY_SOURCES` names the hook files needing the common build and snapshot
 identity; titles do not duplicate revision and build-settings hashing.
 
+One repository can build several executables from the same program, one
+`snesrecomp_add_game` call (with its own METADATA) each, built with
+`build_game.py --metadata <file>`. Four optional metadata fields serve that:
+
+- `data_dir`: a folder name. Everything the executable writes beside itself
+  (config.ini, keybinds.ini, rom.cfg, saves, its staged mod catalog and the
+  catalog's state, logging.ini, session logs and run reports) lives in that
+  subfolder instead, so the executables can share one folder without sharing
+  any of it. Read-only installed assets stay beside the executable. When the
+  folder cannot be made or written the game refuses to start and says so; it
+  never falls back to the shared folder, also not with `--config`.
+- `fixed_content`: the executable plays one patched game (a ROM hack) built
+  IN MEMORY at boot from the verified original ROM and the player's patch;
+  both files are the player's, nothing derived from the patch ships, and
+  nothing patched is written. It pins the patch (`patch_size`,
+  `patch_sha256`, `patch_types`, `patch_label` shown to the player) and the
+  built image (`image_sha256`), and requires a `data_dir`. `patch_types` lists
+  what the file dialog offers: `ips`, `bps`, the formats the engine applies
+  (`runner/src/rom_patch.h`); both when it is absent. The launcher asks for
+  the patch on Home, right below the ROM, and `--patch <path>` names it on the
+  command line. Either way it is remembered like the ROM (`patch.cfg`,
+  `rom.cfg`): a start that fails never replaces the remembered file. A
+  missing, truncated or different patch is refused with the reason
+  (`runner/src/fixed_content.h`). The title's `prepare_rom` then sees the
+  built image.
+- `builtin_mods`: the mod catalog (a folder like `mods`) of every built-in mod
+  the executable's code implements, for a title whose own `mods` catalog offers
+  fewer of them. A relative path inside the title (no `..`, not absolute);
+  every version of a package in it counts. Built-in packages, features,
+  options and choices the title does not offer do not exist for it: a manifest
+  naming them that turns up in the mods folder (the other executable's
+  package, say) adds nothing, which the log says once and the launcher says
+  when such a package is installed.
+  Mods the catalog does not name are somebody else's and install and run as
+  anywhere, with any plugin of the program. Without the field every
+  built-in a manifest names is offered.
+- `base_title`: a derived title in its own repository, built from another
+  title's checkout inside it (a submodule folder named here). Its metadata
+  names the base's program, identity and cover through that folder
+  (`"cfg_dir": "<base>/recomp"`, ...); its CMake project includes the engine,
+  then the base with `add_subdirectory`, and adds its target with the hook
+  sources the base exports. The base checkout's revision and changes are part
+  of the build identity, generation inputs inside it are listed by it, and its
+  shader presets and `logging.ini` serve the derived title when it has none.
+  A repository before its first commit is identified by its files. Both
+  executables are built, the base's own from its nested project, each seeded
+  from its own project folder's `config.ini`, `rom.cfg` and mod catalog.
+  Engine sources are compiled with the same per-file settings in each
+  (`cmake/SnesSourceDefinitions.cmake`; engine CMake sets those only through
+  `snesrecomp_source_definitions`, never as a bare source property).
+
 Diagnostic target wiring uses `SNESRECOMP_DEBUG_RINGS`, a generator expression
 that follows the actual configuration: Debug, cosim and qa-stop have histories;
 player Release builds do not. Use it in target/source generator expressions,
@@ -106,6 +157,10 @@ Minimal `title.json`:
 }
 ```
 
+No string in the metadata may contain `;`, `$` or a control character: they
+change meaning on the way through CMake and the build tool, so configuring
+stops and names the field. `name` may not contain quotes or backslashes either.
+
 `mods` may be `NONE`. Cover discovery tries `recomp/launcher/boxart.tga`,
 `assets/cover.tga` and `cover.tga`; an explicit relative `cover` overrides it.
 Widescreen is a supported capability, not a forced saved setting. The
@@ -122,6 +177,13 @@ title, engine or recomp-ui checkout, including dirty submodules. A reused tree
 must name this engine and the title's actual recomp-ui submodule in its CMake
 cache; a different source root is refused. Commit the source and use the
 intended default-branch pins before preparing a release.
+
+A derived title (`base_title`) pins its base title, and the base pins the
+engine and recomp-ui. The same checks cover all of them: every checkout has
+commits, is clean, is on its default history and is the revision its owner
+pins. `tools/title_sources.py` decides which checkouts these are for every
+build and packaging tool. A prebuilt Linux receipt of a derived title also
+names the base's commit (`baseSource`).
 
 ```sh
 python snesrecomp/tools/package_game.py --title . --rom /path/to/original.sfc \

@@ -173,7 +173,14 @@ typedef struct SnesDesktopHostGame {
   /* After config.ini (+config.local.ini) is parsed and before the launcher
    * opens. Load per-title settings here. */
   void (*after_config)(void);
-  /* The ROM bytes just read, before SnesInit. */
+  /* The cartridge bytes SnesInit is about to load: the file as read, or the
+   * image prepare_rom produced when that hook is set (this runs after it).
+   * The pointer is the host's pre-boot buffer and is valid for this call
+   * only. After SnesInit the ONLY valid image is the machine's: g_rom /
+   * g_snes->cart->rom (romImageSize bytes, copier header removed). Guarded
+   * image edits (SnesImageEdit, mod plans) write that image and
+   * never this buffer, so a title that keeps reading ROM data after boot must
+   * read through g_rom, not a pointer cached here. */
   void (*on_rom_loaded)(const uint8_t *rom, size_t size);
   /* The guest's timeline just jumped: reset, save-state load, an overlay
    * closed after freezing it. Presenters drop interpolation history here. */
@@ -316,6 +323,11 @@ typedef struct SnesDesktopHostGame {
   /* Prepare a writable in-memory cartridge after observing the original input.
    * The title may replace its allocation; the on-disk image remains read-only. */
   int (*prepare_rom)(uint8_t **rom, size_t *size, const char *path);
+  /* The same with a reason channel: on failure the title writes why into
+   * `reason` (the player sees it in the error dialog). Used instead of
+   * prepare_rom when set. */
+  int (*prepare_rom_with_reason)(uint8_t **rom, size_t *size, const char *path,
+                                 char *reason, size_t reason_cap);
   const struct RtlGameInfo *(*select_game_info)(void);
   /* Bind existing title content/music preferences to the shared launcher. */
   void (*configure_launcher_settings)(struct RecompLauncherCGameInfo *info,
@@ -366,6 +378,16 @@ typedef struct SnesDesktopHostGame {
   int content_preparation_reports_progress;
   /* App battery/state base; NULL derives it from sram_path, then saves. */
   const char *save_root;
+  /* The original game whose ROM the player supplies, for every message about
+   * that ROM, when display_name is not its name: an executable that plays one
+   * patched game (title.json "fixed_content") carries the patched game's.
+   * SNESRECOMP_ROM_DISPLAY_NAME of the generated rom identity is it. NULL:
+   * display_name. */
+  const char *rom_name;
+  /* Whether this executable can show the shared High-resolution Mode 7
+   * feature. Zero from it: the Mods page does not offer the feature (a
+   * compositor whose hd_frame never publishes here). NULL: offered. */
+  int (*hd_mode7_supported)(void);
 } SnesDesktopHostGame;
 
 /* The whole program. Returns the process exit code. */

@@ -88,17 +88,30 @@ MODULE_DESCRIPTOR_SOURCE = "module_v2.c"
 MOD_HOOK_SOURCE = "mod_hooks_v2.c"
 MOD_OPERAND_SOURCE = "mod_operands_v2.c"
 
-def emit_mod_operand_table(offsets) -> str:
-    """Declare mod-owned immediates without exporting module-global symbols."""
-    values = ", ".join(f"0x{offset:06X}u" for offset in offsets)
+def emit_mod_operand_table(offsets, guards=None,
+                           module_prefix: str | None = None) -> str:
+    """Declare mod-owned immediates without exporting module-global symbols.
+
+    `guards` maps each ROM offset to the expected instruction bytes
+    (guarded_instruction_bytes); snes_mod_operand_set refuses a site whose
+    loaded bytes differ (beads-8wg.2.291)."""
+    guards = guards or {}
+    if not set(offsets) <= set(guards):
+        raise ValueError("every mod_operand site needs its expected bytes")
+    rows = ",\n".join(
+        f"  {{ 0x{offset:06X}u, {len(guards[offset])}u, {{ "
+        + ", ".join(f"0x{b:02X}" for b in guards[offset]) + " } }"
+        for offset in offsets)
     return '\n'.join([
         '/* Auto-generated mod-owned operand sites. Do NOT hand-edit. */',
         '#include <stdlib.h>',
         '#include "mod_operand.h"',
         '#include "program_module.h"',
-        f'static const uint32 k_sites[] = {{{values}}};',
+        'static const SnesModOperandSite k_sites[] = {',
+        rows,
+        '};',
         'SNES_PROGRAM_MODULE_CONSTRUCTOR(snes_mod_operand_register_generated) {',
-        '  if (!snes_mod_operand_register_sites(k_sites,',
+        f'  if (!snes_mod_operand_register_guarded_module(\"{module_prefix or ""}\", k_sites,',
         '          (unsigned)(sizeof(k_sites) / sizeof(k_sites[0])))) abort();',
         '}',
         '',
@@ -248,10 +261,77 @@ class ModHookDecl:
     function: str
     pcs: tuple          # every aliasing pc24, declaring bank first
     targets: tuple      # sorted target pc16s
+    # Expected-byte guards: ((pc24, bytes), ...) for the hooked instruction and
+    # every redirect target, taken from the generator's image. Arming refuses
+    # (and a later image edit disarms) when the loaded cartridge differs.
+    guards: tuple = ()
 
 
-def collect_mod_hooks(cfg_by_bank) -> list:
-    """Program-wide `mod_hook` table, slots ordered by ROM offset."""
+def guarded_instruction_bytes(rom: bytes, bank: int, pc16: int,
+                              widths=None) -> bytes:
+    """Expected bytes of the instruction at bank:pc16 for a mod site guard.
+
+    Fixed-length opcodes: the whole instruction. Width-dependent immediates:
+    every byte of the widest form that reaches the site -- `widths` is the
+    set of instruction lengths the emitted variants decoded there. When the
+    variants disagree, or no emitted variant reaches the site (interpreted
+    only), the widest possible form is guarded: a narrow reach then also
+    checks the next opcode byte, which can only refuse more, never let a
+    changed high operand byte through (never under-guard)."""
+    from snes65816 import opcode_table, rom_offset
+    offset = rom_offset(bank, pc16)
+    if offset >= len(rom):
+        raise ValueError(f"${bank:02X}:{pc16:04X} lies past the ROM image")
+    entry = opcode_table().get(rom[offset])
+    if entry is None:
+        raise ValueError(f"${bank:02X}:{pc16:04X} opcode ${rom[offset]:02X} "
+                         "is not a 65816 instruction")
+    length = entry[2]
+    if callable(length):
+        possible = {length(m, x) for m in (0, 1) for x in (0, 1)}
+        seen = {int(w) for w in (widths or ())} & possible
+        length = max(seen) if len(seen) == 1 else max(possible)
+    if offset + length > len(rom) or (pc16 & 0xFFFF) + length > 0x10000:
+        raise ValueError(f"${bank:02X}:{pc16:04X} instruction runs past "
+                         "its bank or the ROM image")
+    return bytes(rom[offset:offset + length])
+
+
+def _mod_hook_guards(rom: bytes, pcs: tuple, targets: tuple,
+                     widths_by_offset=None) -> tuple:
+    from snes65816 import rom_offset
+    bank = (pcs[0] >> 16) & 0xFF
+    sites = [pcs[0] & 0xFFFFFF] + [(bank << 16) | (t & 0xFFFF) for t in targets]
+    widths_by_offset = widths_by_offset or {}
+    return tuple((pc24, guarded_instruction_bytes(
+                      rom, pc24 >> 16, pc24 & 0xFFFF,
+                      widths_by_offset.get(rom_offset(pc24 >> 16, pc24 & 0xFFFF))))
+                 for pc24 in sites)
+
+
+def mod_guard_offsets(decls, operand_offsets) -> set:
+    """ROM offsets whose decoded widths decide guard lengths."""
+    from snes65816 import rom_offset
+    offsets = set(operand_offsets)
+    for d in decls:
+        bank = (d.pcs[0] >> 16) & 0xFF
+        offsets.add(d.offset)
+        offsets.update(rom_offset(bank, t & 0xFFFF) for t in d.targets)
+    return offsets
+
+
+def attach_mod_hook_guards(decls, rom: bytes, widths_by_offset) -> list:
+    """Recompute each declaration's guards from the widths emission saw."""
+    import dataclasses
+    return [dataclasses.replace(d, guards=_mod_hook_guards(
+                rom, d.pcs, d.targets, widths_by_offset)) for d in decls]
+
+
+def collect_mod_hooks(cfg_by_bank, rom: bytes | None = None) -> list:
+    """Program-wide `mod_hook` table, slots ordered by ROM offset.
+
+    With `rom`, every declaration carries expected-byte guards for its site
+    and its redirect targets (beads-8wg.2.291)."""
     from snes65816 import rom_bank_aliases, rom_offset
     by_offset = {}
     for bank in sorted(cfg_by_bank):
@@ -285,7 +365,9 @@ def collect_mod_hooks(cfg_by_bank) -> list:
                 f"mod_hook {function} has {len(pcs)} aliasing PCs; the "
                 "runtime table holds 4")
     return [ModHookDecl(slot=i, offset=offset, function=v[0], pcs=v[1],
-                        targets=v[2])
+                        targets=v[2],
+                        guards=(_mod_hook_guards(rom, v[1], v[2])
+                                if rom is not None else ()))
             for i, (offset, v) in enumerate(sorted(by_offset.items()))]
 
 
@@ -322,6 +404,13 @@ def emit_mod_hook_table(decls, module_prefix: str | None = None) -> str:
             values = ", ".join(f"0x{t:04X}u" for t in d.targets)
             lines.append(f"static const uint16 k_mod_hook_targets_{d.slot}[] = "
                          f"{{{values}}};")
+        if d.guards:
+            rows = ", ".join(
+                f"{{ 0x{pc24:06X}u, {len(data)}u, {{ "
+                + ", ".join(f"0x{b:02X}" for b in data) + " } }"
+                for pc24, data in d.guards)
+            lines.append(f"static const SnesModHookGuard "
+                         f"k_mod_hook_guards_{d.slot}[] = {{ {rows} }};")
     lines.append("")
     lines.append(f"uint8 g_snes_mod_hook_armed[{len(decls)}];")
     lines.append("const SnesModHookDecl g_snes_mod_hook_table[] = {")
@@ -329,8 +418,10 @@ def emit_mod_hook_table(decls, module_prefix: str | None = None) -> str:
         pcs = ", ".join(f"0x{pc:06X}u" for pc in d.pcs)
         targets = (f"k_mod_hook_targets_{d.slot}, {len(d.targets)}u"
                    if d.targets else "NULL, 0u")
+        guards = (f"k_mod_hook_guards_{d.slot}, {len(d.guards)}u"
+                  if d.guards else "NULL, 0u")
         lines.append(f"  {{ {d.function}, \"{d.function}\", {{{pcs}}}, "
-                     f"{len(d.pcs)}u, {targets}, {d.slot}u }},")
+                     f"{len(d.pcs)}u, {targets}, {d.slot}u, {guards} }},")
     lines.extend([
         "};",
         f"const unsigned g_snes_mod_hook_count = {len(decls)}u;",
@@ -340,9 +431,9 @@ def emit_mod_hook_table(decls, module_prefix: str | None = None) -> str:
         "}",
         "",
         "SNES_PROGRAM_MODULE_CONSTRUCTOR(snes_mod_hook_register_generated) {",
-        "  snes_mod_hook_register_program(g_snes_mod_hook_table,",
-        "                                 g_snes_mod_hook_count,",
-        "                                 g_snes_mod_hook_armed);",
+        f"  snes_mod_hook_register_module(\"{module_prefix or ''}\", g_snes_mod_hook_table,",
+        "                                g_snes_mod_hook_count,",
+        "                                g_snes_mod_hook_armed);",
         "}",
         "",
     ])
@@ -1045,7 +1136,7 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
     }
 
     rom_digest = hashlib.sha256(rom).hexdigest()
-    mod_hook_decls = collect_mod_hooks(cfg_by_bank)
+    mod_hook_decls = collect_mod_hooks(cfg_by_bank, rom)
     mod_operand_offsets = sorted({
         rom_offset(bank, site)
         for bank, cfg in cfg_by_bank.items()
@@ -1061,6 +1152,36 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                 0x09, 0x49, 0xC9, 0xE0, 0xC0, 0x89}:
             raise ValueError(f"mod_operand ROM offset ${offset:06X} is not "
                              "a supported immediate data instruction")
+    # Expected-byte guards (beads-8wg.2.291) cover every operand byte of
+    # every width that reaches a site. Emission records the instruction
+    # lengths it decoded at each guarded ROM offset; the tables below are
+    # written from them after every bank is emitted (or reused with its
+    # recorded widths).
+    mod_operand_pcs = {
+        rom_offset(bank, site): (bank, site)
+        for bank, cfg in cfg_by_bank.items()
+        for site in getattr(cfg, "mod_operand", ())
+    }
+    guard_offsets = mod_guard_offsets(mod_hook_decls, mod_operand_offsets)
+    guard_pc16s = {pc & 0xFFFF for d in mod_hook_decls for pc in d.pcs}
+    guard_pc16s.update(t & 0xFFFF for d in mod_hook_decls for t in d.targets)
+    guard_pc16s.update(site & 0xFFFF for _b, site in mod_operand_pcs.values())
+
+    def guard_sites_for_bank(bank):
+        sites = set()
+        for pc16 in guard_pc16s:
+            try:
+                if rom_offset(bank, pc16) in guard_offsets:
+                    sites.add(((bank & 0xFF) << 16) | pc16)
+            except (AssertionError, ValueError):
+                continue
+        return sites
+    widths_by_offset = {}
+
+    def record_widths(bank_widths):
+        for offset, lengths in bank_widths.items():
+            widths_by_offset.setdefault(int(offset), set()).update(
+                int(n) for n in lengths)
     live_cache_path = pathlib.Path(out_dir) / ".snesrecomp-cache.json"
     try:
         old_cache = json.loads(live_cache_path.read_text(encoding="utf-8"))
@@ -1070,6 +1191,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
     old_bank_outputs = old_cache.get("bank_outputs", {})
     old_output_hashes = old_cache.get("outputs", {})
     old_bank_symbols = old_cache.get("bank_symbols", {})
+    old_bank_widths = old_cache.get("bank_guard_widths", {})
+    new_bank_widths = {}
     previous_reads = {}
     source_path = pathlib.Path(out_dir) / "source_reads.json"
     if (manifest.source_reads and old_output_hashes.get(source_path.name)
@@ -1128,8 +1251,10 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
             # namespace; a cache too old to record them must be re-emitted, or
             # the namespace header would silently omit that bank's symbols.
             previous_symbols = old_bank_symbols.get(f"{bank:02X}")
+            previous_widths = old_bank_widths.get(f"{bank:02X}")
             if (old_bank_keys.get(f"{bank:02X}") == cache_key
                     and reusable_output and previous_symbols is not None
+                    and previous_widths is not None
                     and (source_collector is None or all(
                         f"{pc:06X}:M{m}X{x}" in previous_reads
                         for pc, modes in emitted.items() if (pc >> 16) == bank
@@ -1137,6 +1262,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                 names = tuple(sorted(previous_names))
                 new_bank_outputs[f"{bank:02X}"] = list(names)
                 new_bank_symbols[f"{bank:02X}"] = list(previous_symbols)
+                new_bank_widths[f"{bank:02X}"] = dict(previous_widths)
+                record_widths(previous_widths)
                 planned_bank_outputs.update(names)
                 reused_banks += 1
                 continue
@@ -1197,6 +1324,8 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                 for region_bank, start, end in tuple(data_regions):
                     if region_bank != bank and _lorom_mirror_pc24((region_bank << 16) | start) == ((bank << 16) | start):
                         data_regions.append((bank, start, end))
+            bank_guard_sites = guard_sites_for_bank(bank)
+            bank_widths_pc24 = {}
             source = emit_bank(
                 rom, bank, entries_by_bank.get(bank, []),
                 instruction_blocks=instruction_blocks,
@@ -1230,7 +1359,16 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                 host_alias_entries=host_alias_entries,
                 file_header=(bank_file_header(bank)
                              if bank_file_header else None),
+                guard_width_sites=bank_guard_sites,
+                guard_width_collector=bank_widths_pc24,
             )
+            bank_widths = {}
+            for pc24, lengths in bank_widths_pc24.items():
+                key = str(rom_offset((pc24 >> 16) & 0xFF, pc24 & 0xFFFF))
+                bank_widths.setdefault(key, set()).update(lengths)
+            bank_widths = {k: sorted(v) for k, v in sorted(bank_widths.items())}
+            new_bank_widths[f"{bank:02X}"] = bank_widths
+            record_widths(bank_widths)
             new_bank_symbols[f"{bank:02X}"] = collect_bank_symbols(source)
             symbol_pcs = {
                 (entry.name or
@@ -1292,11 +1430,21 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
                                 ram_routines=_collect_ram_routines(parsed),
                                 module_prefix=module_prefix) +
             emit_aot_resume_table(staging / name for name in planned_bank_outputs))
+        mod_hook_decls = attach_mod_hook_guards(mod_hook_decls, rom,
+                                                widths_by_offset)
+        mod_operand_guards = {
+            offset: guarded_instruction_bytes(rom, bank, site,
+                                              widths_by_offset.get(offset))
+            for offset, (bank, site) in mod_operand_pcs.items()
+        }
         if mod_hook_decls:
             write_if_changed(staging / MOD_HOOK_SOURCE,
                              emit_mod_hook_table(mod_hook_decls, module_prefix))
         if mod_operand_offsets:
-            write_if_changed(staging / MOD_OPERAND_SOURCE, emit_mod_operand_table(mod_operand_offsets))
+            write_if_changed(staging / MOD_OPERAND_SOURCE,
+                             emit_mod_operand_table(mod_operand_offsets,
+                                                    mod_operand_guards,
+                                                    module_prefix))
         write_if_changed(
             staging / "unresolved_stubs_v2.c",
             "/* Manifest-driven generation: unresolved execution remains LLE. */\n")
@@ -1356,6 +1504,7 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
             "banks": new_bank_keys,
             "bank_outputs": new_bank_outputs,
             "bank_symbols": new_bank_symbols,
+            "bank_guard_widths": new_bank_widths,
             "module": {"id": module_id, "prefix": module_prefix or ""},
             "outputs": output_hashes,
             "stats": {

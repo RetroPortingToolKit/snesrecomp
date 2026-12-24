@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <ctype.h>
+#include <string.h>
 
 /* Host-presentation choices for a 256x224 SNES frame. These do not alter the
  * emulated PPU; they only define the horizontal pixel aspect used at present. */
@@ -77,8 +78,10 @@ static inline SnesDisplayFrame SnesDisplayAspect_ComputeAdaptiveFrame(
   if (!(target_aspect >= minimum)) target_aspect = minimum; /* also NaN */
   if (target_aspect > maximum) target_aspect = maximum;
   int extra = (int)((target_aspect * pixels_per_aspect - native_width) / 2 + 0.5);
-  int width = native_width + 2 * extra;
-  return (SnesDisplayFrame){width, extra, target_aspect};
+  /* Named results, not compound literals: this header is also parsed as
+   * C++ (host_main.h), which has no compound literals. */
+  SnesDisplayFrame frame = {native_width + 2 * extra, extra, target_aspect};
+  return frame;
 }
 
 /* Fit a picture of the given display aspect (width / height). The ratio is
@@ -86,8 +89,11 @@ static inline SnesDisplayFrame SnesDisplayAspect_ComputeAdaptiveFrame(
  * drawable size. */
 static inline SnesDisplayViewport SnesDisplayAspect_FitViewport(
     double aspect, int width, int height) {
-  if (width <= 0 || height <= 0 || !(aspect > 0) || !(aspect < 2048.0))
-    return (SnesDisplayViewport){0};
+  if (width <= 0 || height <= 0 || !(aspect > 0) || !(aspect < 2048.0)) {
+    SnesDisplayViewport none;
+    memset(&none, 0, sizeof none);
+    return none;
+  }
   const int denominator = 1 << 20;
   int numerator = (int)(aspect * denominator + 0.5);
   if (numerator < 1) numerator = 1;

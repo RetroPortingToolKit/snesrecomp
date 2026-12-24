@@ -220,6 +220,49 @@ function Get-StagedPeFile {
 # Closure staging
 # ---------------------------------------------------------------------------
 
+function Publish-RuntimeDll {
+  <#
+    .SYNOPSIS
+    Put one DLL into a stage directory that other stagers may be filling too.
+
+    .DESCRIPTION
+    Every executable of a build folder stages its own closure after linking,
+    and the build tool links them in parallel, so several processes find the
+    same DLL missing at once. Copying onto the shared name then fails with a
+    sharing violation, or hands another process a half-written image. Copy to
+    a private name and rename: the DLL appears whole or not at all, and losing
+    the race to an identical file is success.
+  #>
+  param(
+    [Parameter(Mandatory = $true)][string]$Source,
+    [Parameter(Mandatory = $true)][string]$Destination
+  )
+
+  $Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+  $private = "$Destination.$PID.tmp"
+  try {
+    Copy-Item -LiteralPath $Source -Destination $private -Force
+    $want = (Get-FileHash -LiteralPath $private -Algorithm SHA256).Hash
+    for ($attempt = 1; ; $attempt++) {
+      try {
+        [IO.File]::Move($private, $Destination)
+        return
+      } catch [IO.IOException] {
+        # Published by another stager (or, by a plain copy, still being
+        # written: unreadable or not yet identical for a moment).
+        $have = Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction SilentlyContinue
+        if ($have -and $have.Hash -eq $want) { return }
+        if ($attempt -ge 50) {
+          throw "Cannot stage $Destination from ${Source}: $($_.Exception.Message)"
+        }
+        Start-Sleep -Milliseconds 100
+      }
+    }
+  } finally {
+    if (Test-Path -LiteralPath $private) { Remove-Item -LiteralPath $private -Force }
+  }
+}
+
 function Copy-RuntimeDllClosure {
   <#
     .SYNOPSIS
@@ -280,7 +323,7 @@ function Copy-RuntimeDllClosure {
       $destination = Join-Path $StageDir $dep
       if (-not [string]::Equals([IO.Path]::GetFullPath($source),
           [IO.Path]::GetFullPath($destination), [StringComparison]::OrdinalIgnoreCase)) {
-        Copy-Item -LiteralPath $source -Destination $StageDir -Force
+        Publish-RuntimeDll -Source $source -Destination $destination
         $added.Add($dep)
       }
       [void]$seen.Add($dep)

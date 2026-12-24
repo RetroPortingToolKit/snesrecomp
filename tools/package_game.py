@@ -17,6 +17,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_game import build
+import title_sources
 from release.runtime_dependencies import bundle_windows_runtime
 from content_helpers import built_helpers
 
@@ -26,53 +27,20 @@ FORBIDDEN = ("*.sfc", "*.smc", "*.rom", "*.bin", "*.iso", "*.chd", "*.cue",
              "rom.cfg", "*.srm", "*.state", "*.sav", "*toolchain*", "*emulator*.exe")
 
 
-def assert_release_sources(title, build_dir=None):
+def assert_release_sources(title, build_dir=None, metadata=None):
     """Refuse changed or mismatched sources before and after the build."""
-    engine = Path(__file__).resolve().parents[1]
-    title = Path(title).resolve()
-    ui = title / "recomp-ui"
+    sources = title_sources.resolve(title, metadata)
     if build_dir is not None and (Path(build_dir) / "CMakeCache.txt").is_file():
         cache = cmake_cache(Path(build_dir))
-        for key, expected in (("RECOMP_UI_ROOT", ui), ("SNESRECOMP_ROOT", engine)):
+        for key, expected in (("RECOMP_UI_ROOT", sources.ui), ("SNESRECOMP_ROOT", sources.engine)):
             value = cache.get(key)
             if not value or Path(value).resolve() != expected.resolve():
                 raise ValueError(f"Release build {key} must use {expected}; found {value!r}")
-    for root in (title, engine, ui):
-        top = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-                                      text=True).strip()
-        if Path(top).resolve() != root.resolve():
-            raise ValueError(f"Release source is not an initialized checkout: {root}")
-        changes = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain",
-                                           "--untracked-files=normal", "--ignore-submodules=none"],
-                                          text=True)
-        if changes:
-            raise ValueError(f"Release source has uncommitted changes: {root}\n{changes.rstrip()}")
+    title_sources.assert_clean(sources)
 
 
-
-def assert_source_history(title, purpose):
-    engine=Path(__file__).resolve().parents[1]
-    ui=title/'recomp-ui'
-    from build_identity import input_tree
-    def git(root,*args):
-        return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
-    def on_history(root,commit,tip):
-        return subprocess.run(['git','-C',str(root),'merge-base','--is-ancestor',commit,tip],
-                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode == 0
-    for root in (title,engine,ui):
-        default=git(root,'symbolic-ref','--quiet','refs/remotes/origin/HEAD')
-        commit=git(root,'rev-parse','HEAD')
-        if purpose == 'release':
-            valid=on_history(root,commit,default)
-        else:
-            valid=bool(git(root,'merge-base',commit,default))
-        if not valid:
-            raise ValueError('Source is outside its required default history: '+str(root))
-    pinned_engine=git(title,'rev-parse','HEAD:snesrecomp')
-    if input_tree(engine,pinned_engine,'engine') != input_tree(engine,'HEAD','engine'):
-        raise ValueError('Title engine pin differs from the compiled engine inputs')
-    if git(title,'rev-parse','HEAD:recomp-ui') != git(ui,'rev-parse','HEAD'):
-        raise ValueError('Title UI pin differs from the actual UI checkout')
+def assert_source_history(title, purpose, metadata=None):
+    title_sources.assert_history(title_sources.resolve(title, metadata), purpose)
 
 
 def cmake_cache(build_dir):
@@ -146,6 +114,22 @@ def tracked_tree(title, value):
     return files
 
 
+def stage_settings(title, base, stage, metadata):
+    """Settings seeds go where the executable reads and writes them (its
+    data_dir, host_paths.h); README and licences beside it. A derived title
+    (base_title) ships the base's file when it has none of its own: its
+    settings seeds and licence cover the base's code. The README is always
+    the title's own."""
+    for name in ("config.ini", "logging.ini", "keybinds.ini", "README.md", "LICENSE", "LICENSE.md", "COPYING"):
+        source, owner = title / name, title
+        if not source.is_file() and base is not None and name != "README.md":
+            source, owner = base / name, base
+        if source.is_file():
+            tracked_tree(owner, name)
+            seed = name in ("config.ini", "keybinds.ini", "logging.ini")
+            copy_payload(source, stage / (writable_dir(metadata) if seed else Path(".")) / name)
+
+
 def title_payloads(title, metadata):
     result = []
     for item in metadata.get("payload", []):
@@ -174,16 +158,33 @@ def catalog_sources(title, metadata):
     return files
 
 
+def writable_dir(metadata):
+    """Folder (relative to the executable) of everything it writes beside
+    itself: the title's `data_dir` (docs/TITLE_BUILD.md), else the root."""
+    data_dir = metadata.get("data_dir")
+    if data_dir is None:
+        return Path(".")
+    # The same rule as cmake/SnesTitleMetadata.cmake: one portable folder name,
+    # not a Windows device name, not a folder the executable keeps itself.
+    if (not isinstance(data_dir, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", data_dir)
+            or data_dir.endswith(".")
+            or re.fullmatch(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", data_dir.split(".")[0].upper())
+            or data_dir.upper() in ("SAVES", "MODS", "LOGS", "ASSETS", "SHADERS", "FONTS", "IMG")):
+        raise ValueError(f"Invalid data_dir: {data_dir!r}")
+    return Path(data_dir)
+
+
 def stage_catalog(title, build_dir, stage, metadata):
     if metadata["mods"] == "NONE":
         return
     sources = catalog_sources(title, metadata)
-    built_root = build_dir / "mods/preloaded"
+    root = writable_dir(metadata) / "mods/preloaded"
+    built_root = build_dir / root
     built = tree_files(built_root) if built_root.exists() else {}
     matching_tree(sources, built, "Built mod catalog")
-    (stage / "mods/preloaded").mkdir(parents=True, exist_ok=True)
+    (stage / root).mkdir(parents=True, exist_ok=True)
     for name in sources:
-        copy_payload(built[name], stage / "mods/preloaded" / name)
+        copy_payload(built[name], stage / root / name)
 
 
 def stage_assets(title, build_dir, stage, metadata):
@@ -208,11 +209,12 @@ def stage_assets(title, build_dir, stage, metadata):
 
 
 def assert_catalog(title, metadata, stage):
+    root = stage / writable_dir(metadata) / "mods/preloaded"
     if metadata["mods"] == "NONE":
-        if (stage / "mods/preloaded").exists():
+        if root.exists() or (stage / "mods/preloaded").exists():
             raise ValueError("Unexpected catalog for a title declaring mods NONE")
         return
-    matching_tree(catalog_sources(title, metadata), tree_files(stage / "mods/preloaded"),
+    matching_tree(catalog_sources(title, metadata), tree_files(root),
                   "Packaged mod catalog")
 
 
@@ -347,8 +349,8 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     if purpose not in ("release", "review"):
         raise ValueError("Unknown package purpose")
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
-    assert_release_sources(title, build_dir)
-    assert_source_history(title, purpose)
+    assert_release_sources(title, build_dir, metadata)
+    assert_source_history(title, purpose, metadata)
     if purpose == "review" and not output.name.endswith((".review.zip", ".review.tar.gz")):
         raise ValueError("A private review archive must use a .review name")
     payloads = title_payloads(title, metadata)
@@ -375,9 +377,10 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         raise ValueError("Build version differs from VERSION")
     executable = build_dir / receipt["executable"]
     from build_identity import sources,verify,verify_recorded_inputs
-    engine=Path(__file__).resolve().parents[1]
-    compiled=verify(build_dir,sources(title,engine,title/'recomp-ui'),executable)
-    verify_recorded_inputs(compiled,title,engine,title/'recomp-ui')
+    source=title_sources.resolve(title,metadata)
+    base=source.base
+    compiled=verify(build_dir,sources(title,source.engine,source.ui,base),executable)
+    verify_recorded_inputs(compiled,title,source.engine,source.ui,base)
     if version.encode() not in executable.read_bytes():
         raise ValueError("Executable does not contain the required version stamp")
     assert_no_build_paths(executable, (title, build_dir, Path(__file__).resolve().parents[1]))
@@ -406,11 +409,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     stage_content_helpers(title, build_dir, stage, metadata)
     stage_assets(title, build_dir, stage, metadata)
     stage_catalog(title, build_dir, stage, metadata)
-    for name in ("config.ini", "logging.ini", "keybinds.ini", "README.md", "LICENSE", "LICENSE.md", "COPYING"):
-        source = title / name
-        if source.is_file():
-            tracked_tree(title, name)
-            copy_payload(source, stage / name)
+    stage_settings(title, base, stage, metadata)
     for files, destination in payloads:
         for relative, source in files.items():
             copy_payload(source, stage.joinpath(*destination.parts) / relative)
@@ -508,7 +507,7 @@ def main():
     if args.private_review_controls and args.purpose != "review":
         parser.error("Private review controls require --purpose review")
     args.title = args.title.resolve()
-    assert_release_sources(args.title, args.build_dir)
+    assert_release_sources(args.title, args.build_dir, args.metadata)
     tracked_tree(args.title, args.metadata or "title.json")
     metadata_path = (args.title / (args.metadata or "title.json")).resolve()
     if not metadata_path.is_relative_to(args.title):
@@ -528,7 +527,7 @@ def main():
                                       "-DSNESRECOMP_PRIVATE_REVIEW=" + ("ON" if args.private_review_controls else "OFF")))
     from generated_content import prepare
     content=prepare(args.title,args.build_dir,args.rom,metadata,variant=variant,inputs=args.content_input)
-    assert_release_sources(args.title, args.build_dir)
+    assert_release_sources(args.title, args.build_dir, args.metadata)
     runtime_dirs = args.runtime_dir
     if os.name == "nt" and not runtime_dirs:
         compiler = shutil.which("gcc")

@@ -1,7 +1,7 @@
 /*
  * rewind_test.c — the rewind ring's bookkeeping, with no machine.
  *
- * RtlSaveSnapshotToMemory / RtlLoadSnapshotFromMemory are stubbed to write and
+ * RtlSaveSnapshotToMemory / RtlLoadSessionSnapshotFromMemory are stubbed to write and
  * read a recognisable frame number, so this tests the part that is actually
  * new -- ordering, clamping, and what commit() throws away -- rather than
  * re-testing the save format, which the save-state menu already exercises.
@@ -39,7 +39,7 @@ size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
     return sizeof(uint32_t) * 2;
 }
 
-int RtlLoadSnapshotFromMemory(const void *data, size_t size) {
+int RtlLoadSessionSnapshotFromMemory(const void *data, size_t size) {
     if (g_refuse_load) return 0;
     if (size < sizeof(uint32_t) * 2) return 0;
     if (((const uint32_t *)data)[0] != 0x5245574eu) return 0;

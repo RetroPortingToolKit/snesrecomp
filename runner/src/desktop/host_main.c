@@ -41,11 +41,16 @@
 #endif
 
 #include "host_main.h"
+#include "host_rom_sequence.h"
+#include "host_fixed_patch.h"
 #include "content_prepare.h"
 #include "host_api.h"
 #include "hd_gpu.h"
 #include "startup.h"
 #include "program_sources.h"
+#include "mod_group.h"
+#include "mod_hook.h"
+#include "mod_operand.h"
 #include "host_clock.h"
 #include "host_pad_binding.h"
 #ifdef __ANDROID__
@@ -84,6 +89,7 @@
 #include "launcher.h"
 #include "launcher_cache.h"
 #include "host_paths.h"
+#include "fixed_content.h"
 #include "host_args.h"
 #include "headless_capture.h"
 #if SNESRECOMP_STANDARD_REVIEW
@@ -195,8 +201,6 @@ static void SDLCALL AudioStreamCallback(
 #else
 static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len);
 #endif
-static void SwitchDirectory(void);
-static void EnsureConfigIniNextToExe(const char *exe_path);
 static const char *DefaultConfigIni(void);
 static void OpenOneGamepad(int i);
 static void OpenOneJoystick(int i);
@@ -302,6 +306,7 @@ static int DecodeRomIdentity(uint8_t sha_out[32], uint32_t *crc_out) {
 
 /* Environment knobs: SNESRECOMP_<name>, then <env_prefix>_<name> so a port's
  * existing scripts and CI keep working after it adopts this host. */
+static const char *HostPlainGetenv(const char *name) { return getenv(name); }
 static const char *HostGetenv(const char *name) {
   char buf[96];
   const char *v;
@@ -1232,7 +1237,7 @@ static ScriptEntry *NewScriptEntry(int *cap) {
  *   savestate N             save slot N while the game keeps running
  *   reset                   the Reset hotkey's console reset
  *   turbo on|off            change the held-Turbo state at this frame boundary
- *   renderer toggle         invoke the renderer hotkey at this boundary
+ *   renderer toggle         log the build's PPU renderer (it is not switched)
  *   poke <addr> <hex>       write WRAM bytes for one frame
  *   pokefor <addr> <hex> N  write WRAM bytes for N frames
  *   screenshot            request the ordinary desktop capture action
@@ -1241,7 +1246,9 @@ static ScriptEntry *NewScriptEntry(int *cap) {
  *   until16 <addr> <op> <hex> [timeout]  (or LE word) compares; op is == or
  *                           !=; timeout in frames (default 36000) exits 3
  *   dump <tag>              write the scene state dump (state_dump.h) for the
- *                           frame just completed into $SNESRECOMP_DUMP_DIR
+ *                           frame just completed into $SNESRECOMP_DUMP_DIR;
+ *                           in capture mode (--capture-out) with
+ *                           SNESRECOMP_PPU_DUMP=1 also <tag>.present.png
  *   quit                    exit the process
  *
  * The same file drives the snesref oracle (tools/snesref/README.md), with
@@ -1417,6 +1424,16 @@ static void ScriptDump(const char *tag, unsigned frame) {
   int rc = snes_state_dump(dir ? dir : "", tag, g_my_pixels, pitch, g_ws_extra,
                            g_snes_height, frame);
   fprintf(stderr, "script f=%u dump %s %s\n", frame, tag, rc ? "partial" : "ok");
+  /* In capture mode with SNESRECOMP_PPU_DUMP=1 the canvas holds the last
+   * PRESENTED picture (window size, presentation filters, OSD): write it as
+   * <tag>.present.png beside the field dump, so a checkpoint has both. */
+  if (HeadlessCapture_Enabled()) {
+    char png[1024];
+    snprintf(png, sizeof(png), "%s%s%s.present.png", dir && dir[0] ? dir : "",
+             dir && dir[0] ? "/" : "", tag);
+    fprintf(stderr, "script f=%u dump %s presented %s\n", frame, tag,
+            HeadlessCapture_SaveLast(png) ? "ok" : "unavailable (needs SNESRECOMP_PPU_DUMP=1)");
+  }
 }
 
 static uint32 TickScript(void) {
@@ -1482,8 +1499,7 @@ static uint32 TickScript(void) {
       g_script_counter--;
       if (e->mask & kScriptLoadState) {
         if (e->save_state) snes_savestate_menu_write_slot(e->mask & 0xF);
-        else RtlSaveLoad(kSaveLoad_Load, e->mask & 0xF);
-        if (!e->save_state) GameReset();
+        else if (RtlSaveLoad(kSaveLoad_Load, e->mask & 0xF)) GameReset();
         return 0;
       }
       if (e->mask & kScriptReset) {
@@ -1516,14 +1532,16 @@ static uint32 TickScript(void) {
   }
 }
 
+static void HostMessageBox(const char *title, const char *error) {
+  SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, error, NULL);
+}
+
 void NORETURN Die(const char *error) {
   /* Record the message before exiting: the atexit post-mortem dump
    * includes it and preserves a timestamped crash copy (see
    * host_report_has_fatal in post_mortem.c). */
   host_report_fatal(error);
-  SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_window_title, error, NULL);
-  fprintf(stderr, "Error: %s\n", error);
-  exit(1);
+  exit(snesrecomp_notice_fatal(g_window_title, error));
 }
 
 static GamepadInfo *GetGamepadInfo(SDL_JoystickID id) {
@@ -1905,6 +1923,17 @@ static void WritePpm(const char *path, const uint8 *pixel_buffer, int pitch,
    * breadcrumb in the crash report. */
   if (announce)
     host_report_breadcrumb("screenshot: wrote %s (%dx%d) at frame %u", path, w, h, frame);
+}
+
+/* RtlSaveLoad refused a slot load: say so on screen. */
+static void HostShowLoadRefusal(int slot, RtlLoadRefusal why) {
+  if (why == kRtlLoadRefusal_NoState) snes_osd_push_slot_empty(slot);
+  else if (why == kRtlLoadRefusal_OtherSelection) snes_osd_push_slot_other_game(slot);
+  else if (why == kRtlLoadRefusal_Unguarded || why == kRtlLoadRefusal_OlderFormat)
+    snes_osd_push_slot_older_build(slot);
+  else if (why == kRtlLoadRefusal_NewerFormat) snes_osd_push_slot_newer_build(slot);
+  else if (why == kRtlLoadRefusal_Unavailable) snes_osd_push_slot_unavailable(slot);
+  else snes_osd_push_slot_damaged(slot);
 }
 
 static void PrepareHdOsd(const SnesHdFrame *hd,int width,int height) {
@@ -2588,8 +2617,7 @@ static uint16_t PollTitleActions(void) {
         (!g_game->quick_state_allowed || g_game->quick_state_allowed())) {
       if (pressed & (1u << 12)) snes_savestate_menu_write_slot(SNES_SAVESTATE_QUICK_SLOT);
       else if (pressed & (1u << 13)) {
-        RtlSaveLoad(kSaveLoad_Load, SNES_SAVESTATE_QUICK_SLOT);
-        GameReset();
+        if (RtlSaveLoad(kSaveLoad_Load, SNES_SAVESTATE_QUICK_SLOT)) GameReset();
       }
     }
     /* The first two bits are local quick-state commands, including when
@@ -3969,21 +3997,41 @@ static uint8_t g_rom_sha256[32];
 static uint32_t g_rom_crc32;
 static int g_rom_identity_ok;
 static const char *g_program_path;       /* argv[0]: keybinds.ini sits beside it */
-static const char *g_rom_path = "";      /* the running ROM, once resolved */
 
-/* The port's catalog of known dumps, plus a "<display_name> (<region>)" entry
- * for the generated-from ROM when the port's catalog does not list it. Built
- * once per process by HostBuildRomCatalog; every ROM prompt names a refused
- * ROM from it. */
+/* keybinds_init derives keybinds.ini's folder from the path it is given. The
+ * executable's writable folder (host_paths.h) is beside it, or the title's
+ * data_dir when it declares one, so hand it a path inside that folder. */
+static const char *HostKeybindsAnchor(const char *program_path) {
+  /* With a data_dir never beside the executable: that keybinds.ini is
+   * another executable's (host_paths.h snesrecomp_settings_anchor). */
+  static char anchor[1024];
+  if (snesrecomp_settings_anchor(program_path, "keybinds.ini", anchor, sizeof(anchor))) return anchor;
+  if (!program_path) return NULL;
+  Die("The game's settings folder is not available for keybinds.ini.");
+}
+
+static const char *g_rom_path = "";      /* the running ROM, once resolved */
+/* After an image edit or a new machine: hooks and operands re-check their
+ * expected bytes, then every requested feature group is re-decided as a
+ * whole (mod_group.h), all before guest code resumes. */
+static void HostRevalidateModSites(const char *entry) {
+  unsigned hooks = 0, hooks_back = 0, operands = 0, operands_back = 0;
+  snes_mod_group_revalidate(&hooks, &hooks_back, &operands, &operands_back);
+  if (hooks || operands)
+    fprintf(stderr, "[mods] %s: %u hook(s) and %u operand(s) no longer match "
+            "their site bytes and were turned off\n",
+            entry ? entry : "image edit", hooks, operands);
+  if (hooks_back || operands_back)
+    fprintf(stderr, "[mods] %s: %u hook(s) and %u operand(s) match their site "
+            "bytes again and were turned back on\n",
+            entry ? entry : "image edit", hooks_back, operands_back);
+}
+
+/* The dumps ROM prompts name a refused ROM from (SnesHostRomCatalog). Built
+ * once per process by HostBuildRomCatalog. */
 static SnesRomRevision *g_rom_catalog;
 static int g_rom_catalog_count;
 static char g_rom_fallback_label[160];
-
-static const char *HostRomHelp(void) {
-  if (g_game->rom_help && g_game->rom_help[0]) return g_game->rom_help;
-  return "Headered (.smc) and headerless (.sfc) copies of the right dump both "
-         "work; renaming a file does not change which dump it is.";
-}
 
 static int HostHexEqual(const char *a, const char *b) {
   if (!a || !b || !a[0]) return 0;
@@ -4008,29 +4056,9 @@ static int HostRomRevisionSupported(const SnesRomRevision *r) {
 }
 
 static void HostBuildRomCatalog(void) {
-  const SnesDesktopHostGame *game = g_game;
-  const int listed = game->rom_revisions && game->num_rom_revisions > 0
-                         ? game->num_rom_revisions : 0;
   free(g_rom_catalog);
-  g_rom_catalog = (SnesRomRevision *)calloc((size_t)listed + 1, sizeof(*g_rom_catalog));
-  g_rom_catalog_count = 0;
-  if (!g_rom_catalog) return;
-  if (listed) memcpy(g_rom_catalog, game->rom_revisions, (size_t)listed * sizeof(*g_rom_catalog));
-  g_rom_catalog_count = listed;
-  const char *sha = game->expected_sha256_hex;
-  if (sha && strlen(sha) == 64 &&
-      snes_rom_revision_find_sha256(g_rom_catalog, listed, sha) < 0) {
-    if (game->region && game->region[0])
-      snprintf(g_rom_fallback_label, sizeof(g_rom_fallback_label), "%s (%s)",
-               game->display_name, game->region);
-    else
-      snprintf(g_rom_fallback_label, sizeof(g_rom_fallback_label), "%s",
-               game->display_name);
-    SnesRomRevision *own = &g_rom_catalog[g_rom_catalog_count++];
-    own->label = g_rom_fallback_label;
-    own->sha256_hex = sha;
-    own->crc32_hex = game->expected_crc32_hex;
-  }
+  g_rom_catalog = SnesHostRomCatalog(g_game, g_rom_fallback_label, sizeof(g_rom_fallback_label),
+                                     &g_rom_catalog_count);
 }
 static char g_mod_state_path[1100];      /* <catalog>/state.toml; "" without mods */
 
@@ -4138,7 +4166,7 @@ static void LauncherSeedRomCatalog(RecompLauncherCGameInfo *gi) {
   }
   gi->rom_revisions = g_launcher_revisions;
   gi->num_rom_revisions = g_launcher_revisions ? g_rom_catalog_count : 0;
-  gi->rom_help = HostRomHelp();
+  gi->rom_help = SnesHostRomHelp(g_game);
   gi->rom_describe = HostDescribeRom;
   gi->rom_describe_ctx = NULL;
 }
@@ -4289,7 +4317,18 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
     gi->mods = snes_mod_provider_compose(gi->mods, snes_mod_runtime_launcher_provider_c());
 #endif
   gi->in_session = in_session;
-  gi->mods = HdHostProvider(gi->mods);
+#if defined(SNESRECOMP_TITLE_DATA_DIR)
+  /* The ROM cache lives in this executable's own folder (host_paths.h). */
+  {
+    static char rom_cache[1024];
+    if (snesrecomp_exe_dir_path("rom.cfg", rom_cache, sizeof(rom_cache))) gi->rom_cache_path = rom_cache;
+  }
+#endif
+#if defined(RECOMP_LAUNCHER_HAS_SYSTEM_FILES)
+  /* Fixed content asks for the player's patch beside the ROM. */
+  if (snes_fixed_content() && !in_session) gi->system_files = &g_fixed_files;
+#endif
+  gi->mods = HdHostProvider(gi->mods, !game->hd_mode7_supported || game->hd_mode7_supported());
   gi->has_open_launcher_hotkey = game->in_game_launcher ? 1 : 0;
 #if defined(RECOMP_LAUNCHER_HAS_SCREENSHOT_HOTKEY) && !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   gi->has_screenshot_hotkey = g_config.output_method == kOutputMethod_OpenGL;
@@ -4488,7 +4527,7 @@ static void ApplyLiveSettings(const Config *before) {
     snes_rewind_configure();
   }
   /* keybinds.ini: the controller page's keyboard half. */
-  keybinds_init(g_program_path);
+  keybinds_init(HostKeybindsAnchor(g_program_path));
   bool seats_changed = false;
   for (int seat = 0; seat < kSnesHostPadSeats; ++seat)
     seats_changed |= g_config.player_src[seat] != before->player_src[seat] ||
@@ -4758,6 +4797,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
    * next to the executable. */
   const char *program_path = (argc >= 1) ? argv[0] : NULL;
   g_program_path = program_path;
+  snesrecomp_set_program_path(program_path);
   /* The command line is defined ONCE, in runner/src/host_args.c, and shared by
    * every port whether or not it has its own main(). See host_args.h: the flags
    * used to be re-implemented per port and the implementations disagreed, so
@@ -4776,10 +4816,15 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     if (!SnesReplaySessionParseArgs(&argc, argv)) return 2;
   }
   SnesrecompHostArgs args;
-  if (!snesrecomp_host_args_parse(&argc, &argv, &args)) return 2;
-  if (args.help) { snesrecomp_host_args_usage(program_path, NULL); return 0; }
-  if (!snesrecomp_host_args_reject_unknown(argc, argv, program_path, NULL))
-    return 2;
+  /* Before anything that can refuse to start: this settles whether a refusal
+   * may open a window. */
+  const int ended = SnesHostReadCommandLine(game, snes_fixed_content(), program_path, &argc, &argv, &args,
+                                            HostGetenv, HostPlainGetenv, HostMessageBox);
+  if (ended >= 0) return ended;
+  if (snes_fixed_content()) {
+    char remembered[SNESRECOMP_HOST_ARGS_PATH_MAX];
+    HostFixedPatchSet(snes_fixed_content(), SnesHostPatchChoice(args.patch, remembered, sizeof(remembered)));
+  }
   argc--, argv++;
   const int force_launcher = args.force_launcher;
   /* Prepare unattended outputs before SDL and skip the launcher. */
@@ -4790,6 +4835,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     HeadlessCapture_Finish();
     return 3;
   }
+  /* Capture can also be switched on from the environment. */
+  if (capture_mode) snesrecomp_notice_configure(true, HostMessageBox);
   const int no_launcher = args.no_launcher || capture_mode;
   const int start_paused = args.start_paused;
   const char *script_file = args.script_file;
@@ -4815,24 +4862,23 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
   }
 #endif
+  /* Anchor cwd to the binary's own directory FIRST (--config: the caller's
+   * working directory stands). This is what makes an AppImage work:
+   * host_paths.c prefers $APPIMAGE over /proc/self/exe, so "next to the
+   * binary" means next to the user-visible .AppImage file rather than inside
+   * the read-only squashfs mount. A data_dir title (title.json) that cannot
+   * use its own folder is refused here: its settings and saves would land in
+   * the folder of another executable beside it. */
+  char folder_refusal[1400];
+  const int anchored = snesrecomp_start_in_writable_dir(
+      game->display_name, program_path, config_file != NULL, DefaultConfigIni(),
+      folder_refusal, sizeof(folder_refusal));
+  if (anchored < 0) Die(folder_refusal);
   if (!config_file) {
-    /* Anchor cwd to the binary's own directory FIRST. This is what makes an
-     * AppImage work: host_paths.c prefers $APPIMAGE over /proc/self/exe, so
-     * "next to the binary" means next to the user-visible .AppImage file
-     * rather than inside the read-only squashfs mount. */
-    int anchored = snesrecomp_anchor_to_exe_dir();
-    if (!anchored) {
-      /* Read-only install: fall back to the historical walk-up so a Windows
-       * copy in an unwritable directory still finds a config. */
-      SwitchDirectory();
-    }
-    EnsureConfigIniNextToExe(program_path);
-    {
-      char cwdbuf[1024];
-      host_report_breadcrumb("config dir anchored: %s (exe-dir anchor: %s)",
-                             getcwd(cwdbuf, sizeof(cwdbuf)) ? cwdbuf : "(unknown)",
-                             anchored ? "ok" : "declined");
-    }
+    char cwdbuf[1024];
+    host_report_breadcrumb("config dir anchored: %s (exe-dir anchor: %s)",
+                           getcwd(cwdbuf, sizeof(cwdbuf)) ? cwdbuf : "(unknown)",
+                           anchored ? "ok" : "declined");
   }
   if (game->editable_state_menu_controller) ConfigEnableStateMenuPadBinding();
   ConfigUsePresentationDebugDefaults();
@@ -4841,6 +4887,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   /* Before parsing: default [GamepadMap] rows exist for each routed seat. */
   ConfigSetPadSeats(HostConfiguredSeats());
   ParseConfigFile(config_file);
+  g_config.new_renderer = PpuSpanRendererEnabled();
   g_active_config_file = config_file;
   /* Local overrides (gitignored). Last parser to set a key wins. */
   {
@@ -5112,7 +5159,6 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
           }
 #endif
           if (rom_path_buf[0]) {
-            snesrecomp_rom_cache_write(rom_path_buf);
             rom_resolved_by_launcher = 1;
           } else {
             /* PLAY is gated on a verified ROM, so LAUNCH without one is a
@@ -5132,23 +5178,23 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     (void)force_launcher; (void)no_launcher;
 #endif
 
-    if (!rom_resolved_by_launcher) {
-      char *la_argv[2] = {
-        (char *)(program_path ? program_path : "snesrecomp"),
-        (char *)(arg_rom ? arg_rom : (beside_exe[0] ? beside_exe : ""))
-      };
-      int la_argc = (la_argv[1][0] != '\0') ? 2 : 1;
-      const SnesRomIdentityPolicy rom_policy = {
-        g_rom_identity_ok ? game->expected_sha256_hex : NULL,
-        g_rom_catalog, g_rom_catalog_count, game->display_name, HostRomHelp(),
-      };
-      if (!snesrecomp_launcher_resolve_rom_identity(la_argc, la_argv, rom_path_buf,
-                                                    sizeof(rom_path_buf),
-                                                    &rom_policy)) {
+    {
+      /* An unattended run must not block on a file picker or message box:
+       * with no --rom and no acceptable cached ROM it fails at once with the
+       * reason. --paused only skips the launcher and keeps the picker. */
+      const SnesRomIdentityPolicy rom_policy = SnesHostRomPolicy(
+          game, snes_fixed_content(), g_rom_identity_ok, g_rom_catalog, g_rom_catalog_count,
+          snesrecomp_notice_unattended());
+      char refusal[SNES_HOST_REFUSAL_MAX];
+      if (!SnesHostResolveRom(game, snes_fixed_content(), rom_policy, rom_resolved_by_launcher != 0,
+                              arg_rom ? arg_rom : beside_exe, rom_path_buf, sizeof(rom_path_buf),
+                              refusal, sizeof(refusal))) {
+        if (refusal[0]) Die(refusal);
         /* User cancelled the picker or repeatedly chose a non-matching ROM. */
         snesrecomp_host_args_usage(program_path, NULL);
-        fprintf(stderr, "\nYou must legally own a copy of %s.\n",
-                game->display_name);
+        char ownership[256];
+        SnesHostRomOwnership(game, ownership, sizeof(ownership));
+        fprintf(stderr, "\n%s\n", ownership);
         return 1;
       }
     }
@@ -5192,14 +5238,15 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 #endif
 
 #if SNESRECOMP_ENABLE_MODS
-  /* Resolve the enabled features against THIS ROM and persist the plan. A
-   * rejected plan (wrong ROM for a package, a plugin nothing registered) is a
-   * refusal, not a silent fallback. */
-  if (g_mods_ready && !snes_mod_runtime_commit_c(rom_path_buf)) {
-    fprintf(stderr, "mods: plan rejected: %s\n", snes_mod_runtime_last_error_c());
-    return 1;
+  /* Resolve the enabled features against THIS ROM and persist the plan. */
+  if (g_mods_ready) {
+    char refusal[SNES_HOST_REFUSAL_MAX];
+    if (!SnesHostCommitMods(game, snes_fixed_content(), snes_mod_runtime_commit_c,
+                            snes_mod_runtime_last_error_c, rom_path_buf, refusal, sizeof(refusal)))
+      Die(refusal);
   }
 #endif
+  SnesHostRememberStart(snes_fixed_content(), rom_path_buf, g_fixed_patch, g_fixed_patch_ok, false);
 
   // A local debugger cannot independently mutate an agreed network session.
   if (!g_netplay_session) {
@@ -5293,7 +5340,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
 
   /* Load (or generate) keybinds.ini next to the executable. */
-  keybinds_init(program_path);
+  keybinds_init(HostKeybindsAnchor(program_path));
 
   bool custom_size = g_config.window_width != 0 && g_config.window_height != 0;
   int window_width = custom_size ? g_config.window_width :
@@ -5328,8 +5375,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     size_t size;
     kRom = ReadWholeFile(argv[0], &size);
     kRom_SIZE = (uint32)size;
-    if (!kRom)
-      goto error_reading;
+    if (!kRom) {
+      char message[SNES_HOST_REFUSAL_MAX];
+      SnesHostRomUnreadable(game, snes_fixed_content(), argv[0], message, sizeof(message));
+      Die(message);
+    }
   }
   host_report_breadcrumb("rom loaded: %u bytes", kRom_SIZE);
 #if defined(SNES_HAS_LOBBY_CLIENT)
@@ -5341,28 +5391,36 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     free(kRom);
     return 0;
   }
-  if (game->on_rom_loaded) game->on_rom_loaded(kRom, kRom_SIZE);
-  if (game->prepare_rom) {
-    size_t prepared_size = kRom_SIZE;
-    if (!game->prepare_rom(&kRom, &prepared_size, rom_path_buf) || !kRom ||
-        prepared_size == 0 || prepared_size > INT_MAX) {
-      free(kRom);
-      Die("Unable to prepare the selected cartridge content");
-      return 1;
-    }
-    kRom_SIZE = (uint32)prepared_size;
+  /* Fixed content (built in memory from the verified original and the
+   * player's patch), prepare_rom, then on_rom_loaded with the bytes SnesInit
+   * will load (host_rom_sequence.h; beads-8wg.2.290). */
+  {
+    char message[SNES_HOST_REFUSAL_MAX];
+    if (!SnesHostPrepareCartridge(game, snes_fixed_content(), &kRom, &kRom_SIZE, rom_path_buf,
+                                  g_rom_identity_ok ? g_rom_sha256 : NULL, g_fixed_patch,
+                                  message, sizeof(message)))
+      Die(message);
+    if (snes_fixed_content())
+      host_report_breadcrumb("fixed content built: %s", snes_fixed_content()->name);
   }
   RtlRegisterGame(game->select_game_info ? game->select_game_info() : game->game_info);
   msu1_set_rom_path(rom_path_buf);
   Snes *snes = SnesInit(kRom, kRom_SIZE);
   host_report_breadcrumb("SnesInit: %s", snes ? "ok" : "FAILED");
-  if (snes == NULL) {
-error_reading:;
-    char buf[256];
-    snprintf(buf, sizeof(buf), "unable to load rom");
-    Die(buf);
-    return 1;
-  }
+  if (snes == NULL) Die("unable to load rom");
+  SnesHostRememberStart(snes_fixed_content(), rom_path_buf, g_fixed_patch, g_fixed_patch_ok, true);
+  /* Expected-byte guards (beads-8wg.2.291): arming a mod_hook or setting a
+   * mod_operand checks its site against the loaded cartridge; any later
+   * image edit re-checks what is active, so a hook whose instruction an edit
+   * overwrote stops firing. Validation of the operation, not a ban on image
+   * or guest-RAM writes. */
+  (void)snes_image_edit_add_observer(HostRevalidateModSites);
+  /* Every state restore (file, slot, rewind, rollback, replay) re-asserts the
+   * feature groups' verdicts and unwinds in-flight state of groups that are off. */
+  g_rtl_state_restored_observer = snes_mod_group_state_restored;
+  /* A refused slot load (hotkey, quick slot, script, debug port) is shown on
+   * screen as well as logged; the save-state panel reports its own. */
+  g_rtl_load_refused_observer = HostShowLoadRefusal;
 #if SNESRECOMP_ENABLE_MODS
   /* Plugins act on a machine that exists: after SnesInit, before frame 1. */
   if (g_mods_ready)
@@ -5370,10 +5428,18 @@ error_reading:;
 #endif
   (void)snes_program_sources_apply(snes_program_module_active(), snes->cart->rom,
           snes->cart->romImageSize, "activated mod plan");
+  HostRevalidateModSites("activated mod plan");
+  snes_mod_hook_report(stderr);
+  snes_mod_operand_report(stderr);
   if (game->coverage_bundle_enabled && game->coverage_bundle_enabled() &&
       !SnesCoverageBundleStart(game->game_info->title, game->game_info->save_name_prefix))
     Die("Unable to create the coverage capture folder");
   if (game->on_machine_ready) game->on_machine_ready();
+  /* After the game's machine-ready step: it may publish the content's RAM
+   * claims and request its own (host) feature groups. */
+  if (snes_mod_group_count()) {
+    snes_mod_group_report(stderr);
+  }
 #if defined(SNES_HAS_LOBBY_CLIENT)
   if (g_netplay_pending) {
 #if defined(SNESRECOMP_NET_ROLLBACK)
@@ -5885,8 +5951,7 @@ error_reading:;
     {
       int ls = debug_server_consume_loadstate();
       if (ls >= 0 && !g_netplay_session) {
-        RtlSaveLoad(kSaveLoad_Load, ls);
-        GameReset();
+        if (RtlSaveLoad(kSaveLoad_Load, ls)) GameReset();
       }
       int ss = debug_server_consume_savestate();
       if (ss >= 0 && !g_netplay_session)
@@ -5904,8 +5969,7 @@ error_reading:;
           lua_bridge_host_request_failed("savestate.saveslot failed");
         break;
       case LUA_HOST_LOAD_SLOT:
-        RtlSaveLoad(kSaveLoad_Load, lua_slot);
-        GameReset();
+        if (RtlSaveLoad(kSaveLoad_Load, lua_slot)) GameReset();
         break;
       case LUA_HOST_SAVE_PATH:
         if (!RtlSaveSnapshot(lua_path))
@@ -6704,8 +6768,7 @@ static void HandleCommand(uint32 j, bool pressed) {
   if (!pressed)
     return;
   if (j <= kKeys_Load_Last) {
-    RtlSaveLoad(kSaveLoad_Load, j - kKeys_Load);
-    GameReset();
+    if (RtlSaveLoad(kSaveLoad_Load, j - kKeys_Load)) GameReset();
   } else if (j <= kKeys_Save_Last) {
     snes_savestate_menu_write_slot(j - kKeys_Save);
   } else {
@@ -6761,9 +6824,7 @@ static void HandleCommand(uint32 j, bool pressed) {
       if (!g_netplay_session) SnesPresentationHistoryBack();
       break;
     case kKeys_ToggleRenderer:
-      snesrecomp_desktop_set_new_renderer(!snesrecomp_desktop_new_renderer());
-      printf("New renderer = %x\n", g_ppu_render_flags & kPpuRenderFlags_NewRenderer);
-      break;
+      break;   /* the build chooses the renderer; the script command reports it */
     case kKeys_ToggleWidescreen:
       printf("Widescreen is a per-title presentation setting; see the launcher's Mods page.\n");
       break;
@@ -7103,33 +7164,7 @@ static void HandleGamepadAxisInput(GamepadInfo *gi, int axis, Sint16 value) {
   }
 }
 
-/* ── config.ini discovery ─────────────────────────────────────────────────── */
-
-// Go some steps up and find config.ini
-static void SwitchDirectory(void) {
-  char buf[4096];
-  if (!getcwd(buf, sizeof(buf) - 32))
-    return;
-  size_t pos = strlen(buf);
-
-  for (int step = 0; pos != 0 && step < 3; step++) {
-    memcpy(buf + pos, "/config.ini", 12);
-    FILE *f = fopen(buf, "rb");
-    if (f) {
-      fclose(f);
-      buf[pos] = 0;
-      if (step != 0) {
-        printf("Found config.ini in %s\n", buf);
-        int err = chdir(buf);
-        (void)err;
-      }
-      return;
-    }
-    pos--;
-    while (pos != 0 && buf[pos] != '/' && buf[pos] != '\\')
-      pos--;
-  }
-}
+/* ── Default config.ini ───────────────────────────────────────────────────── */
 
 /* Default config.ini written next to the executable when none was
  * discoverable on launch. The [GamepadMap] section gives a plugged-in Xbox
@@ -7153,9 +7188,6 @@ static const char kDefaultConfigIniContent[] =
   "\n"
   "# Window scale (1=100%, 2=200%, 3=300%, etc.)\n"
   "WindowScale = 3\n"
-  "\n"
-  "# Use the optimized SNES PPU implementation\n"
-  "NewRenderer = 1\n"
   "\n"
   "# Don't keep the aspect ratio\n"
   "IgnoreAspectRatio = 0\n"
@@ -7185,7 +7217,6 @@ static const char kDefaultConfigIniContent[] =
   "VolumeUp = Keypad +\n"
   "VolumeDown = Keypad -\n"
   "DisplayPerf = f\n"
-  "ToggleRenderer = r\n"
   "# The save-state panel holds every slot. F1-F4 and Shift+F1-F4 are\n"
   "# shortcuts to load and save its first four; no other slot has a key.\n"
   "KeyMapVersion = 2\n"
@@ -7226,57 +7257,4 @@ static const char *DefaultConfigIni(void) {
     }
   }
   return src;
-}
-
-/* Write the default config.ini next to the executable and chdir there. Silent
- * no-op if it can't derive the exe directory from `exe_path`. */
-static void WriteDefaultConfigIni(const char *exe_path) {
-  if (!exe_path || !*exe_path) return;
-  const char *slash = NULL;
-  for (const char *p = exe_path; *p; p++)
-    if (*p == '/' || *p == '\\') slash = p;
-  if (!slash) return;
-  size_t dir_len = (size_t)(slash - exe_path);
-  if (dir_len + 12 >= 1024) return;  /* path too long */
-  char dir[1024];
-  memcpy(dir, exe_path, dir_len);
-  dir[dir_len] = 0;
-  char ini_path[1024];
-  snprintf(ini_path, sizeof(ini_path), "%s/config.ini", dir);
-  FILE *f = fopen(ini_path, "w");
-  if (!f) {
-    fprintf(stderr, "Warning: could not write default config.ini to %s\n", ini_path);
-    return;
-  }
-  fputs(DefaultConfigIni(), f);
-  fclose(f);
-  printf("[config.ini] Generated %s\n", ini_path);
-  if (chdir(dir) != 0) {
-    fprintf(stderr, "Warning: could not chdir to %s\n", dir);
-  }
-}
-
-/* Ensure config.ini is reachable from cwd. SwitchDirectory walks up to
- * 3 levels looking for one and chdir's if it finds it; if it didn't,
- * write a default so first-launch from a clean release directory always
- * has a working config. */
-static void EnsureConfigIniNextToExe(const char *exe_path) {
-  FILE *f = fopen("config.ini", "rb");
-  if (f) {
-    fclose(f);
-    return;
-  }
-  /* Prefer the anchored cwd: snesrecomp_anchor_to_exe_dir() has already pointed
-   * it at the .AppImage's folder (or the exe dir on Windows). Deriving the
-   * directory from argv[0] instead resolves inside the read-only AppImage
-   * mount, where the write silently fails. */
-  f = fopen("config.ini", "w");
-  if (f) {
-    fputs(DefaultConfigIni(), f);
-    fclose(f);
-    printf("[config.ini] Generated config.ini in the anchored directory\n");
-    return;
-  }
-  /* Anchor declined (read-only install): fall back to the exe-relative write. */
-  WriteDefaultConfigIni(exe_path);
 }

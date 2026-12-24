@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import time
 import zipfile
 
 import pytest
@@ -48,6 +49,35 @@ def test_transitive_closure_is_complete_without_toolchain_on_path(tmp_path):
     result = bundle(stage, search)
     assert result.returncode == 0, result.stdout + result.stderr
     assert {p.name for p in stage.iterdir()} == {'game.exe', 'SDL3.dll', 'transitive.dll'}
+
+
+def test_parallel_stagers_share_a_folder(tmp_path):
+    """Executables of one build folder stage the same missing DLLs at once."""
+    stage = tmp_path / 'runtime'; search = tmp_path / 'toolchain'
+    stage.mkdir(); search.mkdir()
+    names = [f'shared{n}.dll' for n in range(6)]
+    for name in names:
+        pe(search / name)
+        with open(search / name, 'ab') as dll:   # long enough to be caught copying
+            dll.write(os.urandom(1 << 20) * 24)
+    games = [stage / f'game{n}.exe' for n in range(6)]
+    for game in games:
+        pe(game, names)
+    script = ROOT / 'tools/release/stage_runtime_dlls.ps1'
+    # They start together: each waits for the same moment.
+    start = tmp_path / 'go'
+    command = (f"while (-not (Test-Path -LiteralPath '{start}')) {{ Start-Sleep -Milliseconds 5 }}; "
+               f"& '{script}' -StageDir '{stage}' -SearchDirsJson '{json.dumps([str(search)])}' -EntryPoint ")
+    running = [subprocess.Popen([str(POWERSHELL), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                 '-Command', f"$ErrorActionPreference = 'Stop'; {command}'{game}'"],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for game in games]
+    time.sleep(3)
+    start.write_text('')
+    results = [(process.communicate(timeout=120)[0], process.returncode) for process in running]
+    assert all(code == 0 for _, code in results), [out for out, code in results if code]
+    assert {p.name for p in stage.iterdir()} == {*names, *(g.name for g in games)}
+    for name in names:
+        assert (stage / name).read_bytes() == (search / name).read_bytes()
 
 
 def test_python_entrypoint_preserves_multiple_search_directories(tmp_path, monkeypatch):

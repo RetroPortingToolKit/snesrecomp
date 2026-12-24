@@ -33,7 +33,7 @@ enum {
   kKeys_WindowBigger,
   kKeys_WindowSmaller,
   kKeys_DisplayPerf,
-  kKeys_ToggleRenderer,
+  kKeys_ToggleRenderer,   /* retired: no key; still a script command */
   kKeys_ToggleWidescreen,
   kKeys_VolumeUp,
   kKeys_VolumeDown,
@@ -93,7 +93,7 @@ enum {
 typedef struct Config {
   int window_width;
   int window_height;
-  bool new_renderer;
+  bool new_renderer;   /* the build's PPU renderer (host_main.c); not a setting */
   bool ignore_aspect_ratio;
   uint8 display_aspect;
   uint8 fullscreen;

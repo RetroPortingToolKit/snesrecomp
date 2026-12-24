@@ -713,6 +713,25 @@ void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
  * the stock table (NULL means stock). Select an intentionally empty program. */
 void cpu_select_interpreted_program(void);
 
+/* Host-called entry aliases (generated `void I_NMI(CpuState *)` etc.) honour
+ * the current program selection: a body excluded by native-source selection
+ * (program_sources.c) or absent from the selected program runs on the
+ * interpreter tier instead of the stale compiled body.
+ *
+ * g_cpu_program_generation changes on every cpu_select_program(). An alias
+ * caches the four exact-variant pointers of its row and refreshes them only
+ * when the generation differs, so the per-call cost is one compare; compiled
+ * bodies themselves carry no guard. cpu_selected_variants() fills `out` from
+ * the active table (LoROM mirror row admitted as for dispatch) and returns
+ * the generation it read. WRAM ($7E/$7F) aliases cannot cache: their bodies
+ * are valid only while the live bytes match, so they resolve per call through
+ * cpu_selected_variant_guarded(), the same RAM-routine guard as dispatch. */
+extern uint32 g_cpu_program_generation;
+uint32 cpu_selected_variants(uint32 pc24, RecompReturn (*out[4])(CpuState *));
+RecompReturn (*cpu_selected_variant_guarded(CpuState *cpu, uint32 pc24))(CpuState *);
+/* Always-on counter of alias cache refreshes (diagnostics and tests). */
+unsigned cpu_selected_variant_refreshes(void);
+
 uint8 cpu_dispatch_inline_arg_bytes(uint32 pc24);
 
 /* Dispatch on a popped trampoline target. A known row with no exact live M/X
@@ -847,6 +866,19 @@ RecompReturn cpu_unresolved_abandon_balanced(CpuState *cpu, uint32 site_pc24,
  * falls back to cpu_unresolved_abandon_balanced(site,entry_s,hrv) so it is
  * never worse than the drop path and still records the site. */
 RecompReturn interp_tier_dispatch(CpuState *cpu, uint32 target_pc24);
+/* Interpreter fallback for a HOST-CALLED root (a generated host alias such as
+ * I_RESET) whose compiled body ends where the cfg hands control to the host:
+ * any arrival in an exit range [lo, hi) -- a cfg exclude_range the compiled
+ * body lowers to `return` -- ends the run; a `run_body` exit (an hle_func
+ * entry the compiled body tail-calls) first runs that entry's registered
+ * body. Otherwise identical to interp_tier_dispatch (RTS/RTL past entry also
+ * ends it). Compared bank-mirrored, at the root's own interpreter depth. */
+typedef struct SnesHostRootExit { uint32 lo, hi; uint8 run_body; } SnesHostRootExit;
+RecompReturn interp_tier_dispatch_host_root(CpuState *cpu, uint32 target_pc24,
+                                            const SnesHostRootExit *exits,
+                                            unsigned exit_count);
+/* PC of the exit the last host-root fallback stopped at, or 0. */
+uint32 interp_tier_host_root_exit_pc(void);
 /* Debug bisection guard: true if this node's PC is in the
  * SNESRECOMP_LLE_INTERP_TARGET_FILE deny set. Generated variant bodies emitted
  * with the SNESRECOMP_EMIT_AOT_DENY_GATE codegen flag consult it at prologue. */

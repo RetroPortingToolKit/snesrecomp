@@ -72,8 +72,8 @@ static uint16 kDefaultKbdControls[kKeys_Total] = {
   _(SDLK_F1), _(SDLK_F2), _(SDLK_F3), _(SDLK_F4), N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
   // SaveState
   S(SDLK_F1), S(SDLK_F2), S(SDLK_F3), S(SDLK_F4), N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
-  // Fullscreen, Reset, Pause, PauseDimmed, Turbo, WindowBigger, WindowSmaller, DisplayPerf, ToggleRenderer, ToggleWidescreen
-  A(SDLK_RETURN), C(SDLK_r), S(SDLK_p), _(SDLK_p), _(SDLK_TAB), N, N, _(SDLK_f), _(SDLK_r), A(SDLK_w),
+  // Fullscreen, Reset, Pause, PauseDimmed, Turbo, WindowBigger, WindowSmaller, DisplayPerf, ToggleRenderer (retired), ToggleWidescreen
+  A(SDLK_RETURN), C(SDLK_r), S(SDLK_p), _(SDLK_p), _(SDLK_TAB), N, N, _(SDLK_f), N, A(SDLK_w),
   // VolumeUp VolumeDown: the keypad's + and -, which collide with nothing
   // else in this table. They were unbound, so a player had no way to change
   // the volume in-game unless their config.ini said otherwise.
@@ -590,7 +590,10 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
     for (int i = 0; i < countof(kKeyNameId); i++) {
       if (StringEqualsNoCase(key, kKeyNameId[i].name)) {
         has_keynameid[i] = true;
-        ParseKeyArray(value, kKeyNameId[i].id, kKeyNameId[i].size);
+        /* ToggleRenderer: the build chooses the PPU renderer, so an old file's
+         * line is accepted and takes no key. */
+        if (kKeyNameId[i].id != kKeys_ToggleRenderer)
+          ParseKeyArray(value, kKeyNameId[i].id, kKeyNameId[i].size);
         return true;
       }
     }
@@ -730,7 +733,9 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
         }
       }
     } else if (StringEqualsNoCase(key, "NewRenderer")) {
-      return ParseBool(value, &g_config.new_renderer);
+      /* Retired: the build chooses the PPU renderer. Old files still carry it. */
+      bool ignored;
+      return ParseBool(value, &ignored);
     } else if (StringEqualsNoCase(key, "Mode7Enabled")) {
       return ParseBool(value, &g_config.mode7.enabled);
     } else if (StringEqualsNoCase(key, "Mode7Supersample")) {

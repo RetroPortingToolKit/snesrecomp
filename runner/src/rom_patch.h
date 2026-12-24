@@ -44,6 +44,12 @@ typedef enum RomPatchFormat {
 
 RomPatchFormat snes_rom_patch_detect(const uint8_t *patch, size_t patch_size);
 
+/* Does the file end before the patch does? 1 for an IPS whose records run past
+ * the end or that has no EOF marker, a BPS whose own checksum fails, or the
+ * first bytes of either header alone (an empty file included); 0 for a whole
+ * patch and for a file that is no patch. Needs no source image. */
+int snes_rom_patch_cut_short(const uint8_t *patch, size_t patch_size);
+
 /* Apply `patch` to `source`, producing a malloc-owned image in (*out, *out_size).
  * `max_size` bounds the result (an IPS may grow the image; 16 MiB is a sane
  * cap for SNES). On any failure nothing is allocated and *out is NULL. */

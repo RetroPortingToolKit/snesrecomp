@@ -316,6 +316,36 @@ void snes_osd_push_slot_empty(int slot) {
     snes_osd_push(buf, 0);
 }
 
+void snes_osd_push_slot_other_game(int slot) {
+    char buf[OSD_MAX_CHARS];
+    slot_toast(buf, sizeof(buf), slot, "not loaded: other game");
+    snes_osd_push(buf, 3000);
+}
+
+void snes_osd_push_slot_older_build(int slot) {
+    char buf[OSD_MAX_CHARS];
+    slot_toast(buf, sizeof(buf), slot, "not loaded: older build");
+    snes_osd_push(buf, 3000);
+}
+
+void snes_osd_push_slot_newer_build(int slot) {
+    char buf[OSD_MAX_CHARS];
+    slot_toast(buf, sizeof(buf), slot, "not loaded: newer build");
+    snes_osd_push(buf, 3000);
+}
+
+void snes_osd_push_slot_unavailable(int slot) {
+    char buf[OSD_MAX_CHARS];
+    slot_toast(buf, sizeof(buf), slot, "not loaded: unavailable");
+    snes_osd_push(buf, 3000);
+}
+
+void snes_osd_push_slot_damaged(int slot) {
+    char buf[OSD_MAX_CHARS];
+    slot_toast(buf, sizeof(buf), slot, "not loaded: damaged");
+    snes_osd_push(buf, 3000);
+}
+
 /* ---- rasterizing --------------------------------------------------------- */
 
 /* Glyphs into any ARGB buffer, at OSD_SCALE. (x, y) are unscaled origins. */

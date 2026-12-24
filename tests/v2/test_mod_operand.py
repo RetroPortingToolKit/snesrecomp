@@ -279,6 +279,7 @@ static bool bus_word(void *unused,uint32_t lo,uint32_t hi,uint16_t *v) {
     args=[compiler,'-std=c11','-O1','-flto','-fwhole-program','-ffunction-sections','-fdata-sections',
           '-DSNESRECOMP_TRACE=0','-I',str(repo/'runner/src'),str(source)]
     args += [str(repo/'runner/src'/p) for p in ['mod_operand.c','snes/interp816.c','snes/cart.c']]
+    args += [str(repo/'tests/v2/single_module_stub.c')]
     build=subprocess.run(args+['-Wl,--gc-sections','-o',str(exe)],capture_output=True,text=True)
     assert build.returncode==0,build.stdout+build.stderr
     run=subprocess.run([str(exe)],capture_output=True,text=True)

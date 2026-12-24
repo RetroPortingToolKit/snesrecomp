@@ -110,8 +110,45 @@ image digest and does not rehash source spans. Immediate callback data edits
 can use `snes_image_edit_is_data_only`; any instruction or selected source
 dependency overlap requires deferring the edit to the frame boundary.
 Selection-flipping commits with native callers on the stack are counted in
-the exit report. The shared text translation and Lua cartridge writes use the
+the exit report. That report stays bounded on an image that excludes
+thousands of bodies: `excluded=N fingerprint=...`, a digest of the excluded
+set (`set=`, the same for the same routines and widths) with the first eight
+names, and the eight most frequent causes with their counts.
+`SNESRECOMP_PROGRAM_SOURCES_REPORT=full` adds one line per excluded routine
+with its whole cause. The shared text translation and Lua cartridge writes use the
 same guarded interface.
+
+Host-called entry aliases (`I_NMI`, `I_RESET`, `I_IRQ` and every other
+unsuffixed `void Name(CpuState *)`) follow the same selection. An alias caches
+its row's four exact-variant pointers from the active table and refreshes them
+only when `g_cpu_program_generation` changes (every `cpu_select_program`), so
+the per-call cost is one compare and compiled bodies carry no guard. A slot the
+selection cleared runs the interpreter tier with the compiled body's own
+contract: an interrupt root ends at the RTI that consumes its frame
+(`interp_tier_dispatch_interrupt`); any other root ends at RTS/RTL past entry
+or where its compiled body hands control to the host -- arrival in a cfg
+`exclude_range` of its bank (e.g. a reset handler reaching the main loop the
+host drives, which compiled code lowers to `return`) or a tail jump into an
+`hle_func` entry, whose registered body runs first
+(`interp_tier_dispatch_host_root`). WRAM aliases resolve per call through the
+RAM routine guard. `tests/v2/test_source_selection.py` mutates one byte of an
+NMI callee and proves the stale compiled NMI is not executed (beads-8wg.2.289);
+`tests/v2/test_host_root_fallback.py` runs the real interpreter for an excluded
+reset root, an hle_func exit and an ordinary root.
+
+Consequence for every title: a guarded image edit (translation, Lua cartridge
+write, ROM-hack image) that touches a host-called root's dependency chain makes
+that root interpreted from then on. Regression runs measure it through the exit
+execution record.
+
+A committed edit that changed bytes also runs the observers registered with
+`snes_image_edit_add_observer`. The desktop host registers the `mod_hook` and
+`mod_operand` expected-byte revalidation there (docs/MOD_HOOK.md).
+
+`hle_func` and `hle_spc_upload` stubs carry the replaced routine's analyzed
+bytes as certified spans, so editing that routine excludes the stub. They
+record no instruction footprint, and ROM data that the hand-written helper
+itself reads is not part of any span.
 
 Missing metadata, a changed image identity, a full callback requirement table,
 or an edit-size mismatch selects a named interpreter-only fallback with one

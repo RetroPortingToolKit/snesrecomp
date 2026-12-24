@@ -28,6 +28,27 @@ unknown or non-ROM addresses. `clear(pc24)` restores its stock operand;
 `clear_all()` restores every site. `get(pc24, &value)` and `active_count()`
 inspect active overrides. Reset callbacks must clear their feature's sites.
 
+Each generated site also carries expected bytes: the opcode and every
+immediate byte of the widest form the emitted variants decode there (the
+widest possible form when they disagree or none reaches it). `set` records the
+request and returns false only for an undeclared site; while the loaded
+cartridge holds different bytes the site is `REFUSED`
+(`snes_mod_operand_state`, reason logged once, `snes_mod_operand_refusal`) and
+the operand stays stock, because the value would replace an instruction or
+stock value the mod was not written against. After a guarded image edit the
+desktop host calls `snes_mod_operand_revalidate_counts()`: requested sites
+whose bytes changed stop, those whose bytes match again resume, and observers
+hear both transitions (an owner's own `snes_mod_operand_set` is not echoed back; it reads `snes_mod_operand_state`). Edits elsewhere never affect a site. Each program
+module registers its own sites (`snes_mod_operand_register_guarded_module`);
+two modules may declare the same ROM offset with different bytes, and only the
+active module's site can be live.
+
+A title that plays other content may declare a site's changed bytes as reviewed
+for one feature group ([MOD_HOOK.md](MOD_HOOK.md#reviewed-differences)). The
+group then holds the site through `snes_mod_operand_hold_reviewed`, which is in
+effect on those bytes only; `set` and plain holds still are not. The opcode must
+be the declared one.
+
 Values belong to the mod runtime. These APIs never write the cartridge image.
 Aliases resolving to the same physical ROM offset share one value. AOT uses
 the baked stock operand when inactive; the interpreter substitutes the same
