@@ -12,7 +12,7 @@ python3 -I tools/compile_list/stack_idioms.py PROJECT ROM [--apply]
 
 Without `--apply` it only reports. With it, the demoted routines are written to `symbols.toml` (an entry is added for a
 routine the generator created on its own). Regenerate afterwards and run again until `0 routine(s) set to interpreted`;
-a build script can loop it (three passes are enough in practice).
+`tools/build_rom/build_rom.sh` does this (up to three passes).
 
 ## Rules
 
