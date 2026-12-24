@@ -65,7 +65,7 @@ class SegKind(Enum):
     STACK = 'stack'                # S + offset (or stack-relative-indirect-Y composed)
     DP_INDIRECT = 'dp_indirect'    # ((D + dp) word) (+Y if indirect-Y), data-bank
     DP_INDIRECT_LONG = 'dp_indirect_long'  # ((D + dp) long) (+Y)
-    ABS_INDIRECT = 'abs_indirect'  # ((PB:abs)) — indirect JMP, PB-bank
+    ABS_INDIRECT = 'abs_indirect'  # ((00:abs)) — JMP (abs): pointer in bank 0, target in PB
     ABS_INDIRECT_LONG = 'abs_indirect_long'  # ((abs)) long indirect
     ABS_INDIRECT_X = 'abs_indirect_x'  # ((PB:abs+X)) — indirect-X JMP/JSR
     DP_INDIRECT_X = 'dp_indirect_x'    # ((D + dp + X)) data-bank
