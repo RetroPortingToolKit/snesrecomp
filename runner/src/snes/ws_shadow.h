@@ -206,10 +206,18 @@ void WsShadowOnVramWrite(uint16_t wordAdr, uint16_t value);
 // scroll bias and window splits). hScroll = the layer's live per-line
 // scroll: parallax strips change it mid-frame, so fold anchoring must
 // use the value the renderer used for THIS line, never a frame sample.
+// screenX = the first column of the source tile, not a column inside it: a
+// tile that reaches into the native picture keeps its real VRAM entry.
 uint16_t WsShadowTile(int layer, int screenX, uint32_t wrappedY,
                       uint16_t hScroll, uint16_t mapWordAdr,
                       uint16_t realTile);
 bool WsShadowLayerActive(int layer);
+
+/* The world pixel output column screenX reads, by the same rule as
+ * WsShadowTile's lookup; may be negative. False when the layer's margins come
+ * from the VRAM map itself, where the live scroll gives the pixel phase. */
+bool WsShadowWorldPixel(int layer, int screenX, uint32_t wrappedY,
+                        uint16_t hScroll, int32_t *worldX, int32_t *worldY);
 
 /* Latched world/scroll origins for margin pixel-phase (must match tile keys). */
 uint32_t WsShadowWorldX(int layer);

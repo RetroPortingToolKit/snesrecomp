@@ -33,6 +33,13 @@ bool WsShadowLayerActive(int layer) {
     return false;
 }
 
+bool WsShadowWorldPixel(int layer, int screen_x, uint32_t y, uint16_t scroll,
+                        int32_t *world_x, int32_t *world_y) {
+  (void)layer; (void)screen_x; (void)y; (void)scroll;
+  (void)world_x; (void)world_y;
+  return false;
+}
+
 uint32_t WsShadowWorldX(int layer) {
     (void)layer;
     return 0;

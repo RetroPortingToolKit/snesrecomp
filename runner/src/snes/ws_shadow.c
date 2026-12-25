@@ -1319,6 +1319,44 @@ static uint8_t FoldRowPeriod(WsShadowLayer *layer, int row, int natCol) {
   return period;
 }
 
+/* The world pixel an output column reads. WsShadowTile keys its lookup with it
+ * and WsShadowWorldPixel hands it to renderers, so tile and phase agree. */
+static void SourcePixel(const WsShadowLayer *layer, int screenX,
+                        uint32_t wrappedY, uint16_t hScroll,
+                        int32_t *worldX, int32_t *worldY) {
+  const uint32_t shift = layer->tileShift ? layer->tileShift : 3;
+  *worldX = (int32_t)layer->worldX + screenX;
+  if (layer->provider && !layer->retainHistory) {
+    const int32_t map_width = (layer->wide ? 64 : 32) << shift;
+    int32_t dx = (hScroll - layer->scrollX) & (map_width - 1);
+    /* wrappedY includes the output scanline (up to223), so folding this
+     * delta to half a256px map would wrap the bottom half into the prior
+     * world screen. OPT scroll aliases are normalized before adding y. */
+    int32_t dy = (wrappedY - layer->scrollY) & 0x3ff;
+    if (dx >= map_width / 2) dx -= map_width;
+    if (dy >= 512) dy -= 1024;
+    *worldX += dx;
+    *worldY = (int32_t)layer->worldY + dy;
+  } else if (layer->retainHistory) {
+    *worldY = (int32_t)(((wrappedY - layer->scrollY) & 0x3ff) +
+                        (layer->scrollY & ((1u << shift) - 1)));
+  } else {
+    *worldY = (int32_t)(layer->worldY +
+                        ((wrappedY - layer->scrollY) & 0x3ff));
+  }
+}
+
+bool WsShadowWorldPixel(int layerIndex, int screenX, uint32_t wrappedY,
+                        uint16_t hScroll, int32_t *worldX, int32_t *worldY) {
+  if (!WsShadowLayerActive(layerIndex))
+    return false;
+  const WsShadowLayer *layer = &s_layers[layerIndex];
+  if (layer->vramMarginFilter || !layer->entries)
+    return false;
+  SourcePixel(layer, screenX, wrappedY, hScroll, worldX, worldY);
+  return true;
+}
+
 uint16_t WsShadowTile(int layerIndex, int screenX, uint32_t wrappedY,
                       uint16_t hScroll, uint16_t mapWordAdr,
                       uint16_t realTile) {
@@ -1353,29 +1391,14 @@ uint16_t WsShadowTile(int layerIndex, int screenX, uint32_t wrappedY,
    * period inferred from a feature-free native window can no longer
    * paint filler over known feature cells. */
   const uint32_t shift = layer->tileShift ? layer->tileShift : 3;
-  int32_t worldX = (int32_t)layer->worldX + screenX;
-  int32_t worldY =
-      layer->retainHistory
-          ? (int32_t)(((wrappedY - layer->scrollY) & 0x3ff) +
-                      (layer->scrollY & ((1u << shift) - 1)))
-          : (int32_t)(layer->worldY +
-                      ((wrappedY - layer->scrollY) & 0x3ff));
+  int32_t worldX, worldY;
+  SourcePixel(layer, screenX, wrappedY, hScroll, &worldX, &worldY);
   bool exact = false;
   uint16_t exactEntry = 0;
   if (layer->provider && !layer->retainHistory) {
     /* One tile can straddle the native edge under fine scroll. Its native
      * pixels remain authoritative even during an in-flight column upload. */
     if (native && !layer->providerNativeOverrides) return realTile;
-    const int32_t map_width = (layer->wide ? 64 : 32) << shift;
-    int32_t dx = (hScroll - layer->scrollX) & (map_width - 1);
-    /* wrappedY includes the output scanline (up to223), so folding this
-     * delta to half a256px map would wrap the bottom half into the prior
-     * world screen. OPT scroll aliases are normalized before adding y. */
-    int32_t dy = (wrappedY - layer->scrollY) & 0x3ff;
-    if (dx >= map_width / 2) dx -= map_width;
-    if (dy >= 512) dy -= 1024;
-    worldX += dx;
-    worldY = (int32_t)layer->worldY + dy;
     if (worldX >= 0 && worldY >= 0) {
       WsShadowSource source = layer->provider(layer->providerContext,
                              (uint32_t)worldX >> shift,

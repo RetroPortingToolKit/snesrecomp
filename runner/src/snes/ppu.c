@@ -7,6 +7,7 @@ static bool s_guest_scope;
 void ppu_setGuestScope(bool active) {s_guest_scope=active;}
 #include "ppu_legacy.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1708,6 +1709,13 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
     const int right = win.edges[windex + 1];
     PpuZbufType *dstz = dstbuf->data + left + kPpuLineBorder;
     const bool ws_shadow = !s_detached_line_depth && WsShadowLayerActive((int)layer);
+    /* World pixel of output column 0; the other columns follow from it. */
+    int32_t world_x = 0, world_y = 0;
+    const bool world = ws_shadow &&
+        WsShadowWorldPixel((int)layer, 0, (uint32_t)sy,
+                           (uint16_t)ppu->hScroll[layer], &world_x, &world_y);
+    int shadow_start = INT_MIN, shadow_sc = 0;
+    uint16_t shadow_tile = 0;
     for (int screen_x = left; screen_x < right; screen_x++, dstz++) {
       const int mx = mosaic ? PpuMosaicAt(ppu, screen_x) : screen_x;
       const int sx = mx + ppu->hScroll[layer];
@@ -1720,20 +1728,26 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
       /* Margins: world-keyed shadow tile + matching world pixel phase.
        * Using live hScroll/vScroll for px/py while the tile key used the
        * NMI-latched world origin produced a persistent ~phase seam.
-       * Both use the mosaic block's source column, not the output column. */
+       * Both use the mosaic block's source column, not the output column.
+       * The lookup takes the tile's first column. Given a column inside it,
+       * a tile wholly in the left margin, up to 15 columns from the edge,
+       * counted as one the native picture shows and kept its stale entry. */
       if (ws_shadow && (mx < 0 || mx >= 256)) {
-        tile = WsShadowTile((int)layer, mx, (uint32_t)sy,
-                            (uint16_t)ppu->hScroll[layer],
-                            (uint16_t)(sc & 0x7fff), tile);
-        const int32_t wpx =
-            (int32_t)WsShadowWorldX((int)layer) + mx;
-        const int32_t wpy =
-            (int32_t)WsShadowPresentWorldY((int)layer, mx) +
-            (int32_t)((sy - WsShadowScrollY((int)layer)) & 0x3ff);
-        if (wpx >= 0)
-          px = (unsigned)wpx & 15;
-        if (wpy >= 0)
-          py = (unsigned)wpy & 15;
+        if (world) {
+          if (world_x + mx >= 0)
+            px = (unsigned)(world_x + mx) & 15;
+          if (world_y >= 0)
+            py = (unsigned)world_y & 15;
+        }
+        const int start = mx - (int)px;
+        if (start != shadow_start || sc != shadow_sc) {
+          shadow_start = start;
+          shadow_sc = sc;
+          shadow_tile = WsShadowTile((int)layer, start, (uint32_t)sy,
+                                     (uint16_t)ppu->hScroll[layer],
+                                     (uint16_t)(sc & 0x7fff), tile);
+        }
+        tile = shadow_tile;
       }
       if (tile & 0x4000) px = 15 - px;
       if (tile & 0x8000) py = 15 - py;
@@ -1927,8 +1941,10 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
          * effective OPT offsets, not the unmodified global scroll. The
          * segment ends at the next source-tile boundary, so one lookup also
          * serves a straddling native/margin segment without changing native
-         * pixels or doing a world lookup for every output pixel. */
-        const int margin_x = screen_x < 0 ? screen_x :
+         * pixels or doing a world lookup for every output pixel. On the left
+         * the lookup starts at the tile, which a segment may be the second
+         * half of (16x16) or be clipped from. */
+        const int margin_x = screen_x < 0 ? screen_x - (int)(sx & tile_mask) :
                              screen_x >= 256 ? screen_x : 256;
         if (screen_x < 0 || screen_x + (int)width > 256) {
           const unsigned map_height =

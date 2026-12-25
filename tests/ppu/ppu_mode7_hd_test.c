@@ -14,6 +14,12 @@ uint16_t WsShadowTile(int layer, int x, uint32_t y, uint16_t tile) {
   (void)layer; (void)x; (void)y; return tile;
 }
 bool WsShadowLayerActive(int layer) { (void)layer; return false; }
+bool WsShadowWorldPixel(int layer, int screen_x, uint32_t y, uint16_t scroll,
+                        int32_t *world_x, int32_t *world_y) {
+  (void)layer; (void)screen_x; (void)y; (void)scroll;
+  (void)world_x; (void)world_y;
+  return false;
+}
 uint32_t WsShadowWorldX(int layer) { (void)layer; return 0; }
 uint32_t WsShadowPresentWorldY(int layer, int x) { (void)layer; (void)x; return 0; }
 uint32_t WsShadowScrollY(int layer) { (void)layer; return 0; }

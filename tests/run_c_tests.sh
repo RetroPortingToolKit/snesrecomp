@@ -199,6 +199,15 @@ echo "=== PPU mosaic in the widescreen margins (8x8 and 16x16 tiles) ==="
     -lm -o "$OUT/ppu_ws_mosaic_margin_test"
 "$OUT/ppu_ws_mosaic_margin_test"
 
+echo "=== PPU source tiles in the widescreen margins ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ppu_ws_tile_column_test.c" \
+    "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
+    "$ROOT/runner/src/execution_mode.c" "$ROOT/runner/src/snes/ws_shadow.c" \
+    -lm -o "$OUT/ppu_ws_tile_column_test"
+"$OUT/ppu_ws_tile_column_test"
+
 echo "=== PPU sprite priority against BG1/BG2 in modes 1-3 ==="
 "$CC" -std=c11 -Wall -Wextra -O1     -DSNESRECOMP_REVERSE_DEBUG=0     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes"     "$ROOT/tests/ppu/ppu_obj_priority_test.c"     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/execution_mode.c"     "$ROOT/runner/src/snes/ppu_legacy.c"     -lm -o "$OUT/ppu_obj_priority_test"
 "$OUT/ppu_obj_priority_test"
