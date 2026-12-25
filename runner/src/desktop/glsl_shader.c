@@ -560,6 +560,31 @@ static void GlslShader_SetShaderVars(GlslShader *gs, RenderCtx *ctx, int pass) {
   glActiveTexture(GL_TEXTURE0);
 }
 
+/* Copies the picture in `tex` into `kept`, a texture of the shader's own. The
+ * caller goes on using `tex`: it uploads the next frame into it, or got it
+ * from the HD renderer. */
+static void GlslShader_KeepFrame(GlslShader *gs, const GlTextureWithSize *tex, GlTextureWithSize *kept) {
+  GLint previous_framebuffer, filter, wrap_mode;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous_framebuffer);
+  glBindTexture(GL_TEXTURE_2D, tex->gl_texture);
+  glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &filter);
+  glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, &wrap_mode);
+  /* The last pass draws to the screen, so its framebuffer object is free. */
+  glBindFramebuffer(GL_FRAMEBUFFER, gs->pass[gs->n_pass].gl_fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex->gl_texture, 0);
+  glBindTexture(GL_TEXTURE_2D, kept->gl_texture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_mode);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_mode);
+  glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, tex->width, tex->height, 0);
+  kept->width = tex->width;
+  kept->height = tex->height;
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, previous_framebuffer);
+  glBindTexture(GL_TEXTURE_2D, 0);
+}
+
 void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height) {
   gs->pass[0].gl_texture = tex->gl_texture;
   gs->pass[0].width = tex->width;
@@ -638,7 +663,8 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
   glBindBuffer(GL_ARRAY_BUFFER, 0);
   glBindVertexArray((GLuint)previous_vao);
 
-  // Store the input frame in the prev array, and extract the next one.
+  // Store a copy of the input frame in the prev array, in the texture of the
+  // frame that drops out of it.
   if (gs->max_prev_frame != 0) {
     // 01234567
     //    43210
@@ -647,9 +673,9 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
     GlTextureWithSize *store_pos = &gs->prev_frame[gs->frame_count & 7];
     GlTextureWithSize *load_pos = &gs->prev_frame[gs->frame_count - gs->max_prev_frame & 7];
     assert(store_pos->gl_texture == 0);
-    *store_pos = *tex;
-    *tex = *load_pos;
+    *store_pos = *load_pos;
     memset(load_pos, 0, sizeof(GlTextureWithSize));
+    GlslShader_KeepFrame(gs, tex, store_pos);
   }
 
   gs->frame_count++;
