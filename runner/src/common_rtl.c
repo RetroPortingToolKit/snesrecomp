@@ -1024,6 +1024,30 @@ static void RtlApplyMultitapEnv(void) {
           RtlGetMultitap(0), RtlGetMultitap(1), RtlPlayerCount());
 }
 
+static bool rtl_host_draws_frame(void) {
+  return rtl_apu_master_clock() && !g_snes->ppuBeamState && !rtl_driver_owns_master_clock();
+}
+
+static void rtl_frame_time_begin(void) {
+  /* A host-drawn raster runs its IRQs and HDMA between two frames: that time is part of this one. */
+  if (!g_apu_frame_time_valid || !rtl_host_draws_frame())
+    g_apu_frame_start_master = g_cpu.master_cycles;
+  g_apu_frame_time_valid = true;
+  rtl_apu_clock_begin(&g_apu_frame_clock, g_apu_frame_start_master);
+}
+
+static void rtl_frame_time_end(void) {
+  if (!rtl_host_draws_frame() || !g_apu_frame_time_valid) return;
+  if (g_cpu.master_cycles >= g_apu_frame_start_master &&
+      g_cpu.master_cycles - g_apu_frame_start_master < RTL_MASTER_CYCLES_PER_FRAME) {
+    g_cpu.master_cycles = g_apu_frame_start_master + RTL_MASTER_CYCLES_PER_FRAME;
+    g_cpu.coprocessor_master_cycles = g_cpu.master_cycles;
+    snes_refresh_exempt();
+    snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
+  }
+  g_apu_frame_start_master = g_cpu.master_cycles;
+}
+
 bool RtlRunFrame(uint32 inputs) {
   s_guest_main_thread = true;
   if (g_rtl_game_info->frame_begin && !g_rtl_game_info->frame_begin(&inputs)) return false;
@@ -1067,9 +1091,7 @@ bool RtlRunFrame(uint32 inputs) {
   /* Establish the guest timestamp origin before any frame code can touch an
    * APU port. Host turbo changes how quickly frames arrive, not their guest
    * duration. */
-  g_apu_frame_start_master = g_cpu.master_cycles;
-  g_apu_frame_time_valid = true;
-  rtl_apu_clock_begin(&g_apu_frame_clock, g_cpu.master_cycles);
+  rtl_frame_time_begin();
   WatchdogFrameStart();
   // Watchdog guard: WatchdogCheck() (called per-block in v2 gen) longjmps
   // here when a frame exceeds 5s, so an infinite loop in recompiled code
@@ -1153,15 +1175,7 @@ bool RtlRunFrame(uint32 inputs) {
    * raster ownership, and long loaders retain their actual duration. For a
    * render-owned clock the renderer owns raster/HDMA work, so rebase its
    * anchor instead of running that work a second time during the idle tail. */
-  if (rtl_apu_master_clock() && !g_snes->ppuBeamState &&
-      !rtl_driver_owns_master_clock() &&
-      g_apu_frame_time_valid && g_cpu.master_cycles >= g_apu_frame_start_master &&
-      g_cpu.master_cycles - g_apu_frame_start_master < RTL_MASTER_CYCLES_PER_FRAME) {
-    g_cpu.master_cycles = g_apu_frame_start_master + RTL_MASTER_CYCLES_PER_FRAME;
-    g_cpu.coprocessor_master_cycles = g_cpu.master_cycles;
-    snes_refresh_exempt();
-    snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
-  }
+  rtl_frame_time_end();
 
   snes_frame_counter++;
   Tier2CoverageTick(snes_frame_counter);

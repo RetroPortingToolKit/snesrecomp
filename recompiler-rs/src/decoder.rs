@@ -775,13 +775,19 @@ fn resolve_indirect_dispatch_targets(
         insn.operand & 0xFFFF
     };
     let entry_size: u32 = if is_long_dispatch(insn, bases) { 3 } else { 2 };
+    // `JMP (abs)` / `JML [abs]` read their own operand's pointer from bank 0.
+    let table_bank = if insn.mode == Mode::Indir && base == (insn.operand & 0xFFFF) {
+        0
+    } else {
+        bank
+    };
     let mut entries = Vec::new();
     let mut tbl_pc = base;
     for _ in 0..count {
         if tbl_pc + entry_size - 1 > 0xFFFF {
             return None;
         }
-        let off = try_rom_offset(mapping, bank, tbl_pc & 0xFFFF, reloc)?;
+        let off = try_rom_offset(mapping, table_bank, tbl_pc & 0xFFFF, reloc)?;
         if !crate::source_reads::available(rom, off + (entry_size as usize)) {
             return None;
         }
@@ -1411,12 +1417,13 @@ pub fn decode_function(
                 } else {
                     2usize
                 };
-                let rom_ok = match try_rom_offset(mapping, bank, tbl_pc, reloc) {
+                // The CPU reads this pointer from bank 0, not the program bank.
+                let rom_ok = match try_rom_offset(mapping, 0, tbl_pc, reloc) {
                     Some(tbl_off) => crate::source_reads::available(rom, tbl_off + need),
                     None => false,
                 };
                 if rom_ok {
-                    let tbl_off = try_rom_offset(mapping, bank, tbl_pc, reloc).unwrap();
+                    let tbl_off = try_rom_offset(mapping, 0, tbl_pc, reloc).unwrap();
                     let tgt16 = crate::source_reads::byte(rom, tbl_off) as u32
                         | ((crate::source_reads::byte(rom, tbl_off + 1) as u32) << 8);
                     // A 24-bit `JML [abs]` pointer names its own bank; gate
@@ -5357,6 +5364,30 @@ mod tests {
                     0x8000
                 ),
                 Some(vec![0x009100, 0x009110])
+            );
+        }
+    }
+
+    /// `JMP ($9000)` / `JML [$9000]` running in bank 1 read the pointer at
+    /// $00:9000, not at $01:9000. A short jump still lands in bank 1.
+    #[test]
+    fn single_target_indirect_pointer_comes_from_bank_zero() {
+        for (opcode, expected) in [(0x6C, 0x01A000), (0xDC, 0x01A000)] {
+            let mut rom = lorom_bank0(&[(0x9000, &[0x00, 0xA0, 0x01])]);
+            rom.resize(0x10000, 0);
+            rom[0x8000..0x8003].copy_from_slice(&[opcode, 0x00, 0x90]);
+            rom[0x9000..0x9003].copy_from_slice(&[0x00, 0xB0, 0x01]); // decoy, $01:9000
+            rom[0xA000] = 0x60; // $01:A000 RTS
+            rom[0xB000] = 0x60; // $01:B000 RTS
+            let graph = decode_function(&rom, 1, 0x8000, 1, 1, None, &DecodeEnv::default());
+            assert_eq!(
+                graph
+                    .get(&DecodeKey::new(0x018000, 1, 1))
+                    .unwrap()
+                    .insn
+                    .dispatch_entries,
+                Some(vec![expected]),
+                "opcode {opcode:02x}"
             );
         }
     }
