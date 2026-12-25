@@ -238,7 +238,7 @@ echo "=== PPU widescreen window scaling ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/ppu/ppu_window_scale_test.c" \
     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c" \
-    "$ROOT/runner/src/snes/ppu_legacy.c" \
+    "$ROOT/runner/src/execution_mode.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
     -lm -o "$OUT/ppu_window_scale_test"
 "$OUT/ppu_window_scale_test"
 

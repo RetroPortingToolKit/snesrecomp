@@ -21,7 +21,9 @@
  *      game closes it);
  *   5. asymmetric margins (a room edge) map 0 and 256 onto the live edges;
  *   6. no margins (budget 0, or margins 0): the policy changes nothing;
- *   7. PpuSetExtraSpace resets the policy, and a zero mask disables it.
+ *   7. PpuSetExtraSpace resets the policy, and a zero mask disables it;
+ *   8. PpuSetWidescreenWindowOpen makes window 1 the whole live line on its
+ *      layers only, also over scaling and for a closed (empty) window.
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -44,6 +46,12 @@ uint16_t WsShadowTile(int layer, int screen_x, uint32_t wrapped_y,
     (void)layer; (void)screen_x; (void)wrapped_y; (void)hscroll;
     (void)map_word_offset;
     return real_tile;
+}
+bool WsShadowWorldPixel(int layer, int screen_x, uint32_t y, uint16_t scroll,
+                        int32_t *world_x, int32_t *world_y) {
+    (void)layer; (void)screen_x; (void)y; (void)scroll;
+    (void)world_x; (void)world_y;
+    return false;
 }
 bool WsShadowLayerActive(int layer) { (void)layer; return false; }
 uint32_t WsShadowWorldX(int layer) { (void)layer; return 0; }
@@ -117,6 +125,8 @@ typedef struct {
     bool reset_after;          /* PpuSetExtraSpace again after the call */
 } Case;
 
+static uint8_t s_open;   /* window 1 open layer mask for the next render */
+
 /* Render one line; returns the row (width budget*2+256). */
 static const uint32_t *render(Ppu *ppu, uint32_t *buf, const Case *c) {
     const int width = kPpuXPixels + 2 * c->budget;
@@ -129,6 +139,7 @@ static const uint32_t *render(Ppu *ppu, uint32_t *buf, const Case *c) {
     PpuSetExtraSpace(ppu, (uint16_t)c->budget);
     PpuSetExtraSideSpace(ppu, c->left, c->right, 0);
     if (c->mask >= 0) PpuSetWidescreenWindowScale(ppu, (uint8_t)c->mask, 0x01);
+    PpuSetWidescreenWindowOpen(ppu, s_open);
     if (c->reset_after) {
         PpuSetExtraSpace(ppu, (uint16_t)c->budget);
         PpuSetExtraSideSpace(ppu, c->left, c->right, 0);
@@ -255,6 +266,21 @@ int main(void) {
                 "PpuSetExtraSpace resets the policy");
     expect_span(ppu, buf, &(Case){B, B, B, 64, 191, 0x01, false}, 64, 191,
                 "colour layer not in the mask: native edges");
+
+    /* 8. Window 1 open. */
+    s_open = 0x20;
+    expect_span(ppu, buf, &(Case){B, B, B, 64, 191, -1, false}, -B, 255 + B,
+                "open window: whole frame");
+    expect_span(ppu, buf, &(Case){B, 0, B, 64, 191, 0x20, false}, 0, 255 + B,
+                "open window over scaling, left wall");
+    expect_span(ppu, buf, &(Case){B, B, B, 200, 100, -1, false}, -B, 255 + B,
+                "open window: a closed game window");
+    s_open = 0x01;
+    expect_span(ppu, buf, &(Case){B, B, B, 64, 191, -1, false}, 64, 191,
+                "open window, colour layer not in the mask");
+    s_open = 0x20;
+    expect_span(ppu, buf, &(Case){B, B, B, 64, 191, -1, true}, 64, 191,
+                "PpuSetExtraSpace resets the open window");
 
     free(buf);
     free(buf2);
