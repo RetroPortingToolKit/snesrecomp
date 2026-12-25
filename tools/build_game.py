@@ -16,6 +16,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import helper_python
+
 ENGINE = Path(__file__).resolve().parents[1]
 NATIVE_MODULE_EMITTER = ('--instruction-blocks', '--region-paced', '--aot-resume')
 
@@ -74,16 +77,19 @@ def generation_key(title, rom, metadata):
     return digest.hexdigest()
 
 
-def build_python(title, cache, cmake, env):
+def build_python(title, cache, cmake, env, base=None):
+    """The title's pinned environment, on the given interpreter or this one."""
     requirements = title / "build-requirements.txt"
+    base = Path(base or sys.executable)
     if not requirements.is_file():
-        return Path(sys.executable)
-    identity = (sys.platform + sys.version + str(Path(sys.executable).resolve())).encode()
+        return base
+    version = sys.version if base == Path(sys.executable) else json.dumps(helper_python.probe(base), sort_keys=True)
+    identity = (sys.platform + version + str(base.resolve())).encode()
     key = hashlib.sha256(identity + requirements.read_bytes()).hexdigest()[:20]
     directory = cache / "python" / key
     directory.parent.mkdir(parents=True, exist_ok=True)
     python = directory / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    run([cmake, f"-DBASE_PYTHON={sys.executable}", f"-DVENV_DIR={directory}",
+    run([cmake, f"-DBASE_PYTHON={base}", f"-DVENV_DIR={directory}",
          f"-DVENV_PYTHON={python}", f"-DREQUIREMENTS={requirements}",
          f"-DPIP_CACHE={cache / 'pip'}", "-P", ENGINE / "tools/build_requirements.cmake"],
         cwd=title, env=env)
@@ -91,7 +97,7 @@ def build_python(title, cache, cmake, env):
 
 
 def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", engine_path="hle",
-          jobs=2, cmake="cmake", definitions=(), metadata_file=None, generate_only=False, content_inputs=(), content_variant=None):
+          jobs=2, cmake="cmake", definitions=(), metadata_file=None, generate_only=False, content_inputs=(), content_variant=None, base_python=None):
     title, rom, build_dir, cache = (Path(p).expanduser().resolve()
                                    for p in (title, rom, build_dir, cache))
     if title.is_relative_to(build_dir):
@@ -117,7 +123,14 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
                CARGO_TARGET_DIR=str(cache / "recompiler-target"),
                CARGO_BUILD_JOBS=str(jobs), CCACHE_DIR=str(cache / "ccache"),
                CCACHE_BASEDIR=str(title.parent), PYTHONDONTWRITEBYTECODE="1")
-    python = build_python(title, cache, cmake, env)
+    if base_python is None and profile == "release" and not generate_only and metadata.get("content_helpers"):
+        # The packager requires this interpreter; a build that is never
+        # packaged may still use another one.
+        try:
+            base_python = helper_python.select(cache)
+        except (OSError, ValueError) as error:
+            print(f"build_game: this build cannot be packaged: {error}", flush=True)
+    python = build_python(title, cache, cmake, env, base_python)
     (build_dir/'build-python.json').write_text(json.dumps({'executable':str(python)}),encoding='utf-8')
     generated = (build_dir / metadata.get("generated_dir", "generated")).resolve()
     if not generated.is_relative_to(build_dir):

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_game import build
 from release.runtime_dependencies import bundle_windows_runtime
 from content_helpers import built_helpers
+import helper_python
 
 
 FORBIDDEN = ("*.sfc", "*.smc", "*.rom", "*.bin", "*.iso", "*.chd", "*.cue",
@@ -436,6 +437,9 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     else:
         raise ValueError("Unsupported release platform")
     bundle_notices(build_dir, stage)
+    if sys.platform.startswith("linux"):
+        from release.linux_notices import collect_source_sdl
+        collect_source_sdl(stage, cmake_cache(build_dir))
     # Provenance, declared payloads, extension rules, hashes and notices above
     # govern the package. Original-byte/window scans are intentionally absent.
     if appimage:
@@ -486,6 +490,16 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     print(f"Verified {output}: {len(hashes)} files, SHA256 {hashlib.sha256(output.read_bytes()).hexdigest()}")
 
 
+def release_definitions(private_review_controls):
+    definitions = ["-DSNESRECOMP_GAMEPLAY_CONTROL=OFF",
+                   "-DSNESRECOMP_PRIVATE_REVIEW=" + ("ON" if private_review_controls else "OFF")]
+    if sys.platform.startswith("linux"):
+        # Use the engine's pinned SDL3 release, not whatever this machine has
+        # installed: a hand-built copy has no source or notice to name.
+        definitions.append("-DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON")
+    return tuple(definitions)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title", type=Path, default=Path.cwd())
@@ -518,14 +532,15 @@ def main():
         if json.loads(stamp.read_text())["profile"] != "release":
             raise ValueError("This is a quick build tree; choose a separate release build directory")
     metadata=json.loads(metadata_path.read_text(encoding="utf-8"))
+    base_python = helper_python.require(args.title, metadata, args.cache, args.build_dir, args.package_only)
     variant=args.content_variant or metadata.get('generated_content',{}).get('release_default')
     if not args.package_only:
         metadata = build(args.title, args.rom, args.build_dir, args.cache,
                          profile="release", purpose="developer" if args.purpose == "review" else "player",
                          engine_path="hle", jobs=args.jobs, cmake=args.cmake,
                          metadata_file=args.metadata, content_inputs=args.content_input, content_variant=variant,
-                         definitions=("-DSNESRECOMP_GAMEPLAY_CONTROL=OFF",
-                                      "-DSNESRECOMP_PRIVATE_REVIEW=" + ("ON" if args.private_review_controls else "OFF")))
+                         base_python=base_python,
+                         definitions=release_definitions(args.private_review_controls))
     from generated_content import prepare
     content=prepare(args.title,args.build_dir,args.rom,metadata,variant=variant,inputs=args.content_input)
     assert_release_sources(args.title, args.build_dir)
