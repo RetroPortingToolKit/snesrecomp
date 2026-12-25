@@ -6885,6 +6885,7 @@ static void HandleCommand(uint32 j, bool pressed) {
     case kKeys_DisplayPerf:
       snes_osd_toggle_fps();
       g_config.display_perf_title = snes_osd_fps_visible() != 0;
+      g_config_dirty = true;
       break;
     case kKeys_SaveStateMenu: g_savestate_menu_hotkey = 1; break;
     case kKeys_Rewind: g_rewind_hotkey = 1; break;
