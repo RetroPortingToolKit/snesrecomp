@@ -8,16 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
 #ifdef _WIN32
-/* No setenv/unsetenv in the Windows CRT; an empty _putenv_s removes the name. */
-static int setenv(const char *name, const char *value, int overwrite) {
-  (void)overwrite;
-  return _putenv_s(name, value);
-}
-static int unsetenv(const char *name) { return _putenv_s(name, ""); }
+#include <direct.h>
 #endif
 
+#include "../posix_env_compat.h"
 #include "cart.h"
 #include "dsp1.h"
 
@@ -63,9 +58,22 @@ static int load(Dsp1 *d, int variant, const char **log) {
   return r;
 }
 
+/* A new directory for the placeholder files. */
+static int make_dir(char *dir, size_t size) {
+#ifdef _WIN32
+  /* No /tmp, and older MinGW runtimes lack mkdtemp. */
+  const char *temp = getenv("TEMP");
+  snprintf(dir, size, "%s/dsp_variant_loader_XXXXXX", temp ? temp : ".");
+  return !_mktemp_s(dir, strlen(dir) + 1) && !_mkdir(dir);
+#else
+  snprintf(dir, size, "/tmp/dsp_variant_loader_XXXXXX");
+  return mkdtemp(dir) != NULL;
+#endif
+}
+
 int main(void) {
-  char dir[] = "/tmp/dsp_variant_loader_XXXXXX";
-  if (!mkdtemp(dir)) return 2;
+  char dir[1000];
+  if (!make_dir(dir, sizeof dir)) return 2;
   if (chdir(dir)) return 2;
   snprintf(log_path, sizeof log_path, "%s/log.txt", dir);
   unsetenv("SNESRECOMP_DSP1_ROM");
@@ -78,7 +86,7 @@ int main(void) {
   const int hle_build = SNESRECOMP_DSP1_HLE;
 
   for (int v = NEC_DSP_2; v <= NEC_DSP_4; v++) {
-    char name[32], env[32], alt[128], msg[160];
+    char name[32], env[32], alt[1100], msg[160];
     snprintf(name, sizeof name, "dsp%d.rom", v);
     snprintf(env, sizeof env, "SNESRECOMP_DSP%d_ROM", v);
     snprintf(alt, sizeof alt, "%s/other%d.rom", dir, v);
