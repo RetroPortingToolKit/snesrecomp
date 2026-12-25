@@ -1719,15 +1719,16 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
       unsigned px = (unsigned)sx & 15, py = (unsigned)sy & 15;
       /* Margins: world-keyed shadow tile + matching world pixel phase.
        * Using live hScroll/vScroll for px/py while the tile key used the
-       * NMI-latched world origin produced a persistent ~phase seam. */
-      if (ws_shadow && (screen_x < 0 || screen_x >= 256)) {
-        tile = WsShadowTile((int)layer, screen_x, (uint32_t)sy,
+       * NMI-latched world origin produced a persistent ~phase seam.
+       * Both use the mosaic block's source column, not the output column. */
+      if (ws_shadow && (mx < 0 || mx >= 256)) {
+        tile = WsShadowTile((int)layer, mx, (uint32_t)sy,
                             (uint16_t)ppu->hScroll[layer],
                             (uint16_t)(sc & 0x7fff), tile);
         const int32_t wpx =
-            (int32_t)WsShadowWorldX((int)layer) + screen_x;
+            (int32_t)WsShadowWorldX((int)layer) + mx;
         const int32_t wpy =
-            (int32_t)WsShadowPresentWorldY((int)layer, screen_x) +
+            (int32_t)WsShadowPresentWorldY((int)layer, mx) +
             (int32_t)((sy - WsShadowScrollY((int)layer)) & 0x3ff);
         if (wpx >= 0)
           px = (unsigned)wpx & 15;
@@ -2166,7 +2167,10 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu,
     int w = mosaic_size - (sx - ws_sx);
     do {
       w = IntMin(w, dstz_end - dstz);
-      uint32 tile = WS_TILE(*tp, ws_sx);
+      // Look up the source tile's column (x is its pixel phase): a block can
+      // start inside the 8 columns left of the edge while its tile lies wholly
+      // in the margin.
+      uint32 tile = WS_TILE(*tp, ws_sx - (int)x);
       int ta = (tile & 0x8000) ? tileadr1 : tileadr0;
       PpuZbufType z = (tile & 0x2000) ? zhi : zlo;
       uint32 bits = READ_BITS(ta, tile & 0x3ff);
