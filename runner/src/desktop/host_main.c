@@ -5127,6 +5127,15 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
         }
         /* UNAVAILABLE (assets or GL missing) -> console resolver below */
       }
+#ifdef RECOMP_LAUNCHER_HAS_SKIP_WINDOW
+      else if (!headless) {
+        /* Camera zoom controls work without the launcher window too. */
+        RecompLauncherCSettings ls;
+        RecompLauncherCGameInfo gi;
+        LauncherSeed(&ls, &gi, config_file, 0);
+        recomp_launcher_skip_window(&ls, &gi);
+      }
+#endif
     }
 #else
     (void)force_launcher; (void)no_launcher;
