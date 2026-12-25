@@ -776,7 +776,7 @@ void snesrecomp_set_fullscreen(int mode)
 {
     if (mode < 0) mode = 0;
     if (mode > 1) mode = 1;
-    g_config.fullscreen = (uint8)mode;
+    ConfigChooseFullscreen((uint8)mode);
     g_config_dirty = true;                // forces config write
     uint32_t want = (mode == 1) ? SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
     const uint32_t fs_mask = SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_FULLSCREEN;
@@ -4439,7 +4439,7 @@ static void LauncherCommit(const RecompLauncherCSettings *ls, const char *config
   const SnesDesktopHostGame *game = g_game;
   g_config.output_method       = (uint8)ls->output_method;
   g_config.window_scale        = (uint8)ls->window_scale;
-  g_config.fullscreen          = (uint8)ls->fullscreen;
+  ConfigChooseFullscreen((uint8)ls->fullscreen);
   g_config.ignore_aspect_ratio = ls->ignore_aspect != 0;
   g_config.linear_filtering    = ls->linear_filter != 0;
   g_config.integer_scaling     = ls->integer_scale != 0;
@@ -5338,7 +5338,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   {
     const char *rl_mode = getenv("RECOMPLAUNCHER_MODE");
     if (rl_mode && strcmp(rl_mode, "bigpicture") == 0 && g_config.fullscreen == 0)
-      g_config.fullscreen = 1;
+      ConfigSetRunFullscreen(1);
   }
   if (capture_mode) {
     g_config.fullscreen = 0;
@@ -6858,8 +6858,8 @@ static void HandleCommand(uint32 j, bool pressed) {
        * put the launcher back on "Windowed" next run -- the same forgetting
        * the launcher's own row suffered from. Exclusive (2) stays exclusive:
        * this key only moves between windowed and borderless. */
-      g_config.fullscreen =
-          (g_win_flags & SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP) ? 1 : 0;
+      ConfigChooseFullscreen(
+          (g_win_flags & SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP) ? 1 : 0);
       g_config_dirty = true;
       break;
     case kKeys_Reset:

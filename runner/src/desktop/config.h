@@ -319,6 +319,13 @@ void ConfigEnableInputActions(int count);
 // launcher returns PLAY.
 void WriteConfigFile(const char *filename);
 
+/* Fullscreen for this run only: g_config.fullscreen takes `mode`, and
+ * WriteConfigFile keeps writing the player's own setting until they choose
+ * another one through ConfigChooseFullscreen. */
+void ConfigSetRunFullscreen(uint8 mode);
+/* The player's own choice (hotkey, settings page). */
+void ConfigChooseFullscreen(uint8 mode);
+
 /* Extra title settings use the shared parser/writer. Bindings and their data
  * remain alive for the process. A legacy codec for a core key must update its
  * core storage too; the writer retains the core key's canonical format.

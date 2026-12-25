@@ -1143,6 +1143,20 @@ static int CfgLineIsKey(const char *line, const char *key) {
   return *r == '=';
 }
 
+/* The player's setting while a run-only one stands in for it, else -1. */
+static int s_saved_fullscreen = -1;
+
+void ConfigSetRunFullscreen(uint8 mode) {
+  if (s_saved_fullscreen < 0) s_saved_fullscreen = g_config.fullscreen;
+  g_config.fullscreen = mode;
+}
+
+void ConfigChooseFullscreen(uint8 mode) {
+  /* A settings page hands back every row, changed or not. */
+  if (mode != g_config.fullscreen) s_saved_fullscreen = -1;
+  g_config.fullscreen = mode;
+}
+
 void WriteConfigFile(const char *filename) {
   if (filename == NULL)
     filename = "config.ini";
@@ -1223,7 +1237,8 @@ void WriteConfigFile(const char *filename) {
   CfgSet(kvs, N, "Graphics", "Mode7Supersample", "%u", g_config.mode7.supersample);
   CfgSet(kvs, N, "Graphics", "WindowScale", "%d",
          g_config.window_scale ? g_config.window_scale : 3);
-  CfgSet(kvs, N, "Graphics", "Fullscreen", "%d", (int)g_config.fullscreen);
+  CfgSet(kvs, N, "Graphics", "Fullscreen", "%d",
+         s_saved_fullscreen >= 0 ? s_saved_fullscreen : (int)g_config.fullscreen);
   CfgSet(kvs, N, "Graphics", "DisplayAspect", "%s",
          SnesDisplayAspect_Name(g_config.display_aspect));
   CfgSet(kvs, N, "Graphics", "OutputMethod", "%s",
