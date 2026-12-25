@@ -53,7 +53,7 @@ typedef struct {
 } Config;
 static Config g_config;
 static GamepadInfo g_gamepad[2];
-static uint32 g_seat_instance[2];
+static uint32 g_seat_instance[2], g_raw_in_use[2];
 static SDL_Joystick *g_selftest_pad;
 static SDL_Joystick devices[] = {{1},{2},{3},{4}};
 static int connected[] = {2,3}, nconnected = 2, raw_closed;
@@ -356,7 +356,7 @@ def test_saved_guid_routes_real_config_to_virtual_gamepad(tmp_path):
 #include <string.h>
 ''' + PAD_STATE + r'''
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
-static uint32 g_seat_instance[kSnesHostPadSeats];
+static uint32 g_seat_instance[kSnesHostPadSeats], g_raw_in_use[kSnesHostPadSeats];
 static SDL_Joystick *g_selftest_pad;
 void Die(const char *error) { fprintf(stderr,"%s\n",error); exit(2); }
 static int HostConfiguredSeats(void) { return 2; }
@@ -416,10 +416,11 @@ def test_gamepad_plays_when_an_unmapped_joystick_is_listed_first(tmp_path):
 #include <string.h>
 ''' + struct + r'''
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
-static uint32 g_seat_instance[kSnesHostPadSeats], g_pad_buttons;
+static uint32 g_seat_instance[kSnesHostPadSeats], g_raw_in_use[kSnesHostPadSeats], g_pad_buttons;
 static uint16 g_seat_pad[kSnesHostPadSeats], g_pad_tap;
 static SDL_Joystick *g_selftest_pad;
 static bool g_overlay_modal;
+static bool g_state_menu_pad_hotkey, g_state_menu_pad_armed, g_state_menu_pad_was_held;
 void Die(const char *error) { fprintf(stderr,"%s\n",error); exit(2); }
 static void HandleCommand(uint32 cmd, bool pressed) {}
 static int HostConfiguredSeats(void) { return 2; }
@@ -435,7 +436,7 @@ static void HandleGamepadInput(GamepadInfo *gi, int button, bool pressed);
 static void OpenOneJoystick(int i);
 '''
     functions = '\n'.join(_function(source, name) for name in (
-        'SetPadButtonOrFallthrough', 'EndPadTap', 'HandleGamepadInput') + SEATING + ('OpenAllGamepads',))
+        'SetPadButtonOrFallthrough', 'EndPadTap', 'HandleGamepadInput') + SEATING + ('OpenAllGamepads', 'ReassignGamepads'))
     main = r'''
 static void Pump(void) {
   SDL_UpdateJoysticks();
@@ -486,6 +487,9 @@ int main(void) {
   desc.button_mask=(1u<<SDL_GAMEPAD_BUTTON_COUNT)-1;desc.name="Pad";
   pad=SDL_AttachVirtualJoystick(&desc);p=SDL_OpenJoystick(pad);Pump();
   if(PlayerOf(o,0)!=1||PlayerOf(p,SDL_GAMEPAD_BUTTON_SOUTH)!=2)return 77;
+  /* A settings change in the running game seats every device again. */
+  ReassignGamepads();Pump();
+  if(PlayerOf(o,0)!=1||PlayerOf(p,SDL_GAMEPAD_BUTTON_SOUTH)!=2)return 78;
   SDL_Quit();
   return 0;
 }

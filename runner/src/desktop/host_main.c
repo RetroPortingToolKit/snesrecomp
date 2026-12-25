@@ -749,6 +749,9 @@ static GamepadInfo g_gamepad[kSnesHostPadSeats];
  * names the physical device; seats then follow that choice instead of the
  * order the pads were plugged in. Same SDL session, so the ids agree. */
 static uint32 g_seat_instance[kSnesHostPadSeats];
+/* Raw joysticks that were being played with at the last re-seating, as SDL
+ * instance ID plus one: GamepadInfo.used outlives a settings change. */
+static uint32 g_raw_in_use[kSnesHostPadSeats];
 
 
 void snesrecomp_desktop_set_widescreen(int enabled) {
@@ -4126,6 +4129,8 @@ static void OpenAllGamepads(void) {
 /* Re-seat the pads after the launcher changed which player uses one. */
 static void ReassignGamepads(void) {
   for (int i = 0; i < kSnesHostPadSeats; i++) {
+    g_raw_in_use[i] = g_gamepad[i].raw_joystick && g_gamepad[i].used
+        ? (uint32)g_gamepad[i].joystick_id + 1 : 0;
     if (g_gamepad[i].raw_joystick && g_gamepad[i].joystick)
       SDL_JoystickClose(g_gamepad[i].joystick);
     memset(&g_gamepad[i], 0, sizeof(g_gamepad[i]));
@@ -6956,6 +6961,8 @@ static void SeatRawJoystick(SDL_Joystick *joystick) {
   gi->raw_joystick = true;
   gi->index = slot;
   gi->joystick_id = id;
+  for (int j = 0; j < kSnesHostPadSeats; ++j)
+    gi->used |= g_raw_in_use[j] == (uint32)id + 1;
   printf("Found unmapped raw joystick '%s' assigning to player %d\n",
          SDL_JoystickName(joystick), slot + 1);
 }
