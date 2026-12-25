@@ -1464,6 +1464,35 @@ int main(int argc, char **argv) {
       CHECK(g_last_recomp_func == func_before,
             "g_last_recomp_func not restored after run"); }
 
+    /* S2b: attribution names when entries outnumber the table. A frame driver
+     * that ends slices mid-routine enters at arbitrary pcs, so the name table
+     * fills in normal play and probing is bounded. Every bank's copy of $8000
+     * shares the pc's low bits; each must still get its own name, and a
+     * name interned before the table filled must still be found after. */
+    { uint8_t c[] = {0xA9,0x09, 0x60};
+      char want[24];
+      int named = 0, first_found = 0;
+      for (int b = 0x01; b < 0x40; b++) load(((uint32)b << 16) | 0x8000, c, sizeof c);
+      for (int i = 0; i < 70000; i++) load(0xC00000u + 4u * (uint32)i, c, sizeof c);
+      for (int b = 0x01; b < 0x40; b++) {
+        init_cpu(); cpu_push_jsr_return_frame(&g_c); g_push_count = 0;
+        interp_bridge_run(&g_c, ((uint32)b << 16) | 0x8000);
+        snprintf(want, sizeof want, "interp@$%02X8000", b);
+        named += g_push_count >= 1 && g_push_log[0] && !strcmp(g_push_log[0], want);
+      }
+      for (int i = 0; i < 70000; i++) {
+        init_cpu(); cpu_push_jsr_return_frame(&g_c);
+        interp_bridge_run(&g_c, 0xC00000u + 4u * (uint32)i);
+      }
+      init_cpu(); cpu_push_jsr_return_frame(&g_c); g_push_count = 0;
+      interp_bridge_run(&g_c, 0xC00000u);
+      first_found = g_push_count >= 1 && g_push_log[0] &&
+                    !strcmp(g_push_log[0], "interp@$C00000");
+      printf("S2b attribution names past table capacity\n");
+      CHECK(named == 0x3F, "%d of 63 bank copies of $8000 named", named);
+      CHECK(first_found, "name interned before the table filled was lost ('%s')",
+            g_push_count >= 1 && g_push_log[0] ? g_push_log[0] : "(null)"); }
+
     /* S3: JSR $8200 (NOT compiled) ; RTS  /  $8200: LDA #$33 ; RTS */
     { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
       uint8_t caller[] = {0x20,0x00,0x82, 0x60};
@@ -1974,6 +2003,49 @@ int main(int argc, char **argv) {
             "suspend: rc=%d called=%d resume=$%06X S=%04X exp 1/1/$%06X/%04X", rc,
             g_aot_called, (unsigned)interp_bridge_lle_resume_pc(), g_c.S,
             (unsigned)S8R_PC, S8R_ENTRY_S);
+      rc = interp_bridge_run_until_quiescent(&g_c, S8R_PC);
+      CHECK(rc == 1 && !g_s8r_first_poll_fired && g_c.A == 0x0103 &&
+            interp_bridge_lle_resume_pc() == S8R_PC + 1,
+            "resume: rc=%d first poll fired=%d A=%04X resume=$%06X exp 1/0/0103/$%06X",
+            rc, g_s8r_first_poll_fired, g_c.A, (unsigned)interp_bridge_lle_resume_pc(),
+            (unsigned)(S8R_PC + 1));
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
+
+    /* S8rr: run-ahead's rollback. A rollback load drops the suspended frame
+     * (its record holds a host function pointer, which the rollback blob does
+     * not carry), so the frame would go on interpreted -- here, into the zero
+     * bytes at S8R_PC. Run-ahead keeps the bridge's host state with its
+     * snapshot and restores it after loading that same snapshot; the frame
+     * then resumes compiled exactly as S8r's does. The interpreted-cycle
+     * totals keep the speculative work: host work counters never rewind. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_resume_count = 1; g_s8r_frame = 1; g_s8r_first_poll_fired = 0;
+      g_test_irq_latch = 151;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00};   /* JSL the compiled root */
+      load(0x8000, scheduler, sizeof scheduler);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      static uint8_t keep[INTERP_BRIDGE_SPECULATION_KEEP_BYTES];
+      static uint8_t rb[INTERP_BRIDGE_STATE_CAPACITY];
+      interp_bridge_speculation_keep(keep);
+      const uint64_t cyc0 = interp816_domain_cycles(INTERP816_DOMAIN_SCPU);
+      const uint64_t ins0 = interp816_domain_insns(INTERP816_DOMAIN_SCPU);
+      interp_bridge_rb_state_save(rb);
+      interp816_account(INTERP816_DOMAIN_SCPU, 77);   /* a speculative frame's work */
+      interp_bridge_rb_state_load(rb);
+      interp_bridge_speculation_restore(keep);
+      printf("S8rr run-ahead rollback keeps the suspended compiled frame\n");
+      CHECK(rc == 1, "suspend: rc=%d exp 1", rc);
+      CHECK(interp816_domain_cycles(INTERP816_DOMAIN_SCPU) == cyc0 + 77 &&
+            interp816_domain_insns(INTERP816_DOMAIN_SCPU) == ins0 + 1,
+            "counters: cycles %llu insns %llu exp %llu/%llu",
+            (unsigned long long)interp816_domain_cycles(INTERP816_DOMAIN_SCPU),
+            (unsigned long long)interp816_domain_insns(INTERP816_DOMAIN_SCPU),
+            (unsigned long long)cyc0 + 77, (unsigned long long)ins0 + 1);
       rc = interp_bridge_run_until_quiescent(&g_c, S8R_PC);
       CHECK(rc == 1 && !g_s8r_first_poll_fired && g_c.A == 0x0103 &&
             interp_bridge_lle_resume_pc() == S8R_PC + 1,

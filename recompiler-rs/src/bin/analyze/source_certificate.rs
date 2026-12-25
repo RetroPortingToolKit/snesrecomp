@@ -22,6 +22,7 @@ fn proof_node(key: VariantKey) -> NodeSummary {
         max_pc24: key.pc24,
         demands: Vec::new(),
         reasons: Vec::new(),
+        insns: Arc::default(),
     }
 }
 

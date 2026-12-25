@@ -123,6 +123,28 @@ static void test_fullscreen_roundtrip(void) {
         "comment was dropped");
 }
 
+/* A run-only full screen (RecompLauncher's Big Picture mode) must not become
+ * the player's setting when the run saves its config for another reason. */
+static void test_run_only_fullscreen(void) {
+  write_file(kBaseIni);
+  ParseConfigFile(kPath);
+  ConfigSetRunFullscreen(1);
+  CHECK(g_config.fullscreen == 1, "run-only fullscreen not in effect");
+  ConfigChooseFullscreen(1);    /* the settings page handing back its row */
+  WriteConfigFile(kPath);
+  ParseConfigFile(kPath);
+  CHECK(g_config.fullscreen == 0, "run-only fullscreen was saved: got %d",
+        g_config.fullscreen);
+  ConfigSetRunFullscreen(1);
+  ConfigChooseFullscreen(0);    /* the player toggles off and on again */
+  ConfigChooseFullscreen(1);
+  WriteConfigFile(kPath);
+  g_config.fullscreen = 0xEE;
+  ParseConfigFile(kPath);
+  CHECK(g_config.fullscreen == 1, "the player's own choice was not saved: got %d",
+        g_config.fullscreen);
+}
+
 static void test_player_sources_roundtrip(void) {
   write_file(kBaseIni);
   ParseConfigFile(kPath);
@@ -598,6 +620,7 @@ int main(void) {
   CHECK(!g_config.input_action_key[0] && !g_config.input_action_pad[0],
         "cleared title action did not survive restart");
   test_fullscreen_roundtrip();
+  test_run_only_fullscreen();
   test_player_sources_roundtrip();
   test_vsync_tristate();
   test_written_from_nothing();

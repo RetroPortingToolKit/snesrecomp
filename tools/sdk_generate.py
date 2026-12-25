@@ -406,6 +406,9 @@ def generate_command(args: argparse.Namespace, progress: ProgressReporter) -> in
             expected_crc32=args.expected_crc32,
             expected_sha256=args.expected_sha256,
             progress=progress,
+            **({"emitter_options": {"native_coverage": pathlib.Path(
+                args.native_coverage).expanduser().resolve()}}
+               if getattr(args, "native_coverage", None) else {}),
         )
     except RomVerifyError as exc:
         progress.error(str(exc), code=EXIT_VERIFY, details=exc.details)
@@ -495,6 +498,9 @@ def add_generate_parser(subparsers) -> None:
                                       "goes on compiled (requires --region-paced)")
     generate_parser.add_argument("--instruction-blocks", action="store_true",
                                  help="check host deadlines at every guest instruction boundary")
+    generate_parser.add_argument("--native-coverage", metavar="PATH",
+                                 help="also write the analyzer's per-variant decoded instructions "
+                                      "to PATH for tools/gap_bracket.py (docs/GAP_BRACKET.md)")
     generate_parser.add_argument(
         "--json-progress",
         action="store_true",

@@ -88,7 +88,10 @@ typedef struct GlslShader {
   GlslPass *pass;
   GlslParam *first_param;
   GlslTexture *first_texture;
-  uint *gl_vao;
+  /* The shader's own vertex array: its passes point attributes at gl_vbo
+   * and disable them afterwards, which must not touch the presenter's VAO
+   * (the blurred-borders pass draws with it). */
+  uint gl_vao;
   uint gl_vbo;
   uint frame_count;
   int max_prev_frame;

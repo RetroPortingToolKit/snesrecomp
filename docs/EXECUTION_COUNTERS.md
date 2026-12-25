@@ -3,6 +3,8 @@
 The exit line, `interp_stats` (debug server) and the post-mortem
 `execution_share` section report the same counters
 (`InterpExecutionShareGet`, `runner/src/snes/interp_bridge.c`).
+How much of the game's *code* is native, and why the rest is not, is the
+gap bracket ([GAP_BRACKET.md](GAP_BRACKET.md)).
 
 ```
 {"snesrecomp_execution":{"event":"exit","frame":N,"native_dispatches":..,

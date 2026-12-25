@@ -664,6 +664,14 @@ static double WantedPresentationHz(double refresh) {
 }
 static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
 
+/* --unpaced: this run only, never written to config.ini. Pacing is host
+ * presentation; the guest runs the same frames either way. */
+static bool g_unpaced;
+/* A scripted run on the dummy or offscreen video driver, not capturing: no one
+ * can see the window, so the SDL renderer skips clearing, scaling and
+ * presenting frames (SdlRenderer_EndDraw). Set once at startup. */
+static bool g_present_unseen;
+
 /* The swap interval this host wants: 0 immediate, 1 wait for the panel, -1
  * late-swap-tearing ("adaptive" in the launcher -- sync above the refresh,
  * immediate below, so a dropped frame tears instead of halving the rate).
@@ -673,7 +681,7 @@ static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
  * on both clocks can otherwise stretch a game frame across two refreshes.
  * Keep the saved Off/On/Adaptive choice for a matching display. */
 static int VSyncInterval(void) {
-  if (PresentationDecoupled() || g_config.disable_frame_delay || g_turbo) return 0;
+  if (PresentationDecoupled() || g_config.disable_frame_delay || g_unpaced || g_turbo) return 0;
   double refresh = DisplayRefresh();
   if (refresh > 0 && fabs(refresh - g_simulation_hz) > 1.5) return 0;
   switch (g_config.vsync) {
@@ -744,6 +752,11 @@ static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * 240];
 #endif
 
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
+
+bool snesrecomp_host_pad_trigger_held(int seat, int right) {
+  if (seat < 0 || seat >= kSnesHostPadSeats) return false;
+  return (g_gamepad[seat].modifiers >> (right ? kGamepadBtn_R2 : kGamepadBtn_L2)) & 1u;
+}
 /* Device the launcher picked for each gamepad seat (SDL joystick id + 1, 0 =
  * any). Identical controllers - two DualSense - share a GUID, so the launcher
  * names the physical device; seats then follow that choice instead of the
@@ -763,7 +776,7 @@ void snesrecomp_set_fullscreen(int mode)
 {
     if (mode < 0) mode = 0;
     if (mode > 1) mode = 1;
-    g_config.fullscreen = (uint8)mode;
+    ConfigChooseFullscreen((uint8)mode);
     g_config_dirty = true;                // forces config write
     uint32_t want = (mode == 1) ? SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
     const uint32_t fs_mask = SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_FULLSCREEN;
@@ -1960,7 +1973,19 @@ static void PrepareHdOsd(const SnesHdFrame *hd,int width,int height) {
   }
 }
 
+static void DrawPpuFrameWithPerfImpl(void);
+/* The first completed presentation gets a breadcrumb, so launch-to-first-
+ * frame is one subtraction in any host log (docs/WINDOWS_STARTUP_TIMING.md). */
 static void DrawPpuFrameWithPerf(void) {
+  static bool presented;
+  if (presented) { DrawPpuFrameWithPerfImpl(); return; }
+  const double start = MonotonicSeconds();
+  DrawPpuFrameWithPerfImpl();
+  presented = true;
+  host_report_breadcrumb("video first frame presented: frame=%u present_ms=%.3f",
+                         g_present_frame, (MonotonicSeconds() - start) * 1000.0);
+}
+static void DrawPpuFrameWithPerfImpl(void) {
   FrameTiming *timing_prior = BeginFrameTimingPresent(g_present_frame);
   HostProfileToken profile_start = ProfileStart();
   if (g_game->present_frame) {
@@ -3615,7 +3640,13 @@ static bool StandardReviewBegin(unsigned *frame,bool *running) {
 static void SdlRenderer_EndDraw(void) {
   HostProfileToken phase=ProfileStart();
   SDL_UnlockTexture(g_texture);
-  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);phase=ProfileStart();
+  ProfileEnd(SNES_HOST_TEXTURE_UNLOCK,phase);
+  /* Nothing on screen to update. Frame dumps, the debug server and
+   * presentation history read the locked buffer before this; save-state and
+   * rewind thumbnails read the PPU's own; a review capture draws the kept
+   * texture again itself. */
+  if (g_present_unseen) return;
+  phase=ProfileStart();
   SDL_RenderClear(g_renderer);
   ProfileEnd(SNES_HOST_CLEAR,phase);phase=ProfileStart();
   /* SDL3's SDL_RenderTexture takes SDL_FRect, not SDL_Rect. */
@@ -4408,7 +4439,7 @@ static void LauncherCommit(const RecompLauncherCSettings *ls, const char *config
   const SnesDesktopHostGame *game = g_game;
   g_config.output_method       = (uint8)ls->output_method;
   g_config.window_scale        = (uint8)ls->window_scale;
-  g_config.fullscreen          = (uint8)ls->fullscreen;
+  ConfigChooseFullscreen((uint8)ls->fullscreen);
   g_config.ignore_aspect_ratio = ls->ignore_aspect != 0;
   g_config.linear_filtering    = ls->linear_filter != 0;
   g_config.integer_scaling     = ls->integer_scale != 0;
@@ -4844,6 +4875,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   /* Capture can also be switched on from the environment. */
   if (capture_mode) snesrecomp_notice_configure(true, HostMessageBox);
   const int no_launcher = args.no_launcher || capture_mode;
+  g_unpaced = args.unpaced != 0;
   const int start_paused = args.start_paused;
   const char *script_file = args.script_file;
   const char *framedump_dir = args.framedump_dir;
@@ -5301,6 +5333,13 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_ppu_render_flags = g_config.new_renderer * kPpuRenderFlags_NewRenderer |
     g_config.no_sprite_limits * kPpuRenderFlags_NoSpriteLimits;
 
+  /* RecompLauncher's Big Picture mode (a controller on the couch) starts the
+   * game full screen for this run; its desktop mode keeps the player's choice. */
+  {
+    const char *rl_mode = getenv("RECOMPLAUNCHER_MODE");
+    if (rl_mode && strcmp(rl_mode, "bigpicture") == 0 && g_config.fullscreen == 0)
+      ConfigSetRunFullscreen(1);
+  }
   if (capture_mode) {
     g_config.fullscreen = 0;
     g_win_flags = SDL_WINDOW_HIDDEN;
@@ -5356,6 +5395,23 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   host_report_breadcrumb("SDL init ok: video=%s audio=%s",
                          SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
+  {
+    /* A scripted run nobody can watch, still held to real time: the usual
+     * reason a test run takes hours. Say so where its log will show it. */
+    const char *video = SDL_GetCurrentVideoDriver();
+    const bool unseen = video && (!strcmp(video, "dummy") || !strcmp(video, "offscreen"));
+    const bool scripted = args.exit_at_frame >= 0 || args.input_script || script_file;
+    if (unseen && scripted && !capture_mode && !g_unpaced && !g_config.disable_frame_delay)
+      fprintf(stderr, "[pacing] this headless scripted run is paced to real time. For "
+                      "tests pass --unpaced (or DisableFrameDelay = 1): same results, "
+                      "several times faster.\n");
+    /* A frame capture reads the rendered window back, so it keeps drawing;
+     * SNESRECOMP_HEADLESS_PRESENT=1 keeps it too, for debugging the
+     * presenter itself on an offscreen driver. */
+    const char *present = getenv("SNESRECOMP_HEADLESS_PRESENT");
+    g_present_unseen = unseen && scripted && !capture_mode &&
+                       !(present && present[0] && present[0] != '0');
+  }
 
   /* Load (or generate) keybinds.ini next to the executable. */
   keybinds_init(HostKeybindsAnchor(program_path));
@@ -5756,6 +5812,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   double next_display_check = 0;
   bool last_turbo = false;
   double last_turbo_present = 0.0;
+  bool guest_stalled = false;  /* the last frame was a guest stall (guest_stall hook) */
   int last_vsync_interval = -2;
   double next_vsync_check = 0.0;
 
@@ -6169,7 +6226,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     /* Pacing. A title that decouples presentation (presentation_hz hook)
      * gets re-presented between simulated frames from the captured field;
      * everyone else presents once per simulated frame. */
-    bool paced_realtime = !prepare_frame && !g_turbo && !g_config.disable_frame_delay && !capture_mode;
+    bool paced_realtime = !prepare_frame && !g_turbo && !g_config.disable_frame_delay &&
+                          !g_unpaced && !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {
@@ -6374,8 +6432,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
     if (game->before_run_frame) game->before_run_frame();
     /* Turbo keeps only the newest PCM that fits the delivery cushion, so its
-     * backlog never becomes latency once it ends. */
-    RtlAudioSetFastForward(g_turbo && !prepare_frame && !capture_mode);
+     * backlog never becomes latency once it ends. A skipped guest stall's
+     * backlog goes the same way while the frame after it runs. */
+    RtlAudioSetFastForward((g_turbo || guest_stalled) && !prepare_frame && !capture_mode);
     g_audio_producer_active = paced_realtime && g_audio_device != 0;
     /* Run-ahead owns the whole frame when it is on: it advances the guest
      * once and speculates N further, so calling RtlRunFrame as well would
@@ -6469,7 +6528,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
               g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB, g_cpu.P);
     ProfileEnd(kProfileTrace, profile_start);
     RecordFrameTiming(runahead_captured);
-    if (paced_realtime) {
+    guest_stalled = paced_realtime && game->guest_stall && game->guest_stall() != 0;
+    if (paced_realtime && !guest_stalled) {
       bool keep_debt = game->keep_pacing_debt && game->keep_pacing_debt();
       snes_host_clock_simulation_done_from_start(&video_clock, guest_start,
                                       MonotonicSeconds(), keep_debt,
@@ -6477,7 +6537,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
     else
       snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
-    if (!g_snes->disableRender &&
+    if (!g_snes->disableRender && !guest_stalled &&
         (!paced_custom || snes_host_clock_presentation_due(&video_clock, MonotonicSeconds()) ||
          (run_frames && frameCtr >= run_frames))) {
       double presented_at = MonotonicSeconds();
@@ -6801,8 +6861,8 @@ static void HandleCommand(uint32 j, bool pressed) {
        * put the launcher back on "Windowed" next run -- the same forgetting
        * the launcher's own row suffered from. Exclusive (2) stays exclusive:
        * this key only moves between windowed and borderless. */
-      g_config.fullscreen =
-          (g_win_flags & SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP) ? 1 : 0;
+      ConfigChooseFullscreen(
+          (g_win_flags & SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP) ? 1 : 0);
       g_config_dirty = true;
       break;
     case kKeys_Reset:

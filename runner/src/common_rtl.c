@@ -1592,18 +1592,54 @@ typedef struct RtlRollbackResidue {
   /* v8 extends ppu_rb with all hardware port/latch state. v9 adds the PPU open-bus latches. */
 } RtlRollbackResidue;
 
+/* The guest blob a rollback save writes for the registered game, measured by
+ * a counting save (no buffer) and kept until the game or machine changes.
+ * The 1 MiB allowance below covers the machine and a small state_save_extra
+ * chunk, but a title's chunk can be far larger: the beam-frame driver saves
+ * its raster state there (~180 KiB), which put every title on that driver,
+ * every scaffolded port included, past the allowance -- each rollback save
+ * returned 0, so netplay rollback had no snapshots and run-ahead disabled
+ * itself. The guest blob's size is fixed for a game and its cartridge; what
+ * grows (the execution chunk, a dynamic world's extra) has its own bound
+ * below. Counted the way the save runs (as a rollback save, guard envelope
+ * included), and only once: a count runs every save-side hook, and netplay
+ * asks for the bound on every tick. A count that fails is not kept. */
+static const RtlGameInfo *s_rb_measured_game;
+static const Snes *s_rb_measured_snes;
+static size_t s_rb_measured_guest;
+static size_t rtl_rollback_guest_measured(void) {
+  if (!g_snes) return 0;
+  if (s_rb_measured_guest && s_rb_measured_game == g_rtl_game_info &&
+      s_rb_measured_snes == g_snes)
+    return s_rb_measured_guest;
+  const bool previous_rollback_save = s_rollback_save;
+  s_rollback_save = true;
+  const size_t guest = RtlSaveSnapshotToMemory(NULL, 0);
+  s_rollback_save = previous_rollback_save;
+  if (guest) {
+    s_rb_measured_game = g_rtl_game_info;
+    s_rb_measured_snes = g_snes;
+    s_rb_measured_guest = guest;
+  }
+  return guest;
+}
+
 size_t RtlRollbackSnapshotBound(void) {
   /* Guest blob upper bound + residue. The guest blob is WRAM (128 KiB) +
    * APU RAM (64 KiB) + DSP (incl. the 32 KiB output ring) + PPU VRAM/CGRAM/OAM
    * (~64 KiB) + cart SRAM and coprocessor RAM; 1 MiB clears all of it with
-   * room for a game's state_save_extra chunk. A game that also puts its
+   * room for a small state_save_extra chunk, and a game whose blob measures
+   * larger gets its measured size instead. A game that also puts its
    * execution position in (a fiber's live stack) adds its own bound, which
    * grows and shrinks with the guest's call depth. */
   size_t exec = 0;
   if (g_rtl_game_info && g_rtl_game_info->exec_state_bound)
     exec = g_rtl_game_info->exec_state_bound();
   size_t extra=s_state_extra_bound?s_state_extra_bound():0;
-  size_t base=(1u << 20)+sizeof(uint32)+sizeof(RtlRollbackResidue);
+  size_t guest=rtl_rollback_guest_measured();
+  if(guest<(1u << 20))guest=1u << 20;
+  if(guest>SIZE_MAX-sizeof(uint32)-sizeof(RtlRollbackResidue))return SIZE_MAX;
+  size_t base=guest+sizeof(uint32)+sizeof(RtlRollbackResidue);
   if(exec>SIZE_MAX-base||extra>SIZE_MAX-base-exec)return SIZE_MAX;
   return base+exec+extra;
 }

@@ -5,6 +5,31 @@ static void find_clock(SaveLoadInfo *info, void *data, size_t size) {
     s->position += size;
 }
 
+/* A title execution position (a fiber's stack, on the titles that have one):
+ * the chunk a rollback blob carries between the guest blob and the residue. */
+static uint8_t exec_position;
+static size_t exec_save(void *out, size_t capacity) {
+    if (capacity < 3) return 0;
+    uint8_t *p = out; p[0] = 'X'; p[1] = 'P'; p[2] = exec_position;
+    return 3;
+}
+static size_t exec_bound(void) { return 3; }
+static int exec_load(const void *in, size_t size) {
+    const uint8_t *p = in;
+    if (size != 3 || p[0] != 'X' || p[1] != 'P') return 0;
+    exec_position = p[2];
+    return 1;
+}
+
+/* A state_save_extra chunk past the core's 1 MiB allowance, as the beam-frame
+ * driver's raster state puts every title on that driver. */
+static uint8_t big_extra[1536 * 1024];
+static unsigned big_saves;
+static void save_big(SaveLoadInfo *s) { ++big_saves; s->func(s, big_extra, sizeof(big_extra)); }
+static void load_big(SaveLoadInfo *s, uint32_t version) {
+    (void)version; s->func(s, big_extra, sizeof(big_extra));
+}
+
 int main(void) {
     machine.cpu=&cpu; machine.apu=&apu; machine.dma=&dma; machine.ppu=&ppu;
     machine.cart=&cart; machine.ram=ram; apu.dsp=&dsp; apu.spc=&spc;
@@ -224,5 +249,34 @@ int main(void) {
     FILE *file=fopen("valid.sav","wb"); assert(file);
     assert(fwrite(snapshot,1,size,file)==size && !fclose(file));
     assert(RtlLoadSnapshot("valid.sav"));
-    free(snapshot); return 0;
+    /* The bound holds what a rollback save writes. A small title keeps the
+     * old allowance exactly; one whose extra chunk overflows it gets its
+     * measured blob, counted once and kept until the game changes. */
+    RtlGameInfo rollback=guarded;
+    rollback.exec_state_save=exec_save; rollback.exec_state_load=exec_load;
+    rollback.exec_state_bound=exec_bound;
+    g_rtl_game_info=&rollback;
+    const size_t small=RtlRollbackSnapshotBound();
+    assert(small==(1u<<20)+sizeof(uint32_t)+sizeof(RtlRollbackResidue)+3);
+    RtlGameInfo big=rollback;
+    big.state_save_extra=save_big; big.state_load_extra=load_big; big.snapshot_preflight=NULL;
+    g_rtl_game_info=&big;
+    big_extra[0]=0xA5; big_extra[sizeof(big_extra)-1]=0x5A;
+    const size_t bound=RtlRollbackSnapshotBound();
+    assert(big_saves==1 && !s_rollback_save && bound>small);
+    unsigned char *blob=malloc(bound); assert(blob);
+    assert(!RtlRollbackSaveToMemory(blob,small));   /* the old allowance */
+    cpu.a=0x2468; snes_frame_counter=300; exec_position=0x55;
+    const size_t big_len=RtlRollbackSaveToMemory(blob,bound);
+    assert(big_len==bound && !s_rollback_save);
+    memset(big_extra,0,sizeof(big_extra));
+    cpu.a=0x1357; snes_frame_counter=900; exec_position=0x99;
+    assert(RtlRollbackLoadFromMemory(blob,big_len) && !s_rollback_load);
+    assert(cpu.a==0x2468 && snes_frame_counter==300 && exec_position==0x55);
+    assert(big_extra[0]==0xA5 && big_extra[sizeof(big_extra)-1]==0x5A && residue_applies==1);
+    const unsigned saves=big_saves;
+    assert(RtlRollbackSnapshotBound()==bound && big_saves==saves);
+    g_rtl_game_info=&rollback;
+    assert(RtlRollbackSnapshotBound()==small);
+    free(blob); free(snapshot); return 0;
 }

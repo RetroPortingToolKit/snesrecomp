@@ -304,6 +304,14 @@ struct Ppu {
   // margins. Layer bits use the PPU window layer numbering (BG1..BG4, OBJ,
   // color); window bits select W1/W2. Zero is the hardware-authentic default.
   uint8_t wsWindowExpandLayers, wsWindowExpandWindows;
+  // Presentation-only scaling of game-authored window edges across the
+  // widened frame, about the window's own centre c: native [0, c] maps onto
+  // [-extraLeftCur, c] and [c, 256] onto [c, 256 + extraRightCur]. A
+  // full-screen wipe (an iris or a shrinking box) then closes over the whole
+  // widened picture, on the same point, instead of cutting the margins off
+  // on its first frame. Same bit layout as Expand; Scale wins.
+  uint8_t wsWindowScaleLayers, wsWindowScaleWindows;
+  uint8_t wsWindowOpenLayers;  // window 1 is the whole line on these layers
   // Strict decode of ambiguous left-margin OAM positions. A NULL hint pointer
   // disables strict mode; a zeroed hint array enables strict mode with no slots
   // explicitly allowed.
@@ -980,9 +988,14 @@ void PpuWsSetOamLeftHints(Ppu *ppu, const uint8_t *hints);
 // buffer is final and before the frame is presented.
 void PpuWsSetOamRightHints(Ppu *ppu, const uint8_t *hints);
 
-/* Publish after the corresponding XY word upload. A title using this API
- * must include fullX/valid in its title save-state extension, which is also
- * part of rollback snapshots. Enabling is a per-frame layer policy. */
+/* Publish after the corresponding XY word upload when the host draws from the
+ * live PPU. The beam frame driver draws from a field snapshot that restores
+ * OAM but not this table (and its replayed OAM writes leave the valid bits
+ * alone), so there a value published at upload time can belong to another
+ * field than the OAM being drawn: publish from a raster observer instead,
+ * for the OAM being drawn. A title using this API must include fullX/valid
+ * in its title save-state extension, which is also part of rollback
+ * snapshots. Enabling is a per-frame layer policy. */
 void PpuWsSetOamFullX(Ppu *ppu, unsigned slot, int16_t x);
 void PpuWsEnableOamFullX(Ppu *ppu, bool enabled);
 
@@ -1015,6 +1028,20 @@ void PpuSetWidescreenLayerClamp(Ppu *ppu, uint8_t mask);
 // changed. Re-apply per frame; zero masks disable the policy.
 void PpuSetWidescreenWindowExpansion(Ppu *ppu, uint8_t layer_mask,
                                      uint8_t window_mask);
+
+// Scale selected game-authored PPU windows across the widened frame about
+// their own centre (see wsWindowScaleLayers). For full-screen wipes; a window
+// that frames one object would move off it. Re-apply per frame; zero masks
+// disable.
+void PpuSetWidescreenWindowScale(Ppu *ppu, uint8_t layer_mask,
+                                 uint8_t window_mask);
+
+// Treat window 1 as covering the whole widened line on the selected layers.
+// A wipe that hides what is outside its box then hides nothing: for a title
+// that applies the box to the finished frame itself (e.g. scaled in both
+// directions on a taller frame). A layer hidden inside window 1 is hidden
+// completely instead. Re-apply per frame; zero disables.
+void PpuSetWidescreenWindowOpen(Ppu *ppu, uint8_t layer_mask);
 
 // Fill Mode-1 background margins by reflecting or cyclically repeating the
 // authentic rendered scanline. Rendering remains layer-, priority-, window-,

@@ -4,6 +4,8 @@ Coverage Capture records where the interpreter actually executes, why a
 transfer fell back, and which exact entry variants merit fresh analysis.
 It does not certify that generated code is correct. Promotion requires a
 build and a replay comparison, followed by gameplay validation.
+[GAP_BRACKET.md](GAP_BRACKET.md) turns captures into a native-code count
+and splits the interpreter's work by cause.
 
 ## Enable capture
 

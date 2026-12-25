@@ -80,6 +80,9 @@ def test_live_scale_and_fullscreen_agree_with_existing_host_paths(tmp_path):
     generated = '\n'.join(_function(source, name) for name in (
         'RefreshGameCursor', 'ChangeWindowScale', 'snesrecomp_set_fullscreen', 'snesrecomp_get_fullscreen',
         'snesrecomp_set_window_scale', 'snesrecomp_get_window_scale'))
+    config = (DESKTOP / 'config.c').read_text(encoding='utf-8')
+    generated = ('static int s_saved_fullscreen = -1;\n' +
+                 _function(config, 'ConfigChooseFullscreen') + '\n' + generated)
     hotkey = re.search(r'    case kKeys_Fullscreen:\n([\s\S]*?)      break;', source).group(1)
     _run(tmp_path, STUBS + generated + '\nstatic void hotkey(void) {\n' + hotkey + r'''
 }

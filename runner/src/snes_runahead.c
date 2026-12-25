@@ -10,10 +10,14 @@
 #include "snes/ppu.h"
 #include "common_cpu_infra.h"   /* g_snes, g_rtl_game_info */
 #include "netplay/snes_netplay.h"
+#include "snes/interp_bridge.h"
 
 static int      s_frames;
 static uint8_t *s_blob;
 static size_t   s_cap;
+/* Bridge host state at the snapshot that the rollback drops
+ * (interp_bridge.h): the compiled-resume records. */
+static uint8_t  s_bridge_keep[INTERP_BRIDGE_SPECULATION_KEEP_BYTES];
 static int      s_warned;
 static int      s_unrewindable;
 static SnesRunaheadCapture s_capture;
@@ -172,6 +176,11 @@ int snes_runahead_run_frame(uint32_t inputs)
         return 1;
     }
 
+    /* The rollback load below drops the frames compiled code had suspended,
+     * which would leave every displayed frame to start interpreted. This load
+     * returns to exactly this snapshot, so put them back afterwards. */
+    interp_bridge_speculation_keep(s_bridge_keep);
+
     /* Everything below must leave no trace except the picture. */
     saved_render  = g_snes->disableRender;
     saved_counter = snes_frame_counter;
@@ -208,6 +217,8 @@ int snes_runahead_run_frame(uint32_t inputs)
         fprintf(stderr, "[runahead] rollback load FAILED; disabling run-ahead "
                         "(the guest has advanced %d extra frame(s))\n", s_frames);
         s_frames = 0;
+    } else {
+        interp_bridge_speculation_restore(s_bridge_keep);
     }
 
     /* snes_frame_counter is host state and is not in the snapshot, so it does

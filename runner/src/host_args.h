@@ -66,6 +66,9 @@ typedef struct SnesrecompHostArgs {
   int start_paused;           /* --paused */
   int force_launcher;         /* --launcher */
   int no_launcher;            /* --no-launcher */
+  /* --unpaced: no real-time pacing for this run (tests and gates). Never
+   * written to config.ini. The guest runs the same; only wall time changes. */
+  int unpaced;
   /* Headless capture (see desktop/headless_capture.h). All optional. */
   const char *capture_out;    /* --capture-out <dir>: presented frames */
   const char *capture_wav;    /* --capture-wav <file>: mixed audio */
