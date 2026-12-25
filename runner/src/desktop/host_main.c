@@ -185,6 +185,7 @@ typedef struct GamepadInfo {
   SDL_JoystickID joystick_id;
   SDL_Joystick *joystick;      /* raw (unmapped) joystick, else NULL */
   bool raw_joystick;
+  bool used;        /* raw joystick only: a button or the hat was pressed */
   uint8 index;
   uint8 axis_buttons;
   uint8 withheld;   /* button + 1 that may still start a shortcut, or 0 */
@@ -204,6 +205,7 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len);
 static const char *DefaultConfigIni(void);
 static void OpenOneGamepad(int i);
 static void OpenOneJoystick(int i);
+static void UnseatRawJoystick(GamepadInfo *gi);
 static bool SeatHeldForOtherPad(int seat, uint32 joystick_id);
 static void RefreshGameCursor(bool force);
 static void SetOverlayModal(bool modal);
@@ -2301,12 +2303,9 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
   case SDL_JOYDEVICEREMOVED:
     gi = GetGamepadInfo(event->jdevice.which);
     if (gi && gi->raw_joystick) {
-      for (int button = 0; button < kGamepadBtn_Count; ++button)
-        if ((gi->modifiers & (1u << button)) && gi->last_cmd[button])
-          HandleGamepadInput(gi, button, false);
-      if (gi->joystick) SDL_JoystickClose(gi->joystick);
-      memset(gi, 0, sizeof(GamepadInfo));
-      gi->joystick_id = -1;
+      SDL_Joystick *joystick = gi->joystick;
+      UnseatRawJoystick(gi);
+      if (joystick) SDL_JoystickClose(joystick);
     }
     return true;
   case SDL_JOYAXISMOTION:
@@ -2321,6 +2320,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
     gi = GetGamepadInfo(event->jhat.which);
     if (gi && gi->raw_joystick && event->jhat.hat == 0) {
       const unsigned v = event->jhat.value;
+      gi->used |= v != 0;
       HandleGamepadInput(gi, kGamepadBtn_DpadUp, (v & SDL_HAT_UP) != 0);
       HandleGamepadInput(gi, kGamepadBtn_DpadDown, (v & SDL_HAT_DOWN) != 0);
       HandleGamepadInput(gi, kGamepadBtn_DpadLeft, (v & SDL_HAT_LEFT) != 0);
@@ -2342,6 +2342,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
         kGamepadBtn_DpadUp, kGamepadBtn_DpadDown,
         kGamepadBtn_DpadLeft, kGamepadBtn_DpadRight
       };
+      gi->used = true;
       HandleGamepadInput(gi, raw_buttons[event->jbutton.button],
                          event->type == SDL_JOYBUTTONDOWN);
     }
@@ -6928,6 +6929,49 @@ static bool SeatGuidMatches(int seat, SDL_Joystick *joystick) {
   return strcmp(guid, g_config.player_guid[seat]) == 0;
 }
 
+/* Lift what a raw joystick holds down and free its seat. The device stays
+ * open: the caller closes it or seats it elsewhere. */
+static void UnseatRawJoystick(GamepadInfo *gi) {
+  for (int button = 0; button < kGamepadBtn_Count; ++button)
+    if ((gi->modifiers & (1u << button)) && gi->last_cmd[button])
+      HandleGamepadInput(gi, button, false);
+  memset(gi, 0, sizeof(GamepadInfo));
+  gi->joystick_id = -1;
+}
+
+/* Give an opened raw joystick the first free seat, or close it. */
+static void SeatRawJoystick(SDL_Joystick *joystick) {
+  SDL_JoystickID id = SDL_JoystickInstanceID(joystick);
+  int slot = -1;
+  for (int j = 0; j < HostConfiguredSeats(); ++j) {
+    if (g_config.enable_gamepad[j] && g_gamepad[j].joystick_id == -1 &&
+        !SeatHeldForOtherPad(j, (uint32)id) && SeatGuidMatches(j, joystick)) {
+      slot = j; break;
+    }
+  }
+  if (slot < 0) { SDL_JoystickClose(joystick); return; }
+  GamepadInfo *gi = &g_gamepad[slot];
+  memset(gi, 0, sizeof(*gi));
+  gi->joystick = joystick;
+  gi->raw_joystick = true;
+  gi->index = slot;
+  gi->joystick_id = id;
+  printf("Found unmapped raw joystick '%s' assigning to player %d\n",
+         SDL_JoystickName(joystick), slot + 1);
+}
+
+/* Seat `j` is free for a gamepad: empty, or held by a raw joystick that only
+ * got there by being listed first. On Linux a wireless receiver or a pad's
+ * extra interface can be such a joystick, and it left the real gamepad as
+ * player 2, which a one-player game never reads. A raw joystick the player
+ * picked, or has pressed a button on, keeps its seat. */
+static bool SeatOpenToGamepad(int j) {
+  const GamepadInfo *gi = &g_gamepad[j];
+  if (gi->joystick_id == -1) return true;
+  return gi->raw_joystick && !gi->used && !g_config.player_guid[j][0] &&
+         g_seat_instance[j] != (uint32)gi->joystick_id + 1;
+}
+
 static void OpenOneGamepad(int i) {
   if (!SDL_IsGameController(i)) {
     OpenOneJoystick(i);
@@ -6957,7 +7001,7 @@ static void OpenOneGamepad(int i) {
   /* The seat the launcher picked this very device for comes first. */
   for (int j = 0; j < seats; ++j)
     if (g_config.enable_gamepad[j] && g_seat_instance[j] == joystick_id + 1 &&
-        g_gamepad[j].joystick_id == -1) {
+        SeatOpenToGamepad(j)) {
       found_idx = j;
       break;
     }
@@ -6967,7 +7011,7 @@ static void OpenOneGamepad(int i) {
    * device the launcher picked. */
   for (int k = 0; found_idx < 0 && k < 1 + kSnesHostPadSeats; k++) {
     uint8 j = scan_order[k];
-    if (j < seats && g_config.enable_gamepad[j] && g_gamepad[j].joystick_id == -1 &&
+    if (j < seats && g_config.enable_gamepad[j] && SeatOpenToGamepad(j) &&
         !SeatHeldForOtherPad(j, joystick_id) &&
         SeatGuidMatches(j, SDL_GameControllerGetJoystick(controller))) {
       found_idx = j;
@@ -6978,9 +7022,12 @@ static void OpenOneGamepad(int i) {
   printf("Found controller '%s' assigning to player %d\n", SDL_GameControllerName(controller), found_idx + 1);
   if (found_idx >= 0) {
     GamepadInfo *gi = &g_gamepad[found_idx];
+    SDL_Joystick *displaced = gi->joystick;
+    if (displaced) UnseatRawJoystick(gi);
     memset(gi, 0, sizeof(GamepadInfo));
     gi->index = found_idx;
     gi->joystick_id = joystick_id;
+    if (displaced) SeatRawJoystick(displaced);
   } else {
     SDL_GameControllerClose(controller);
   }
@@ -6995,22 +7042,7 @@ static void OpenOneJoystick(int i) {
   }
   SDL_JoystickID id = SDL_JoystickInstanceID(joystick);
   if (GetGamepadInfo(id) || SelftestPadExcludes(id)) { SDL_JoystickClose(joystick); return; }
-  int slot = -1;
-  for (int j = 0; j < HostConfiguredSeats(); ++j) {
-    if (g_config.enable_gamepad[j] && g_gamepad[j].joystick_id == -1 &&
-        !SeatHeldForOtherPad(j, (uint32)id) && SeatGuidMatches(j, joystick)) {
-      slot = j; break;
-    }
-  }
-  if (slot < 0) { SDL_JoystickClose(joystick); return; }
-  GamepadInfo *gi = &g_gamepad[slot];
-  memset(gi, 0, sizeof(*gi));
-  gi->joystick = joystick;
-  gi->raw_joystick = true;
-  gi->index = slot;
-  gi->joystick_id = id;
-  printf("Found unmapped raw joystick '%s' assigning to player %d\n",
-         SDL_JoystickName(joystick), slot + 1);
+  SeatRawJoystick(joystick);
 }
 
 static int RemapSdlButton(int button) {
