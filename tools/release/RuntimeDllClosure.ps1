@@ -220,6 +220,15 @@ function Get-StagedPeFile {
 # Closure staging
 # ---------------------------------------------------------------------------
 
+function Get-FileSha256([string]$Path) {
+  # Not Get-FileHash: Windows PowerShell started from PowerShell 7 inherits its
+  # module path and does not find that command.
+  $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+  finally { $stream.Dispose(); $sha.Dispose() }
+}
+
 function Publish-RuntimeDll {
   <#
     .SYNOPSIS
@@ -242,7 +251,7 @@ function Publish-RuntimeDll {
   $private = "$Destination.$PID.tmp"
   try {
     Copy-Item -LiteralPath $Source -Destination $private -Force
-    $want = (Get-FileHash -LiteralPath $private -Algorithm SHA256).Hash
+    $want = Get-FileSha256 $private
     for ($attempt = 1; ; $attempt++) {
       try {
         [IO.File]::Move($private, $Destination)
@@ -250,8 +259,8 @@ function Publish-RuntimeDll {
       } catch [IO.IOException] {
         # Published by another stager (or, by a plain copy, still being
         # written: unreadable or not yet identical for a moment).
-        $have = Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction SilentlyContinue
-        if ($have -and $have.Hash -eq $want) { return }
+        $have = try { Get-FileSha256 $Destination } catch { $null }
+        if ($have -eq $want) { return }
         if ($attempt -ge 50) {
           throw "Cannot stage $Destination from ${Source}: $($_.Exception.Message)"
         }

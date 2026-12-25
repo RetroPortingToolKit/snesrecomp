@@ -9,6 +9,15 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
+PAD_STATE = r'''
+typedef struct {
+  SDL_Joystick *joystick; bool raw_joystick, used; int index,joystick_id;
+  uint32_t modifiers; uint16_t last_cmd[kGamepadBtn_Count];
+} GamepadInfo;
+static int lifted;
+static void HandleGamepadInput(GamepadInfo *gi, int button, bool pressed) { lifted += !pressed; }
+'''
+
 
 def _function(source, name):
     match = re.search(r'(?m)^static (?:void|bool) ' + name + r'\([^;]*?\)\s*\{', source)
@@ -32,7 +41,8 @@ typedef uint32_t uint32;
 typedef int SDL_JoystickID;
 typedef struct { int id; } SDL_Joystick;
 typedef SDL_Joystick SDL_GameController;
-typedef struct { SDL_Joystick *joystick; bool raw_joystick; int index,joystick_id; } GamepadInfo;
+enum { kGamepadBtn_Count = 17 };
+''' + PAD_STATE + r'''
 #define kSnesHostPadSeats 2
 #define SNESRECOMP_SDL3 1
 typedef struct {
@@ -43,9 +53,9 @@ typedef struct {
 } Config;
 static Config g_config;
 static GamepadInfo g_gamepad[2];
-static uint32 g_seat_instance[2];
+static uint32 g_seat_instance[2], g_raw_in_use[2];
 static SDL_Joystick *g_selftest_pad;
-static SDL_Joystick devices[] = {{1},{2},{3}};
+static SDL_Joystick devices[] = {{1},{2},{3},{4}};
 static int connected[] = {2,3}, nconnected = 2, raw_closed;
 static int HostConfiguredSeats(void) { return 2; }
 static bool SelftestPadExcludes(int id) { return false; }
@@ -81,16 +91,25 @@ static SDL_JoystickID *SDL_GetGamepads(int *n) {
 static void OpenOneJoystick(int i);
 '''
 
+# Seating functions of host_main.c, in the order they are defined there.
+SEATING = ('SeatHeldForOtherPad', 'SeatGuidMatches', 'UnseatRawJoystick', 'SeatRawJoystick',
+           'SeatOpenToGamepad', 'OpenOneGamepad', 'OpenOneJoystick')
+
 
 def test_mapped_raw_and_disconnected_reservations(tmp_path):
     cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
     if not cc:
         pytest.skip('C compiler required')
     source = (ROOT / 'runner/src/desktop/host_main.c').read_text(encoding='utf-8')
-    functions = '\n'.join(_function(source, name) for name in (
-        'SeatHeldForOtherPad', 'SeatGuidMatches', 'OpenOneGamepad', 'OpenOneJoystick'))
+    functions = '\n'.join(_function(source, name) for name in SEATING)
     cfile = tmp_path / 'seats.c'
     cfile.write_text(STUBS + functions + r'''
+#define CHECK(a, b) do { \
+  if (g_gamepad[0].joystick_id!=(a) || g_gamepad[1].joystick_id!=(b)) { \
+    printf("line %d: seats %d,%d, expected %d,%d\n", __LINE__, \
+           g_gamepad[0].joystick_id, g_gamepad[1].joystick_id, (a), (b)); \
+    return 1; \
+  } } while (0)
 static void reset(void) {
   memset(&g_config,0,sizeof(g_config));
   memset(g_gamepad,0,sizeof(g_gamepad));
@@ -111,6 +130,33 @@ int main(void) {
   reset(); connected[0]=3; nconnected=1;
   OpenOneGamepad(1); OpenOneGamepad(3);
   assert(g_gamepad[0].joystick_id==1 && g_gamepad[1].joystick_id==3);
+  /* Nothing picked: an unmapped joystick listed first (a wireless receiver on
+   * Linux) must not leave the real gamepad as player 2. */
+  reset(); g_seat_instance[0]=g_seat_instance[1]=0;
+  OpenOneGamepad(1); assert(g_gamepad[0].joystick_id==1);
+  g_gamepad[0].modifiers=1u<<2; g_gamepad[0].last_cmd[2]=9; lifted=0;
+  OpenOneGamepad(3); CHECK(3, 1);
+  assert(lifted==1 && !g_gamepad[1].modifiers); /* No button left held down. */
+  assert(g_gamepad[1].raw_joystick && g_gamepad[1].index==1 && !g_gamepad[0].raw_joystick);
+  /* With both seats taken by such devices the gamepad still gets one. */
+  reset(); g_seat_instance[0]=g_seat_instance[1]=0;
+  g_gamepad[1]=(GamepadInfo){.joystick=&devices[3],.raw_joystick=true,.index=1,.joystick_id=4};
+  OpenOneGamepad(1); OpenOneGamepad(3); CHECK(3, 4);
+  /* A second gamepad takes the next seat, not the first one's. */
+  OpenOneGamepad(2); CHECK(3, 2);
+  /* No other seat allowed: the unmapped joystick is let go. */
+  reset(); g_seat_instance[0]=0; g_config.enable_gamepad[1]=0; raw_closed=0;
+  OpenOneGamepad(1); OpenOneGamepad(3); CHECK(3, -1);
+  assert(raw_closed==1);
+  /* An unmapped pad someone is playing with keeps its player. */
+  reset(); g_seat_instance[0]=g_seat_instance[1]=0;
+  OpenOneGamepad(1); g_gamepad[0].used=true; OpenOneGamepad(3); CHECK(1, 3);
+  /* So does one the launcher picked, by device or by saved GUID. */
+  reset(); g_seat_instance[0]=2; g_seat_instance[1]=0;
+  OpenOneGamepad(1); OpenOneGamepad(3); CHECK(1, 3);
+  reset(); g_seat_instance[0]=g_seat_instance[1]=0;
+  strcpy(g_config.player_guid[0],"00000000000000000000000000000001");
+  OpenOneGamepad(1); OpenOneGamepad(3); CHECK(1, 3);
   return 0;
 }
 ''', encoding='utf-8')
@@ -271,8 +317,8 @@ int main(void) {
     assert run.returncode == 0, run.stdout + run.stderr
 
 
-def test_saved_guid_routes_real_config_to_virtual_gamepad(tmp_path):
-    """Exercise the actual INI parser and allocator, without a launcher window."""
+def _run_with_sdl3(tmp_path, name, code):
+    """Compile `code` with the real config.c, run it, and check it returned 0."""
     cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
     pkg = os.environ.get('PKG_CONFIG') or shutil.which('pkg-config')
     if not cc or not pkg:
@@ -284,15 +330,33 @@ def test_saved_guid_routes_real_config_to_virtual_gamepad(tmp_path):
     import shlex
     # This is a console-only input test, even if SDL's package defaults to GUI.
     sdl_flags = [flag for flag in shlex.split(flags.stdout) if flag != '-mwindows']
+    cfile = tmp_path / (name + '.c')
+    cfile.write_text(code, encoding='utf-8')
+    exe = tmp_path / (name + ('.exe' if os.name == 'nt' else ''))
+    build = subprocess.run([cc, '-std=c11', '-DSDL_MAIN_HANDLED', '-DSNESRECOMP_SDL3=1',
+                           '-I' + str(ROOT / 'runner/src'),
+                           '-I' + str(ROOT / 'runner/src/desktop'),
+                           '-I' + str(ROOT / 'external/shared-cores/recomp-input-core/include'),
+                           str(cfile), str(ROOT / 'runner/src/desktop/config.c'),
+                           str(ROOT / 'external/shared-cores/recomp-input-core/src/recomp_input.c'),
+                           str(ROOT / 'runner/src/util.c'), *sdl_flags, '-o', str(exe)],
+                           capture_output=True, text=True)
+    assert build.returncode == 0, build.stdout + build.stderr
+    run = subprocess.run([str(exe)], cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_saved_guid_routes_real_config_to_virtual_gamepad(tmp_path):
+    """Exercise the actual INI parser and allocator, without a launcher window."""
     source = (ROOT / 'runner/src/desktop/host_main.c').read_text(encoding='utf-8')
     prefix = r'''
 #include "config.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-typedef struct { SDL_Joystick *joystick; bool raw_joystick; int index,joystick_id; } GamepadInfo;
+''' + PAD_STATE + r'''
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
-static uint32 g_seat_instance[kSnesHostPadSeats];
+static uint32 g_seat_instance[kSnesHostPadSeats], g_raw_in_use[kSnesHostPadSeats];
 static SDL_Joystick *g_selftest_pad;
 void Die(const char *error) { fprintf(stderr,"%s\n",error); exit(2); }
 static int HostConfiguredSeats(void) { return 2; }
@@ -304,8 +368,7 @@ static GamepadInfo *GetGamepadInfo(uint32 id) {
 }
 static void OpenOneJoystick(int i);
 '''
-    functions = '\n'.join(_function(source, name) for name in
-                          ('SeatHeldForOtherPad', 'SeatGuidMatches', 'OpenOneGamepad', 'OpenOneJoystick'))
+    functions = '\n'.join(_function(source, name) for name in SEATING)
     main = r'''
 int main(void) {
   if(!SDL_Init(SDL_INIT_GAMEPAD))return 70;
@@ -337,17 +400,99 @@ int main(void) {
   return result;
 }
 '''
-    cfile = tmp_path / 'saved_guid.c'
-    cfile.write_text(prefix + functions + main, encoding='utf-8')
-    exe = tmp_path / ('saved_guid.exe' if os.name == 'nt' else 'saved_guid')
-    build = subprocess.run([cc, '-std=c11', '-DSDL_MAIN_HANDLED', '-DSNESRECOMP_SDL3=1',
-                           '-I' + str(ROOT / 'runner/src'),
-                           '-I' + str(ROOT / 'runner/src/desktop'),
-                           '-I' + str(ROOT / 'external/shared-cores/recomp-input-core/include'),
-                           str(cfile), str(ROOT / 'runner/src/desktop/config.c'),
-                           str(ROOT / 'external/shared-cores/recomp-input-core/src/recomp_input.c'),
-                           str(ROOT / 'runner/src/util.c'), *sdl_flags, '-o', str(exe)],
-                           capture_output=True, text=True)
-    assert build.returncode == 0, build.stdout + build.stderr
-    run = subprocess.run([str(exe)], cwd=tmp_path, capture_output=True, text=True)
-    assert run.returncode == 0, run.stdout + run.stderr
+    _run_with_sdl3(tmp_path, 'saved_guid', prefix + functions + main)
+
+
+def test_gamepad_plays_when_an_unmapped_joystick_is_listed_first(tmp_path):
+    """On Linux a wireless receiver can be a joystick SDL lists before the pad."""
+    source = (ROOT / 'runner/src/desktop/host_main.c').read_text(encoding='utf-8')
+    events = _function(source, 'HandleDeviceEvent')
+    events = '{' + events[events.index('  GamepadInfo *gi;'):]
+    struct = re.search(r'(?ms)^typedef struct GamepadInfo \{.*?^\} GamepadInfo;', source).group(0)
+    prefix = r'''
+#include "config.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+''' + struct + r'''
+static GamepadInfo g_gamepad[kSnesHostPadSeats];
+static uint32 g_seat_instance[kSnesHostPadSeats], g_raw_in_use[kSnesHostPadSeats], g_pad_buttons;
+static uint16 g_seat_pad[kSnesHostPadSeats], g_pad_tap;
+static SDL_Joystick *g_selftest_pad;
+static bool g_overlay_modal;
+static bool g_state_menu_pad_hotkey, g_state_menu_pad_armed, g_state_menu_pad_was_held;
+void Die(const char *error) { fprintf(stderr,"%s\n",error); exit(2); }
+static void HandleCommand(uint32 cmd, bool pressed) {}
+static int HostConfiguredSeats(void) { return 2; }
+static bool SelftestPadExcludes(uint32 id) { return false; }
+static GamepadInfo *GetGamepadInfo(uint32 id) {
+  for(int i=0;i<kSnesHostPadSeats;++i)
+    if((uint32)g_gamepad[i].joystick_id==id)return &g_gamepad[i];
+  return NULL;
+}
+static int RemapSdlButton(int button) { return button==SDL_GAMEPAD_BUTTON_SOUTH ? kGamepadBtn_A : -1; }
+static void HandleGamepadAxisInput(GamepadInfo *gi, int axis, Sint16 value) {}
+static void HandleGamepadInput(GamepadInfo *gi, int button, bool pressed);
+static void OpenOneJoystick(int i);
+'''
+    functions = '\n'.join(_function(source, name) for name in (
+        'SetPadButtonOrFallthrough', 'EndPadTap', 'HandleGamepadInput') + SEATING + ('OpenAllGamepads', 'ReassignGamepads'))
+    main = r'''
+static void Pump(void) {
+  SDL_UpdateJoysticks();
+  SDL_Event event;
+  while(SDL_PollEvent(&event))HandleDeviceEvent(&event);
+}
+/* The player whose bits change while `button` of `joystick` is down, or 0. */
+static int PlayerOf(SDL_Joystick *joystick, int button) {
+  SDL_SetJoystickVirtualButton(joystick,button,true); Pump();
+  const uint32 down=g_pad_buttons;
+  SDL_SetJoystickVirtualButton(joystick,button,false); Pump();
+  if(g_pad_buttons)return -1;
+  return down&0xfffu ? 1 : down>>12 ? 2 : 0;
+}
+int main(void) {
+  if(!SDL_Init(SDL_INIT_GAMEPAD))return 70;
+  SDL_VirtualJoystickDesc desc;
+  SDL_INIT_INTERFACE(&desc);
+  desc.vendor_id=0x1209;desc.nbuttons=4;desc.name="Receiver";desc.product_id=1;
+  SDL_JoystickID receiver=SDL_AttachVirtualJoystick(&desc);
+  desc.type=SDL_JOYSTICK_TYPE_GAMEPAD;desc.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;
+  desc.button_mask=(1u<<SDL_GAMEPAD_BUTTON_COUNT)-1;desc.name="Pad";desc.product_id=2;
+  SDL_JoystickID pad=SDL_AttachVirtualJoystick(&desc);
+  if(!receiver||!pad||SDL_IsGamepad(receiver)||!SDL_IsGamepad(pad))return 71;
+  FILE *f=fopen("empty.ini","wb");if(!f)return 72;
+  fclose(f);
+  ParseConfigFile("empty.ini");
+  for(int i=0;i<kSnesHostPadSeats;++i)g_gamepad[i].joystick_id=-1;
+  OpenAllGamepads();
+  SDL_Joystick *r=SDL_OpenJoystick(receiver),*p=SDL_OpenJoystick(pad);
+  Pump(); /* SDL also announces both devices as events. */
+  const int pad_player=PlayerOf(p,SDL_GAMEPAD_BUTTON_SOUTH);
+  if(pad_player!=1) {
+    fprintf(stderr,"The gamepad plays as player %d\n",pad_player);
+    return 73;
+  }
+  if(PlayerOf(r,0)!=2)return 74;
+  /* Unplugged and back: a pad in use is not moved by the other device. */
+  SDL_DetachVirtualJoystick(receiver);Pump();
+  if(g_gamepad[1].joystick_id!=-1||PlayerOf(p,SDL_GAMEPAD_BUTTON_SOUTH)!=1)return 75;
+  /* The unmapped one alone is player 1, and stays so once it is played with. */
+  SDL_DetachVirtualJoystick(pad);Pump();
+  desc.type=SDL_JOYSTICK_TYPE_UNKNOWN;desc.nbuttons=4;desc.button_mask=0;desc.name="Old pad";
+  SDL_JoystickID old=SDL_AttachVirtualJoystick(&desc);
+  SDL_Joystick *o=SDL_OpenJoystick(old);Pump();
+  if(PlayerOf(o,0)!=1)return 76;
+  desc.type=SDL_JOYSTICK_TYPE_GAMEPAD;desc.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;
+  desc.button_mask=(1u<<SDL_GAMEPAD_BUTTON_COUNT)-1;desc.name="Pad";
+  pad=SDL_AttachVirtualJoystick(&desc);p=SDL_OpenJoystick(pad);Pump();
+  if(PlayerOf(o,0)!=1||PlayerOf(p,SDL_GAMEPAD_BUTTON_SOUTH)!=2)return 77;
+  /* A settings change in the running game seats every device again. */
+  ReassignGamepads();Pump();
+  if(PlayerOf(o,0)!=1||PlayerOf(p,SDL_GAMEPAD_BUTTON_SOUTH)!=2)return 78;
+  SDL_Quit();
+  return 0;
+}
+'''
+    _run_with_sdl3(tmp_path, 'listed_first', prefix + functions +
+                   '\nstatic bool HandleDeviceEvent(const SDL_Event *event) ' + events + main)

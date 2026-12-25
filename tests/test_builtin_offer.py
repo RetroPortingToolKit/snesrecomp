@@ -132,8 +132,8 @@ def test_unlisted_builtins_are_absent(build, tmp_path):
     got, log = output(build['declares'], tmp_path)
     assert [l for l in got if l.startswith('package test')] == ['package test.partly', 'package test.sharing',
                                                                'package test.versions', 'package test.versions']
-    # Every id left out is said, once.
-    assert [l for l in log if 'does not offer' in l] == [
+    # Every id left out is said, once. Packages load in the folder's own order.
+    assert sorted(l for l in log if 'does not offer' in l) == [
         'mods: test.partly 1.0.0: this game does not offer gone, rival, setting, kept.gone, kept.mode=b',
         'mods: test.versions 1.0.0: this game does not offer old',
         'mods: test.versions 2.0.0: this game does not offer new',

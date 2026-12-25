@@ -4,6 +4,9 @@
  * Kept separate from launcher.c because config, saves, mods, and command-line
  * paths all need this policy even when a game supplies its own ROM launcher.
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE   /* readlink under -std=c11 */
+#endif
 #include "host_paths.h"
 
 #include <stdio.h>

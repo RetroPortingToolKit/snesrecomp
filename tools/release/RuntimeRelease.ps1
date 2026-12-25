@@ -49,7 +49,7 @@ function New-RuntimeReleaseArchive {
       $sha = [Security.Cryptography.SHA256]::Create()
       try {
         $actual = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
-        $expected = (Get-FileHash -LiteralPath $entries[$entry.FullName].FullName -Algorithm SHA256).Hash
+        $expected = Get-FileSha256 $entries[$entry.FullName].FullName
         if ($actual -ne $expected) { throw "ZIP content mismatch: $($entry.FullName)" }
       } finally { $stream.Dispose(); $sha.Dispose() }
     }
