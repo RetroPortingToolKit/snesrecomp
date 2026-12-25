@@ -21,5 +21,13 @@ payload and notices, then call `Copy-RuntimeDllClosure`,
 normalizes paths and verifies every extracted entry's size and SHA-256 against
 the stage. Python packagers use `runtime_dependencies.bundle_windows_runtime`
 to invoke the same pure .NET PE reader with explicit search directories.
+
+`helper_notices.py` attributes every native module in a frozen content helper to
+a reviewed entry in `licenses/content-helpers/SOURCES.json`. To move the pinned
+Linux Python, change its `pythons` entry, take every module hash from the new
+`install_only_stripped` archive, and take each library's version from that
+release's `downloads.json` and its licence text from that library's own archive.
+Leave `_dbm` out: it contains Berkeley DB, whose licence asks for source.
+
 The cross-platform `tools/ci/bundle_runtime_libs.sh` remains the shared path
 for portable native archives, including macOS and Linux.

@@ -5173,6 +5173,15 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
         }
         /* UNAVAILABLE (assets or GL missing) -> console resolver below */
       }
+#ifdef RECOMP_LAUNCHER_HAS_SKIP_WINDOW
+      else {
+        /* Camera zoom controls work without the launcher window too. */
+        RecompLauncherCSettings ls;
+        RecompLauncherCGameInfo gi;
+        LauncherSeed(&ls, &gi, config_file, 0);
+        recomp_launcher_skip_window(&ls, &gi);
+      }
+#endif
     }
 #else
     (void)force_launcher; (void)no_launcher;
@@ -5319,6 +5328,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 
   // set up SDL
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_CONTROLLER_DB)
+  recomp_launcher_use_controller_db();
+#endif
   SDL_SetMainReady();
   if (capture_mode) {
     RendererApply(RendererChoice());

@@ -3,7 +3,8 @@
 Run with the Python environment that froze the helper (build-python.json):
 native modules are attributed by complete hash to that environment's core
 Python installation or to a RECORD-verified distribution, never by name
-alone. Every native module, and the PyInstaller bootloader itself, must be a
+alone. The pinned Linux Python is attributed by the reviewed hashes of its
+own archive. Every native module, and the PyInstaller bootloader itself, must be a
 reviewed entry in licenses/content-helpers/SOURCES.json, carry the binary
 evidence recorded there, and have every listed component's notice. A known
 library family found in a module that lists no component of that family, an
@@ -20,6 +21,7 @@ import io
 import json
 from pathlib import Path
 import platform
+import posixpath
 import re
 import shutil
 import struct
@@ -32,7 +34,7 @@ CATALOG_ROOT = Path(__file__).with_name('licenses') / 'content-helpers'
 COOKIE_MAGIC = b'MEI\014\013\012\013\016'
 COOKIE = struct.Struct('!8sIIII64s')
 TOC_ENTRY = struct.Struct('!IIIIBc')
-NATIVE_SUFFIXES = ('.pyd', '.dll', '.so', '.dylib', '.exe')
+NATIVE_NAME = re.compile(r'\.(?:pyd|dll|dylib|exe|so(?:\.\d+)*)$', re.I)
 NATIVE_MAGIC = (b'MZ', b'\x7fELF', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
 BOOTLOADER = '<bootloader>'
 
@@ -51,7 +53,7 @@ def frozen_members(data):
     start = end - length
     if start < 0 or toc_offset + toc_length > length:
         raise ValueError('Corrupt PyInstaller archive cookie')
-    toc, members, position = data[start + toc_offset:start + toc_offset + toc_length], [], 0
+    toc, members, links, position = data[start + toc_offset:start + toc_offset + toc_length], [], [], 0
     while position < len(toc):
         entry_length, offset, stored, size, compressed, typecode = TOC_ENTRY.unpack_from(toc, position)
         if entry_length < TOC_ENTRY.size or position + entry_length > len(toc):
@@ -67,7 +69,14 @@ def frozen_members(data):
             payload = zlib.decompress(payload)
         if len(payload) != size:
             raise ValueError(f'PyInstaller entry has the wrong size: {name}')
-        members.append((name.replace('\\', '/'), payload))
+        name = name.replace('\\', '/')
+        (links if typecode == b'n' else members).append((name, payload))
+    names = {name for name, _ in members}
+    for name, payload in links:
+        # A link carries no code of its own: it must lead to a member checked here.
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(name), payload.rstrip(b'\0').decode('utf-8')))
+        if target not in names:
+            raise ValueError(f'PyInstaller link does not lead to a file of its archive: {name} -> {target}')
     return data[:start], members
 
 
@@ -76,22 +85,43 @@ def native_modules(data):
     bootloader, members = frozen_members(data)
     result = [(BOOTLOADER, bootloader)]
     for name, payload in members:
-        if name.lower().endswith(NATIVE_SUFFIXES) or payload.startswith(NATIVE_MAGIC):
+        if NATIVE_NAME.search(name) or payload.startswith(NATIVE_MAGIC):
             result.append((name, payload))
         elif payload.startswith(b'PK\x03\x04'):
             with zipfile.ZipFile(io.BytesIO(payload)) as archive:
                 for member in archive.namelist():
                     inner = archive.read(member)
-                    if member.lower().endswith(NATIVE_SUFFIXES) or inner.startswith(NATIVE_MAGIC):
+                    if NATIVE_NAME.search(member) or inner.startswith(NATIVE_MAGIC):
                         result.append((name + '!' + member, inner))
     return result
 
 
+def pinned_python_owners(core, catalog):
+    """Files of a downloaded interpreter that are the reviewed bytes of its pin."""
+    pins = {}
+    for python in catalog.get('pythons', {}).values():
+        if 'url' in python:
+            for entry in catalog['owners'][python['owner']].values():
+                pins[entry['sha256']] = python['owner']
+    owners = {}
+    for path in [*core.glob('lib/libpython3*.so*'), *core.glob('lib/python3*/lib-dynload/*.so')]:
+        if path.is_file() and not path.is_symlink():
+            digest = sha256(path.read_bytes())
+            if digest in pins:
+                owners[digest] = pins[digest]
+    return owners
+
+
+def bootloader_owner():
+    owner = 'pyinstaller-' + importlib.metadata.version('PyInstaller') + '-bootloader'
+    return owner if sys.platform == 'win32' else f'{owner}-{sysconfig.get_platform()}'
+
+
 def environment_owners():
     """Complete native-file hashes of the freezing environment, by owner."""
-    owners = {}
     core = Path(sys.base_prefix)
-    if any((core / name).is_file() for name in ('LICENSE', 'LICENSE.txt')):
+    owners = pinned_python_owners(core, json.loads((CATALOG_ROOT / 'SOURCES.json').read_text(encoding='utf-8')))
+    if sys.platform == 'win32' and any((core / name).is_file() for name in ('LICENSE', 'LICENSE.txt')):
         owner = f'cpython-{platform.python_version()}-{sysconfig.get_platform()}'
         candidates = [*core.glob('*.dll'), *core.glob('DLLs/*.pyd'), *core.glob('DLLs/*.dll')]
         for path in candidates:
@@ -104,7 +134,7 @@ def environment_owners():
             continue
         owner = f'{distribution.metadata["Name"].lower()}-{distribution.version}'
         for entry in files:
-            if Path(entry).suffix.lower() not in NATIVE_SUFFIXES or not entry.hash:
+            if not NATIVE_NAME.search(str(entry)) or not entry.hash:
                 continue
             if entry.hash.mode not in ('sha256', 'sha384', 'sha512'):
                 continue
@@ -151,10 +181,13 @@ def plan(data, notices_dir, owners, bootloader_owner, catalog=None, catalog_root
         if entry is None:
             problems.append(f'{name}: not a reviewed module of {owner}')
             continue
+        if entry.get('sha256', digest) != digest:
+            problems.append(f'{name}: differs from the reviewed file (sha256 {digest})')
         for pattern in entry['evidence']:
             if not _matches(pattern, payload):
                 problems.append(f'{name}: evidence {pattern!r} missing (unreviewed version?)')
-        listed = set()
+        # Only exact reviewed bytes may name a library family without containing it.
+        listed = set(entry.get('names_only', ()) if entry.get('sha256') else ())
         for component in entry['components']:
             listed.update(catalog['components'][component].get('families', ()))
         for family, patterns in catalog['families'].items():
@@ -210,14 +243,13 @@ def main():
     parser.add_argument('--notices', type=Path, required=True)
     parser.add_argument('--compression-dir', type=Path)
     args = parser.parse_args()
-    owner = 'pyinstaller-' + importlib.metadata.version('PyInstaller') + '-bootloader'
     owners = environment_owners()
     if args.compression_dir:
         # Attribute only the exact library built alongside the worker.
         leaf = {'win32': 'recomp_compression_core.dll', 'darwin': 'librecomp_compression_core.dylib'}.get(
             sys.platform, 'librecomp_compression_core.so')
         owners[sha256((args.compression_dir / leaf).read_bytes())] = 'recomp-compression-core'
-    rows = stage(args.helper, args.notices, owners, owner)
+    rows = stage(args.helper, args.notices, owners, bootloader_owner())
     print(f'{args.helper.name}: {len(rows)} native modules attributed')
 
 

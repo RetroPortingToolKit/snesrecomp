@@ -193,7 +193,10 @@ python snesrecomp/tools/package_game.py --title . --rom /path/to/original.sfc \
 
 On Linux the output is a `.tar.gz`, containing the executable, its non-system
 libraries and `Run.sh`. Native graphics/audio drivers and the C runtime stay
-on the player's system. Windows packages the verified PE dependency closure;
+on the player's system. SDL3 is the engine's pinned release, built from source into
+the executable even if the machine has another copy; the packager refuses one built
+without X11, Wayland, PulseAudio, PipeWire, ALSA, HIDAPI or udev, so install their
+development packages first. Windows packages the verified PE dependency closure;
 `--runtime-dir` can name an explicit MinGW runtime directory. No toolchain or
 emulator is packaged. New stages/archives use new paths; existing files are
 never removed by the packager.
@@ -294,6 +297,13 @@ source digest, binary hash and redistribution notices before staging it. Players
 need no Python installation. Extractors consume the original player-selected
 image at runtime; this declaration never admits arbitrary build-tree payloads.
 Only extractor sources and the helper declaration trigger rebuilding the helper.
+A frozen helper contains its Python, so a package accepts only the interpreter
+reviewed for the platform (`pythons` in
+`tools/release/licenses/content-helpers/SOURCES.json`), and the packager checks
+this before it builds. On Windows it uses an installed copy of that exact version
+whichever Python started it; `SNESRECOMP_HELPER_PYTHON` can name its `python.exe`.
+On Linux it downloads the pinned build into the cache. Linux helpers load
+`libz.so.1`, `libgcc_s.so.1` and `libstdc++.so.6` from the player's system.
 
 A title with native foreign character controllers declares `foreign_controllers: true`
 to use the engine's registry, trace and serialization in `foreign_controller.h`.

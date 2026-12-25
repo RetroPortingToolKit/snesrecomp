@@ -17,4 +17,8 @@ function(snesrecomp_target_mmx_state_tests target game_main)
         endif()
     endforeach()
     target_compile_definitions(mmx_state_tests PRIVATE MMX_GAME_MAIN="${game_main}")
+    # The game target gets its build identity after this copy of its sources.
+    set(_identity "${CMAKE_CURRENT_BINARY_DIR}/${target}-netplay-identity.c")
+    cmake_language(EVAL CODE
+        "cmake_language(DEFER CALL target_sources mmx_state_tests PRIVATE [[${_identity}]])")
 endfunction()
