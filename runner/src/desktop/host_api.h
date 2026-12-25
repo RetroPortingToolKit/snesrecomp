@@ -36,7 +36,7 @@ bool snesrecomp_host_frame_is_live(void);
 /* The shared presentation clock's interpolation fraction, for custom surfaces. */
 double snesrecomp_host_present_alpha(void);
 
-/* Whether a local gamepad seat (0 or 1) holds its L2 (right == 0) or R2
+/* Whether a local gamepad seat (0 to 7) holds its L2 (right == 0) or R2
  * (right != 0) trigger past the digital threshold. The SNES pad has no such
  * buttons, so a game can use them for its own host-side features (e.g. a
  * hold-to-run) without stealing a button the game reads. Live host state:
