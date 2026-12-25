@@ -21,12 +21,14 @@ unsigned char g_snesrecomp_last_hdmaen;
 
 #include "../../runner/src/snes/ppu.c"
 
-enum { kChar = 2, kStalePalette = 7, kFilterPalette = 6, kWorld = 0x1000 };
-typedef enum { kBig, kBig2bpp, kOpt, kOptBig } Renderer;
-typedef enum { kProvider, kFilter, kFold } Source;
+enum { kChar = 2, kStalePalette = 7, kFilterPalette = 6, kWorld = 0x1000,
+       kAnchorLeft = 61, kAnchorRight = 195 };
+typedef enum { kBig, kBig2bpp, kOpt, kOptBig, kFast } Renderer;
+typedef enum { kProvider, kFilter, kFold, kAnchor } Source;
 static const char *const kRenderers[] = {"16x16 4bpp", "16x16 2bpp", "OPT 8x8",
-                                         "OPT 16x16"};
-static const char *const kSources[] = {"provider", "filter", "fold"};
+                                         "OPT 16x16", "8x8 4bpp"};
+static const char *const kSources[] = {"provider", "filter", "fold",
+                                       "provider, anchored"};
 
 static uint16_t entry(unsigned palette) {
   return (uint16_t)(palette << 10 | kChar);
@@ -96,33 +98,48 @@ static unsigned check(Ppu *p, Renderer renderer, Source source, int delta) {
       WsShadowSetWorld(0, kWorld + (uint32_t)(source == kFilter ? 5 : scroll),
                        kWorld);
       WsShadowSetScroll(0, (uint32_t)scroll, 0);
-      if (source == kProvider)
+      if (source != kFilter)
         WsShadowSetWorldProvider(0, provider, p, false);
       WsShadowFrame(p);
       if (source == kFilter) WsShadowUseFilteredVram(0, p, filter, p);
     }
+    if (source == kAnchor)
+      PpuSetWidescreenLayerAnchorBand(p, (uint8_t)layer, 0, 224, kAnchorLeft,
+                                      kAnchorRight);
     p->hScroll[layer] = (uint16_t)line;
     memset(&result, 0, sizeof(result));
     if (opt) {
       memset(&p->bgBuffers[0], 0, sizeof(p->bgBuffers[0]));
       PpuDrawBackground_4bpp_opt(p, 1, 0, layer, 0xc000, 0x8000);
       result = p->bgBuffers[0];
-    } else {
+    } else if (big) {
       PpuDrawBackgroundBig(p, &result, 1, 0, layer, bpp, 0xc000, 0x8000, false);
+    } else {
+      PpuDrawBackground_4bpp(p, &result, 1, 0, layer, 0xc000, 0x8000);
     }
     ++cases;
     for (int x = -left; x < 256 + right; ++x) {
-      const int phase = (line + x) & (size - 1), start = x - phase;
+      int column = x;
+      bool gap = false;
+      if (source == kAnchor && left + right) {
+        /* The outer chunks move to the frame edges and show their native
+         * columns there; nothing is drawn in the gaps they leave. */
+        if (x < kAnchorLeft - left) column = x + left;
+        else if (x >= kAnchorRight + right) column = x - right;
+        else gap = x < kAnchorLeft || x >= kAnchorRight;
+      }
+      const int phase = (line + column) & (size - 1), start = column - phase;
       bool margin = start + size <= 0 || start >= 256;
       /* The OPT renderer gives the margin part of a tile that crosses the
        * right edge the world's entry; the native part stays real. */
-      if (opt && x >= 256) margin = true;
+      if (opt && column >= 256) margin = true;
       unsigned palette = kStalePalette;
-      if (margin && source == kProvider)
+      if (margin && source != kFilter && source != kFold)
         palette = world_palette((kWorld + line + start) / size);
       else if (margin && source == kFilter)
         palette = kFilterPalette;
-      const unsigned want = (palette << bpp) + colour(phase, bpp);
+      const unsigned want =
+          gap ? 0 : (palette << bpp) + colour(phase, bpp);
       const unsigned got = result.data[kPpuLineBorder + x] & 0xff;
       if (got != want) {
         if (failures < 3)
@@ -143,7 +160,7 @@ int main(void) {
   Ppu *p = ppu_init();
   if (!p) return 2;
   unsigned failures = 0;
-  for (int renderer = kBig; renderer <= kOptBig; ++renderer)
+  for (int renderer = kBig; renderer <= kFast; ++renderer)
     for (int delta = 0; delta <= 21; delta += 7)
       failures += check(p, (Renderer)renderer, kProvider, delta);
   for (int source = kFilter; source <= kFold; ++source) {
@@ -151,6 +168,9 @@ int main(void) {
     failures += check(p, kBig2bpp, (Source)source, 0);
     failures += check(p, kOptBig, (Source)source, 0);
   }
+  failures += check(p, kFast, kAnchor, 0);
+  failures += check(p, kOpt, kAnchor, 0);
+  failures += check(p, kOptBig, kAnchor, 0);
   ppu_free(p);
   if (failures) {
     fprintf(stderr, "ppu_ws_tile_column_test: FAIL\n");

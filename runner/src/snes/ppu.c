@@ -1515,7 +1515,9 @@ static void PpuDrawBackground_4bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf,
       continue;  // layer is disabled for this window part
     uint x = win.edges[windex] + ppu->hScroll[layer] + ws_bias[windex];
     uint w = win.edges[windex + 1] - win.edges[windex];
-    int ws_sx = win.edges[windex];
+    // First column of the source tile at tp, not of the span: a span can start
+    // inside a tile, or be anchored to other columns than it is drawn at.
+    int ws_sx = win.edges[windex] + ws_bias[windex] - (int)(x & 7);
     PpuZbufType *dstz = dstbuf->data + win.edges[windex] + kPpuLineBorder;
     const uint16 *tp = tps[x >> 8 & 1] + ((x >> 3) & 0x1f);
     const uint16 *tp_last = tps[x >> 8 & 1] + 31;
@@ -1526,7 +1528,7 @@ static void PpuDrawBackground_4bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf,
       int curw = IntMin(8 - (x & 7), w);
       w -= curw;
       uint32 tile = WS_TILE(*tp, ws_sx);
-      ws_sx += curw;
+      ws_sx += 8;
       NEXT_TP();
       int ta = (tile & 0x8000) ? tileadr1 : tileadr0;
       PpuZbufType z = (tile & 0x2000) ? zhi : zlo;
