@@ -147,3 +147,44 @@ int main(void) {
     registry = re.search(r'static const KeyNameId kKeyNameId\[\] = \{([\s\S]*?)\n\};', source).group(1)
     for name in ('ToggleVSync', 'ToggleFrameBlend', 'ToggleRunAhead'):
         assert f'S({name})' in registry
+
+
+def test_run_ahead_hotkey_steps_through_every_setting_and_back_to_off(tmp_path):
+    source = (DESKTOP / 'host_main.c').read_text(encoding='utf-8')
+    limit = re.search(r'#define SNES_RUNAHEAD_MAX (\d+)',
+                      (ROOT / 'runner/src/snes_runahead.h').read_text(encoding='utf-8')).group()
+    functions = '\n'.join(_function(source, name) for name in (
+        'snesrecomp_get_run_ahead', 'snesrecomp_set_run_ahead'))
+    hotkey = re.search(r'    case kKeys_ToggleRunAhead:\n([\s\S]*?)      break;', source).group(1)
+    _run(tmp_path, r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+''' + limit + r'''
+static struct { int run_ahead; } g_config;
+static struct { int run_ahead_unsupported; } title, *g_game = &title;
+static bool g_config_dirty;
+static int running;
+static int snesrecomp_get_run_ahead(void);
+static void snes_runahead_set_frames(int frames) {
+  running = frames < 0 ? 0 : frames > SNES_RUNAHEAD_MAX ? SNES_RUNAHEAD_MAX : frames;
+}
+''' + functions.replace('int snesrecomp_get', 'static int snesrecomp_get') +
+         '\nstatic void hotkey(void) {\n' + hotkey + r'''
+}
+int main(void) {
+  int wrong = 0;
+  for (int press = 1; press <= 2 * (SNES_RUNAHEAD_MAX + 1); ++press) {
+    const int want = press % (SNES_RUNAHEAD_MAX + 1);
+    hotkey();
+    printf("press %d: running %d, saved %d, want %d\n", press, running, g_config.run_ahead, want);
+    wrong += running != want || g_config.run_ahead != want || !g_config_dirty;
+  }
+  /* A value above the limit, written by an older version. */
+  g_config.run_ahead = 9;
+  hotkey();
+  printf("from 9: running %d, saved %d, want 0\n", running, g_config.run_ahead);
+  wrong += running != 0 || g_config.run_ahead != 0;
+  return wrong != 0;
+}
+''')
