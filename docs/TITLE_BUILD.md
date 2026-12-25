@@ -232,6 +232,13 @@ source digest, binary hash and redistribution notices before staging it. Players
 need no Python installation. Extractors consume the original player-selected
 image at runtime; this declaration never admits arbitrary build-tree payloads.
 Only extractor sources and the helper declaration trigger rebuilding the helper.
+A frozen helper contains its Python, so a package accepts only the interpreter
+reviewed for the platform (`pythons` in
+`tools/release/licenses/content-helpers/SOURCES.json`), and the packager checks
+this before it builds. On Windows it uses an installed copy of that exact version
+whichever Python started it; `SNESRECOMP_HELPER_PYTHON` can name its `python.exe`.
+On Linux it downloads the pinned build into the cache. Linux helpers load
+`libz.so.1`, `libgcc_s.so.1` and `libstdc++.so.6` from the player's system.
 
 A title with native foreign character controllers declares `foreign_controllers: true`
 to use the engine's registry, trace and serialization in `foreign_controller.h`.

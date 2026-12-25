@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_game import build
 from release.runtime_dependencies import bundle_windows_runtime
 from content_helpers import built_helpers
+import helper_python
 
 
 FORBIDDEN = ("*.sfc", "*.smc", "*.rom", "*.bin", "*.iso", "*.chd", "*.cue",
@@ -518,12 +519,14 @@ def main():
         if json.loads(stamp.read_text())["profile"] != "release":
             raise ValueError("This is a quick build tree; choose a separate release build directory")
     metadata=json.loads(metadata_path.read_text(encoding="utf-8"))
+    base_python = helper_python.require(args.title, metadata, args.cache, args.build_dir, args.package_only)
     variant=args.content_variant or metadata.get('generated_content',{}).get('release_default')
     if not args.package_only:
         metadata = build(args.title, args.rom, args.build_dir, args.cache,
                          profile="release", purpose="developer" if args.purpose == "review" else "player",
                          engine_path="hle", jobs=args.jobs, cmake=args.cmake,
                          metadata_file=args.metadata, content_inputs=args.content_input, content_variant=variant,
+                         base_python=base_python,
                          definitions=("-DSNESRECOMP_GAMEPLAY_CONTROL=OFF",
                                       "-DSNESRECOMP_PRIVATE_REVIEW=" + ("ON" if args.private_review_controls else "OFF")))
     from generated_content import prepare

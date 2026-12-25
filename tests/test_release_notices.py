@@ -209,12 +209,12 @@ def test_committed_static_and_helper_texts_match_their_provenance():
 def carchive(bootloader, entries):
     """A PyInstaller CArchive executable image (format of PyInstaller 6)."""
     body, toc = bytearray(), bytearray()
-    for name, data in entries:
+    for name, data, *kind in entries:
         packed = zlib.compress(data)
         raw = name.encode() + b'\0'
         raw += b'\0' * (-(struct.calcsize('!IIIIBc') + len(raw)) % 16)
         toc += struct.pack('!IIIIBc', struct.calcsize('!IIIIBc') + len(raw), len(body), len(packed), len(data),
-                           1, b'b') + raw
+                           1, kind[0] if kind else b'b') + raw
         body += packed
     toc_offset = len(body)
     archive = body + toc
@@ -320,6 +320,82 @@ def test_helper_native_inside_a_zip_member_is_checked(tmp_path):
         archive.writestr('hidden/_native.pyd', b'MZ hidden')
     with pytest.raises(ValueError, match='base_library.zip!hidden/_native.pyd: native module of no verified owner'):
         run_helper(*helper_fixture(tmp_path, extra=[('base_library.zip', payload.getvalue())]))
+
+
+def test_helper_module_with_a_pinned_hash_admits_only_those_bytes(tmp_path):
+    helper, notices, owners, root = helper_fixture(tmp_path)
+    catalog = json.loads((root / 'SOURCES.json').read_text(encoding='utf-8'))
+    entry = catalog['owners']['core-1']['core1.dll']
+    entry['sha256'] = hashlib.sha256(b'MZ core module').hexdigest()
+    (root / 'SOURCES.json').write_text(json.dumps(catalog), encoding='utf-8')
+    assert len(run_helper(helper, notices, owners, root)) == 4
+    entry['sha256'] = hashlib.sha256(b'MZ other build').hexdigest()
+    (root / 'SOURCES.json').write_text(json.dumps(catalog), encoding='utf-8')
+    with pytest.raises(ValueError, match='core1.dll: differs from the reviewed file'):
+        run_helper(helper, notices, owners, root)
+
+
+def test_only_a_pinned_module_may_name_a_family_without_its_notice(tmp_path):
+    payload = b'MZ core inflate 1.3 not supported'
+    helper, notices, owners, root = helper_fixture(tmp_path, extra=[('core2.dll', payload)])
+    owners[hashlib.sha256(payload).hexdigest()] = 'core-1'
+    catalog = json.loads((root / 'SOURCES.json').read_text(encoding='utf-8'))
+    entry = catalog['owners']['core-1']['core2.dll'] = {
+        'components': ['core'], 'evidence': [], 'names_only': {'zlib': 'an error message'}}
+    (root / 'SOURCES.json').write_text(json.dumps(catalog), encoding='utf-8')
+    with pytest.raises(ValueError, match='core2.dll: contains zlib code that maps to no notice'):
+        run_helper(helper, notices, owners, root)
+    entry['sha256'] = hashlib.sha256(payload).hexdigest()
+    (root / 'SOURCES.json').write_text(json.dumps(catalog), encoding='utf-8')
+    assert run_helper(helper, notices, owners, root)[-1][0] == 'core2.dll'
+
+
+def test_helper_links_must_lead_to_a_checked_member(tmp_path):
+    rows = run_helper(*helper_fixture(tmp_path, extra=[('libs/alias.so.1', b'../core1.dll\0', b'n')]))
+    assert len(rows) == 4 and not any('alias' in row[0] for row in rows)
+
+
+@pytest.mark.parametrize('target', [b'/usr/lib/libz.so.1\0', b'../libz.so.1\0', b'absent.so\0', b'alias.so\0'])
+def test_helper_links_that_leave_the_archive_refuse(tmp_path, target):
+    with pytest.raises(ValueError, match='link does not lead to a file of its archive: alias.so'):
+        run_helper(*helper_fixture(tmp_path, extra=[('alias.so', target, b'n')]))
+
+
+def test_versioned_shared_libraries_are_native_modules():
+    for name in ('libXau-154567c4.so.6.0.0', 'libpython3.12.so.1.0', '_bz2.cpython-312-x86_64-linux-gnu.so', 'A.DLL'):
+        assert helper_notices.NATIVE_NAME.search(name), name
+    for name in ('struct.pyc', 'notes.so.txt', 'base_library.zip', 'also'):
+        assert not helper_notices.NATIVE_NAME.search(name), name
+
+
+def test_downloaded_python_is_owned_only_by_its_reviewed_bytes(tmp_path):
+    modules = tmp_path / 'lib/python3.12/lib-dynload'
+    modules.mkdir(parents=True)
+    (tmp_path / 'lib/libpython3.12.so.1.0').write_bytes(b'\x7fELF core')
+    (modules / '_json.so').write_bytes(b'\x7fELF json')
+    (modules / '_dbm.so').write_bytes(b'\x7fELF dbm')
+    digest = lambda data: hashlib.sha256(data).hexdigest()
+    catalog = {'pythons': {'linux-x86_64': {'url': 'u', 'owner': 'py'}, 'win-amd64': {'owner': 'installed'}},
+               'owners': {'installed': {'x.dll': {}}, 'py': {
+                   'libpython3.12.so.1.0': {'sha256': digest(b'\x7fELF core')},
+                   'python3.12/lib-dynload/_json.so': {'sha256': digest(b'\x7fELF another build')}}}}
+    assert helper_notices.pinned_python_owners(tmp_path, catalog) == {digest(b'\x7fELF core'): 'py'}
+
+
+def test_committed_python_pins_are_exact():
+    root = ROOT / 'tools/release/licenses/content-helpers'
+    catalog = json.loads((root / 'SOURCES.json').read_text(encoding='utf-8'))
+    for python in catalog['pythons'].values():
+        modules = catalog['owners'][python['owner']]
+        assert python['version'] in python['owner']
+        if 'url' in python:
+            assert len(python['sha256']) == 64 and python['version'] in python['url']
+            assert all(len(entry['sha256']) == 64 for entry in modules.values())
+            # Berkeley DB's licence is not one the helpers may carry.
+            assert not any('_dbm' in name for name in modules)
+    for modules in catalog['owners'].values():
+        for name, entry in modules.items():
+            assert 'names_only' not in entry or entry.get('sha256'), name
 
 
 def test_package_runs_helper_notices_in_the_freezing_environment(tmp_path, monkeypatch):

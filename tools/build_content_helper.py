@@ -12,6 +12,37 @@ import sysconfig
 from content_helpers import COMPRESSION_CORE, declarations, source_digest, helper_data
 
 
+# The PyInstaller bootloader and the manylinux wheels load these from the
+# player's system. A copy from the build machine would have no pinned source
+# and would raise the oldest usable glibc to the build machine's.
+LINUX_SYSTEM_LIBRARIES = ('libz.so.1', 'libgcc_s.so.1', 'libstdc++.so.6')
+
+
+def without_system_libraries(spec):
+    """A generated PyInstaller spec that leaves the system libraries out."""
+    if spec.count('\npyz = PYZ(') != 1:
+        raise RuntimeError('Unexpected PyInstaller specification')
+    return spec.replace('\npyz = PYZ(', f'\na.binaries = [entry for entry in a.binaries '
+                        f'if entry[0] not in {LINUX_SYSTEM_LIBRARIES!r}]\npyz = PYZ(')
+
+
+def freeze_linux(item, work, build, title, analysis, entry):
+    """Freeze through a specification: only that can leave a library out."""
+    if item.get('compression'):
+        binding = work / 'compression/python'
+        subprocess.run([sys.executable, str(COMPRESSION_CORE / 'tools/build_decoder.py'),
+                        '--target-dir', str(work / 'compression/cargo'), '--python-dir', str(binding)], check=True)
+        analysis = ['--paths', str(binding), '--hidden-import', 'recomp_compression',
+                    '--add-binary', str(binding / 'librecomp_compression_core.so') + os.pathsep + '.',
+                    '--add-data', str(binding / 'recomp-compression-LICENSE.txt') + os.pathsep + '.', *analysis]
+    subprocess.run([sys.executable, '-m', 'PyInstaller.utils.cliutils.makespec', '--noupx', *analysis, entry],
+                   cwd=title, check=True)
+    spec = work / (item['name'] + '.spec')
+    spec.write_text(without_system_libraries(spec.read_text(encoding='utf-8')), encoding='utf-8')
+    subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--distpath', str(build),
+                    '--workpath', str(work / 'build'), str(spec)], cwd=title, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--title', type=Path, required=True)
@@ -29,15 +60,17 @@ def main():
     if item.get('compression'):
         freezer = [str(COMPRESSION_CORE / 'tools/freeze_python.py'),
                    '--work-dir', str(work / 'compression'), '--', '--noupx']
-    command = [sys.executable, *freezer, '--noconfirm', '--clean',
-        '--onefile', '--paths', str(Path(__file__).parent), '--name', args.name, '--distpath', str(build),
-        '--workpath', str(work / 'build'), '--specpath', str(work)]
+    analysis = ['--onefile', '--paths', str(Path(__file__).parent), '--name', args.name, '--specpath', str(work)]
     for module in item.get('exclude', []):
-        command += ['--exclude-module', module]
+        analysis += ['--exclude-module', module]
     for source, destination in helper_data(title, item):
-        command += ['--add-data', str(source) + os.pathsep + destination.parent.as_posix()]
-    command.append(str(title / item['entry']))
-    subprocess.run(command, cwd=title, check=True)
+        analysis += ['--add-data', str(source) + os.pathsep + destination.parent.as_posix()]
+    entry = str(title / item['entry'])
+    if sys.platform.startswith('linux'):
+        freeze_linux(item, work, build, title, analysis, entry)
+    else:
+        subprocess.run([sys.executable, *freezer, '--noconfirm', '--clean', '--distpath', str(build),
+                        '--workpath', str(work / 'build'), *analysis, entry], cwd=title, check=True)
     notice_names = []
     if item.get('compression'):
         leaf = 'recomp-compression-LICENSE.txt'
