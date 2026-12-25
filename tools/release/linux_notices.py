@@ -1,4 +1,4 @@
-"""Attribute bundled ELF libraries to installed Debian-family packages."""
+"""Attribute bundled ELF libraries to installed Debian-family packages, and a source-built SDL3 to its release."""
 import hashlib
 import json
 from pathlib import Path
@@ -27,7 +27,44 @@ def package_owner(source):
             owner = owners.pop()
             if re.fullmatch(r'[a-z0-9][a-z0-9+.-]*(?::[a-z0-9][a-z0-9-]*)?', owner):
                 return owner
-    raise ValueError(f'No installed package owns bundled ELF library: {source.name}')
+    raise ValueError(f'No installed package owns bundled ELF library: {source.name} (from {source})')
+
+
+# A build machine without these development packages still compiles SDL3, but
+# players would lose the display server, sound or controllers.
+SDL_BACKENDS = {'SDL_VIDEO_DRIVER_X11': 'X11', 'SDL_VIDEO_DRIVER_WAYLAND': 'Wayland',
+                'SDL_AUDIO_DRIVER_PULSEAUDIO': 'PulseAudio', 'SDL_AUDIO_DRIVER_PIPEWIRE': 'PipeWire',
+                'SDL_AUDIO_DRIVER_ALSA': 'ALSA', 'SDL_JOYSTICK_HIDAPI': 'HIDAPI', 'HAVE_LIBUDEV_H': 'udev'}
+SDL_NOTICES = ('LICENSE.txt', 'src/hidapi/LICENSE.txt', 'src/hidapi/LICENSE-bsd.txt', 'src/video/yuv2rgb/LICENSE')
+
+
+def collect_source_sdl(stage, cache):
+    """Carry the notices of the pinned SDL3 linked into the game; cache is the build's CMake cache."""
+    if 'SDL3_SOURCE_DIR' not in cache:
+        return  # An installed SDL3 is a bundled library with a package owner.
+    if cache.get('SNESRECOMP_SDL3_SOURCE_DIR'):
+        raise ValueError('A package needs the SDL3 release verified by its hash, not SNESRECOMP_SDL3_SOURCE_DIR')
+    configs = list(Path(cache['SDL3_BINARY_DIR']).glob('include-config-*/build_config/SDL_build_config.h'))
+    if len(configs) != 1:
+        raise ValueError('Cannot find the configuration of the SDL3 built for this package')
+    defined = set(re.findall(r'^#define (\w+) ', configs[0].read_text(encoding='utf-8'), re.M))
+    missing = [name for macro, name in SDL_BACKENDS.items() if macro not in defined]
+    if missing:
+        raise ValueError(f'SDL3 was built without {", ".join(missing)}; install their development packages '
+                         'and use a new build directory')
+    version = cache['SNESRECOMP_SDL3_FETCH_VERSION']
+    row = {'component': 'SDL3', 'version': version, 'linked': 'static',
+           'source': f'https://github.com/libsdl-org/SDL/releases/download/release-{version}/SDL3-{version}.tar.gz',
+           'sha256': cache['SNESRECOMP_SDL3_FETCH_SHA256'], 'notices': {}}
+    for name in SDL_NOTICES:
+        source = Path(cache['SDL3_SOURCE_DIR']) / name
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f'Missing notice of the SDL3 release: {name}')
+        destination = stage / 'licenses/SDL3' / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+        row['notices'][name] = digest(destination)
+    (stage / 'licenses/SDL3/SOURCE.json').write_text(json.dumps(row, indent=2) + '\n', encoding='utf-8')
 
 
 def collect_linux_notices(stage, libraries):
