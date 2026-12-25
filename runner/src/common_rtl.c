@@ -1295,45 +1295,16 @@ static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_ms
 bool RtlSaveSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return false;
-  /* Guarded games use the same envelope and validation for files and memory.
-   * Count first: game extensions may contain a runtime-sized actor roster. */
-  if (g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity &&
-      g_rtl_game_info->snapshot_guard_identity()) {
-    size_t capacity=rtl_save_snapshot_memory(NULL,0,true);
-    if (!capacity) return false;
-    void *bytes=malloc(capacity);
-    if (!bytes) return false;
-    size_t size=rtl_save_snapshot_memory(bytes,capacity,true);
-    bool ok=false;
-    if (size) {
-      FILE *out=fopen(filename,"wb");
-      if (out) { ok=fwrite(bytes,1,size,out)==size; if(fclose(out)!=0)ok=false; }
-    }
-    free(bytes);
-    return ok;
-  }
-  FILE *f = fopen(filename, "wb");
-  if (!f) {
-    printf("Failed fopen for save: %s\n", filename);
-    return false;
-  }
-  uint32 hdr[2] = { RTL_SAV_MAGIC, RTL_SAV_VERSION };
-  bool header_ok = fwrite(hdr, sizeof(hdr), 1, f) == 1;
-  RtlApuLock();
-  FileSli fs = { { &file_sli_func }, f, true, !header_ok };
-  if (header_ok) {
-    snes_saveload_set_version(RTL_SAV_VERSION);
-    snes_saveload(g_snes, &fs.base);
-  }
-  /* v5: game-specific chunk (task-slot resume contexts etc.). Streamed
-   * through the same FileSli so the format stays one linear blob. */
-  if (g_rtl_game_info && g_rtl_game_info->state_save_extra)
-    g_rtl_game_info->state_save_extra(&fs.base);
-  if (header_ok) rtl_write_msu1_trailer(&fs.base);
-  RtlApuUnlock();
-  if (fs.error) printf("Save write error: %s\n", filename);
-  bool close_ok = fclose(f) == 0;
-  return !fs.error && close_ok;
+  /* Into memory first (counted, as game extensions may hold a runtime-sized
+   * actor roster), then onto the disk in one step: a failed or interrupted
+   * write leaves the slot's old state whole. */
+  const size_t capacity = rtl_save_snapshot_memory(NULL, 0, true);
+  void *bytes = capacity ? malloc(capacity) : NULL;
+  const size_t size = bytes ? rtl_save_snapshot_memory(bytes, capacity, true) : 0;
+  const bool ok = size && recomp_atomic_file_store(filename, bytes, size);
+  if (!ok) printf("Save write error: %s\n", filename);
+  free(bytes);
+  return ok;
 }
 
 static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file);
