@@ -5272,6 +5272,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
 
   // set up SDL
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_CONTROLLER_DB)
+  recomp_launcher_use_controller_db();
+#endif
   SDL_SetMainReady();
   if (capture_mode) {
     RendererApply(RendererChoice());
