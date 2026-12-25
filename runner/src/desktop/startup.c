@@ -196,7 +196,6 @@ static int console_override(const char *prefix, int fallback) {
 #include <wchar.h>
 #include <io.h>
 #include <fcntl.h>
-#include <sys/stat.h>
 
 static int redirected(FILE *stream, DWORD id) {
   DWORD type = GetFileType(GetStdHandle(id));
@@ -241,7 +240,14 @@ static int open_log(const wchar_t *root) {
       now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
       (unsigned long)GetCurrentProcessId());
   if (n < 0 || n >= 32768) return -1;
-  return _wopen(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_APPEND, _S_IREAD | _S_IWRITE);
+  /* stdout and stderr share this file, and _O_APPEND seeks and then writes: two threads could seek to
+   * the same place and one overwrite the other. With append access alone Windows places each write. */
+  HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_NEW,
+      FILE_ATTRIBUTE_NORMAL, NULL);
+  if (file == INVALID_HANDLE_VALUE) return -1;
+  int fd = _open_osfhandle((intptr_t)file, _O_WRONLY | _O_BINARY);
+  if (fd < 0) CloseHandle(file);
+  return fd;
 }
 void SnesDesktopStartupLogging(const char *application_id, const char *env_prefix) {
   wchar_t root[32768], config[32768];
