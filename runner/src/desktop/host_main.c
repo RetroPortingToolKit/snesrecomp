@@ -6913,7 +6913,8 @@ static void HandleCommand(uint32 j, bool pressed) {
       snesrecomp_set_frame_blend(!snesrecomp_get_frame_blend());
       break;
     case kKeys_ToggleRunAhead:
-      snesrecomp_set_run_ahead(g_config.run_ahead + 1);
+      snesrecomp_set_run_ahead(
+          g_config.run_ahead < SNES_RUNAHEAD_MAX ? g_config.run_ahead + 1 : 0);
       break;
     case kKeys_VolumeUp:
     case kKeys_VolumeDown: HandleVolumeAdjustment(j == kKeys_VolumeUp ? 1 : -1); break;
