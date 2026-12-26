@@ -61,6 +61,8 @@ int interp_bridge_return_targets_owner(uint16 ret_s, uint16 post_s) { (void)ret_
 RecompReturn interp_bridge_aot_rti(CpuState *cpu, uint32 popped_pc24) {
     (void)cpu; (void)popped_pc24; return RECOMP_RETURN_NORMAL;
 }
+/* The fixture writes no $420B, so no DMA waits for a first fetch. */
+void cpu_aot_fetch_dma(CpuState *cpu, uint16 pc) { (void)cpu; (void)pc; UNEXPECTED("cpu_aot_fetch_dma"); }
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 pc) { (void)cpu; (void)pc; UNEXPECTED("yield"); return 0; }
 
 /* ---- interpreter tier fake: records entry, executes nothing ---- */
