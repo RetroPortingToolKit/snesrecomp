@@ -31,9 +31,9 @@ int main(void) {
     {0, 32767, 0x20}, {-32768, 32767, 0x60}, {-32768, 0, 0x40}, {-32768, -32768, 0x50},
     {-32767, -32767, 0x50}, {0, 0, 0},
   };
-  static const int deadzones[] = {1, 10000, 32767};
+  static const int deadzones[] = {0, 1, 10000, 32767};
   int bad = 0;
-  for (unsigned d = 0; d < 3; ++d)
+  for (unsigned d = 0; d < sizeof deadzones / sizeof *deadzones; ++d)
     for (unsigned i = 0; i < sizeof tilt / sizeof *tilt; ++i) {
       deadzone_setting = deadzones[d];
       HandleGamepadAxisInput(&g_gamepad[1], SDL_CONTROLLER_AXIS_LEFTX, (Sint16)tilt[i].x);
