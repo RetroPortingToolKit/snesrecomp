@@ -758,6 +758,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return true;
     } else if (StringEqualsNoCase(key, "LinearFiltering")) {
       return ParseBool(value, &g_config.linear_filtering);
+    } else if (StringEqualsNoCase(key, "BlurBorders")) {
+      return ParseBool(value, &g_config.blur_borders);
     } else if (StringEqualsNoCase(key, "IntegerScaling")) {
       return ParseBool(value, &g_config.integer_scaling);
     } else if (StringEqualsNoCase(key, "NoSpriteLimits")) {
@@ -1171,6 +1173,7 @@ void WriteConfigFile(const char *filename) {
     { "Graphics", "OutputMethod" },
     { "Graphics", "LinearFiltering" },
     { "Graphics", "IntegerScaling" },
+    { "Graphics", "BlurBorders" },
     { "Graphics", "Shader" },
     { "Graphics", "Widescreen" },
     { "Sound",    "EnableAudio" },
@@ -1246,6 +1249,7 @@ void WriteConfigFile(const char *filename) {
          g_config.output_method == kOutputMethod_SDLSoftware ? "SDL-Software" : "SDL");
   CfgSet(kvs, N, "Graphics", "LinearFiltering", "%d", g_config.linear_filtering ? 1 : 0);
   CfgSet(kvs, N, "Graphics", "IntegerScaling", "%d", g_config.integer_scaling ? 1 : 0);
+  CfgSet(kvs, N, "Graphics", "BlurBorders", "%d", g_config.blur_borders ? 1 : 0);
   CfgSet(kvs, N, "Graphics", "Shader", "%s", g_config.shader ? g_config.shader : "");
   CfgSet(kvs, N, "Graphics", "Widescreen", "%d", g_config.widescreen ? 1 : 0);
   CfgSet(kvs, N, "Sound", "EnableAudio", "%d", g_config.enable_audio ? 1 : 0);

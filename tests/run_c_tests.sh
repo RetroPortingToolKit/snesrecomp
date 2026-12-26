@@ -378,7 +378,7 @@ echo "=== \$4212 at the access, the automatic joypad read's decision, refresh po
 "$OUT/hvbjoy_refresh_test"
 
 echo "=== beam frame driver: IRQ approach and DMA subtraction ==="
-for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test nested_irq_test late_nmi_event_test; do
+for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test nested_irq_test late_nmi_event_test native_pace_test; do
 "$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -389,6 +389,7 @@ for t in irq_approach_test irq_halt_test interrupt_entry_test exact_rules_test n
 "$OUT/$t"
 done
 "$OUT/nested_irq_test" plain
+for m in off blocked coproc again wai writes limit; do "$OUT/native_pace_test" "$m"; done
 echo "=== H/V IRQ match clock against the bsnes irqPoll reference ==="
 "$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
@@ -910,6 +911,11 @@ else
     echo "  (skipped: no SDL headers)"
 fi
 
+echo "=== blurred borders ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -I "$ROOT/runner/src" \
+    "$ROOT/tests/host/blur_borders_test.c" -lm -o "$OUT/blur_borders_test"
+"$OUT/blur_borders_test"
+
 echo "=== config.ini round trip (launcher-editable settings) ==="
 # Needs SDL headers for the keycode names config.c resolves [KeyMap] through
 # (no window, no device). Skipped rather than failed where they are absent.
@@ -1022,6 +1028,22 @@ echo "=== mod runtime: long and UTF-8 catalog paths ==="
     -o "$OUT/mod_long_path_test"
 "$OUT/mod_long_path_test" "$OUT"
 
+echo "=== mod runtime: shipped catalog beside a --data-dir root ==="
+"${CXX:-g++}" -std=c++17 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/mod_resources/shipped_root_test.cpp" \
+    -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+    "$ROOT/tests/mod_resources/no_native_program.cpp" \
+    -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
+    "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/crc32.c" \
+    "$ROOT/runner/src/rom_identity.c" "$ROOT/runner/src/sha1.c" \
+    -o "$OUT/mod_shipped_root_test"
+"$OUT/mod_shipped_root_test" "$OUT"
+
 echo "=== mod runtime: feature requirements enable and drop together ==="
 # The launcher provider needs recomp-ui's header, which a game checkout
 # carries beside this one (or RECOMP_UI_DIR names).
@@ -1084,6 +1106,21 @@ if [ -f "$RECOMP_UI_SRC/recomp_launcher.h" ]; then
         "$ROOT/runner/src/rom_identity.c" "$ROOT/runner/src/sha1.c" \
         -o "$OUT/mod_msu_file_selection_test"
     "$OUT/mod_msu_file_selection_test" "$OUT/mod_msu_file_selection_fixture"
+    # The same --data-dir case through the launcher's Remove button.
+    "${CXX:-g++}" -std=c++17 -Wall -Wextra -O1 -DRECOMP_LAUNCHER \
+        -I "$ROOT/runner/src" -I "$RECOMP_UI_SRC" \
+        "$ROOT/tests/mod_resources/shipped_root_test.cpp" \
+        -x c++ "$ROOT/runner/src/mod_runtime.cpp" \
+        "$ROOT/tests/mod_resources/no_native_program.cpp" \
+        -I "$ROOT/external/shared-cores/recomp-mod-core/include" \
+        "$ROOT/external/shared-cores/recomp-mod-core/src/runtime.cpp" \
+        "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_crc32.c" \
+        "$ROOT/external/shared-cores/recomp-mod-core/src/rmod_sha256.c" \
+        "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+        "$ROOT/runner/src/crc32.c" \
+        "$ROOT/runner/src/rom_identity.c" "$ROOT/runner/src/sha1.c" \
+        -o "$OUT/mod_shipped_root_launcher_test"
+    "$OUT/mod_shipped_root_launcher_test" "$OUT"
 else
     echo "  (skipped: no recomp-ui; set RECOMP_UI_DIR)"
 fi

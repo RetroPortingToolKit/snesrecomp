@@ -15,6 +15,8 @@ Snes *g_snes;
 CpuState g_cpu;
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) { (void)snes; (void)master_clock; }
 void snes_refresh_charge(void) {}
+/* The APU port log's switch (apu.c is not linked): the PE linker keeps it too. */
+int g_apu_port_log = -1;
 /* WriteReg's SA-1 window clock (no SA-1 here): the PE linker keeps it. */
 bool sa1_timing_is_hybrid(void) { abort(); }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {

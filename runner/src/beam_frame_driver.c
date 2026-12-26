@@ -125,6 +125,61 @@ static uint64_t next_irq_latch(void) {
 
 static uint32_t s_last_pc;
 
+/* ── Native Pace state (docs/NATIVE_PACE.md; the hold itself is below) ──────
+ * s_np_armed: this field may be held, until the CPU passes s_np_point.
+ * s_np_busy: the last sampled slice ran into its deadline and its end does not
+ * show a wait. */
+static bool s_np_armed, s_np_holding, s_np_busy;
+static uint64_t s_np_point, s_np_from;
+static uint64_t no_irq_latch(void) { return 0; }
+
+/* Is the main loop waiting? Compiled code spins a vblank wait to the slice
+ * deadline like any other code (only the interpreter's quiescent detector
+ * yields early), so running into a deadline alone does not say the CPU was
+ * working. A wait loop that only reads returns to the same registers with the
+ * same memory: a slice end whose registers, resume PC and WRAM equal one
+ * recorded earlier in this field is waiting. Sampled at the slice ends of the
+ * field's last lines (one per line: slices end at each DRAM refresh point)
+ * and after each step of a hold. Decided from the machine alone, afresh each
+ * field, so a frame simulated twice (run-ahead, a replay) is held the same. */
+#define BFD_NP_RING 8
+#define BFD_NP_WINDOW_LINES 3u
+typedef struct {
+  uint64_t wram;
+  uint32_t pc;
+  uint16_t a, x, y, s, d;
+  uint8_t db, flags, mx;
+} NpSample;
+static NpSample s_np_ring[BFD_NP_RING];
+static unsigned s_np_samples;
+
+static uint64_t np_wram_hash(void) {
+  uint64_t h = 0x9E3779B97F4A7C15ull;
+  for (size_t i = 0; i < 0x20000u; i += 8) {
+    uint64_t w;
+    memcpy(&w, g_ram + i, 8);
+    h = (h ^ w) * 0xD6E8FEB86659FD93ull;
+    h ^= h >> 32;
+  }
+  return h;
+}
+
+static bool np_wait_seen(void) {
+  NpSample w;
+  memset(&w, 0, sizeof w);
+  w.pc = s_resume_pc;
+  w.a = g_cpu.A; w.x = g_cpu.X; w.y = g_cpu.Y; w.s = g_cpu.S; w.d = g_cpu.D; w.db = g_cpu.DB;
+  w.flags = (uint8_t)(g_cpu._flag_N << 7 | g_cpu._flag_V << 6 | g_cpu._flag_Z << 5 |
+                      g_cpu._flag_C << 4 | g_cpu._flag_I << 3 | g_cpu._flag_D << 2);
+  w.mx = (uint8_t)(g_cpu.m_flag << 2 | g_cpu.x_flag << 1 | g_cpu.emulation);
+  w.wram = np_wram_hash();
+  bool repeat = false;
+  const unsigned n = s_np_samples < BFD_NP_RING ? s_np_samples : BFD_NP_RING;
+  for (unsigned i = 0; i < n && !repeat; i++) repeat = memcmp(&s_np_ring[i], &w, sizeof w) == 0;
+  s_np_ring[s_np_samples++ % BFD_NP_RING] = w;
+  return repeat;
+}
+
 /* Parked time: the beam, APU and coprocessors advance; the CPU does not. */
 static void advance_parked(uint64_t until) {
   s_last_pc = 0; /* no instruction ran: nothing to finish before an interrupt */
@@ -332,7 +387,8 @@ static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
   g_interp_bridge_pc_hook = record_pc;
   s_last_pc = 0;
   set_slice_deadline(deadline, hard);
-  interp_bridge_set_irq_deadline(next_irq_latch);
+  /* A held beam (Native Pace) latches nothing. */
+  interp_bridge_set_irq_deadline(s_np_holding ? no_irq_latch : next_irq_latch);
   (void)interp_bridge_run_until_quiescent(&g_cpu, entry);
   interp_bridge_set_irq_deadline(NULL);
   set_slice_deadline(0, 0);
@@ -340,6 +396,8 @@ static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
   snes_refresh_charge();
   const bool taken_back = s_hooks && s_hooks->slice_end && s_hooks->slice_end();
   update_resume_pc();
+  if (s_np_armed && g_cpu.master_cycles >= s_np_from)
+    s_np_busy = g_cpu.master_cycles >= deadline && !np_wait_seen();
   if (interp_bridge_lle_took_wai())
     wai_halt();
   /* The beam where the CPU is: RDNMI and $4212 for the next decision. */
@@ -414,6 +472,7 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
    * the field's slices watch the rest; with the event stop it runs on. */
   const uint64_t refresh = next_refresh_stop(g_cpu.master_cycles);
   uint64_t stop = refresh < frame_end ? refresh : frame_end;
+  if (s_np_armed && g_cpu.master_cycles < s_np_point && stop > s_np_point) stop = s_np_point;
   const bool late = !nmi && late_nmi_possible(), event = late && late_nmi_event_on();
   if (late && !event) stop = g_cpu.master_cycles + 1u;
   if (event) g_snes_late_nmi_hook = stop_after_nmi_enable;
@@ -498,10 +557,109 @@ static uint64_t clocks_to_field_end(void) {
          BFD_MASTER_CYCLES_PER_LINE;
 }
 
+/* ── Native Pace (docs/NATIVE_PACE.md) ──────────────────────────────────────
+ * Lag-frame removal, opt-in. When the CPU reaches 256 clocks before V=225
+ * (the end of the last visible line) still working, the frame's work will not
+ * be done by V=225: the beam and the APU stop there while the CPU runs on,
+ * until the main loop waits (a quiescent poll or WAI) or the limit. The CPU's
+ * clock then resumes at the field end at the latest, so the time beyond it is
+ * not counted: the beam, PPU, HDMA, raster IRQs and the SPC never see it. The
+ * NMI follows at the field end, right after the wait. Off, none of this runs.
+ *
+ * The hold point is late on purpose: with it a full line (1364 clocks) before
+ * the field end, Chrono Trigger held ~820 of 3000 fields in which the main
+ * loop then reached its wait before V=225 anyway; with 256 clocks, none. */
+#define BFD_NP_MARGIN_CLOCKS 256u
+/* A hold steps 256 clocks at a time for its first line, where most holds end,
+ * then a line at a time. */
+#define BFD_NP_FINE_STEP 256u
+
+static bool s_np_on, s_np_said;
+static uint32_t s_np_limit_lines;
+static SnesNativePaceStats s_np_stats;
+
+void snes_beam_frame_driver_set_native_pace(bool on, uint32_t limit_lines) {
+  s_np_on = on;
+  s_np_limit_lines = limit_lines;
+  s_np_said = false;
+}
+void snes_beam_frame_driver_native_pace_stats(SnesNativePaceStats *out) { *out = s_np_stats; }
+
+/* A coprocessor that runs on its own clock (SA-1, Super FX, Cx4) would keep
+ * running through a hold or be starved by it; either changes what it computes
+ * against the CPU. DSP-1 and S-DD1 follow the CPU's clock. */
+static const char *np_blocked(void) {
+  const Cart *cart = g_snes->cart;
+  if (cart && (cart->sa1 || cart->superfx || cart->cx4))
+    return "the cartridge has a coprocessor with its own clock (SA-1, Super FX or Cx4)";
+  return rtl_native_pace_blocked();
+}
+
+/* Arm (or not) for a field ending at frame_end. */
+static void np_field_start(uint64_t frame_end, bool booting) {
+  s_np_armed = false;
+  if (!s_np_on) return;
+  const char *why = np_blocked();
+  if (why && !s_np_said) fprintf(stderr, "[native_pace] off: %s\n", why);
+  s_np_said = why != NULL;
+  if (booting || why) return;
+  s_np_armed = true;
+  s_np_busy = false;
+  s_np_samples = 0;
+  s_np_from = frame_end - BFD_NP_WINDOW_LINES * BFD_MASTER_CYCLES_PER_LINE;
+  s_np_point = frame_end - BFD_NP_MARGIN_CLOCKS;
+  s_np_stats.fields++;
+}
+
+/* Hold the field at the CPU's clock until the main loop waits or the limit. */
+static void np_hold(uint64_t frame_end) {
+  const uint64_t from = g_cpu.master_cycles;
+  const uint64_t limit = from + (uint64_t)s_np_limit_lines * BFD_MASTER_CYCLES_PER_LINE;
+  bool waited = false;
+  s_np_holding = true;
+  snes_beam_hold(1);
+  rtl_apu_hold_clock(true, from);
+  while (!waited && g_cpu.master_cycles < limit) {
+    const uint64_t before = g_cpu.master_cycles;
+    uint64_t stop = before + (before - from < BFD_MASTER_CYCLES_PER_LINE ? BFD_NP_FINE_STEP
+                                                                       : BFD_MASTER_CYCLES_PER_LINE);
+    if (stop > limit) stop = limit;
+    (void)run_slice(stop, stop);
+    waited = s_wai_halted || g_cpu.master_cycles < stop || np_wait_seen();
+  }
+  s_np_holding = false;
+  snes_beam_hold(0);
+  rtl_apu_hold_clock(false, 0);
+  s_np_stats.held++;
+  if (!waited) s_np_stats.limit_reached++;
+  if (g_cpu.master_cycles <= frame_end) return;
+  /* Not counted: the clock goes back to the field end, which the CPU had not
+   * reached when the hold began. What keeps clocks against it is told: DRAM
+   * refresh starts over from here, a WAI that halted inside the hold halted
+   * here. */
+  s_np_stats.uncounted_clocks += g_cpu.master_cycles - frame_end;
+  g_cpu.master_cycles = frame_end;
+  if (g_cpu.coprocessor_master_cycles > frame_end) g_cpu.coprocessor_master_cycles = frame_end;
+  snes_refresh_exempt();
+  if (s_wai_halted && s_wai_done > frame_end) s_wai_done = frame_end;
+}
+
+/* The field is at the hold point or past it: hold it if its last slice was
+ * still working. */
+static void np_decide(uint64_t frame_end) {
+  s_np_armed = false;
+  if (!s_np_busy || s_wai_halted || !g_snes->nmiEnabled) return;
+  /* An instruction (a long DMA) ran past V=225, or an IRQ comes first. */
+  if (g_cpu.master_cycles >= frame_end || beam_debt() || irq_wanted()) return;
+  cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+  np_hold(frame_end);
+}
+
 static void run_frame_exact(void) {
   const bool booting = s_resume_pc == 0;
   int slices = 0, late_steps = 0;
   uint64_t frame_end = g_snes->beamMasterLast + clocks_to_field_end();
+  np_field_start(frame_end, booting);
   if (s_hooks && s_hooks->frame_start) s_hooks->frame_start(frame_end, booting);
   if (booting) {
     s_resume_pc = reset_vector();
@@ -521,6 +679,7 @@ static void run_frame_exact(void) {
 
   const uint64_t cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
   while (g_cpu.master_cycles < cpu_end && slices++ < BFD_MAX_SLICES_PER_FIELD) {
+    if (s_np_armed && g_cpu.master_cycles >= s_np_point) np_decide(frame_end);
     if (s_wai_halted && irq_line_asserted())
       wai_wake(wai_irq_rise());
     if (!s_wai_halted && !irq_wanted()) {
@@ -532,9 +691,11 @@ static void run_frame_exact(void) {
       const uint64_t before = g_cpu.master_cycles;
       uint64_t deadline = watch ? before + 1u : next_refresh_stop(before);
       if (deadline > cpu_end) deadline = cpu_end;
+      const bool np = s_np_armed && !watch && deadline > s_np_point;
+      if (np) deadline = s_np_point;
       /* A refresh stop before the field end: only the field end is hard. */
       if (event) g_snes_late_nmi_hook = stop_after_nmi_enable;
-      if (run_slice(deadline, watch || deadline >= frame_end ? deadline : frame_end))
+      if (run_slice(deadline, watch || np || deadline >= frame_end ? deadline : frame_end))
         slices--;
       g_snes_late_nmi_hook = NULL;
       if (!s_wai_halted) finish_nmi_approach(frame_end);

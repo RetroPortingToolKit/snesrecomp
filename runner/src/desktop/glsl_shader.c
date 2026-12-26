@@ -560,7 +560,7 @@ static void GlslShader_SetShaderVars(GlslShader *gs, RenderCtx *ctx, int pass) {
   glActiveTexture(GL_TEXTURE0);
 }
 
-void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height) {
+static void GlslShader_DrawPasses(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height) {
   gs->pass[0].gl_texture = tex->gl_texture;
   gs->pass[0].width = tex->width;
   gs->pass[0].height = tex->height;
@@ -637,6 +637,10 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
   glBindTexture(GL_TEXTURE_2D, 0);
   glBindBuffer(GL_ARRAY_BUFFER, 0);
   glBindVertexArray((GLuint)previous_vao);
+}
+
+void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, int viewport_y, int viewport_width, int viewport_height) {
+  GlslShader_DrawPasses(gs, tex, viewport_x, viewport_y, viewport_width, viewport_height);
 
   // Store the input frame in the prev array, and extract the next one.
   if (gs->max_prev_frame != 0) {
@@ -653,4 +657,22 @@ void GlslShader_Render(GlslShader *gs, GlTextureWithSize *tex, int viewport_x, i
   }
 
   gs->frame_count++;
+}
+
+/* Every pass drawn once, at the real viewport size, from a scratch input into
+ * the bound framebuffer: the driver finishes any compile it deferred to first
+ * use, and the pass targets get their storage. Frame history and FrameCount
+ * are untouched, so the first real frame renders exactly as without this. The
+ * caller clears whatever this leaves in the framebuffer. */
+void GlslShader_Warm(GlslShader *gs, int viewport_width, int viewport_height) {
+  if (!gs || viewport_width <= 0 || viewport_height <= 0) return;
+  GLuint scratch = 0;
+  glGenTextures(1, &scratch);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, scratch);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 224, 0, GL_BGRA,
+               GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
+  GlTextureWithSize input = { scratch, 256, 224 };
+  GlslShader_DrawPasses(gs, &input, 0, 0, viewport_width, viewport_height);
+  glDeleteTextures(1, &scratch);
 }

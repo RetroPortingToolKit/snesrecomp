@@ -37,6 +37,7 @@
 #include "types.h"
 #include "util.h"
 #include "glsl_shader.h"
+#include "blur_borders.h"
 #include "config.h"
 #include "display_aspect.h"
 #include "hd_gpu.h"
@@ -64,6 +65,27 @@ void snesrecomp_opengl_set_horizontal_scale(int scale) {
 }
 static unsigned int g_program, g_flash_program, g_VAO;
 static GlTextureWithSize g_texture;
+static GLuint g_blur_texture;
+
+/* Blurred borders: see blur_borders.h. */
+static void DrawBlurredBorders(const uint32_t *src, int w, int h, int dw, int dh) {
+  if (!src || w <= 0 || h <= 0) return;
+  uint32_t out[kBlurH][kBlurW];
+  SnesBlurBorders_Compute(src, w, w, h, out);
+  if (!g_blur_texture) glGenTextures(1, &g_blur_texture);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, g_blur_texture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kBlurW, kBlurH, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, out);
+  glViewport(0, 0, dw, dh);
+  glUseProgram(g_program);
+  glUniform1i(glGetUniformLocation(g_program, "exactNearest"), 0);
+  glBindVertexArray(g_VAO);
+  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
 static GlslShader *g_glsl_shader;
 int snesrecomp_opengl_shader_loaded(void) {return g_glsl_shader!=NULL;}
 static SnesHdGpu *g_hd_gpu;
@@ -200,10 +222,11 @@ static void LogGlContext(SDL_Window *window) {
       (flags & SDL_WINDOW_INPUT_FOCUS) ? 1u : 0u);
 }
 
-static void LoadShaderFromConfig(void) {
+/* True when the preset changed (loaded, replaced or dropped). */
+static bool LoadShaderFromConfig(void) {
   const char *want = g_config.shader ? g_config.shader : "";
   if (g_shader_resolved && strcmp(want, g_shader_path) == 0)
-    return;
+    return false;
   if (g_glsl_shader) {
     GlslShader_Destroy(g_glsl_shader);
     g_glsl_shader = NULL;
@@ -212,6 +235,44 @@ static void LoadShaderFromConfig(void) {
   g_shader_resolved = true;
   if (want[0])
     g_glsl_shader = GlslShader_CreateFromFile(want);
+  return true;
+}
+
+/* Every GPU program the current settings can use is built and drawn once
+ * before the frame that needs it: the base and flash programs at start-up, the
+ * preset whenever it changes, and the HD Mode 7 programs as soon as HD Mode 7
+ * is on -- not on the first Mode 7 frame, which can arrive in the middle of
+ * play. The draw matters: drivers defer part of a compile to the first use.
+ * What is drawn lands in the back buffer and is cleared before anything is
+ * presented; glFinish completes the driver's deferred work here. */
+static void WarmPrograms(const char *reason, bool base, bool preset) {
+  const uint64_t start = SDL_GetPerformanceCounter();
+  const bool hd = g_config.mode7.enabled && !g_hd_tried;
+  if (hd) { g_hd_gpu = SnesHdGpuCreate(); g_hd_tried = true; }
+  int width = 0, height = 0;
+  snesrecomp_sdl_get_drawable_size(g_window, &width, &height);
+  if (width <= 0 || height <= 0) width = 256, height = 224;
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, width, height);
+  if (base) {
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_texture.gl_texture);
+    glBindVertexArray(g_VAO);
+    glUseProgram(g_program);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glUseProgram(g_flash_program);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glUseProgram(0);
+  }
+  if (preset) GlslShader_Warm(g_glsl_shader, width, height);
+  if (hd) SnesHdGpuWarm(g_hd_gpu);
+  glViewport(0, 0, width, height);
+  glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glFinish();
+  host_report_breadcrumb("video warm-up (%s): preset=%d hd=%d %.1f ms", reason,
+      preset && g_glsl_shader, hd && g_hd_gpu,
+      (double)(SDL_GetPerformanceCounter() - start) * 1000.0 / (double)SDL_GetPerformanceFrequency());
 }
 
 static bool OpenGLRenderer_Init(SDL_Window *window) {
@@ -343,6 +404,7 @@ static bool OpenGLRenderer_Init(SDL_Window *window) {
   }
 
   LoadShaderFromConfig();
+  WarmPrograms("start-up", true, true);
 
   return true;
 }
@@ -353,13 +415,19 @@ static bool OpenGLRenderer_Init(SDL_Window *window) {
 static void OpenGLRenderer_Reconfigure(void) {
   if (g_context) SDL_GL_MakeCurrent(g_window, g_context);
   ApplySwapInterval();
-  LoadShaderFromConfig();
+  /* A preset or HD Mode 7 switched on in a menu is built here, at the switch,
+   * rather than on a later frame of play. */
+  const bool preset = LoadShaderFromConfig();
+  if ((preset && g_glsl_shader) || (g_config.mode7.enabled && !g_hd_tried))
+    WarmPrograms("settings change", false, preset);
 }
 
 static void OpenGLRenderer_Destroy(void) {
   SnesHdGpuDestroy(g_hd_gpu); g_hd_gpu = NULL; g_hd_tried = false;
   if (g_hd_surface_osd) glDeleteTextures(1, &g_hd_surface_osd);
   g_hd_surface_osd = 0;
+  if (g_blur_texture) glDeleteTextures(1, &g_blur_texture);
+  g_blur_texture = 0;
   if (g_glsl_shader) GlslShader_Destroy(g_glsl_shader);
   g_glsl_shader = NULL; g_shader_resolved = false;
   glDeleteTextures(1, &g_texture.gl_texture); memset(&g_texture, 0, sizeof(g_texture));
@@ -556,6 +624,13 @@ static void OpenGLRenderer_EndDraw(void) {
 
   glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT);
+
+  if (g_config.blur_borders &&
+      (viewport.width < drawable_width || viewport.height < drawable_height)) {
+    DrawBlurredBorders((const uint32_t *)g_screen_buffer, g_draw_width, g_draw_height,
+                       drawable_width, drawable_height);
+    glBindTexture(GL_TEXTURE_2D, image.gl_texture);
+  }
 
   if (g_glsl_shader == NULL) {
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);

@@ -56,6 +56,22 @@ bool snes_beam_frame_driver_exact(void);
  * compiled. */
 void snes_beam_frame_driver_set_late_nmi_event(bool on);
 
+/* Native Pace: lag-frame removal, opt-in (docs/NATIVE_PACE.md; titles offer it
+ * as a mod, native_pace_mod.h). When a field reaches the end of its last
+ * visible line with the main loop still working, the beam and the APU stop
+ * there while the CPU runs on to its wait, for at most `limit_lines` lines,
+ * and then the NMI comes; the extra time is not counted. Changes game timing
+ * on purpose. Exact rules only; never active for SA-1, Super FX and Cx4 carts,
+ * in netplay or under a rollback probe. */
+void snes_beam_frame_driver_set_native_pace(bool on, uint32_t limit_lines);
+typedef struct SnesNativePaceStats {
+  uint64_t fields;           /* fields it was active in */
+  uint64_t held;             /* of those, held */
+  uint64_t limit_reached;    /* of those, ended by the limit */
+  uint64_t uncounted_clocks; /* master clocks the beam and the APU never saw */
+} SnesNativePaceStats;
+void snes_beam_frame_driver_native_pace_stats(SnesNativePaceStats *out);
+
 /* Host hooks for the exact rules, all optional: instrumentation and host
  * features, never needed for correctness. */
 typedef struct SnesBeamFrameHooks {

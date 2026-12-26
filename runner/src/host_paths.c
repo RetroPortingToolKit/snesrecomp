@@ -172,10 +172,13 @@ static int get_exe_path(char *out, size_t max_len, int user_visible) {
     return started[0] && snprintf(out, max_len, "%s", started) < (int)max_len;
 }
 
+/* --data-dir: absolute, with a trailing separator; empty when unset. */
+static char s_data_dir[1024];
+
 /* Directory containing the executable, with trailing separator. When neither
  * the OS nor argv[0] tells where the executable is, the folder the program
  * was started in; "./" when even that cannot be read. */
-static void get_exe_dir(char *out, size_t max_len) {
+static void get_program_dir(char *out, size_t max_len) {
 #ifdef __ANDROID__
     /* Android's executable is app_process, not the game library. The activity
      * supplies its private writable directory before entering SDL_main. */
@@ -191,8 +194,54 @@ static void get_exe_dir(char *out, size_t max_len) {
     snprintf(out, max_len, "%s", start[0] && strlen(start) < max_len ? start : "./");
 }
 
-/* The executable's WRITABLE folder, with trailing separator: its directory,
- * or <dir>/<SNESRECOMP_TITLE_DATA_DIR>/ when the title's metadata names a
+/* The folder the player's files belong to: --data-dir when a launcher named
+ * one, otherwise the executable's. */
+static void get_exe_dir(char *out, size_t max_len) {
+    if (s_data_dir[0]) snprintf(out, max_len, "%s", s_data_dir);
+    else get_program_dir(out, max_len);
+}
+
+/* Create every missing folder in `path`; the caller probes the last one. */
+static void make_dirs(const char *path) {
+    char buf[1024];
+    if (snprintf(buf, sizeof(buf), "%s", path) >= (int)sizeof(buf)) return;
+    for (char *p = buf + 1; *p; p++) {
+        if (*p != '/' && *p != '\\') continue;
+        if (p[-1] == ':' || p[-1] == '/' || p[-1] == '\\') continue;
+        const char c = *p;
+        *p = '\0';
+        (void)snesrecomp_mkdir(buf);
+        *p = c;
+    }
+    (void)snesrecomp_mkdir(buf);
+}
+
+static int dir_is_writable(const char *dir);
+
+int snesrecomp_set_data_dir(const char *dir) {
+    if (!dir) {
+        s_data_dir[0] = '\0';
+        return 1;
+    }
+    char abs[1024], with_sep[sizeof(s_data_dir)];
+    if (!snesrecomp_abspath(dir, abs, sizeof(abs))) return 0;
+    make_dirs(abs);
+    const char last = abs[strlen(abs) - 1];
+#ifdef _WIN32
+    const char *sep = last == '/' || last == '\\' ? "" : "\\";
+#else
+    const char *sep = last == '/' ? "" : "/";
+#endif
+    if (snprintf(with_sep, sizeof(with_sep), "%s%s", abs, sep) >= (int)sizeof(with_sep)) return 0;
+    if (!dir_is_writable(with_sep)) return 0;
+    memcpy(s_data_dir, with_sep, sizeof(s_data_dir));
+    return 1;
+}
+
+const char *snesrecomp_data_dir(void) { return s_data_dir[0] ? s_data_dir : NULL; }
+
+/* The executable's WRITABLE folder, with trailing separator: its directory
+ * (or --data-dir), or <dir>/<SNESRECOMP_TITLE_DATA_DIR>/ when the title's metadata names a
  * data_dir (title.json). Two executables built from one repository can then
  * sit in one folder without sharing config.ini, keybinds.ini, rom.cfg,
  * saves/ or their mod catalog and its state. Created on first use. Returns 0
@@ -224,7 +273,7 @@ int snesrecomp_settings_anchor(const char *program_path, const char *leaf, char 
     (void)program_path;
     return snesrecomp_exe_dir_path(leaf, out, max_len);
 #else
-    (void)leaf;
+    if (s_data_dir[0]) return snesrecomp_exe_dir_path(leaf, out, max_len);
     if (!program_path) return 0;
     return snprintf(out, max_len, "%s", program_path) < (int)max_len;
 #endif
@@ -298,7 +347,10 @@ int snesrecomp_exe_basename(char *out, size_t max_len) {
 
 int snesrecomp_install_dir_path(const char *leaf, char *out, size_t max_len) {
 #ifdef __ANDROID__
-    return snesrecomp_exe_dir_path(leaf, out, max_len);
+    char dir[1024];
+    if (!leaf || !out || !max_len) return 0;
+    get_program_dir(dir, sizeof(dir));
+    return snprintf(out, max_len, "%s%s", dir, leaf) < (int)max_len;
 #else
     char executable[1024], folder[1024];
     if (!leaf || !out || !max_len) return 0;
@@ -306,6 +358,23 @@ int snesrecomp_install_dir_path(const char *leaf, char *out, size_t max_len) {
         snprintf(folder, sizeof(folder), "%s", start_dir());
     return folder[0] && snprintf(out, max_len, "%s%s", folder, leaf) < (int)max_len;
 #endif
+}
+
+int snesrecomp_shipped_path(const char *leaf, char *out, size_t max_len) {
+    if (!leaf || !out || max_len == 0) return 0;
+#if defined(SNESRECOMP_TITLE_DATA_DIR)
+    char staged[1024];
+    if (snprintf(staged, sizeof(staged), "%s/%s", SNESRECOMP_TITLE_DATA_DIR, leaf) >= (int)sizeof(staged))
+        return 0;
+#else
+    const char *staged = leaf;
+#endif
+    char dir[1024];
+    get_program_dir(dir, sizeof(dir));
+    if (snprintf(out, max_len, "%s%s", dir, staged) < (int)max_len &&
+        (is_file(out) || snesrecomp_is_dir(out)))
+        return 1;
+    return snesrecomp_install_dir_path(staged, out, max_len) && (is_file(out) || snesrecomp_is_dir(out));
 }
 
 int snesrecomp_exe_dir_path(const char *leaf, char *out, size_t max_len) {
@@ -335,8 +404,9 @@ int snesrecomp_anchor_to_exe_dir(void) {
     if (!get_writable_dir(dir, sizeof(dir))) return 0;
     if (!dir_is_writable(dir)) {
         fprintf(stderr,
-                "[Launcher] Executable directory '%s' is not writable; "
-                "config and saves stay in the current directory.\n", dir);
+                "[Launcher] %s '%s' is not writable; "
+                "config and saves stay in the current directory.\n",
+                s_data_dir[0] ? "Data directory" : "Executable directory", dir);
         return 0;
     }
     if (snesrecomp_chdir(dir) != 0) {
@@ -378,6 +448,16 @@ static int in_shared_dir(void) {
 int snesrecomp_enter_writable_dir(const char *title, int explicit_config,
                                   char *reason, size_t reason_cap) {
     if (reason && reason_cap) reason[0] = '\0';
+    if (s_data_dir[0]) {
+        /* --data-dir: everything this run writes lands there, even beside an
+         * explicit --config. Never the install folder: a launcher that
+         * replaces it on update would delete what the player made. */
+        if (snesrecomp_anchor_to_exe_dir()) return 1;
+        if (reason && reason_cap)
+            snprintf(reason, reason_cap, "--data-dir: the folder\n%s\ncannot be used for %s.", s_data_dir,
+                     title && title[0] ? title : "this game");
+        return -1;
+    }
 #if defined(SNESRECOMP_TITLE_DATA_DIR)
     if (explicit_config && !in_shared_dir()) return 0;
     if (snesrecomp_anchor_to_exe_dir()) return 1;
@@ -427,6 +507,30 @@ static int write_text(const char *path, const char *text) {
     return 1;
 }
 
+/* --data-dir, first run: start from a file the install ships (the port's own
+ * config.ini, keybinds.ini). A file already in the data folder is the
+ * player's and stays. */
+static void seed_from_install(const char *leaf) {
+    char from[1024], to[1024], chunk[8192];
+    if (!s_data_dir[0] || !snesrecomp_shipped_path(leaf, from, sizeof(from)) ||
+        !snesrecomp_exe_dir_path(leaf, to, sizeof(to)) || is_file(to))
+        return;
+    FILE *in = fopen(from, "rb");
+    if (!in) return;
+    FILE *out = fopen(to, "wb");
+    int ok = out != NULL;
+    for (size_t n; ok && (n = fread(chunk, 1, sizeof(chunk), in)) > 0;) ok = fwrite(chunk, 1, n, out) == n;
+    ok = ok && !ferror(in);
+    fclose(in);
+    if (out && fclose(out) != 0) ok = 0;
+    if (ok) {
+        printf("[%s] Copied the shipped file into the data folder\n", leaf);
+        return;
+    }
+    if (out) (void)remove(to); /* half a file is worse than the engine's defaults */
+    fprintf(stderr, "[%s] could not copy the shipped file into the data folder\n", leaf);
+}
+
 /* First launch: a working config.ini where the run looks for it. */
 static void seed_config_ini(const char *program_path, const char *text) {
     if (is_file("config.ini")) return;
@@ -455,7 +559,10 @@ static void seed_config_ini(const char *program_path, const char *text) {
 int snesrecomp_start_in_writable_dir(const char *title, const char *program_path, int explicit_config,
                                      const char *default_config, char *reason, size_t reason_cap) {
     const int entered = snesrecomp_enter_writable_dir(title, explicit_config, reason, reason_cap);
-    if (entered < 0 || explicit_config) return entered;
+    if (entered < 0) return entered;
+    seed_from_install("keybinds.ini");
+    if (explicit_config) return entered;
+    seed_from_install("config.ini");
     /* Read-only install: the historical walk-up, so a copy in an unwritable
      * folder still finds a config. */
     if (!entered) find_config_ini_above();
