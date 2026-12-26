@@ -208,6 +208,8 @@ static void record_credit(CpuState *cpu, uint64 clocks) { (void)cpu; credited_ma
 int cpu_interrupt_context_active(void) { return 0; }
 /* The per-instruction report of region-paced code (interp_bridge.c): no hook here. */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) { (void)cpu; (void)pc16; }
+/* No DMA waits in these cases. */
+uint8 g_cpu_dma_pending;
 /* Compiled resume's bookkeeping in the tail helper: nothing resumes here. */
 static void aot_resume_note_handback(uint32 target, uint32 site) { (void)target; (void)site; }
 static void aot_resume_capture_tail(const CpuState *cpu, uint32 pc, uint16 entry, uint8 hrv) {
