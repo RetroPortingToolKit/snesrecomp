@@ -75,6 +75,34 @@ def test_publish_swaps_complete_tree_and_preserves_unchanged_file():
         assert not workspace.previous.exists()
 
 
+def test_staging_left_by_a_killed_run_is_ignored_by_git():
+    with tempfile.TemporaryDirectory() as raw:
+        root = pathlib.Path(raw)
+        subprocess.run(['git', 'init', '-q', raw], check=True)
+        target = root / 'gen'
+        target.mkdir()
+        (target / 'bank00_v2.c').write_text('live\n', encoding='utf-8')
+
+        workspace = v2_regen._AtomicOutputDir(target)
+        status = subprocess.run(
+            ['git', '-C', raw, 'status', '--porcelain', '-uall'],
+            capture_output=True, text=True, check=True).stdout
+        assert status.split() == ['??', 'gen/bank00_v2.c']
+
+        workspace.publish()
+        assert [p.name for p in target.iterdir()] == ['bank00_v2.c']
+
+
+def test_live_gitignore_survives_staging():
+    with tempfile.TemporaryDirectory() as raw:
+        target = pathlib.Path(raw) / 'gen'
+        target.mkdir()
+        (target / '.gitignore').write_text('keep\n', encoding='utf-8')
+        workspace = v2_regen._AtomicOutputDir(target)
+        workspace.publish()
+        assert (target / '.gitignore').read_text(encoding='utf-8') == 'keep\n'
+
+
 def test_next_workspace_recovers_interrupted_directory_swap():
     with tempfile.TemporaryDirectory() as raw:
         target = pathlib.Path(raw) / 'gen'

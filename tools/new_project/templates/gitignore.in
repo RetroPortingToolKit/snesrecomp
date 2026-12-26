@@ -1,5 +1,6 @@
 # Generated recompiler output — derived from a copyrighted ROM. Never commit.
 /src/gen/
+/src/.gen*/
 /recomp/funcs.h
 
 # The ROM itself, in every form. Players supply their own.
