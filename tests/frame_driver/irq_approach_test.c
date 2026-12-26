@@ -61,10 +61,9 @@ int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
   }
   return 0;
 }
-int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
-  (void)cpu; (void)entry_pc24;
-  g_snes->inIrq = false;   /* the handler's $4211 read */
-  return 0;
+/* The driver enters the handler. */
+void ppudma_note_interrupt(int is_nmi) {
+  if (!is_nmi) g_snes->inIrq = false;   /* the handler's $4211 read */
 }
 uint32_t interp_bridge_lle_resume_pc(void) { return s_pc; }
 int interp_bridge_lle_took_wai(void) { return 0; }

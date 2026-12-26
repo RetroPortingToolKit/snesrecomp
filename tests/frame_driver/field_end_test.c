@@ -66,7 +66,7 @@ int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
   }
   return 0;
 }
-int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) { (void)cpu; (void)entry_pc24; return 0; }
+void ppudma_note_interrupt(int is_nmi) { (void)is_nmi; }
 uint32_t interp_bridge_lle_resume_pc(void) { return s_pc; }
 int interp_bridge_lle_took_wai(void) { return s_wai; }
 

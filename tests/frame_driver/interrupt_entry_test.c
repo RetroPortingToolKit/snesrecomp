@@ -82,8 +82,9 @@ static uint64_t s_irq_master, s_irq_cycles;
 static uint32_t s_irq_resume;
 static uint16_t s_irq_s;
 static int s_irqs, s_irq_insns;
-int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
-  (void)entry_pc24;
+void ppudma_note_interrupt(int is_nmi) {
+  CpuState *cpu = &g_cpu;
+  if (is_nmi) return;
   s_irqs++;
   s_irq_master = cpu->master_cycles;
   s_irq_cycles = cpu->cycles;
@@ -92,7 +93,6 @@ int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
   s_irq_insns = s_insns;
   g_snes->inIrq = false;
   cpu->_flag_I = 0;   /* its RTI */
-  return 0;
 }
 uint32_t interp_bridge_lle_resume_pc(void) { return s_pc; }
 int interp_bridge_lle_took_wai(void) { return 0; }

@@ -105,11 +105,10 @@ int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
   }
   return 0;
 }
-int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
-  (void)entry_pc24;
-  if (!s_exact && !s_int_at) s_int_at = cpu->master_cycles;
-  g_snes->inIrq = false; /* the handler read $4211 */
-  return 0;
+/* The driver enters a handler; the plain driver prices no interrupt sequence. */
+void ppudma_note_interrupt(int is_nmi) {
+  if (!s_exact && !s_int_at) s_int_at = g_cpu.master_cycles;
+  if (!is_nmi) g_snes->inIrq = false; /* the handler read $4211 */
 }
 uint32_t interp_bridge_lle_resume_pc(void) { return s_pc; }
 int interp_bridge_lle_took_wai(void) { const int v = s_took_wai; s_took_wai = false; return v; }

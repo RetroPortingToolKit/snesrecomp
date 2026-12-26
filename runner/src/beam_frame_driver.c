@@ -15,6 +15,7 @@
 #include "common_cpu_infra.h"
 #include "common_rtl.h"
 #include "cpu_state.h"
+#include "ppu_dma_trace.h"
 #include "snes/cart.h"
 #include "snes/cx4.h"
 #include "snes/dma.h"
@@ -227,20 +228,38 @@ static void wai_note_rise(uint32_t to_match, uint64_t from, uint64_t next) {
     s_wai_rise = from + to_match + BFD_WAI_IRQ_SEEN_CLOCKS;
 }
 
+/* The CPU from s_resume_pc until it parks, WAITs, sees an interrupt line or
+ * reaches `deadline`. */
+static void run_cpu(uint64_t deadline) {
+  interp_bridge_set_master_deadline(deadline);
+  interp_bridge_set_irq_deadline(next_irq_latch);
+  (void)interp_bridge_run_until_quiescent(&g_cpu, s_resume_pc);
+  interp_bridge_set_irq_deadline(NULL);
+  /* A deadline left armed stays true for every AOT block prologue afterwards
+   * and turns each compiled body into an immediate yield. */
+  interp_bridge_set_master_deadline(0);
+  update_resume_pc();
+  if (interp_bridge_lle_took_wai())
+    wai_halt();
+}
+
 static void run_interrupt(uint32_t vector, uint64_t deadline) {
   /* The beam keeps running through the handler, as on hardware. A held beam
    * cannot satisfy a handler that polls it -- Doom's reads OPVCT to choose its
    * split, then waits for H-blank -- and the handler spins to the step cap.
    * The bridge yields at the instruction that latched the IRQ, so the handler
-   * already starts where the real CPU would take it. */
+   * already starts where the real CPU would take it.
+   *
+   * The handler is ordinary code from its vector, not a call that ends at its
+   * RTI: it may WAI or CLI for a nested interrupt (Final Fantasy Mystic
+   * Quest's raster handlers save X, CLI / WAI for the same line's H-IRQ, which
+   * loads X, then restore X and RTI), or never return and become the main
+   * thread. Run whole, its tail ran before the nested interrupt did. */
   interp_bridge_irq_poll_reset();
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
-  interp_bridge_set_master_deadline(deadline);
-  (void)interp_bridge_run_interrupt(&g_cpu, vector);
-  /* A deadline left armed stays true for every AOT block prologue afterwards
-   * and turns each compiled body into an immediate yield. */
-  interp_bridge_set_master_deadline(0);
-  update_resume_pc();
+  ppudma_note_interrupt(g_snes->inNmi);
+  s_resume_pc = vector;
+  run_cpu(deadline);
 }
 
 /* ── MesenCE's interrupt and field rules (beam_frame_driver.h) ───────────── */
@@ -336,6 +355,9 @@ static uint64_t next_refresh_stop(uint64_t now) {
   return snes_refresh_at_beam() ? snes_next_refresh(g_snes, now) + 1u : UINT64_MAX;
 }
 
+/* NMI can still fire late in this field: it is off and RDNMI is still set. */
+static bool late_nmi_possible(void) { return !g_snes->nmiEnabled && g_snes->rdnmiPending; }
+
 static void take_interrupt(uint64_t frame_end, bool nmi) {
   if (s_hooks && s_hooks->interrupt_entry) s_hooks->interrupt_entry(nmi);
   const uint32_t vector_address = cpu_interrupt_vector_address(&g_cpu, nmi);
@@ -353,25 +375,20 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
   g_cpu.master_cycles += clocks;
   snes_refresh_charge(); /* a refresh point inside the sequence stalls it */
   if (nmi && s_hooks && s_hooks->nmi_taken) s_hooks->nmi_taken();
-  if (nmi) {
-    /* The NMI handler is an ordinary slice from its vector: it stops at the
-     * next refresh point like every other one and goes on in the field's
-     * slices, rather than running whole to its RTI with its refresh charged
-     * afterwards. */
-    const uint64_t refresh = next_refresh_stop(g_cpu.master_cycles);
-    const uint64_t stop = refresh < frame_end ? refresh : frame_end;
-    /* RTI may continue into the main-line code in this same slice. It needs
-     * the same mutable IRQ deadline and last-instruction observer as a slice
-     * entered at the saved cursor. */
-    (void)run_slice_at(vector, stop, stop);
-    return;
-  } else {
-    set_slice_deadline(frame_end, frame_end);
-    (void)interp_bridge_run_interrupt(&g_cpu, vector);
-  }
-  set_slice_deadline(0, 0);
-  snes_refresh_charge();
-  update_resume_pc();
+  ppudma_note_interrupt(nmi);
+  /* The handler is an ordinary slice from its vector: it stops at the next
+   * refresh point like every other one and goes on in the field's slices,
+   * rather than running whole to its RTI with its refresh charged afterwards.
+   * So it may WAI or CLI for a nested interrupt, or never return (see
+   * run_interrupt). While a late NMI is possible it runs one instruction, and
+   * the field's slices watch the rest. */
+  const uint64_t refresh = next_refresh_stop(g_cpu.master_cycles);
+  uint64_t stop = refresh < frame_end ? refresh : frame_end;
+  if (!nmi && late_nmi_possible()) stop = g_cpu.master_cycles + 1u;
+  /* RTI may continue into the main-line code in this same slice. It needs
+   * the same mutable IRQ deadline and last-instruction observer as a slice
+   * entered at the saved cursor. */
+  (void)run_slice_at(vector, stop, stop);
 }
 
 static void take_nmi(uint64_t frame_end) {
@@ -426,9 +443,6 @@ static void finish_irq_approach(void) {
     }
   }
 }
-
-/* NMI can still fire late in this field: it is off and RDNMI is still set. */
-static bool late_nmi_possible(void) { return !g_snes->nmiEnabled && g_snes->rdnmiPending; }
 
 /* The field's NMI line rises at H=BFD_NMI_LINE_CLOCKS of V=225. */
 static void wai_wake_for_nmi(void) {
@@ -513,6 +527,7 @@ static void run_frame_exact(void) {
     if (irq_wanted()) {
       s_wai_halted = false;
       take_interrupt(frame_end, false);
+      if (!s_wai_halted) finish_nmi_approach(frame_end);
       continue;
     }
     if (beam_debt()) {
@@ -605,14 +620,7 @@ void snes_beam_frame_driver_run_frame(void) {
     if (s_wai_halted && irq_line_asserted())
       wai_wake(wai_irq_rise());
     if (!s_wai_halted && !irq_wanted()) {
-      interp_bridge_set_master_deadline(frame_end);
-      interp_bridge_set_irq_deadline(next_irq_latch);
-      (void)interp_bridge_run_until_quiescent(&g_cpu, s_resume_pc);
-      interp_bridge_set_irq_deadline(NULL);
-      interp_bridge_set_master_deadline(0);
-      update_resume_pc();
-      if (interp_bridge_lle_took_wai())
-        wai_halt();
+      run_cpu(frame_end);
     }
     /* Past the boundary, an interrupt belongs to the next frame. Delivering
      * one with the deadline already spent made the handler yield on its first
