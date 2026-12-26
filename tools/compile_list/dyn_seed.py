@@ -18,8 +18,8 @@ from static_seed import listed  # noqa: E402
 
 
 def targets(captures, rommap):
-    """{canonical pc: {(m, x)}} of the ROM call targets in the captures."""
-    out = {}
+    """{pc: {(m, x)}} of the ROM call targets in the captures, one pc per routine: the first address seen for it."""
+    out, first = {}, {}
     for path in captures:
         for d in json.load(open(path)).get('discoveries', []):
             if d.get('site_kind') != 'call_gap' or d.get('emulation') or not d.get('target_pc24'):
@@ -27,7 +27,8 @@ def targets(captures, rommap):
             pc, mx = int(d['target_pc24'], 16), d['entry_mx']
             if rommap.offset(pc) is None or rommap.is_ram(pc) or rommap.byte(pc) in (None, 0x00, 0x02, 0x42, 0xDB, 0xFF):
                 continue
-            out.setdefault(rommap.canon(pc), set()).add((int(mx[1]), int(mx[3])))
+            at = first.setdefault(rommap.canon(pc), rommap.seed_address(pc))
+            out.setdefault(at, set()).add((int(mx[1]), int(mx[3])))
     return out
 
 
@@ -40,7 +41,7 @@ def main():
     rm = RomMap(rom)
     symbols = os.path.join(project, 'recomp', 'symbols.toml')
     have = listed(open(symbols).read(), rm)
-    new = [(pc, sorted(mx)) for pc, mx in sorted(targets(captures, rm).items()) if pc not in have]
+    new = [(pc, sorted(mx)) for pc, mx in sorted(targets(captures, rm).items()) if rm.canon(pc) not in have]
     print(f'{len(new)} new call targets from {len(captures)} capture(s)')
     if '--dry-run' in sys.argv:
         return 0
