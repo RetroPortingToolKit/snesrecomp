@@ -12,6 +12,11 @@
  * The ring sizes ITSELF from the first snapshot rather than a hardcoded
  * guess, which would either waste memory or silently truncate the day the
  * save format grows a field.
+ *
+ * A slot keeps only the snapshot's blocks that are not all zero. Most of a
+ * snapshot is the PPU raster journal at its full capacity, nearly all of it
+ * unused and written as zeros, so this drops most of the ring's memory for one
+ * read over the snapshot. The bytes given back to the loader are the same.
  */
 
 #include "snes_rewind.h"
@@ -37,9 +42,9 @@
 #define RW_INTERVAL_MAX    60
 
 typedef struct {
-    uint8_t *blob;                     /* one whole-machine snapshot */
-    size_t   len;
-    size_t   cap;
+    uint8_t *blob;                     /* one packed whole-machine snapshot */
+    size_t   len;                      /* the snapshot's size unpacked */
+    size_t   cap;                      /* bytes allocated at blob */
     uint32_t thumb[RW_THUMB_W * RW_THUMB_H];
     int      have_thumb;
     int      valid;
@@ -49,12 +54,14 @@ static int      s_configured;
 static int      s_enabled = 1;
 static int      s_depth = RW_DEPTH_DEFAULT;
 static int      s_interval = RW_INTERVAL_DEFAULT;
-static size_t   s_blob_size;           /* learned from the first capture */
+static uint8_t *s_scratch;             /* one unpacked snapshot */
+static size_t   s_scratch_cap;         /* learned from the first capture */
 
 static RwSlot  *s_ring;
 static int      s_head;                /* next slot to write */
 static int      s_count;               /* live slots, <= s_depth */
 static int      s_frame_tick;
+static int      s_size_reported;       /* the ring's size is logged once */
 
 static int      s_open;
 static int      s_sel;                 /* 0 = newest, grows going back */
@@ -124,7 +131,9 @@ void snes_rewind_shutdown(void) {
     }
     s_count = s_head = s_sel = 0;
     s_frame_tick = 0;
-    s_blob_size = 0;
+    free(s_scratch);
+    s_scratch = NULL;
+    s_scratch_cap = 0;
     s_have_live_thumb = 0;
     s_enabled = 1;
     s_open = 0;
@@ -133,6 +142,71 @@ void snes_rewind_shutdown(void) {
 
 int snes_rewind_enabled(void) { return s_enabled && s_ring != NULL; }
 
+/* ---- packing ------------------------------------------------------------ */
+
+/* Packed layout: one bit per block, set when the block holds anything, then
+ * those blocks in order. The last block may be short. */
+#define RW_BLOCK 256u
+
+static size_t pack_map_bytes(size_t len) {
+    return ((len + RW_BLOCK - 1) / RW_BLOCK + 7) / 8;
+}
+
+static int block_used(const uint8_t *p, size_t n) {
+    size_t i;
+    if (n == RW_BLOCK) {
+        /* Most used blocks show it at once; the rest is read 64 bytes at a time. */
+        for (i = 0; i < RW_BLOCK; i += 64) {
+            uint64_t w[8];
+            memcpy(w, p + i, sizeof(w));
+            if (w[0] | w[1] | w[2] | w[3] | w[4] | w[5] | w[6] | w[7]) return 1;
+        }
+        return 0;
+    }
+    for (i = 0; i < n; i++) if (p[i]) return 1;
+    return 0;
+}
+
+/* Fill in the block map; returns the packed size, map included. */
+static size_t map_blocks(uint8_t *map, const uint8_t *src, size_t len) {
+    size_t at, block = 0, size = pack_map_bytes(len);
+    memset(map, 0, size);
+    for (at = 0; at < len; at += RW_BLOCK, block++) {
+        const size_t n = len - at < RW_BLOCK ? len - at : RW_BLOCK;
+        if (!block_used(src + at, n)) continue;
+        map[block / 8] |= (uint8_t)(1u << (block % 8));
+        size += n;
+    }
+    return size;
+}
+
+static void pack(uint8_t *dst, const uint8_t *map, const uint8_t *src, size_t len) {
+    uint8_t *out = dst + pack_map_bytes(len);
+    size_t at, block = 0;
+    memcpy(dst, map, pack_map_bytes(len));
+    for (at = 0; at < len; at += RW_BLOCK, block++) {
+        const size_t n = len - at < RW_BLOCK ? len - at : RW_BLOCK;
+        if (block % 8 == 0 && !map[block / 8]) { block += 7; at += 7 * (size_t)RW_BLOCK; continue; }
+        if (!(map[block / 8] >> (block % 8) & 1)) continue;
+        memcpy(out, src + at, n);
+        out += n;
+    }
+}
+
+static void unpack(uint8_t *dst, const uint8_t *src, size_t len) {
+    const uint8_t *in = src + pack_map_bytes(len);
+    size_t at, block = 0;
+    for (at = 0; at < len; at += RW_BLOCK, block++) {
+        const size_t n = len - at < RW_BLOCK ? len - at : RW_BLOCK;
+        if (src[block / 8] >> (block % 8) & 1) {
+            memcpy(dst + at, in, n);
+            in += n;
+        } else {
+            memset(dst + at, 0, n);
+        }
+    }
+}
+
 /* ---- capture ------------------------------------------------------------ */
 
 /* Generous ceiling for the first probe; the real size replaces it. */
@@ -140,31 +214,26 @@ int snes_rewind_enabled(void) { return s_enabled && s_ring != NULL; }
 
 static void capture(void) {
     RwSlot *slot;
-    size_t n;
+    size_t n, packed;
+    uint8_t *map;
 
-    if (!s_blob_size) {
+    if (!s_scratch) {
         uint8_t *probe = (uint8_t *)malloc(RW_PROBE_CAP);
         if (!probe) return;
         n = RtlSaveSnapshotToMemory(probe, RW_PROBE_CAP);
         free(probe);
         if (!n) return;                /* machine not ready yet; try later */
-        s_blob_size = n;
-        fprintf(stderr, "[snes_rewind] snapshot is %zu bytes; ring is %.1f MB\n",
-                s_blob_size,
-                (double)s_blob_size * (double)s_depth / (1024.0 * 1024.0));
-    }
-
-    slot = &s_ring[s_head];
-    if (!slot->blob) {
         /* Headroom: a snapshot can legitimately differ in size between
          * frames (the game's extra chunk is not fixed-width), and a capture
          * that does not fit is a capture lost. */
-        slot->cap = s_blob_size + (s_blob_size / 8) + 4096;
-        slot->blob = (uint8_t *)malloc(slot->cap);
-        if (!slot->blob) { slot->cap = 0; return; }
+        s_scratch_cap = n + n / 8 + 4096;
+        /* The block map being built sits after the snapshot. */
+        s_scratch = (uint8_t *)malloc(s_scratch_cap + pack_map_bytes(s_scratch_cap));
+        if (!s_scratch) { s_scratch_cap = 0; return; }
     }
 
-    n = RtlSaveSnapshotToMemory(slot->blob, slot->cap);
+    slot = &s_ring[s_head];
+    n = RtlSaveSnapshotToMemory(s_scratch, s_scratch_cap);
     if (!n) {
         /* Did not fit, or the machine refused. Record nothing rather than a
          * partial snapshot: restoring one would put the machine into a state
@@ -172,6 +241,19 @@ static void capture(void) {
         slot->valid = 0;
         return;
     }
+    map = s_scratch + s_scratch_cap;
+    packed = map_blocks(map, s_scratch, n);
+    if (slot->cap < packed || slot->cap / 2 > packed) {
+        /* A little headroom, so a slot is not reallocated on every lap. */
+        const size_t cap = packed + packed / 16;
+        free(slot->blob);
+        slot->valid = 0;
+        slot->cap = 0;
+        slot->blob = (uint8_t *)malloc(cap);
+        if (!slot->blob) return;
+        slot->cap = cap;
+    }
+    pack(slot->blob, map, s_scratch, n);
     slot->len = n;
     slot->valid = 1;
     slot->have_thumb = s_have_live_thumb;
@@ -180,6 +262,16 @@ static void capture(void) {
 
     s_head = (s_head + 1) % s_depth;
     if (s_count < s_depth) s_count++;
+    if (s_count == s_depth && !s_size_reported) {
+        /* Once the ring is full: the first snapshots of a boot are nearly
+         * empty and would promise too little. */
+        size_t total = s_scratch_cap;
+        int i;
+        s_size_reported = 1;
+        for (i = 0; i < s_depth; i++) total += s_ring[i].cap;
+        fprintf(stderr, "[snes_rewind] ring is full: %.1f MB for %d snapshots of %zu bytes\n",
+                (double)total / (1024.0 * 1024.0), s_depth, n);
+    }
 }
 
 void snes_rewind_note_frame(void) {
@@ -251,7 +343,8 @@ void snes_rewind_commit(void) {
     if (!s_open) return;
     s_open = 0;
     if (!slot || !slot->valid) return;
-    if (!RtlLoadSessionSnapshotFromMemory(slot->blob, slot->len)) {
+    unpack(s_scratch, slot->blob, slot->len);
+    if (!RtlLoadSessionSnapshotFromMemory(s_scratch, slot->len)) {
         /* Refused (bad magic, version drift, short read). The machine is
          * untouched -- the loader validates before it writes anything -- so
          * the honest move is to leave the player where they were. */

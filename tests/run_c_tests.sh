@@ -1135,7 +1135,6 @@ echo "=== rewind ring (ordering, clamping, what commit discards) ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 -D_GNU_SOURCE \
     -I "$ROOT/runner/src" \
     "$ROOT/tests/rewind/rewind_test.c" \
-    "$ROOT/runner/src/snes_rewind.c" \
     "$ROOT/runner/src/snes_overlay_draw.c" \
     -o "$OUT/rewind_test"
 "$OUT/rewind_test"
