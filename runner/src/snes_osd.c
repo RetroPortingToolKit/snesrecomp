@@ -24,6 +24,10 @@
 #include "desktop/sdl_compat.h"
 
 #define OSD_MAX_CHARS  64
+/* A toast wraps: this many columns fit the stock 256-pixel picture, where a
+ * host draws the image at half size. */
+#define OSD_TOAST_COLS 31
+#define OSD_TOAST_ROWS 4
 #define OSD_PAD_X      2
 #define OSD_PAD_Y      2
 #define OSD_SCALE      2
@@ -137,7 +141,7 @@ static const uint8_t FONT8X8[95][8] = {
 
 /* ---- state -------------------------------------------------------------- */
 
-static char     s_msg[OSD_MAX_CHARS];
+static char     s_msg[OSD_TOAST_ROWS * (OSD_TOAST_COLS + 1)];
 static Uint32   s_expire_ms;
 static int      s_msg_active;
 
@@ -162,7 +166,7 @@ static int      s_img_dirty = 1;
 static int      s_needs_clear;
 
 #define OSD_IMG_W  ((OSD_PAD_X * 2 + OSD_MAX_CHARS * OSD_GLYPH_W) * OSD_SCALE)
-#define OSD_IMG_H  ((OSD_PAD_Y * 2 + OSD_GLYPH_H * 2 + 1) * OSD_SCALE)
+#define OSD_IMG_H  ((OSD_PAD_Y * 2 + (OSD_TOAST_ROWS + 1) * (OSD_GLYPH_H + 1) - 1) * OSD_SCALE)
 static uint32_t s_img[OSD_IMG_W * OSD_IMG_H];
 static int      s_img_w;
 static int      s_img_h;
@@ -458,23 +462,42 @@ int snes_osd_volume_image(const uint32_t **pixels, int *w, int *h) {
     return 1;
 }
 
+/* The toast in lines, broken at spaces where there are any. */
+static int wrap_toast(char line[OSD_TOAST_ROWS][OSD_TOAST_COLS + 1]) {
+    const char *p = s_msg;
+    int rows = 0;
+    while (*p && rows < OSD_TOAST_ROWS) {
+        size_t n = strlen(p);
+        if (n > OSD_TOAST_COLS) {
+            n = OSD_TOAST_COLS;
+            while (n > 0 && p[n] != ' ') n--;
+            if (n == 0) n = OSD_TOAST_COLS;   /* one long word */
+        }
+        memcpy(line[rows], p, n);
+        line[rows++][n] = '\0';
+        p += n;
+        while (*p == ' ') p++;
+    }
+    return rows;
+}
+
 /*
  * The status line and a toast can be visible at once (turbo held while a slot
- * is saved), so the image is up to two rows tall and sized to the longer of
- * the two. psxrecomp's original is single-row because its host owns the status
- * string and never shows both.
+ * is saved), so the image has a row for each line and is sized to the longest.
+ * psxrecomp's original is single-row because its host owns the status string
+ * and never shows both.
  */
 static void rasterize(void) {
-    const int show_msg = msg_visible();
+    char line[OSD_TOAST_ROWS][OSD_TOAST_COLS + 1];
+    const int msg_rows = msg_visible() ? wrap_toast(line) : 0;
     const int show_status = s_status_active;
-    const size_t msg_len = show_msg ? strlen(s_msg) : 0;
-    const size_t status_len = show_status ? strlen(s_status) : 0;
-    size_t widest = msg_len > status_len ? msg_len : status_len;
-    if (widest > OSD_MAX_CHARS) widest = OSD_MAX_CHARS;
+    size_t widest = show_status ? strlen(s_status) : 0;
+    for (int i = 0; i < msg_rows; i++)
+        if (strlen(line[i]) > widest) widest = strlen(line[i]);
 
-    const int rows = (show_msg ? 1 : 0) + (show_status ? 1 : 0);
+    const int rows = msg_rows + (show_status ? 1 : 0);
     s_img_w = (int)((OSD_PAD_X * 2 + widest * OSD_GLYPH_W) * OSD_SCALE);
-    s_img_h = (OSD_PAD_Y * 2 + rows * OSD_GLYPH_H + (rows > 1 ? 1 : 0)) * OSD_SCALE;
+    s_img_h = (OSD_PAD_Y * 2 + rows * (OSD_GLYPH_H + 1) - 1) * OSD_SCALE;
     if (s_img_w < 1) s_img_w = 1;
     if (s_img_h < 1) s_img_h = 1;
     if (s_img_w > OSD_IMG_W) s_img_w = OSD_IMG_W;
@@ -485,7 +508,7 @@ static void rasterize(void) {
 
     int y = OSD_PAD_Y;
     if (show_status) { draw_text_row(s_status, y); y += OSD_GLYPH_H + 1; }
-    if (show_msg)    { draw_text_row(s_msg, y); }
+    for (int i = 0; i < msg_rows; i++, y += OSD_GLYPH_H + 1) draw_text_row(line[i], y);
     s_img_dirty = 0;
 }
 

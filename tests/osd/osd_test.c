@@ -21,6 +21,39 @@ static void check(int ok, const char *what) {
     if (!ok) failures++;
 }
 
+/* The host draws the image at half size, 2 pixels in from the left, into the
+ * game's picture (ComposeOsd in desktop/host_main.c). The stock picture is
+ * 256 wide, so this much of the image is on the screen. */
+#define SCREEN_W ((256 - 2) * 2)
+
+static int lit_pixels(const uint32_t *px, int w, int h, int limit) {
+    int lit = 0;
+    for (int y = 0; px && y < h; y++)
+        for (int x = 0; x < w && x < limit; x++) lit += px[y * w + x] == 0xFFFFFFFFu;
+    return lit;
+}
+
+/* `lines`: the same words, broken by hand; each is shown alone to count its pixels. */
+static void check_toast_on_screen(const char *text, const char *lines) {
+    const uint32_t *px = NULL;
+    int w = 0, h = 0, want = 0;
+    while (*lines) {
+        char line[32];
+        const size_t n = strcspn(lines, "\n");
+        snprintf(line, sizeof(line), "%.*s", (int)n, lines);
+        lines += n + (lines[n] != '\0');
+        snes_osd_push(line, 5000);
+        snes_osd_image(&px, &w, &h);
+        want += lit_pixels(px, w, h, w);
+    }
+    snes_osd_push(text, 5000);
+    snes_osd_image(&px, &w, &h);
+    const int got = lit_pixels(px, w, h, SCREEN_W);
+    printf("  ..  \"%s\": %d of %d text pixels on the screen, image %dx%d\n",
+           text, got, want, w, h);
+    check(got == want && w <= SCREEN_W, "the whole message is on the screen");
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
@@ -150,6 +183,27 @@ int main(int argc, char **argv) {
           "and asks for one more present so the host can clear it");
     snes_osd_present_done();
     check(!snes_osd_needs_present(), "which present_done() then satisfies");
+
+    /* A long message is broken into lines; a short one stays one line. */
+    check_toast_on_screen("Slot 01 saved", "Slot 01 saved");
+    snes_osd_image(&px, &w, &h);
+    check(h == (4 + 8) * 2, "a short toast is one line");
+    check_toast_on_screen("The save could not be written to disk, trying again",
+                          "The save could not be\nwritten to disk, trying\nagain");
+    check_toast_on_screen("The save could not be written to disk because the folder is "
+                          "read-only or the disk is full",
+                          "The save could not be\nwritten to disk because\nthe folder is\n"
+                          "read-only or the disk is\nfull");
+    check_toast_on_screen("0123456789012345678901234567890123456789",
+                          "01234567890123456789\n01234567890123456789");
+    snes_osd_set_turbo(1);
+    check(snes_osd_image(&px, &w, &h) && h == (4 + 3 * 9 - 1) * 2,
+          "the status line keeps its own row above a two-line toast");
+    snes_osd_set_turbo(0);
+    snes_osd_push("brief", 1);
+    SDL_Delay(20);
+    check(!snes_osd_image(&px, &w, &h), "and it goes away like any other");
+    snes_osd_present_done();
 
     printf(failures ? "FAILED\n" : "PASSED\n");
     return failures;
