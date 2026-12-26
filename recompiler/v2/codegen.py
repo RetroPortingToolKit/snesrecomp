@@ -1320,13 +1320,13 @@ def _emit_transfer(op: Transfer) -> List[str]:
     Everything else does."""
     src = _reg(op.src)
     dst = _reg(op.dst)
-    # TXS, TCS: no flag update, no width check (S is always 16-bit native).
-    # TXS only transfers low byte of X (S high stays); TCS transfers all 16
-    # bits. v1 emit didn't distinguish. Trace S changes for hunt-the-bug.
+    # TXS, TCS: no flag update, no width check. Native mode copies all 16 bits;
+    # emulation mode (boot code before XCE) keeps S in page 1.
+    # Trace S changes for hunt-the-bug.
     if op.dst == Reg.S:
         return [
             "{ uint16 _old_s = cpu->S;",
-            f"  {dst} = {src};",
+            f"  {dst} = cpu->emulation ? (uint16)(0x0100u | ({src} & 0xFFu)) : {src};",
             "  /* trace_event uses extra0/extra1 for old/new S high bytes */",
             "  cpu_trace_event(cpu, 0, CPU_TR_DB_WRITE,",
             "                  (uint8)(_old_s >> 8), cpu->S); }",
