@@ -585,6 +585,32 @@ static uint32_t interp816_adrImm(Interp816* cpu, uint32_t* low, bool xFlag) {
   return high;
 }
 
+/* The instructions the 65816 added (PHD, PLD, PEA, PEI, PER, JSL, RTL and
+ * JSR (abs,X)) address the stack with all 16 bits of S, also in emulation mode:
+ * a word pushed at $0100 goes to $0100 and $00FF. S is back in page 1 when the
+ * instruction ends (interp816_stackPage). */
+static uint8_t interp816_pullByteFull(Interp816* cpu) {
+  return interp816_read(cpu, ++cpu->sp);
+}
+
+static void interp816_pushByteFull(Interp816* cpu, uint8_t value) {
+  interp816_write(cpu, cpu->sp--, value);
+}
+
+static void interp816_stackPage(Interp816* cpu) {
+  if(cpu->e) cpu->sp = (cpu->sp & 0xff) | 0x100;
+}
+
+static uint16_t interp816_pullWordFull(Interp816* cpu) {
+  uint8_t value = interp816_pullByteFull(cpu);
+  return value | (interp816_pullByteFull(cpu) << 8);
+}
+
+static void interp816_pushWordFull(Interp816* cpu, uint16_t value) {
+  interp816_pushByteFull(cpu, value >> 8);
+  interp816_pushByteFull(cpu, value & 0xff);
+}
+
 static uint32_t interp816_adrDp(Interp816* cpu, uint32_t* low) {
   uint8_t adr = interp816_readOpcode(cpu);
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
@@ -1217,7 +1243,8 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0x0b: { // phd imp
-      interp816_pushWord(cpu, cpu->dp);
+      interp816_pushWordFull(cpu, cpu->dp);
+      interp816_stackPage(cpu);
       break;
     }
     case 0x0c: { // tsb abs
@@ -1311,6 +1338,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x1b: { // tcs imp
       cpu->sp = cpu->a;
+      interp816_stackPage(cpu);
       break;
     }
     case 0x1c: { // trb abs
@@ -1354,10 +1382,11 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       /* Bus order: the program bank is stacked before the target bank is
        * fetched. */
       uint16_t value = interp816_readOpcodeWord(cpu);
-      interp816_pushByte(cpu, cpu->k);
+      interp816_pushByteFull(cpu, cpu->k);
       interp816_idle(cpu);
       uint8_t newK = interp816_readOpcode(cpu);
-      interp816_pushWord(cpu, cpu->pc - 1);
+      interp816_pushWordFull(cpu, cpu->pc - 1);
+      interp816_stackPage(cpu);
       cpu->pc = value;
       /* Do not mask PB to 7 bits. JSL $9E:xxxx must keep K=$9E so PHK/PLB
        * sets DB into the $80-$BF register window (Metal Warriors Konami). */
@@ -1417,7 +1446,8 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0x2b: { // pld imp
-      cpu->dp = interp816_pullWord(cpu);
+      cpu->dp = interp816_pullWordFull(cpu);
+      interp816_stackPage(cpu);
       interp816_setZN(cpu, cpu->dp, false);
       break;
     }
@@ -1767,7 +1797,8 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     case 0x62: { // per rll
       uint16_t value = interp816_readOpcodeWord(cpu);
       interp816_idle(cpu);
-      interp816_pushWord(cpu, cpu->pc + (int16_t) value);
+      interp816_pushWordFull(cpu, cpu->pc + (int16_t) value);
+      interp816_stackPage(cpu);
       break;
     }
     case 0x63: { // adc sr
@@ -1828,8 +1859,9 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0x6b: { // rtl imp
-      cpu->pc = interp816_pullWord(cpu) + 1;
-      cpu->k = interp816_pullByte(cpu);
+      cpu->pc = interp816_pullWordFull(cpu) + 1;
+      cpu->k = interp816_pullByteFull(cpu);
+      interp816_stackPage(cpu);
       break;
     }
     case 0x6c: { // jmp ind
@@ -2116,6 +2148,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x9a: { // txs imp
       cpu->sp = cpu->x;
+      interp816_stackPage(cpu);
       break;
     }
     case 0x9b: { // txy imp
@@ -2473,7 +2506,8 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     case 0xd4: { // pei dp
       uint32_t low = 0;
       uint32_t high = interp816_adrDp(cpu, &low);
-      interp816_pushWord(cpu, interp816_readWord(cpu, low, high));
+      interp816_pushWordFull(cpu, interp816_readWord(cpu, low, high));
+      interp816_stackPage(cpu);
       break;
     }
     case 0xd5: { // cmp dpx
@@ -2663,8 +2697,8 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       uint16_t w = interp816_readOpcodeWord(cpu);
       if (w == 0xC2AE)
         cpu->y = 0;
-      interp816_pushWord(cpu, w);
-  
+      interp816_pushWordFull(cpu, w);
+      interp816_stackPage(cpu);
       break;
     }
     case 0xf5: { // sbc dpx
@@ -2716,7 +2750,8 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       /* Bus order: the return address (the operand's high byte) is stacked
        * between the two operand fetches. */
       uint8_t lo = interp816_readOpcode(cpu);
-      interp816_pushWord(cpu, cpu->pc);
+      interp816_pushWordFull(cpu, cpu->pc);
+      interp816_stackPage(cpu);
       uint16_t adr = lo | (interp816_readOpcode(cpu) << 8);
       interp816_idle(cpu);
       cpu->pc = interp816_readWord(cpu, (cpu->k << 16) | ((adr + cpu->x) & 0xffff),
