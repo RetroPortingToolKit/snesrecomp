@@ -28,6 +28,7 @@
 
 Snes *g_snes;
 void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
+int g_interp_bridge_pc_hook_aot;
 
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) { (void)cart; (void)master_clock; }
 int cx4_irq_pending(const Cx4 *cx4) { (void)cx4; return 0; }

@@ -8,6 +8,9 @@
 
 #include <stdlib.h>
 
+/* The bridge marks the PC hook calls of compiled code; a test may set it. */
+int g_interp_bridge_pc_hook_aot;
+
 void snes_beam_frame_driver_state_save(struct SaveLoadInfo *sli) { (void)sli; abort(); }
 void snes_beam_frame_driver_state_load(struct SaveLoadInfo *sli, uint32_t version) {
   (void)sli; (void)version; abort();
