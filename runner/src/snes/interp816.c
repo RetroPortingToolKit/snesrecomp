@@ -2660,11 +2660,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0xf4: { // pea imm(l)
-      uint16_t w = interp816_readOpcodeWord(cpu);
-      if (w == 0xC2AE)
-        cpu->y = 0;
-      interp816_pushWord(cpu, w);
-  
+      interp816_pushWord(cpu, interp816_readOpcodeWord(cpu));
       break;
     }
     case 0xf5: { // sbc dpx
