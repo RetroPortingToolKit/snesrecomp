@@ -47,7 +47,7 @@ def main():
     with open(symbols, 'a') as f:
         for pc, mxs in new:
             m, x = (1, 1) if (1, 1) in mxs else mxs[0]
-            f.write(f'\n[[func]]\nname = "stat_{pc:06X}"\naddr = "{pc & 0xFFFF:x}"\nbank = {pc >> 16}\n'
+            f.write(f'\n[[func]]\nname = "stat_{pc:06X}"\naddr = "{pc & 0xFFFF:04x}"\nbank = {pc >> 16}\n'
                     f'entry_m = {m}\nentry_x = {x}\nemit = true\nnote = "dyn_seed.py"\n')
     return 0
 

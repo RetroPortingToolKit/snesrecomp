@@ -159,16 +159,16 @@ def apply(symbols_path, found):
     changed = []
     for (name, entry), (m, x, why) in sorted(found.items(), key=lambda k: k[0][1]):
         bank, addr = entry >> 16, entry & 0xFFFF
-        # an existing entry is matched by exact bank and address. The generator applies emit = false (force_lle) to
-        # the bank's $00-$3F/$80-$BF twin as well, but a routine compiled under both banks is found, and flagged,
-        # under each; LoROM $40-$7D is never compiled
-        pat = re.compile(r'(\[\[func\]\]\nname = "[^"]*"\naddr = "%04x"\nbank = %d\n(?:(?!\[\[func\]\]).)*?)emit = true'
+        # an existing entry is matched by exact bank and address, with or without leading zeros. The generator
+        # applies emit = false (force_lle) to the bank's $00-$3F/$80-$BF twin as well, but a routine compiled under
+        # both banks is found, and flagged, under each; LoROM $40-$7D is never compiled
+        pat = re.compile(r'(\[\[func\]\]\nname = "[^"]*"\naddr = "(?i:0*%x)"\nbank = %d\n(?:(?!\[\[func\]\]).)*?)emit = true'
                          % (addr, bank), re.S)
         s2, n = pat.subn(r'\1emit = false', s, count=1)
         if n:
             s = s2; changed.append((name, why))
             continue
-        if re.search(r'addr = "%04x"\nbank = %d\n(?:(?!\[\[func\]\]).)*?emit = false' % (addr, bank), s, re.S):
+        if re.search(r'addr = "(?i:0*%x)"\nbank = %d\n(?:(?!\[\[func\]\]).)*?emit = false' % (addr, bank), s, re.S):
             continue  # already interpreted
         s += ('\n[[func]]\nname = "stack_%06X"\naddr = "%04x"\nbank = %d\nentry_m = %d\nentry_x = %d\nemit = false\n'
               'note = "stack_idioms.py: %s"\n' % (entry, addr, bank, m, x, why[0][:1] + ' ' + why[0].split(' ', 2)[2]))
