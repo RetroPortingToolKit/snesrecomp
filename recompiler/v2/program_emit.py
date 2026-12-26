@@ -20,6 +20,7 @@ from snes65816 import rom_offset
 
 from .atomic_output import AtomicOutputDir, write_if_changed
 from .codegen import (
+    set_declared_exits,
     set_force_variant_at,
     set_emitted_names,
     set_name_resolver,
@@ -1230,6 +1231,7 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
         # The same map, unaliased: what each body is really called.
         set_emitted_names(dict(name_for_pc))
         set_force_variant_at({})
+        set_declared_exits(cfg_by_bank.values())
         set_valid_variants(emitted, authoritative=True)
         set_trampoline_returns(set())
         set_active_inline_arg_map(dict(inline_arg_map) or None)
