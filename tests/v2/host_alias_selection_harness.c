@@ -55,6 +55,7 @@ void cpu_arm_aot_resume(uint32_t pc24, uint16_t entry_s, uint8_t hrv) {
 uint32_t cpu_take_aot_resume(uint16_t *entry_s, uint8_t *hrv) { (void)entry_s; (void)hrv; return 0; }
 int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) { (void)cpu; return 0; }
 int interp_bridge_has_direct_paired_bounce(void) { return 0; }
+void interp_bridge_select_idle_loops(const IdleLoopTable *table) { (void)table; }
 int interp_bridge_return_targets_owner(uint16 ret_s, uint16 post_s) { (void)ret_s; (void)post_s; return 0; }
 /* RTI of a host-called interrupt alias: the host boundary. */
 RecompReturn interp_bridge_aot_rti(CpuState *cpu, uint32 popped_pc24) {
