@@ -3418,15 +3418,17 @@ void RtlMigrateLegacySram(const char *legacy_title) {
   FILE *in = fopen(legacy, "rb");
   if (!in) return;
   RtlEnsureSaveDir();
-  FILE *out = fopen(cur_path, "wb");
-  if (!out) { fclose(in); return; }
-  char buf[4096];
-  size_t n;
-  while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
-    fwrite(buf, 1, n, out);
+  /* Whole or not at all: from then on save.srm wins, so half a copy would hide
+   * the good file. After a failure the next start tries again. */
+  long length = -1;
+  if (fseek(in, 0, SEEK_END) == 0) length = ftell(in);
+  uint8 *bytes = length > 0 && fseek(in, 0, SEEK_SET) == 0 ? malloc((size_t)length) : NULL;
+  const int ok = bytes && fread(bytes, 1, (size_t)length, in) == (size_t)length &&
+                 RtlWriteSramImage(cur_path, bytes, (size_t)length);
+  free(bytes);
   fclose(in);
-  fclose(out);
-  fprintf(stderr, "[saves] migrated legacy %s -> %s\n", legacy, cur_path);
+  fprintf(stderr, "[saves] %s legacy %s -> %s\n", ok ? "migrated" : "could not migrate",
+          legacy, cur_path);
 }
 
 void RtlReadSram(void) {
