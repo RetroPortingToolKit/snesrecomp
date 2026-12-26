@@ -3334,6 +3334,21 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len) {
 }
 #endif
 
+/* A PC without speakers, or a phone whose output is taken, still plays the
+ * game: only a missing picture is a reason to stop. */
+static bool InitSdl(Uint32 flags) {
+  if (snesrecomp_sdl_init(flags)) return true;
+  if (!(flags & SDL_INIT_AUDIO)) return false;
+  host_report_breadcrumb("SDL_Init FAILED with audio, trying without: %s", SDL_GetError());
+  return snesrecomp_sdl_init(flags & ~(Uint32)SDL_INIT_AUDIO);
+}
+
+/* From here on it is as if EnableAudio were 0, for this run only. */
+static void PlayWithoutSound(void) {
+  host_report_breadcrumb("audio device open FAILED, playing without sound: %s", SDL_GetError());
+  snes_osd_push("No sound: no audio device", 8000);
+}
+
 static void SetAudioPaused(bool paused) {
 #if SNESRECOMP_SDL3
   if (g_audio_stream) {
@@ -5387,7 +5402,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
    * so this MUST go through the shim. */
   const uint32 sdl_flags = capture_mode ? SDL_INIT_VIDEO
       : SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER;
-  if (!snesrecomp_sdl_init(sdl_flags)) {
+  if (!InitSdl(sdl_flags)) {
     host_report_breadcrumb("SDL_Init FAILED: %s", SDL_GetError());
     printf("Failed to init SDL: %s\n", SDL_GetError());
     return 1;
@@ -5689,24 +5704,23 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     g_audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
 #endif
     if (g_audio_device == 0) {
-      host_report_breadcrumb("audio device open FAILED: %s", SDL_GetError());
-      printf("Failed to open audio device: %s\n", SDL_GetError());
-      return 1;
-    }
-    RtlAudioSetProducerWait(HostWaitForAudioProducer);
-    /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000.
-     * recomp-audio-core converts onto the device rate and cannot infer it. */
-    RtlSetAudioOutputRate(have.freq);
-    audio_output_rate = have.freq;
-    host_report_breadcrumb(
-        "audio device opened: freq=%d (want %d) ch=%d samples=%d delivery=recomp-audio-core",
-        have.freq, want.freq, have.channels,
+      PlayWithoutSound();
+    } else {
+      RtlAudioSetProducerWait(HostWaitForAudioProducer);
+      /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000.
+       * recomp-audio-core converts onto the device rate and cannot infer it. */
+      RtlSetAudioOutputRate(have.freq);
+      audio_output_rate = have.freq;
+      host_report_breadcrumb(
+          "audio device opened: freq=%d (want %d) ch=%d samples=%d delivery=recomp-audio-core",
+          have.freq, want.freq, have.channels,
 #if SNESRECOMP_SDL3
-        g_config.audio_samples
+          g_config.audio_samples
 #else
-        have.samples
+          have.samples
 #endif
-        );
+          );
+    }
   } else {
     host_report_breadcrumb("audio disabled in config");
   }
