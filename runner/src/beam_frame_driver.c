@@ -291,7 +291,10 @@ uint32_t snes_beam_frame_driver_last_pc(void) { return s_last_pc; }
 static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
   if (s_prev_pc_hook) s_prev_pc_hook(pc24, m_flag, x_flag);
   s_last_pc = pc24;
-  s_last_dma = g_snes_dma_charged;
+  /* A compiled instruction reports itself after its first fetch, which may
+   * have run a DMA already; the interpreter reports itself before it. */
+  s_last_dma = g_snes_dma_charged - (g_interp_bridge_pc_hook_aot ? g_cpu_aot_fetch_dma : 0u);
+  g_cpu_aot_fetch_dma = 0;
 }
 
 /* One CPU slice to `deadline`; `hard` is the first stop that is not a DRAM

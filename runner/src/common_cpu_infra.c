@@ -1438,3 +1438,10 @@ Snes *SnesInit(const uint8 *data, int data_size) {
   return g_snes;
 #endif /* SNESRECOMP_SETUP_HOST */
 }
+
+/* cpu_state.h, cpu_aot_fetch. */
+void cpu_aot_fetch_dma(CpuState *cpu, uint16 pc) {
+    const uint64_t before = g_snes_dma_charged;
+    (void)cpu_read8(cpu, cpu->PB, pc);
+    g_cpu_aot_fetch_dma = g_snes_dma_charged - before;
+}
