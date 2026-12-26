@@ -3126,6 +3126,11 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * clocks early per owed line. A no-op when the previous step was
          * interpreted. */
         snes_refresh_charge();
+        /* The same for an HDMA stall inside the compiled instruction that
+         * called this run: compiled code settles it at its next boundary, and
+         * a call to an interpreted routine has none. */
+        if (!steps && g_snes && cpu->master_cycles >= snes_next_beam_point(g_snes))
+            snes_sync_master_clock(g_snes, cpu->master_cycles);
 #ifdef SNESRECOMP_INTERP_PROFILE
         g_interp_total_steps++;
         interp_hist_init();
