@@ -813,12 +813,15 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
   return false;
 }
 
-enum { kConfigExtraBindings = 64 };
 static const SnesConfigBinding *s_bindings;
 static int s_binding_count;
 void ConfigSetBindings(const SnesConfigBinding *bindings, int count) {
-  if (count < 0 || count > kConfigExtraBindings || (count && !bindings))
-    Die("Invalid extra configuration bindings");
+  if (count < 0 || (count && !bindings)) {
+    char msg[96];
+    snprintf(msg, sizeof(msg), "ConfigSetBindings: %d bindings%s", count,
+             count < 0 ? ", a negative count" : " but no list of them");
+    Die(msg);
+  }
   s_bindings = bindings; s_binding_count = count;
 }
 static int ExtraSection(const char *section) {
@@ -1217,8 +1220,12 @@ void WriteConfigFile(const char *filename) {
     { "KeyMap",     "SaveStateMenu" },
     { "KeyMap",     "Rewind" },
   };
-  CfgKV kvs[countof(core_kvs)+kConfigExtraBindings];
-  memset(kvs,0,sizeof(kvs));
+  /* About 1 KB a row, so not on the stack. */
+  CfgKV *kvs = (CfgKV *)calloc(countof(core_kvs) + (size_t)s_binding_count, sizeof(*kvs));
+  if (!kvs) {
+    fprintf(stderr, "Warning: out of memory, config file %s not written\n", filename);
+    return;
+  }
   memcpy(kvs,core_kvs,sizeof(core_kvs));
   int N = (int)countof(core_kvs);
   for (int i=0;i<s_binding_count;++i) {
@@ -1418,5 +1425,6 @@ void WriteConfigFile(const char *filename) {
     fprintf(stderr, "Warning: unable to write config file %s\n", filename);
   }
   free(out.p);
+  free(kvs);
   free(data);
 }
