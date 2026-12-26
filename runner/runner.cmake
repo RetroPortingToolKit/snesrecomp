@@ -129,6 +129,59 @@ snesrecomp_source_definitions(SOURCES "${SNESRECOMP_RUNNER_ROOT}/src/crc32.c"
     DEFINITIONS SNESRECOMP_CRC32_SLICES=${_SNESRECOMP_CRC32_SLICES})
 message(STATUS "SNES IEEE CRC: ${SNESRECOMP_CRC32_IMPL}")
 unset(_SNESRECOMP_CRC32_SLICES)
+# Link-time optimization for the targets the includer defines after this file
+# (the game executable). The per-instruction timing path is a chain of small
+# functions in separate files (refresh charge, beam points, APU clock and
+# deadline predicates) that only the linker can inline. See PERFORMANCE.md for
+# measurements; untested toolchains and platforms stay opt-in.
+option(SNESRECOMP_LTO "Link-time optimization (ThinLTO with Clang) for the game target" OFF)
+if(SNESRECOMP_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _snesrecomp_lto OUTPUT _snesrecomp_lto_why)
+    if(NOT _snesrecomp_lto)
+        message(FATAL_ERROR "SNESRECOMP_LTO: this toolchain cannot link-time optimize: ${_snesrecomp_lto_why}")
+    endif()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+    unset(_snesrecomp_lto)
+    unset(_snesrecomp_lto_why)
+endif()
+message(STATUS "SNES link-time optimization: ${SNESRECOMP_LTO}")
+
+# Profile-guided optimization, opt-in, Clang only. Two builds:
+#   1. -DSNESRECOMP_PGO=GENERATE: an instrumented build. Play or replay it
+#      (headless and unpaced is fine); each run adds counts to
+#      <build>/pgo-raw/*.profraw.
+#   2. llvm-profdata merge -o game.profdata <build>/pgo-raw/*.profraw, then
+#      -DSNESRECOMP_PGO=<path>/game.profdata in the release build folder.
+# A profile belongs to one game and one regen: after regenerating, train
+# again (Clang's out-of-date warnings say so). Train on gameplay that covers
+# the game broadly. Measured 2026-12-08 on six titles, on top of ThinLTO:
+# trained on one input, timed on another: 14-22% less main-thread CPU, WRAM
+# identical (docs/PERFORMANCE.md).
+set(SNESRECOMP_PGO "" CACHE STRING
+    "Profile-guided optimization: empty (off), GENERATE, or a merged .profdata path")
+if(SNESRECOMP_PGO)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "SNESRECOMP_PGO needs Clang (this is ${CMAKE_C_COMPILER_ID})")
+    endif()
+    if(SNESRECOMP_PGO STREQUAL "GENERATE")
+        set(_snesrecomp_pgo_flag "-fprofile-generate=${CMAKE_BINARY_DIR}/pgo-raw")
+        message(STATUS "SNES PGO: instrumented build; runs write ${CMAKE_BINARY_DIR}/pgo-raw/*.profraw")
+    else()
+        get_filename_component(_snesrecomp_pgo_path "${SNESRECOMP_PGO}" ABSOLUTE)
+        if(NOT EXISTS "${_snesrecomp_pgo_path}")
+            message(FATAL_ERROR "SNESRECOMP_PGO: no profile at ${_snesrecomp_pgo_path} "
+                "(merge one with llvm-profdata, or use GENERATE)")
+        endif()
+        set(_snesrecomp_pgo_flag "-fprofile-use=${_snesrecomp_pgo_path}")
+        add_compile_options(-Wno-profile-instr-unprofiled)
+        message(STATUS "SNES PGO: optimizing with ${_snesrecomp_pgo_path}")
+    endif()
+    add_compile_options(${_snesrecomp_pgo_flag})
+    add_link_options(${_snesrecomp_pgo_flag})
+    unset(_snesrecomp_pgo_flag)
+    unset(_snesrecomp_pgo_path)
+endif()
 include(${SNESRECOMP_RUNNER_ROOT}/dsp1_backend.cmake)
 # The existing named reference build retains the instruction-level Cx4 floor.
 # All other hosts use the shared semantic graphics provider by default.

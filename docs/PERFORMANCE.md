@@ -156,6 +156,59 @@ bitwise reference. It adds 8 KiB of read-only tables in place of the byte path's
 1 KiB writable table. Per-game qualification, not component throughput, decides
 adoption.
 
+`SNESRECOMP_LTO=ON` (default off) turns on link-time optimization for the game
+target, ThinLTO with Clang. The per-instruction timing path is a chain of small
+functions in separate files: refresh charging, beam points, APU clock checks
+and deadline predicates. Without LTO each is a call; a sampling profile of FFMQ
+put about a quarter of the main thread in that machinery, spread over some
+thirty functions of 0.3-2% each. With LTO they inline: `bridge_aot_credit_master`
+makes no calls, and `snes_refresh_charge` absorbs the refresh-point helpers.
+On FFMQ (Clang 22, MinGW, `ld.lld`; compiled resume and the late-NMI event
+stop; two bridged 3,000-frame points, three runs each) main-thread CPU time
+fell 7.6% and 10.1% (medians), and WRAM was byte-identical every frame at three
+points. The FFMQ build took 32-45 s either way. Five more titles, each a fresh
+`setup_project.sh` port built both ways and run 6,000 frames from boot on one
+input script (main-thread CPU, interleaved runs, medians): Chrono Trigger -14%
+(3 runs each), Mega Man X -12% (3), Super Mario Kart with DSP-1 -8% (4), Super
+Mario World -6% (8) and Kirby Super Star with SA-1 -6% (4). Every pair was
+faster but one SMW run, and every title's WRAM trace was byte-identical every
+frame. LTO added 2-14 s to those ports' fresh builds (13-22 s without). GCC and
+MSVC are unmeasured; configure stops if the toolchain cannot link-time optimize.
+
+`SNESRECOMP_PGO` adds profile-guided optimization on top, opt-in and Clang
+only, for release packaging. Configure one build folder with
+`-DSNESRECOMP_PGO=GENERATE` and play or replay that instrumented build; every
+run adds counts to `<build>/pgo-raw/*.profraw`. Merge them with
+`llvm-profdata merge -o game.profdata <build>/pgo-raw/*.profraw` and configure
+the release folder with `-DSNESRECOMP_PGO=<path>/game.profdata`. A profile
+belongs to one game and one regen: regenerate and you train again (Clang warns
+about out-of-date functions). Measured on the source of PR #444 (its timing
+horizon, which is not in this tree, was on) with ThinLTO, Clang 22, MinGW and
+`ld.lld`, on six titles, each trained on input it was not timed on: Chrono Trigger, Kirby Super Star, Mega Man X, Super Mario Kart
+and Super Mario World on a seeded 6,000-frame random-button script, then timed
+on the 3,000-frame boot script; FFMQ on its point 10000 and 100000 runs, then
+timed on point 110000. Main-thread CPU, 12 interleaved runs each, medians: Kirby
+Super Star -22%, Super Mario Kart -16%, Chrono Trigger -16%, Super Mario World
+-16%, FFMQ -15% and Mega Man X -14%. PGO was faster in all 72 pairs, and WRAM
+and the end-of-run state matched the non-PGO build in every title. Trained on
+the timed input itself the results were similar (-10% to -20%), so the gain did
+not depend on the training matching the play. Code the training never ran is
+optimized as cold, so train on play that reaches the parts of the game that
+matter.
+
+Run-ahead saves and loads a whole-machine snapshot every displayed frame, and
+rewind saves one every six. On a beam-frame-driver title 921,720 of the
+snapshot's 1,246,799 bytes (FFMQ) are the PPU raster journal: two fields of
+65,536 entries, almost all unused, kept at full capacity so a state is one
+size. The journal used to build that state in a fresh block, copy it, clear the
+unused entries and copy it again, on both save and load. It now streams the used
+entries and zeros straight into the snapshot and loads through one kept staging
+buffer; the bytes are unchanged. Sampling FFMQ at run-ahead 1, memory copying
+and fresh-page work in the C runtime and `ntdll` fell from 643 to 260 samples
+(about 10% to 4.5% of the main thread); the rest is copying the fixed-size
+snapshot itself. Rewind alone, at one snapshot in six frames, gained under 0.5%,
+inside run-to-run noise.
+
 For shared-host measurements, `STATE_TRACE_START_FRAME` (with the title's
 environment prefix, e.g. `SM_STATE_TRACE_START_FRAME`) can limit an existing
 state trace to the final frame. Default behavior still traces every frame.

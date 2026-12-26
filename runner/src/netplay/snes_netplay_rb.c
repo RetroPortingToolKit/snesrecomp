@@ -116,6 +116,11 @@ static int rb_slot_count(void)
 
 /* ── snapshots ───────────────────────────────────────────────────────── */
 
+/* The ring's blobs never leave the process: the driver reaches them only by
+ * tick through the snap_* callbacks below, and a state sent to a peer (the
+ * pause-menu SYNC) is written fresh by RtlNetplaySnapshotToMemory, which
+ * keeps the CRC. So the ring takes the Local pair and skips, on every tick's
+ * save, a CRC over the whole guest blob that only a peer or a file needs. */
 static int rb_snap_serialize(void *ctx, uint32_t tick, uint8_t **out_data,
                              size_t *out_len)
 {
@@ -132,7 +137,7 @@ static int rb_snap_serialize(void *ctx, uint32_t tick, uint8_t **out_data,
         g_rb.snap_scratch = nb;
         g_rb.snap_scratch_cap = bound;
     }
-    n = RtlRollbackSaveToMemory(g_rb.snap_scratch, g_rb.snap_scratch_cap);
+    n = RtlRollbackSaveToMemoryLocal(g_rb.snap_scratch, g_rb.snap_scratch_cap);
     if (n == 0)
         return 0;
     copy = (uint8_t *)malloc(n);
@@ -149,7 +154,7 @@ static int rb_snap_deserialize(void *ctx, uint32_t tick, const uint8_t *data,
 {
     (void)ctx;
     (void)tick;
-    return RtlRollbackLoadFromMemory(data, len) ? 1 : 0;
+    return RtlRollbackLoadFromMemoryLocal(data, len) ? 1 : 0;
 }
 
 static const RbeSnapVTable g_snap_vt = {

@@ -1029,9 +1029,12 @@ static void RendererApply(int choice) {
   else {
     g_config.output_method = kOutputMethod_SDL;
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-    /* Auto selects the shared GPU presenter. Explicit SDL drivers remain
-     * explicit; unavailable desktop GL falls back at initialization. */
-    if (!strcmp(id, "auto") && g_config.mode7.enabled)
+    /* Auto selects the shared GPU presenter, also for a GLSL shader: the SDL
+     * presenter cannot run one, so with HD Mode 7 off a configured shader did
+     * nothing. Explicit SDL drivers remain explicit; unavailable desktop GL
+     * falls back at initialization. */
+    if (!strcmp(id, "auto") &&
+        (g_config.mode7.enabled || (g_config.shader && g_config.shader[0])))
       g_config.output_method = kOutputMethod_OpenGL;
 #endif
     if (strcmp(id, "auto")) {

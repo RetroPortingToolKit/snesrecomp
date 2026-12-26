@@ -1290,7 +1290,8 @@ static const uint8 *rtl_split_msu1_trailer(const void *data, size_t *size, size_
   return bytes + *size;
 }
 
-static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1);
+static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1,
+                                       bool local);
 
 bool RtlSaveSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
@@ -1299,11 +1300,11 @@ bool RtlSaveSnapshot(const char *filename) {
    * Count first: game extensions may contain a runtime-sized actor roster. */
   if (g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity &&
       g_rtl_game_info->snapshot_guard_identity()) {
-    size_t capacity=rtl_save_snapshot_memory(NULL,0,true);
+    size_t capacity=rtl_save_snapshot_memory(NULL,0,true,false);
     if (!capacity) return false;
     void *bytes=malloc(capacity);
     if (!bytes) return false;
-    size_t size=rtl_save_snapshot_memory(bytes,capacity,true);
+    size_t size=rtl_save_snapshot_memory(bytes,capacity,true,false);
     bool ok=false;
     if (size) {
       FILE *out=fopen(filename,"wb");
@@ -1336,7 +1337,8 @@ bool RtlSaveSnapshot(const char *filename) {
   return !fs.error && close_ok;
 }
 
-static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file);
+static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file,
+                                     bool local);
 
 bool RtlLoadSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
@@ -1352,7 +1354,7 @@ bool RtlLoadSnapshot(const char *filename) {
   if (!bytes) { fclose(f); return false; }
   bool ok = fread(bytes, 1, (size_t)end, f) == (size_t)end;
   if (fclose(f)) ok = false;
-  if (ok) ok = rtl_load_snapshot_memory(bytes, (size_t)end, true);
+  if (ok) ok = rtl_load_snapshot_memory(bytes, (size_t)end, true, false);
   free(bytes);
   return ok;
 }
@@ -1383,10 +1385,17 @@ size_t RtlSnapshotGuestSize(uint32 *version_out) {
 }
 
 size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
-  return rtl_save_snapshot_memory(data, capacity, false);
+  return rtl_save_snapshot_memory(data, capacity, false, false);
 }
 
-static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1) {
+/* For a blob that never leaves the process: the guard envelope without its
+ * CRC, loadable only by RtlLoadSessionSnapshotFromMemory. */
+size_t RtlSaveSessionSnapshotToMemory(void *data, size_t capacity) {
+  return rtl_save_snapshot_memory(data, capacity, false, true);
+}
+
+static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_msu1,
+                                       bool local) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return 0;
   const char *guard=g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
@@ -1407,40 +1416,44 @@ static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_ms
   if (with_msu1) rtl_write_msu1_trailer(&memory.base);
   RtlApuUnlock();
   if (memory.error) return 0;
-  return guard ? snes_snapshot_guard_finish(data,capacity,memory.position-prefix,guard)
-               : memory.position;
+  if (!guard) return memory.position;
+  return local ? snes_snapshot_guard_finish_local(data,capacity,memory.position-prefix,guard)
+               : snes_snapshot_guard_finish(data,capacity,memory.position-prefix,guard);
 }
 
 static bool s_rollback_load;
 bool RtlIsRollbackLoad(void) {return s_rollback_load;}
 void (*g_rtl_state_restored_observer)(bool from_file);
 static bool s_own_snapshot_load;
-/* Set while RtlRollbackLoadFromMemory restores: it notifies the observer
+/* Set while a rollback load restores: it notifies the observer
  * itself, once the game's execution state is back too. */
 static bool s_restore_observer_deferred;
 static bool s_rollback_save;
 bool RtlIsRollbackSave(void) {return s_rollback_save;}
 
 bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
-  return rtl_load_snapshot_memory(data, size, false);
+  return rtl_load_snapshot_memory(data, size, false, false);
 }
 
 /* A snapshot this session made (rewind): the restore observer is told the
- * state is not foreign (s_own_snapshot_load). */
+ * state is not foreign (s_own_snapshot_load), and the CRC-less envelope of
+ * RtlSaveSessionSnapshotToMemory is accepted. */
 bool RtlLoadSessionSnapshotFromMemory(const void *data, size_t size) {
   s_own_snapshot_load = true;
-  bool ok = rtl_load_snapshot_memory(data, size, false);
+  bool ok = rtl_load_snapshot_memory(data, size, false, true);
   s_own_snapshot_load = false;
   return ok;
 }
 
-static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file) {
+static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file,
+                                     bool local) {
   if (!data || size > RTL_SAV_MAX_SIZE) return false;
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return false;
   const char *guard=g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
       ? g_rtl_game_info->snapshot_guard_identity() : NULL;
-  if(!snes_snapshot_guard_open(data,size,guard,&data,&size)) return false;
+  if (local ? !snes_snapshot_guard_open_local(data,size,guard,&data,&size)
+            : !snes_snapshot_guard_open(data,size,guard,&data,&size)) return false;
   if (!data || size < sizeof(uint32) * 2) return false;
   uint32 hdr[2];
   memcpy(hdr, data, sizeof hdr);
@@ -1893,8 +1906,9 @@ void RtlApplyExecutionState(void) {
  * The residue stays last so the load can find it without a directory, and the
  * execution chunk carries its own length just before it for the same reason.
  * A game with no exec_state_save writes a zero length, which is what every
- * title that has no fiber to rewind does. */
-size_t RtlRollbackSaveToMemory(void *data, size_t capacity) {
+ * title that has no fiber to rewind does. `local` picks the guest blob's
+ * envelope: the CRC-less one for a blob that never leaves the process. */
+static size_t rtl_rollback_save(void *data, size_t capacity, bool local) {
   size_t guest, used;
   uint32 exec_len = 0;
   RtlRollbackResidue residue;
@@ -1903,7 +1917,8 @@ size_t RtlRollbackSaveToMemory(void *data, size_t capacity) {
     return 0;
   const bool previous_rollback_save=s_rollback_save;
   s_rollback_save=true;
-  guest = RtlSaveSnapshotToMemory(data, capacity);
+  guest = local ? RtlSaveSessionSnapshotToMemory(data, capacity)
+                : RtlSaveSnapshotToMemory(data, capacity);
   s_rollback_save=previous_rollback_save;
   if (guest == 0)
     return 0;
@@ -1927,6 +1942,17 @@ size_t RtlRollbackSaveToMemory(void *data, size_t capacity) {
   RtlApuUnlock();
   memcpy((uint8 *)data + used, &residue, sizeof(residue));
   return used + sizeof(residue);
+}
+
+size_t RtlRollbackSaveToMemory(void *data, size_t capacity) {
+  return rtl_rollback_save(data, capacity, false);
+}
+
+/* For a blob that never leaves the process (the netplay rollback ring): the
+ * guest blob's envelope without its CRC, loadable only by
+ * RtlRollbackLoadFromMemoryLocal. */
+size_t RtlRollbackSaveToMemoryLocal(void *data, size_t capacity) {
+  return rtl_rollback_save(data, capacity, true);
 }
 
 /* The S-DSP output ring is live audio-consumer state: the SDL audio thread
@@ -1970,7 +1996,7 @@ bool RtlSaveSnapshotRingBlanked(const char *filename) {
   return ok;
 }
 
-bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
+static bool rtl_rollback_load(const void *data, size_t size, bool local) {
   RtlRollbackResidue residue;
   size_t guest;
   uint32 exec_len = 0;
@@ -2006,7 +2032,7 @@ bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
   { const uint64_t generation = s_state_generation;
     const bool previous_rollback_load=s_rollback_load;
     s_rollback_load=true;
-    ok = RtlLoadSnapshotFromMemory(data, guest);
+    ok = rtl_load_snapshot_memory(data, guest, false, local);
     s_rollback_load=previous_rollback_load;
     s_state_generation = generation; }
   const bool guest_restored = ok;
@@ -2034,6 +2060,16 @@ bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
   if (guest_restored && !previous_deferred && g_rtl_state_restored_observer)
     g_rtl_state_restored_observer(false);
   return ok;
+}
+
+bool RtlRollbackLoadFromMemory(const void *data, size_t size) {
+  return rtl_rollback_load(data, size, false);
+}
+
+/* Refusing a CRC-less envelope above is what keeps one from arriving from a
+ * peer: only this loader accepts it, and it still checks a CRC that is there. */
+bool RtlRollbackLoadFromMemoryLocal(const void *data, size_t size) {
+  return rtl_rollback_load(data, size, true);
 }
 
 uint32_t RtlAudioProducerCursor(void) {

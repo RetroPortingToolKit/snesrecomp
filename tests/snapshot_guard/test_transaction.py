@@ -46,8 +46,8 @@ def test_rejected_snapshot_preserves_machine_and_host(tmp_path):
     parts.append('#include "apu_frame_clock.h"\n')
     parts.append(rtl[rtl.index('#define RTL_RB_RESIDUE_MAGIC'):rtl.index('} RtlRollbackResidue;')+len('} RtlRollbackResidue;')])
     parts.append(Path(__file__).with_name('rollback_fixture.c').read_text(encoding='utf-8'))
-    parts.append(function(rtl, 'size_t RtlRollbackSaveToMemory('))
-    parts.append(function(rtl, 'bool RtlRollbackLoadFromMemory('))
+    parts.append(rtl[rtl.index('/* Layout: [guest blob][game execution state]'):rtl.index('/* The S-DSP output ring is live')])
+    parts.append(rtl[rtl.index('static bool rtl_rollback_load('):rtl.index('uint32_t RtlAudioProducerCursor(')])
     # The rollback bound, which measures the guest blob with the save above.
     parts.append('static RtlStateExtraBoundCallback *s_state_extra_bound;\n')
     parts.append(rtl[rtl.index('/* The guest blob a rollback save writes'):rtl.index('/* ── resync hooks')])
