@@ -107,6 +107,7 @@ static unsigned g_adds, g_removes;
 bool interp_bridge_add_pre_opcode_hook(uint32_t pc24, InterpPreOpcodeHook h) { (void)pc24;(void)h;g_adds++;return true; }
 bool interp_bridge_remove_pre_opcode_hook(uint32_t pc24, InterpPreOpcodeHook h) { (void)pc24;(void)h;g_removes++;return true; }
 void interp_bridge_pre_opcode_redirect(uint32_t pc24) { (void)pc24; }
+void interp_bridge_select_idle_loops(const IdleLoopTable *table) { (void)table; }
 void interp816_set_operand_override(bool (*fn)(uint32 pc24, uint16 *value)) { (void)fn; }
 uint32 HookA(CpuState *cpu, uint32 pc24) { (void)cpu;(void)pc24;return 0; }
 uint32 HookB(CpuState *cpu, uint32 pc24) { (void)cpu;(void)pc24;return 0; }

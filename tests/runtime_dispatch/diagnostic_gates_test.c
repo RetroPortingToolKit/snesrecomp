@@ -151,6 +151,8 @@ void interp_bridge_set_pre_opcode_hook(uint32_t pc24, InterpPreOpcodeHook hook) 
   (void)pc24; (void)hook; abort();
 }
 long interp_tier_hit_count(void) { abort(); }
+void interp_bridge_select_idle_loops(const IdleLoopTable *table) { (void)table; }
+void interp_bridge_idle_ff_stats(InterpIdleFfStats *out) { *out = (InterpIdleFfStats){0}; }
 void interp_bridge_step_stats(long *longest_run, long *cap, unsigned long *bails) {
   (void)longest_run; (void)cap; (void)bails; abort();
 }
