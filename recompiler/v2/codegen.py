@@ -87,6 +87,11 @@ def set_rom_size(size: int) -> None:
 # only; see cfg_loader.BankCfg.force_variant_at for use rationale.
 _FORCE_VARIANT_AT: Dict[int, Tuple[int, int]] = {}
 
+# Callees whose return widths a cfg declared (`exit_mx_at`, `exit_mx_variant`,
+# `exit_mx_set`, `func ... exit_mx:`) instead of the analyzer proving them.
+# emit_function checks the live widths after a call to one of these.
+_DECLARED_EXITS: frozenset = frozenset()
+
 # Source PC for the IR op currently being emitted. IR ops intentionally
 # stay small and do not carry instruction addresses; emit_function passes
 # the decoded instruction's pc24 through emit_op for trace attribution.
@@ -165,6 +170,32 @@ def set_force_variant_at(d: Dict[int, Tuple[int, int]]) -> None:
     """
     global _FORCE_VARIANT_AT
     _FORCE_VARIANT_AT = dict(d) if d else {}
+
+
+def set_declared_exits(cfgs) -> None:
+    """Collect the callees whose return widths `cfgs` declare.
+
+    A replaced routine (`hle_func`) is left out: its widths are part of the
+    host function's own contract, which need not keep the live P."""
+    global _DECLARED_EXITS
+    declared = set()
+    for cfg in cfgs:
+        replaced = {pc & 0xFFFF for pc in (getattr(cfg, 'hle_func', None) or ())}
+        for field in ('exit_mx_at', 'declared_exit_mx_at_per_variant', 'exit_mx_set'):
+            for bank, pc, *_ in getattr(cfg, field, None) or ():
+                if (pc & 0xFFFF) not in replaced:
+                    declared.add(((bank & 0xFF) << 16) | (pc & 0xFFFF))
+    _DECLARED_EXITS = frozenset(declared)
+
+
+def has_declared_exit(pc24: int) -> bool:
+    return (pc24 & 0xFFFFFF) in _DECLARED_EXITS or _mirror_of(pc24) in _DECLARED_EXITS
+
+
+def _mirror_of(pc24: int):
+    from snes65816 import rom_bank_mirror
+    mirror = rom_bank_mirror((pc24 >> 16) & 0xFF)
+    return None if mirror is None else (mirror << 16) | (pc24 & 0xFFFF)
 
 
 def take_rejected_call_targets() -> set:

@@ -34,6 +34,7 @@ from v2.decoder import (  # noqa: E402
 )
 from v2.source_reads import record_generated_function
 from v2.cfg import V2Block, V2CFG, build_cfg  # noqa: E402
+from snes65816 import INDIR_X  # noqa: E402
 from v2.lowering import lower  # noqa: E402
 from v2.codegen import emit_op, _transfer_target_expr  # noqa: E402
 from v2.naming import (  # noqa: E402
@@ -1468,6 +1469,27 @@ def emit_function(rom: bytes, bank: int, start: int,
     # bank — cross-BANK jumps go through Call/JSL machinery, not Goto).
     _SAME_BANK = bank & 0xFF
 
+    def _declared_exit_tail(insn, next_pc24: int) -> Optional[List[str]]:
+        """The statements that leave for the interpreter after a call whose
+        return widths a cfg declared, or None when they were proven.
+
+        The code after the call was decoded for the declared widths. If the
+        callee returned with others, running it would execute instructions of
+        the wrong length, so continue in the live widths instead."""
+        if insn.mnem not in ('JSR', 'JSL') or getattr(insn, 'dispatch_entries', None):
+            return None
+        from v2.codegen import has_declared_exit
+        callee = (insn.operand & 0xFFFFFF if insn.mnem == 'JSL'
+                  else ((bank & 0xFF) << 16) | (insn.operand & 0xFFFF))
+        if getattr(insn, 'dispatch_runtime', False) or insn.mode == INDIR_X \
+                or not has_declared_exit(callee):
+            return None
+        return [
+            f"  cpu_declared_exit_miss(cpu, 0x{callee:06X}u, 0x{next_pc24:06X}u);",
+            f"  return interp_tier_dispatch_tail(cpu, "
+            f"{_transfer_target_expr(next_pc24, False)}, "
+            f"0x{next_pc24:06X}u, _entry_s, _hrv); /* declared exit widths did not hold */"]
+
     def _goto_or_return(target: DecodeKey, prefix: str = "",
                          source_pc24: Optional[int] = None) -> str:
         label = _label_for(target)
@@ -2211,6 +2233,19 @@ def emit_function(rom: bytes, bank: int, start: int,
                             lines.append(ln)
                         if op.terminal:
                             block_terminated = True
+                        elif ii + 1 < len(pairs) or len(block.successors) == 1:
+                            nxt_pc24 = ((bank & 0xFF) << 16) | (
+                                (di_insn.addr + di_insn.length) & 0xFFFF)
+                            leave = _declared_exit_tail(di_insn, nxt_pc24)
+                            if leave is not None:
+                                nxt_m, nxt_x = (
+                                    (pairs[ii + 1][0].m_flag, pairs[ii + 1][0].x_flag)
+                                    if ii + 1 < len(pairs)
+                                    else (block.successors[0].m, block.successors[0].x))
+                                lines.append(f"if ((cpu->m_flag & 1) != {nxt_m & 1} || "
+                                             f"(cpu->x_flag & 1) != {nxt_x & 1}) {{")
+                                lines.extend(leave)
+                                lines.append("}")
                 else:
                     # ReadReg, ALU, Read/Write, etc. — non-terminating.
                     for ln in emit_op(op, getattr(di_insn, 'addr', None)):
@@ -2285,7 +2320,13 @@ def emit_function(rom: bytes, bank: int, start: int,
                     idx = (mx[0] << 1) | mx[1]
                     lines.append(
                         f"  case {idx}: {stmt} /* dynamic post-call M{mx[0]}X{mx[1]} */")
-                if fallback_stmt is not None:
+                last = pairs[-1][0]
+                leave = _declared_exit_tail(
+                    last, ((bank & 0xFF) << 16) | ((last.addr + last.length) & 0xFFFF))
+                if leave is not None:
+                    lines.append("  default:")
+                    lines.extend(leave)
+                elif fallback_stmt is not None:
                     lines.append(f"  default: {fallback_stmt}")
                 lines.append("}")
             elif len(succs) > 1:

@@ -1592,6 +1592,18 @@ void cpu_aot_resume_miss(CpuState *cpu, uint32 key) {
     abort();
 }
 
+void cpu_declared_exit_miss(CpuState *cpu, uint32 callee, uint32 next) {
+    static uint32 reported[32];
+    static unsigned count;
+    for (unsigned i = 0; i < count; i++)
+        if (reported[i] == callee) return;
+    if (count == sizeof(reported) / sizeof(reported[0])) return;
+    reported[count++] = callee;
+    fprintf(stderr, "[exit_widths] $%06X returned M%uX%u to $%06X, not the widths its cfg declares; "
+                    "the code after such a call runs interpreted. Correct the declaration.\n",
+            (unsigned)callee, (unsigned)(cpu->m_flag & 1), (unsigned)(cpu->x_flag & 1), (unsigned)next);
+}
+
 /* Read-only probe: would a dispatch to pc24 find an exact AOT body?
  * Mirrors cpu_dispatch_pc_from's lookup + LoROM bank-mirror fallback so
  * the interpreter bounce never leaves LLE for a NULL manifest variant. */
