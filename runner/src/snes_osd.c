@@ -238,6 +238,11 @@ void snes_osd_reset_fps(void) {
 static void note_frame(FpsWindow *window) {
     const Uint64 now = SDL_GetPerformanceCounter();
     const Uint64 freq = SDL_GetPerformanceFrequency();
+    /* A pause, a menu or a load, not a slow frame: start a new window. Kept,
+     * the one long interval would hold the average near zero for the next
+     * OSD_FPS_HISTORY frames. */
+    if (window->last_tick && now > window->last_tick && now - window->last_tick > freq / 4)
+        memset(window, 0, sizeof(*window));
     if (window->last_tick && freq && now > window->last_tick) {
         const Uint64 delta = now - window->last_tick;
         /* Count / elapsed time stays accurate when simulation catches up in
