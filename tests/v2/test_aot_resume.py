@@ -123,6 +123,16 @@ def test_whole_variant_fallback_hands_back_the_resume_point():
     assert take < resume < guard
 
 
+def test_prologue_look_at_the_return_frame_starts_no_dma():
+    # A frame resumed right after a $420B write has a DMA waiting for the next
+    # instruction's first fetch. The host's read of the return frame is not a
+    # CPU cycle: it puts the request aside and gives it back.
+    source = _emit(_CODE, aot_resume=True)
+    aside = source.index("uint8 _host_entry_dma = g_cpu_dma_pending; g_cpu_dma_pending = 0;")
+    back = source.index("g_cpu_dma_pending = _host_entry_dma;")
+    assert aside < source.index("_host_rpcl = cpu_read8") < source.index("_host_rpb = (_hrv == 3)") < back
+
+
 def test_compiled_instructions_report_themselves():
     source = _emit(_CODE, aot_resume=True)
     for pc16 in ("8000", "8002", "8003", "8005"):
