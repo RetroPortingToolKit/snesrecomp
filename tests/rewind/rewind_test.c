@@ -61,6 +61,19 @@ static void advance(int frames) {
     }
 }
 
+/* The filmstrip has six cells of 72 x 63 pixels, 78 apart, from x 12, y 42.
+ * The frames are plain colours, so the middle of a cell names its snapshot;
+ * 0 when the strip shows none there. */
+static uint32_t frame_colour(uint32_t frame) { return 0xFF400000u | frame; }
+static uint32_t strip_cell(int cell) {
+    const uint32_t *px = NULL;
+    int w = 0, h = 0;
+    uint32_t c;
+    if (!snes_rewind_overlay_image(&px, &w, &h)) return 0;
+    c = px[(42 + 31) * w + 12 + cell * 78 + 36];
+    return (c & 0xFFFF0000u) == 0xFF400000u ? c & 0xFFFFu : 0;
+}
+
 int main(void) {
     setenv("SNESRECOMP_REWIND_DEPTH", "8", 1);
     setenv("SNESRECOMP_REWIND_INTERVAL", "1", 1);
@@ -127,6 +140,35 @@ int main(void) {
     }
 
     snes_rewind_shutdown();
+
+    /* The strip shows the last six snapshots, the newest in the last cell,
+     * and all of them while there are fewer. */
+    {
+        int have, cell;
+        for (have = 2; have <= 8; have++) {
+            char what[80];
+            int ok = 1;
+            snes_rewind_configure();
+            for (g_fake_frame = 0; g_fake_frame < (uint32_t)have;) {
+                const uint32_t px = frame_colour(g_fake_frame + 1);
+                snes_rewind_note_framebuffer(&px, 1, 1);
+                advance(1);
+            }
+            snes_rewind_open();
+            printf("        cells:");
+            for (cell = 0; cell < 6; cell++) {
+                const int want = have - 5 + cell;
+                const int got = (int)strip_cell(cell);
+                printf(" %d", got);
+                if (got != (want > 0 ? want : 0)) ok = 0;
+            }
+            printf("\n");
+            snprintf(what, sizeof(what), "the strip shows the newest of %d snapshots", have);
+            check(ok, what);
+            snes_rewind_shutdown();
+        }
+    }
+
     printf(failures ? "FAILED\n" : "PASSED\n");
     return failures;
 }

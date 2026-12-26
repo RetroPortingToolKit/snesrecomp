@@ -408,8 +408,9 @@ int snes_rewind_overlay_image(const uint32_t **pixels, int *w, int *h) {
     if (first < 0) first = 0;
 
     x = 12;
-    for (i = 0; i < visible && first + i < s_count; i++) {
-        /* Rightmost cell is the newest, so draw the window in reverse. */
+    for (i = 0; i < visible; i++) {
+        /* Rightmost cell is the newest, so draw the window in reverse. With
+         * fewer snapshots than cells, the cells left over are on the left. */
         const int sel = first + (visible - 1 - i);
         const RwSlot *slot = (sel >= 0 && sel < s_count) ? slot_at(sel) : NULL;
         const int cx = x + i * (RW_CELL_W + RW_CELL_GAP);
