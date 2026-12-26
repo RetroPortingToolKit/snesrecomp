@@ -439,6 +439,30 @@ static void test_guid_preference_roundtrip(void) {
   CHECK(!strcmp(g_config.player_guid[1], second), "second preference survives restart");
 }
 
+/* A number stored as a word, with no format: the word survives a rewrite. */
+static uint8 s_voice = 0;
+static int parse_voice(void *data, const char *value) {
+  if (!strcmp(value, "none")) *(uint8 *)data = 0;
+  else if (!strcmp(value, "Zira")) *(uint8 *)data = 2;
+  else return 0;
+  return 1;
+}
+static void test_binding_text_kept(void) {
+  static const SnesConfigBinding kBind[] = {
+      {"MyTitle", "Voice", SNES_CONFIG_U8, &s_voice, 0, parse_voice, NULL}};
+  ConfigSetBindings(kBind, 1);
+  write_file("[MyTitle]\nVoice = Zira\n");
+  ParseConfigFile(kPath);
+  WriteConfigFile(kPath);
+  s_voice = 0;
+  ParseConfigFile(kPath);
+  CHECK(s_voice == 2, "the word was lost in a rewrite: %d", s_voice);
+  s_voice = 7;                       /* changed in memory: a number, as before */
+  WriteConfigFile(kPath);
+  CHECK(strstr(read_file(), "Voice = 7\n") != NULL, "a changed value was not saved");
+  ConfigSetBindings(NULL, 0);
+}
+
 static int cmd_for(SDL_Keycode key, SDL_Keymod mod) { return FindCmdForSdlKey(key, mod); }
 
 /* What config.ini files of the earlier versions say, one per shipped kind. */
@@ -630,6 +654,7 @@ int main(void) {
   /* Last: it flips the process-wide opt-in and never flips it back. */
   test_rewind_opt_in();
   test_state_menu_binding();
+  test_binding_text_kept();
   test_state_keys();
   test_retired_renderer_keys();
   remove(kPath);

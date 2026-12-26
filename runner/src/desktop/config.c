@@ -816,10 +816,39 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
 enum { kConfigExtraBindings = 64 };
 static const SnesConfigBinding *s_bindings;
 static int s_binding_count;
+/* A numeric binding with its own parse but no format: the text its parse last
+ * took, and the value that gave. The writer puts that text back while the
+ * value is the same, because the default number may be one parse cannot read. */
+static struct { char *text; unsigned char value[sizeof(double)]; bool warned; }
+    s_binding_text[kConfigExtraBindings];
 void ConfigSetBindings(const SnesConfigBinding *bindings, int count) {
   if (count < 0 || count > kConfigExtraBindings || (count && !bindings))
     Die("Invalid extra configuration bindings");
   s_bindings = bindings; s_binding_count = count;
+  for (int i = 0; i < kConfigExtraBindings; ++i) free(s_binding_text[i].text);
+  memset(s_binding_text, 0, sizeof(s_binding_text));
+}
+/* Bytes of a numeric binding's value; 0 for a string, which is its own text. */
+static size_t BindingValueSize(const SnesConfigBinding *b) {
+  switch (b->type) {
+    case SNES_CONFIG_BOOL: return sizeof(bool);
+    case SNES_CONFIG_U8: return sizeof(uint8);
+    case SNES_CONFIG_U16: return sizeof(uint16);
+    case SNES_CONFIG_INT: return sizeof(int);
+    case SNES_CONFIG_FLOAT: return sizeof(float);
+    case SNES_CONFIG_DOUBLE: return sizeof(double);
+    default: return 0;
+  }
+}
+static void BindingKeepText(int i, const char *value) {
+  const SnesConfigBinding *b = &s_bindings[i];
+  const size_t size = BindingValueSize(b), n = strlen(value) + 1;
+  if (b->format || !size) return;
+  char *text = (char *)malloc(n);
+  if (text) memcpy(text, value, n);
+  free(s_binding_text[i].text);
+  s_binding_text[i].text = text;
+  memcpy(s_binding_text[i].value, b->data, size);
 }
 static int ExtraSection(const char *section) {
   for (int i=0;i<s_binding_count;++i)
@@ -830,7 +859,11 @@ static int ParseExtraConfig(const char *section,const char *key,const char *valu
   for (int i=0;i<s_binding_count;++i) {
     const SnesConfigBinding *b=&s_bindings[i];
     if (!StringEqualsNoCase(section,b->section) || !StringEqualsNoCase(key,b->key)) continue;
-    if (b->parse) return b->parse(b->data,value) != 0;
+    if (b->parse) {
+      if (!b->parse(b->data,value)) return 0;
+      BindingKeepText(i,value);
+      return 1;
+    }
     if (b->type==SNES_CONFIG_BOOL) return ParseBool(value,(bool *)b->data);
     if (b->type==SNES_CONFIG_STRING) {
       if (!b->capacity || strlen(value)>=b->capacity) return 0;
@@ -854,9 +887,22 @@ static int ParseExtraConfig(const char *section,const char *key,const char *valu
   }
   return -1;
 }
-static int FormatExtraConfig(const SnesConfigBinding *b,char *out,size_t capacity) {
+static int FormatExtraConfig(int i,char *out,size_t capacity) {
+  const SnesConfigBinding *b=&s_bindings[i];
   if (b->format) return b->format(b->data,out,capacity);
   int n;
+  const size_t size=BindingValueSize(b);
+  if (b->parse && size) {
+    if (s_binding_text[i].text && !memcmp(s_binding_text[i].value,b->data,size)) {
+      n=snprintf(out,capacity,"%s",s_binding_text[i].text);
+      return n>=0 && (size_t)n<capacity;
+    }
+    if (!s_binding_text[i].warned) {
+      s_binding_text[i].warned=true;
+      fprintf(stderr,"[config] [%s] %s has a parse but no format: saved as a plain number\n",
+              b->section,b->key);
+    }
+  }
   switch (b->type) {
     case SNES_CONFIG_BOOL: n=snprintf(out,capacity,"%d",*(const bool *)b->data); break;
     case SNES_CONFIG_U8: n=snprintf(out,capacity,"%u",*(const uint8 *)b->data); break;
@@ -1229,7 +1275,7 @@ void WriteConfigFile(const char *filename) {
     if (core) continue;
     CfgKV *kv=&kvs[N++];
     kv->section=s_bindings[i].section; kv->key=s_bindings[i].key;
-    if (!FormatExtraConfig(&s_bindings[i],kv->val,sizeof(kv->val)))
+    if (!FormatExtraConfig(i,kv->val,sizeof(kv->val)))
       Die("Unable to save an extra configuration setting");
   }
   CfgSet(kvs, N, "Graphics", "Mode7Enabled", "%d", g_config.mode7.enabled);
