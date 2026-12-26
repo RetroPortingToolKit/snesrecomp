@@ -229,6 +229,11 @@ int main(void) {
     }
   }
 
+  /* PEA pushes its operand and changes no register, whatever the operand. */
+  { uint8_t c[]={0x18,0xFB,0xF4,0xAE,0xC2}; Interp816 *p=prep(c,sizeof c); run(p,2);
+    p->sp=0x01ff; p->y=0x77; run(p,1);
+    CHECK(p->y==0x77 && MEM[0x01ff]==0xc2 && MEM[0x01fe]==0xae,"PEA $C2AE: y=%04X exp 0077",p->y); }
+
   /* COP and RTI follow the mode, as BRK does: in emulation mode COP stacks no program bank, takes 7 cycles and the
    * $FFF4 vector, and RTI does not pull a program bank. In native mode both keep the program bank and one more cycle. */
   for(unsigned native=0;native<2;++native) {
