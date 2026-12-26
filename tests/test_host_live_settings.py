@@ -123,6 +123,31 @@ int main(void) {
 ''')
 
 
+def test_fps_hotkey_is_saved_like_the_other_live_settings(tmp_path):
+    source = (DESKTOP / 'host_main.c').read_text(encoding='utf-8')
+    hotkey = re.search(r'    case kKeys_DisplayPerf:\n([\s\S]*?)      break;', source).group(1)
+    _run(tmp_path, r'''
+#include <assert.h>
+#include <stdbool.h>
+static struct { bool display_perf_title; } g_config;
+static bool g_config_dirty, shown;
+static void snes_osd_toggle_fps(void) { shown = !shown; }
+static int snes_osd_fps_visible(void) { return shown; }
+static void hotkey(void) {
+''' + hotkey + r'''
+}
+int main(void) {
+  hotkey();
+  assert(shown && g_config.display_perf_title);
+  assert(g_config_dirty);   /* config.ini is written at exit only when set */
+  g_config_dirty = false;
+  hotkey();
+  assert(!shown && !g_config.display_perf_title && g_config_dirty);
+  return 0;
+}
+''')
+
+
 def test_new_commands_preserve_existing_defaults_and_can_be_named(tmp_path):
     config = (DESKTOP / 'config.h').read_text(encoding='utf-8')
     source = (DESKTOP / 'config.c').read_text(encoding='utf-8')
