@@ -565,6 +565,12 @@ static void OpenGLRenderer_EndDraw(void) {
     int filter = g_config.linear_filtering ? GL_LINEAR : GL_NEAREST;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    /* Linear filtering reads half a texel past the picture along its edges:
+     * GL's default (REPEAT) mixes the opposite edge in there, and what a GLSL
+     * preset left on the same texture (CLAMP_TO_BORDER by default) mixes in
+     * black. Set at every draw for that reason. */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glBindVertexArray(g_VAO);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   } else {
