@@ -270,7 +270,7 @@ def main():
             # one variant per address (the 8-bit widths when seen, the usual calling convention); other widths
             # reaching it run interpreted, which is correct, just not compiled
             m, x = (1, 1) if (1, 1) in mxs else mxs[0]
-            f.write(f'\n[[func]]\nname = "stat_{pc:06X}"\naddr = "{pc & 0xFFFF:x}"\nbank = {pc >> 16}\n'
+            f.write(f'\n[[func]]\nname = "stat_{pc:06X}"\naddr = "{pc & 0xFFFF:04x}"\nbank = {pc >> 16}\n'
                     f'entry_m = {m}\nentry_x = {x}\nemit = true\nnote = "static_seed.py"\n')
     print(f'{len(new)} [[func]] entries added to {symbols}')
     return 0

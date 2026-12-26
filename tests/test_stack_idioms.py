@@ -8,6 +8,8 @@ import struct
 import subprocess
 import sys
 
+import pytest
+
 CL = pathlib.Path(__file__).resolve().parent.parent / "tools" / "compile_list"
 
 
@@ -83,6 +85,20 @@ def test_cli_apply_sets_emit_false_and_is_idempotent(tmp_path):
     text = (p / "recomp" / "symbols.toml").read_text()
     assert text.count("emit = false") == 4 and text.count("emit = true") == 1
     assert "0 routine(s) set to interpreted" in run()          # nothing left to demote on the next pass
+
+
+@pytest.mark.parametrize("spelling", ["e83", "0e83", "0E83"])
+def test_apply_matches_an_address_below_1000_however_it_is_written(tmp_path, spelling):
+    """HiROM code can sit below $1000; a missed match used to add a second, conflicting entry."""
+    entry = '[[func]]\nname = "f%d"\naddr = "%s"\nbank = %d\nentry_m = 1\nentry_x = 1\nemit = true\n\n'
+    toml = tmp_path / "symbols.toml"
+    toml.write_text(entry % (0, "1e83", 0x40) + entry % (1, spelling, 0x40) + entry % (2, spelling, 0x41))
+    found = {("f1", 0x400E83): (1, 1, ["E 400E83 pulls the return address"])}
+    assert len(si.apply(str(toml), found)) == 1
+    text = toml.read_text()
+    assert text.count("[[func]]") == 3 and text.count("emit = false") == 1
+    assert "emit = false" in text.split("[[func]]")[2]
+    assert si.apply(str(toml), found) == [] and toml.read_text() == text
 
 
 def test_unhandled_mapping_is_not_screened(tmp_path):
