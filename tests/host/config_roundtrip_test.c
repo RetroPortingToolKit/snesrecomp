@@ -475,6 +475,27 @@ static void test_binding_text_kept(void) {
   ConfigSetBindings(NULL, 0);
 }
 
+/* More settings than any title has yet: each one is written and read back. */
+static void test_many_bindings(void) {
+  enum { kMany = 300 };
+  static int value[kMany];
+  static char key[kMany][16];
+  static SnesConfigBinding bind[kMany];
+  for (int i = 0; i < kMany; i++) {
+    snprintf(key[i], sizeof(key[i]), "Option%d", i);
+    bind[i] = (SnesConfigBinding){"Gameplay", key[i], SNES_CONFIG_INT, &value[i], 0, NULL, NULL};
+    value[i] = 1000 + i;
+  }
+  ConfigSetBindings(bind, kMany);
+  write_file("[Gameplay]\nOption0 = 5\n");
+  WriteConfigFile(kPath);
+  memset(value, 0, sizeof(value));
+  ParseConfigFile(kPath);
+  for (int i = 0; i < kMany; i++)
+    CHECK(value[i] == 1000 + i, "%s came back as %d", key[i], value[i]);
+  ConfigSetBindings(NULL, 0);
+}
+
 static int cmd_for(SDL_Keycode key, SDL_Keymod mod) { return FindCmdForSdlKey(key, mod); }
 
 /* What config.ini files of the earlier versions say, one per shipped kind. */
@@ -668,6 +689,7 @@ int main(void) {
   test_rewind_opt_in();
   test_state_menu_binding();
   test_binding_text_kept();
+  test_many_bindings();
   test_state_keys();
   test_retired_renderer_keys();
   remove(kPath);
