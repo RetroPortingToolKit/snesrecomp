@@ -824,20 +824,21 @@ bool PpuBindOverlaySurface(Ppu *ppu, PpuOverlaySource source,
 // receives the sub-screen dot of every hi-res line, and can interleave the two
 // into 512 columns. Lines that are not hi-res are not written;
 // PpuHiresLine/PpuHiresFrame say which rows were. renderBuffer is unchanged
-// for a host that binds nothing; with a surface bound, pseudo hi-res lines in
-// modes 0-3 are drawn by the compatibility renderer, which computes both
-// dots. NULL unbinds; reset preserves the binding, like renderBuffer.
+// by binding, except for pseudo hi-res lines of mode 3 with direct colour,
+// which then take the compatibility renderer. NULL unbinds; reset preserves
+// the binding, like renderBuffer.
 // Emulated state is unchanged.
 //
-// What the sub-screen dot holds: the sub-screen colour as resolved by the
-// compatibility renderer (layers, sub-screen windows, mosaic; an empty sub
-// screen shows the backdrop CGRAM[0], as hardware does in hi-res), at the
-// master brightness. The colour window's clip-to-black and colour math are
-// NOT applied to it. The main dot keeps both; where CGWSEL selects the sub
-// screen as operand, it uses this colour, or the fixed colour where the sub
-// dot is the backdrop. Mesen2 and bsnes also clip and blend the sub dot, but
-// gate it on different columns' window state; that is left for a later
-// change.
+// What the sub-screen dot holds: the sub-screen colour (an empty sub screen
+// shows the backdrop CGRAM[0]) after clip-to-black and colour math, at the
+// master brightness. As on hardware, the previous column's main dot decides
+// both, and is the operand where CGWSEL selects the sub screen; see
+// ppu_hires_dot.h. The main dot's own math uses the unblended sub colour.
+// bsnes and Mesen2 both work this way; they differ in which column's colour
+// window counts, and this follows bsnes (the previous one). In modes 0-3 and
+// 7 the margins, world tiles and HUD bands of a widescreen line are those of
+// the main screen; modes 5/6, mode 7 EXTBG and direct colour use the
+// compatibility renderer, which knows no world provider.
 bool PpuBindHiresSurface(Ppu *ppu, uint8_t *pixels, size_t pitch);
 // Row y (1..239) of the current frame was drawn in hi-res into the surface.
 bool PpuHiresLine(const Ppu *ppu, int y);

@@ -8,7 +8,9 @@
  *
  * Each case gives the two columns different colours (red sub, blue main), so
  * a swapped or missing column shows. Covered: modes 5 and 6, pseudo hi-res
- * in modes 1 and 7 (including native Mode 7), main-only clip/math, a frame
+ * in modes 1 and 7 (including native Mode 7), clip and math of both dots
+ * (the sub dot by the previous column's main dot), world-provider tiles in
+ * widescreen margins, a frame
  * mixing 256- and 512-dot lines, a host that binds
  * nothing (renderBuffer unchanged, no marks), and an anchored widescreen
  * frame whose origin is not the centre.
@@ -28,17 +30,22 @@ Snes *g_snes;
 int snes_frame_counter;
 unsigned char g_snesrecomp_last_hdmaen;
 
+/* World provider stand-in: when on, every margin tile is tile 3. */
+static bool g_world_tiles;
+
 uint16_t WsShadowTile(int layer, int screen_x, uint32_t wrapped_y,
+                      uint16_t h_scroll, uint16_t map_word_adr,
                       uint16_t real_tile) {
     (void)layer;
-    (void)screen_x;
     (void)wrapped_y;
-    return real_tile;
+    (void)h_scroll;
+    (void)map_word_adr;
+    return screen_x < 0 || screen_x >= 256 ? 3 : real_tile;
 }
 
 bool WsShadowLayerActive(int layer) {
     (void)layer;
-    return false;
+    return g_world_tiles;
 }
 
 bool WsShadowWorldPixel(int layer, int screen_x, uint32_t y, uint16_t scroll,
@@ -157,6 +164,15 @@ static bool pixel_is(const uint8_t *row, int column, uint16_t bgr15) {
     return p[0] == b && p[1] == 0 && p[2] == r && p[3] == 0;
 }
 
+/* Exact colour at full brightness (level = component * 255 / 31, see
+ * ppu_brightness.h). */
+static bool dot_is(const uint8_t *row, int column, int r, int g, int b) {
+    const uint8_t *p = row + (size_t)column * 4;
+    return p[0] == ppu_brightness_level((unsigned)b, 15) &&
+           p[1] == ppu_brightness_level((unsigned)g, 15) &&
+           p[2] == ppu_brightness_level((unsigned)r, 15) && p[3] == 0;
+}
+
 /* Lines 0..count of one frame. */
 static void draw(Ppu *ppu, uint8_t *pixels, size_t pitch, uint32_t flags, int count) {
     PpuBeginDrawing(ppu, pixels, pitch, flags);
@@ -210,21 +226,87 @@ int main(void) {
         failures += check(row_is(main_px, 0, 256, kBlue) && row_is(sub_px, 0, 256, kRed) &&
                           PpuHiresLine(ppu, 1), msg);
 
-        /* The surface contract exposes the raw resolved sub dot. Main-screen
-         * clipping and addition must not accidentally modify that output. */
+        /* Clipping and math apply to the sub dot as well. */
         setup_pseudo_hires(ppu);
         ppu->cgwsel = 0xc0;                     /* clip the main screen always */
         failures += check(PpuBindHiresSurface(ppu, sub_px, kPitch), "surface binds");
         draw(ppu, main_px, kPitch, kFlags[f], 1);
-        failures += check(row_is(main_px, 0, 256, 0) && row_is(sub_px, 0, 256, kRed),
-                          "main clip-to-black leaves the documented raw sub dot red");
+        failures += check(row_is(main_px, 0, 256, 0) && row_is(sub_px, 0, 256, 0),
+                          "clip-to-black clips both dots");
         setup_pseudo_hires(ppu);
         ppu->cgwsel = 0x02;                     /* use the sub screen as operand */
         ppu->cgadsub = 0x01;                    /* add to main BG1 */
         failures += check(PpuBindHiresSurface(ppu, sub_px, kPitch), "surface binds");
         draw(ppu, main_px, kPitch, kFlags[f], 1);
-        failures += check(row_is(main_px, 0, 256, kRed | kBlue) && row_is(sub_px, 0, 256, kRed),
-                          "main addition produces magenta while the raw sub dot stays red");
+        failures += check(row_is(main_px, 0, 256, kRed | kBlue) &&
+                          row_is(sub_px, 0, 256, kRed | kBlue),
+                          "adding the sub screen gives magenta in both dots");
+
+        /* Half addition of the two screens: (4,8,30) and (20,2,10) average to
+         * (12,5,20) in both dots, so no vertical stripes. */
+        setup_pseudo_hires(ppu);
+        ppu->cgram[2] = 4 | 8 << 5 | 30 << 10;
+        ppu->cgram[1] = 20 | 2 << 5 | 10 << 10;
+        ppu->cgwsel = 0x02;
+        ppu->cgadsub = 0x41;
+        draw(ppu, main_px, kPitch, kFlags[f], 1);
+        failures += check(dot_is(main_px, 0, 12, 5, 20) && dot_is(main_px, 200, 12, 5, 20) &&
+                          dot_is(sub_px, 0, 12, 5, 20) && dot_is(sub_px, 200, 12, 5, 20),
+                          "averaging the screens gives one colour in both dots");
+        /* Subtraction is not symmetric: main (0,6,20), sub (16,0,0). */
+        ppu->cgadsub = 0x81;
+        draw(ppu, main_px, kPitch, kFlags[f], 1);
+        failures += check(dot_is(main_px, 50, 0, 6, 20) && dot_is(sub_px, 50, 16, 0, 0),
+                          "subtraction: main minus sub, and sub minus the main dot before it");
+        /* Fixed colour (3,0,1) halved: main (3,4,15), sub (11,1,5). */
+        ppu->cgwsel = 0x00;
+        ppu->fixedColor = 3 | 1 << 10;
+        ppu->cgadsub = 0x41;
+        draw(ppu, main_px, kPitch, kFlags[f], 1);
+        failures += check(dot_is(main_px, 50, 3, 4, 15) && dot_is(sub_px, 50, 11, 1, 5),
+                          "fixed-colour half addition applies to both dots");
+
+        /* The previous column decides for the sub dot. Colour window: columns
+         * 0..99. Clip inside it, then math inside it only. */
+        setup_pseudo_hires(ppu);
+        ppu->windowsel = 2u << 20;
+        ppu->window1left = 0;
+        ppu->window1right = 99;
+        ppu->cgwsel = 0x80;
+        draw(ppu, main_px, kPitch, kFlags[f], 1);
+        failures += check(row_is(main_px, 0, 100, 0) && row_is(main_px, 100, 156, kBlue) &&
+                          row_is(sub_px, 0, 101, 0) && row_is(sub_px, 101, 155, kRed),
+                          "clipping reaches the sub dot one column later");
+        ppu->cgwsel = 0x12;
+        ppu->cgadsub = 0x01;
+        draw(ppu, main_px, kPitch, kFlags[f], 1);
+        failures += check(row_is(main_px, 0, 100, kRed | kBlue) && row_is(main_px, 100, 156, kBlue) &&
+                          row_is(sub_px, 0, 101, kRed | kBlue) && row_is(sub_px, 101, 155, kRed),
+                          "math reaches the sub dot one column later");
+
+        /* The operand is the previous column's main dot, before its math:
+         * main alternates colours 2 (blue) and 3 (green), sub is red. */
+        setup_pseudo_hires(ppu);
+        fill_tile(ppu, 0x1000 + 1 * 16, 2, 3);
+        ppu->cgram[3] = 31 << 5;
+        ppu->cgwsel = 0x02;
+        ppu->cgadsub = 0x01;
+        draw(ppu, main_px, kPitch, kFlags[f], 1);
+        failures += check(dot_is(main_px, 10, 31, 0, 31) && dot_is(main_px, 11, 31, 31, 0) &&
+                          dot_is(sub_px, 10, 31, 31, 0) && dot_is(sub_px, 11, 31, 0, 31),
+                          "the sub dot is blended with the main dot before it");
+
+        /* An empty sub screen: the main dot adds the fixed colour and is not
+         * halved; the sub dot is the backdrop, treated the same way. */
+        setup_pseudo_hires(ppu);
+        ppu->screenEnabled[1] = 0;
+        ppu->cgram[0] = 5;
+        ppu->fixedColor = 2 << 5;
+        ppu->cgwsel = 0x02;
+        ppu->cgadsub = 0x41;
+        draw(ppu, main_px, kPitch, kFlags[f], 1);
+        failures += check(dot_is(main_px, 50, 0, 2, 31) && dot_is(sub_px, 50, 5, 2, 0),
+                          "empty sub screen: fixed colour, not halved, in both dots");
 
         /* Nothing on the sub screen: the even dot is the backdrop, CGRAM[0],
          * not the fixed colour (COLDATA), as hardware does in hi-res. */
@@ -238,8 +320,7 @@ int main(void) {
         snprintf(msg, sizeof msg, "pseudo hi-res (%s): empty sub screen shows CGRAM[0], not COLDATA", renderer);
         failures += check(row_is(sub_px, 0, 256, kRed), msg);
 
-        /* The selected native Mode 7 line service must publish the same raw
-         * sub dot, including when main-only clip or math changes main output. */
+        /* Mode 7 EXTBG, by either line service: clip and math of both dots. */
         for (int effect = 0; effect < 4; effect++) {
             setup_mode7_pseudo_hires(ppu);
             if (effect == 1) ppu->cgwsel = 0xc0;
@@ -249,10 +330,10 @@ int main(void) {
             failures += check(PpuBindHiresSurface(ppu, sub_px, kPitch), "Mode 7 surface binds");
             draw(ppu, main_px, kPitch, kFlags[f], 1);
             const uint16_t main_color = effect == 1 || effect == 3 ? 0 : effect == 2 ? kRed | kBlue : kBlue;
-            const uint16_t sub_color = effect == 3 ? 0 : kRed;
+            const uint16_t sub_color = effect == 0 ? kRed : main_color;
             snprintf(msg, sizeof msg, "Mode 7 pseudo (%s, effect %d): main clip/math retained", renderer, effect);
             failures += check(row_is(main_px, 0, 256, main_color), msg);
-            snprintf(msg, sizeof msg, "Mode 7 pseudo (%s, effect %d): raw sub dot and current row mark", renderer, effect);
+            snprintf(msg, sizeof msg, "Mode 7 pseudo (%s, effect %d): sub dot and current row mark", renderer, effect);
             failures += check(row_is(sub_px, 0, 256, sub_color) && PpuHiresLine(ppu, 1) && PpuHiresFrame(ppu), msg);
         }
 
@@ -365,6 +446,43 @@ int main(void) {
                           row_untouched(wide_sub, kGuard) &&
                           row_untouched(wide_sub + kGuard + kWidePitch, kGuard),
                           "anchored Mode 7: main/sub canaries stay untouched");
+    }
+
+    /* A native-widescreen pseudo hi-res line: VRAM holds tile 1 everywhere,
+     * the world provider says tile 3 past the edges. Both dots must show it,
+     * a margin clamp must empty it, and renderBuffer must be what it is with
+     * no surface bound. */
+    {
+        enum { kExtra = 16, kWide = kPpuXPixels + 2 * kExtra, kWidePitch = kWide * 4 };
+        static uint8_t wide_main[kWidePitch], wide_sub[kWidePitch], wide_plain[kWidePitch];
+        for (int clamp = 0; clamp < 2; clamp++) {
+            for (int bound = 0; bound < 2; bound++) {
+                setup_pseudo_hires(ppu);
+                PpuSetWidescreenViewAnchor(ppu, false);
+                PpuSetExtraSpace(ppu, kExtra);
+                PpuSetExtraSideSpace(ppu, kExtra, kExtra, 0);
+                fill_tile(ppu, 0x1000 + 3 * 16, 1, 1);      /* BG1 tile 3: red */
+                fill_tile(ppu, 0x2000 + 3 * 16, 2, 2);      /* BG2 tile 3: blue */
+                ppu->wsLayerClamp = clamp ? 3 : 0;
+                g_world_tiles = true;
+                memset(wide_sub, kSentinel, sizeof wide_sub);
+                failures += check(PpuBindHiresSurface(ppu, bound ? wide_sub : NULL, bound ? kWidePitch : 0),
+                                  "world-tile surface binds");
+                draw(ppu, bound ? wide_main : wide_plain, kWidePitch, 0, 1);
+            }
+            g_world_tiles = false;
+            failures += check(!memcmp(wide_main, wide_plain, sizeof wide_main),
+                              "world tiles: binding a surface leaves renderBuffer alone");
+            failures += check(row_is(wide_main, kExtra, 256, kBlue) && row_is(wide_sub, kExtra, 256, kRed),
+                              "world tiles: the native columns come from VRAM");
+            failures += check(row_is(wide_main, 0, kExtra, clamp ? 0 : kRed) &&
+                              row_is(wide_main, kExtra + 256, kExtra, clamp ? 0 : kRed) &&
+                              row_is(wide_sub, 0, kExtra, clamp ? 0 : kBlue) &&
+                              row_is(wide_sub, kExtra + 256, kExtra, clamp ? 0 : kBlue),
+                              clamp ? "world tiles: a margin clamp empties both dots"
+                                    : "world tiles: both dots show the provider's tiles");
+        }
+        ppu->wsLayerClamp = 0;
     }
 
     /* Anchored widescreen: the origin slides to frame column 0, away from the

@@ -20,8 +20,8 @@ The replacement promises exact legacy line output, including the reference's
 current behavior for signed centers/scroll, flips, overflow/character fill,
 transparent texels, EXTBG, direct color, windows, main/subscreen color math,
 brightness, negative margin mosaic columns, captured VRAM and extra-object
-colors. It preserves the legacy pseudo-hires image behavior; this change does
-not correct the reference's documented subscreen clipping/math limitations.
+colors. Both share the pseudo-hires sub-dot clipping and math in
+`ppu_hires_dot.h`.
 Output remains B,G,R,0 bytes with the supplied pitch and active side margins.
 
 The shared caller still prepares the transform and performs live sprite
