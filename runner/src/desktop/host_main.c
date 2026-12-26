@@ -6930,9 +6930,15 @@ static void HandleInput(int keyCode, int keyMod, bool pressed) {
         return; /* The shared quick action owns this key, ahead of slot keys. */
   }
   int j = FindCmdForSdlKey(keyCode, (SDL_Keymod)keyMod);
-  if (pressed && j != 0 && ConfigSeatForControl(j) < 0 && (keyMod & (KMOD_ALT | KMOD_CTRL | KMOD_SHIFT))) {
-    const SDL_Scancode sc = snesrecomp_sdl_scancode_from_key((SDL_Keycode)keyCode);
-    if (sc > SDL_SCANCODE_UNKNOWN && sc < SDL_SCANCODE_COUNT)
+  const SDL_Scancode sc = snesrecomp_sdl_scancode_from_key((SDL_Keycode)keyCode);
+  if (sc > SDL_SCANCODE_UNKNOWN && sc < SDL_SCANCODE_COUNT) {
+    /* A release ends what the press started. With a Shift, Alt or Ctrl taken
+     * up meanwhile (Select is Right Shift) it looks up another command or
+     * none, and a held one (Turbo) would stay on. */
+    static uint16 started[SDL_SCANCODE_COUNT];
+    if (pressed && j != 0) started[sc] = (uint16)j;
+    if (!pressed && started[sc]) j = started[sc], started[sc] = 0;
+    if (pressed && j != 0 && ConfigSeatForControl(j) < 0 && (keyMod & (KMOD_ALT | KMOD_CTRL | KMOD_SHIFT)))
       g_hotkey_keys[sc] = 1, g_hotkey_keys_any = true;
   }
   if (j != 0)
