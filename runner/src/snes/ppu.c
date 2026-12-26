@@ -6,6 +6,7 @@ extern unsigned char g_snesrecomp_last_hdmaen;
 static bool s_guest_scope;
 void ppu_setGuestScope(bool active) {s_guest_scope=active;}
 #include "ppu_legacy.h"
+#include "ppu_hires_dot.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -1053,12 +1054,13 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
     return;
   }
 
-  /* With a hi-res surface bound, pseudo hi-res lines take the compatibility
-   * renderer too: it computes both dots of each column. */
+  /* The span renderer draws both dots of a pseudo hi-res line, except in
+   * mode 3 with direct colour, which only the compatibility renderer knows. */
   if (SNESRECOMP_PPU_SPAN_RENDERER &&
       !(PPU_mode(ppu) == 7 && (PPU_m7extBg(ppu) || PPU_directColor(ppu))) &&
       PpuOptimizedRendererHandlesMode(PPU_mode(ppu)) &&
-      !(ppu->hiresBuffer && PPU_pseudoHires(ppu))) {
+      !(ppu->hiresBuffer && PPU_pseudoHires(ppu) &&
+        PPU_mode(ppu) == 3 && PPU_directColor(ppu))) {
     if (!s_detached_line_depth) s_span_lines++;
     if (live)
       debug_server_on_ppu_line_drawn(line, 1, ppu->bgmode);
@@ -2910,7 +2912,54 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
   }
 }
 
+/* The even dot of every column of a pseudo hi-res line, from the two screens
+ * PpuDrawWholeLine just drew (ppu_hires_dot.h has the rule). keep_layers: the
+ * HUD layers that may show outside the world span; the rest is black there. */
+static NOINLINE void PpuDrawHiresSubDots(Ppu *ppu, uint y,
+                                         const PpuWindows *cwin,
+                                         uint32 clip_math, uint keep_layers) {
+  uint32 *row = (uint32 *)&ppu->hiresBuffer[(y - 1) * ppu->hiresPitch];
+  memset(row, 0, sizeof(uint32) * (256 + ppu->extraLeftRight * 2));
+  const int world_left = -(int)ppu->extraLeftCur;
+  const int world_right = 256 + (int)ppu->extraRightCur;
+  PpuHiresDot prev = {0};
+  bool have_prev = false;
+  for (uint windex = 0; windex < cwin->nr; windex++) {
+    const bool clip = !(clip_math >> windex & 1);
+    const uint math = (clip_math >> (8 + windex) & 1) ? PPU_mathEnabled(ppu) : 0;
+    for (int x = cwin->edges[windex]; x < cwin->edges[windex + 1]; x++) {
+      const size_t i = (size_t)(x + kPpuLineBorder);
+      const uint16 main = ppu->bgBuffers[0].data[i];
+      const uint16 sub = ppu->bgBuffers[1].data[i];
+      const uint main_layer = (main >> 8) & 0xf, sub_layer = (sub >> 8) & 0xf;
+      const bool outside = x < world_left || x >= world_right;
+      if (outside && !(keep_layers >> main_layer & 1)) {
+        have_prev = false;
+        continue;
+      }
+      const PpuHiresDot dot = PpuHiresMainDot(
+          ppu, PpuPixelColor(ppu, main, i), clip, math >> main_layer & 1,
+          (sub & 0xff) == 0);
+      const uint16 color = PpuHiresSubDot(
+          ppu, have_prev ? &prev : &dot,
+          outside && !(keep_layers >> sub_layer & 1)
+              ? 0 : PpuPixelColor(ppu, sub, i));
+      row[x + (int)ppu->extraFrameLeft] =
+          ppu->brightnessMult[color & 0x1f] << 16 |
+          ppu->brightnessMult[(color >> 5) & 0x1f] << 8 |
+          ppu->brightnessMult[(color >> 10) & 0x1f];
+      prev = dot;
+      have_prev = true;
+    }
+  }
+}
+
 static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
+  const bool hires = ppu->hiresBuffer && PPU_pseudoHires(ppu) && y <= 240;
+  if (hires) {
+    ppu->hiresLines[y == 240 ? 0 : y] = 1;
+    ppu->hiresAny = true;
+  }
   PpuClearOverlayRenderLine(ppu, y);
   if (PPU_forcedBlank(ppu)) {
     uint8 *dst = &ppu->renderBuffer[(y - 1) * ppu->renderPitch];
@@ -2918,6 +2967,7 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
     // 256 + 2*extraLeftRight wide however view anchoring places native x=0.
     size_t n = sizeof(uint32) * (256 + ppu->extraLeftRight * 2);
     memset(dst, 0, n);
+    if (hires) memset(&ppu->hiresBuffer[(y - 1) * ppu->hiresPitch], 0, n);
     return;
   }
 
@@ -2933,7 +2983,7 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
 
   // Render also the subscreen?
   bool rendered_subscreen = false;
-  if (PPU_preventMathMode(ppu) != 3 && PPU_addSubscreen(ppu) && PPU_mathEnabled(ppu)) {
+  if (hires || (PPU_preventMathMode(ppu) != 3 && PPU_addSubscreen(ppu) && PPU_mathEnabled(ppu))) {
     ClearBackdrop(ppu, &ppu->bgBuffers[1]);
     if (ppu->screenEnabled[1] != 0) {
       PpuDrawBackgrounds(ppu, y, true);
@@ -2989,6 +3039,14 @@ static NOINLINE void PpuDrawWholeLine(Ppu *ppu, uint y) {
   };
   uint32 cw_clip_math = ((cwin.bits & kCwBitsMod[PPU_clipMode(ppu)]) ^ kCwBitsMod[PPU_clipMode(ppu) + 4]) |
     ((cwin.bits & kCwBitsMod[PPU_preventMathMode(ppu)]) ^ kCwBitsMod[PPU_preventMathMode(ppu) + 4]) << 8;
+
+  if (hires) {
+    uint keep_layers = 0;
+    if (hud_full_width) keep_layers |= 1u << 2;
+    if (anchor_full_width) keep_layers |= 1u << anchor_full_layer;
+    if (oam_hud_full_width) keep_layers |= 1u << 4 | 1u << 6;
+    PpuDrawHiresSubDots(ppu, y, &cwin, cw_clip_math, keep_layers);
+  }
 
   uint32 *dst = (uint32*)&ppu->renderBuffer[(y - 1) * ppu->renderPitch], *dst_org = dst;
 

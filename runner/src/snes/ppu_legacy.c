@@ -1,4 +1,5 @@
 #include "ppu_legacy.h"
+#include "ppu_hires_dot.h"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -13,7 +14,8 @@
 #include "ppu_mode7_line.h"
 #endif
 
-static void ppu_render_pixel(Ppu *ppu, int x, int y);
+static void ppu_render_pixel(Ppu *ppu, int x, int y, PpuHiresDot *prev,
+                             bool have_prev);
 static int ppu_resolve_pixel(Ppu *ppu, int x, int y, bool sub,
                              int *r, int *g, int *b);
 static uint16_t ppu_read_offset(Ppu *ppu, int col, int row);
@@ -89,17 +91,22 @@ void ppu_draw_whole_line_legacy(Ppu *ppu, int line) {
     ppu->hiresLines[line == 240 ? 0 : line] = 1;
     ppu->hiresAny = true;
   }
+  PpuHiresDot prev = {0};
   for (int x = left; x < right; x++) {
-    ppu_render_pixel(ppu, x, line);
+    ppu_render_pixel(ppu, x, line, &prev, x > left);
   }
 }
 
-static void ppu_render_pixel(Ppu *ppu, int x, int y) {
+/* prev: the previous column's main dot, replaced by this one's; only read
+ * when have_prev, and only kept on lines whose sub dot is output. */
+static void ppu_render_pixel(Ppu *ppu, int x, int y, PpuHiresDot *prev,
+                             bool have_prev) {
   int r = 0, r2 = 0;
   int g = 0, g2 = 0;
   int b = 0, b2 = 0;
   if (!PPU_forcedBlank(ppu)) {
     int mainLayer = ppu_resolve_pixel(ppu, x, y, false, &r, &g, &b);
+    const uint16_t mainColor = (uint16_t)(r | g << 5 | b << 10);
     bool colorWindowState = ppu_window_contains(ppu, 5, x);
     bool colorClipped = PPU_clipMode(ppu) == 3 ||
       (PPU_clipMode(ppu) == 2 && colorWindowState) ||
@@ -118,8 +125,6 @@ static void ppu_render_pixel(Ppu *ppu, int x, int y) {
     if ((mathEnabled && PPU_addSubscreen(ppu)) || PPU_pseudoHires(ppu) || PPU_mode(ppu) == 5 || PPU_mode(ppu) == 6) {
       secondLayer = ppu_resolve_pixel(ppu, x, y, true, &r2, &g2, &b2);
     }
-    // TODO: subscreen pixels can be clipped to black as well
-    // TODO: math for subscreen pixels (add/sub sub to main)
     if (mathEnabled) {
       if (PPU_subtractColor(ppu)) {
         r -= (PPU_addSubscreen(ppu) && secondLayer != 5) ? r2 : PPU_fixedColorR(ppu);
@@ -144,6 +149,13 @@ static void ppu_render_pixel(Ppu *ppu, int x, int y) {
     }
     if (!(PPU_pseudoHires(ppu) || PPU_mode(ppu) == 5 || PPU_mode(ppu) == 6)) {
       r2 = r; g2 = g; b2 = b;
+    } else if (ppu->hiresBuffer) {
+      const PpuHiresDot dot = PpuHiresMainDot(ppu, mainColor, colorClipped,
+                                              mathEnabled, secondLayer == 5);
+      const uint16_t sub = PpuHiresSubDot(ppu, have_prev ? prev : &dot,
+                                          (uint16_t)(r2 | g2 << 5 | b2 << 10));
+      r2 = sub & 31; g2 = sub >> 5 & 31; b2 = sub >> 10 & 31;
+      *prev = dot;
     }
   }
   int row = y - 1;
