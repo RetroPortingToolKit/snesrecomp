@@ -30,6 +30,7 @@ def test_restore_observer_runs_after_the_games_restore(tmp_path):
            '-I' + str(ROOT / 'external/shared-cores/recomp-audio-core/include'),
            str(ROOT / 'tests/restore_observer/restore_observer_test.c'),
            str(ROOT / 'external/shared-cores/recomp-audio-core/src/recomp_audio.c'),
+           str(ROOT / 'external/shared-cores/recomp-persistence-core/src/atomic_file.c'),
            str(src / 'snapshot_guard.c'), str(src / 'crc32.c'),
            '-Wl,--gc-sections', '-lm', '-o', str(exe)]
     built = subprocess.run(cmd, capture_output=True, text=True)

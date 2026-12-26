@@ -1257,6 +1257,12 @@ if pkg-config --exists sdl2 2>/dev/null; then
         -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
     "$OUT/dma_snapshot_test"
 
+    echo "=== a failed state save leaves the slot's old state ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/state_file_replace_test.c" \
+        "$ROOT/runner/src/snapshot_guard.c" "$ROOT/runner/src/crc32.c" \
+        -Wl,--gc-sections -lm -o "$OUT/state_file_replace_test"
+    ( cd "$OUT" && ./state_file_replace_test )
+
     echo "=== 16-bit VRAM stores reach the raster journal ==="
     "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/ppu/vram_word_store_test.c" \
         "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
@@ -1269,6 +1275,7 @@ else
              "APU port word writes on the master-clock timeline" \
              "master-clock APU timeline default and opt-out" \
              "DMA snapshot layouts" \
+             "a failed state save leaves the slot's old state" \
              "16-bit VRAM stores reach the raster journal"; do
         echo "=== $t ==="
         echo "  (skipped: no SDL headers)"
