@@ -4423,13 +4423,15 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
     gi->mods = snes_mod_provider_compose(gi->mods, snes_mod_runtime_launcher_provider_c());
 #endif
   gi->in_session = in_session;
-#if defined(SNESRECOMP_TITLE_DATA_DIR)
-  /* The ROM cache lives in this executable's own folder (host_paths.h). */
+  /* The ROM cache lives in the writable folder when that is not the
+   * executable's: by default the launcher writes one beside the program. */
+#if !defined(SNESRECOMP_TITLE_DATA_DIR)
+  if (snesrecomp_data_dir())
+#endif
   {
     static char rom_cache[1024];
     if (snesrecomp_exe_dir_path("rom.cfg", rom_cache, sizeof(rom_cache))) gi->rom_cache_path = rom_cache;
   }
-#endif
 #if defined(RECOMP_LAUNCHER_HAS_SYSTEM_FILES)
   /* Fixed content asks for the player's patch beside the ROM. */
   if (snes_fixed_content() && !in_session) gi->system_files = &g_fixed_files;
