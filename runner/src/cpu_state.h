@@ -434,10 +434,15 @@ extern uint8 g_cpu_dma_pending;
 void cpu_guest_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 value);
 void cpu_guest_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 value);
 
+/* The first fetch of a compiled instruction while a $420B write waits for its
+ * DMA: the fetch runs it. Its clocks are kept in g_cpu_aot_fetch_dma, because
+ * they come before cpu_aot_insn_begin although they belong to this instruction. */
+extern uint64_t g_cpu_aot_fetch_dma;
+void cpu_aot_fetch_dma(CpuState *cpu, uint16 pc);
 static inline void cpu_aot_fetch(CpuState *cpu, uint16 pc, uint8 last, bool has_operand) {
 #ifdef SNESRECOMP_AOT_DMA_CYCLES
     if (g_cpu_dma_pending) {
-        (void)cpu_read8(cpu, cpu->PB, pc);
+        cpu_aot_fetch_dma(cpu, pc);
         if (!has_operand) return;
     }
 #else

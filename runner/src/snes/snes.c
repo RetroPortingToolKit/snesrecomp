@@ -25,6 +25,7 @@
 
 /* Master clocks charged for general DMA since power-on (snes.h). */
 uint64_t g_snes_dma_charged;
+uint64_t g_cpu_aot_fetch_dma;   /* cpu_state.h, cpu_aot_fetch */
 
 int snes_frame_counter;
 static const double apuCyclesPerMaster = (32040 * 32) / (1364 * 262 * 60.0);
