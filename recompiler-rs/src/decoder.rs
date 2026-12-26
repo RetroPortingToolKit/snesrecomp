@@ -141,6 +141,10 @@ pub struct FunctionDecodeGraph {
     index: HashMap<DecodeKey, usize>,
     pub suppressed_indirect_calls: Vec<SuppressedIndirectCall>,
     pub const_z_folds: Vec<ConstZFold>,
+    /// Instructions the constant-Z fold removed as unreachable. Not part of
+    /// the function; kept because the walk consulted callee facts for them,
+    /// so a cached decode depends on those facts too (see `compute_deps`).
+    pub pruned_insns: Vec<DecodedInsn>,
     pub dispatch_targets_suppressed: Vec<DispatchTargetSuppressed>,
     pub unresolved_indirects: Vec<UnresolvedIndirect>,
     /// PCs explicitly declared as data that are reached by real control flow.
@@ -2274,12 +2278,22 @@ fn apply_constant_z_fold(
             }
         }
     }
-    let kept: Vec<DecodedInsn> = graph
+    let (kept, pruned): (Vec<DecodedInsn>, Vec<DecodedInsn>) = graph
         .insns_vec
         .drain(..)
-        .filter(|d| reachable.contains(&d.key))
-        .collect();
+        .partition(|d| reachable.contains(&d.key));
     graph.insns_vec = kept;
+    graph.pruned_insns = pruned;
+    // A call on the removed path is not part of the function: its unproven
+    // callee must not hold the live code back.
+    let live_pcs: HashSet<u32> = graph
+        .insns_vec
+        .iter()
+        .map(|d| d.key.pc & 0xFFFFFF)
+        .collect();
+    graph
+        .unknown_callee_exit_sites
+        .retain(|&(site, _, _, _)| live_pcs.contains(&(site & 0xFFFFFF)));
     graph.index = graph
         .insns_vec
         .iter()
@@ -3641,7 +3655,7 @@ pub(crate) fn compute_deps(
 ) -> (Vec<CemDep>, Vec<CmmDep>, Vec<u32>) {
     let mut cem_keys: Vec<CemKey> = Vec::new();
     let mut sib_pcs: Vec<u32> = Vec::new();
-    for di in graph.insns() {
+    for di in graph.insns().iter().chain(&graph.pruned_insns) {
         let ins = &di.insn;
         let dispatch_targets: Vec<u32> = if ins.dispatch_call && ins.dispatch_entries.is_some() {
             let bank = (ins.addr >> 16) & 0xFF;
@@ -5029,6 +5043,33 @@ mod tests {
         assert!(g.get(&k(0x8004)).is_none());
         assert!(g.get(&k(0x8006)).is_some());
         assert_eq!(g.const_z_folds.len(), 1);
+    }
+
+    #[test]
+    fn const_z_fold_drops_unproven_calls_on_the_dead_path() {
+        // LDA #$00 ; BNE ->$8007 ; JMP $800B ; JSR $9000 (dead) ; NOP ; RTS
+        let rom = rom_at_8000(&[
+            0xA9, 0x00, 0xD0, 0x03, 0x4C, 0x0B, 0x80, 0x20, 0x00, 0x90, 0xEA, 0x60,
+        ]);
+        let unknown = HashMap::new();
+        let known = HashMap::from([((0x009000, 1, 1), (1, 1))]);
+        let env = |exact| DecodeEnv {
+            callee_exit_mx: Some(exact),
+            stop_on_unknown_callee_exit: true,
+            ..DecodeEnv::default()
+        };
+        let mut cache = DecodeCache::new();
+        let before = cache.get_or_decode_local(&rom, 0, 0x8000, 1, 1, None, &env(&unknown));
+        assert_eq!(before.const_z_folds.len(), 1);
+        assert!(before.get(&k(0x8007)).is_none());
+        assert!(before.unknown_callee_exit_sites.is_empty());
+        // The walk went through the dead call, so a cached decode must not
+        // outlive a change of that callee's exit fact.
+        let after = cache.get_or_decode_local(&rom, 0, 0x8000, 1, 1, None, &env(&known));
+        assert_eq!(
+            *after,
+            decode_function(&rom, 0, 0x8000, 1, 1, None, &env(&known))
+        );
     }
 
     #[test]
