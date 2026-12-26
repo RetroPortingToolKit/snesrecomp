@@ -44,6 +44,10 @@ void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) { memset(out, 0, MSU1_STATE_S
 bool msu1_state_valid(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
 bool msu1_load_state(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
 void msu1_state_absent(void) {}
+/* Nor does it save to a file. */
+int recomp_atomic_file_store(const char *path, const void *data, size_t size) {
+    (void)path; (void)data; (void)size; return 0;
+}
 /* Nor does it map a Cx4 or Super FX: the loader still notifies both on
  * every accepted guest restore, with the cart's absent coprocessors. */
 void cx4_state_restored(Cx4 *c) { assert(!c); }
