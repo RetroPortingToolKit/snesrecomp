@@ -1,6 +1,7 @@
 #include "snes_savestate_menu.h"
 #include "common_rtl.h"
 #include "desktop/sdl_compat.h"
+#include "snes_overlay_draw.h"
 #include <assert.h>
 #include "netplay/snes_netplay.h"
 
@@ -70,6 +71,50 @@ static void open_menu(void) {
     snes_savestate_menu_poll_open(0);
     assert(snes_savestate_menu_poll_open((1u << 2) | (1u << 11)));
     snes_savestate_menu_poll_nav(0, 1);
+}
+
+/* The panel's status line shows exactly `text`: the same pixels, nothing after it. */
+static int footer_says(const char *text) {
+    static uint32_t want[512 * 448];
+    const uint32_t *panel; int w, h;
+    assert(snes_savestate_menu_overlay_image(&panel, &w, &h) && w == 512 && h == 448);
+    memset(want, 0, sizeof(want));
+    snes_ovl_draw_text(want, w, h, 20, 436, text, 0xFFFFD24Du, 1);
+    for (int i = 436 * w; i < 444 * w; ++i)
+        if ((panel[i] == 0xFFFFD24Du) != (want[i] == 0xFFFFD24Du)) return 0;
+    return 1;
+}
+
+/* The status line counts slots as the rows above it do: "SLOT 01" is index 0. */
+static void test_status_names_the_row(void) {
+    char path[96], thumb[128], text[48];
+    for (int slot = 0; slot < SNES_SAVESTATE_SLOTS; ++slot) {
+        RtlSaveSlotPath(slot, path, sizeof(path));
+        snprintf(thumb, sizeof(thumb), "%s.thumb", path);
+        open_menu();
+        while (snes_savestate_menu_selected() != slot)
+            snes_savestate_menu_handle_nav_key(SDLK_DOWN, 0);
+        snes_savestate_menu_poll_nav(1u << 9, 30);
+        snprintf(text, sizeof(text), "SAVED SLOT %02d", slot + 1);
+        if (!footer_says(text)) {
+            char other[48];
+            snprintf(other, sizeof(other), "SAVED SLOT %02d", slot + 2);
+            printf("row SLOT %02d: expected \"%s\", the panel says %s\n", slot + 1, text,
+                   footer_says(other) ? other : "something else");
+            exit(1);
+        }
+        remove(path);
+        snes_savestate_menu_poll_nav(0, 31);
+        snes_savestate_menu_poll_nav(1u << 8, 32);
+        snprintf(text, sizeof(text), "SLOT %02d IS EMPTY", slot + 1);
+        assert(footer_says(text));
+        snes_savestate_menu_netplay_status("SLOT %02d: HOST COPY RECEIVED", slot);
+        snprintf(text, sizeof(text), "SLOT %02d: HOST COPY RECEIVED", slot + 1);
+        assert(footer_says(text));
+        snes_savestate_menu_handle_key(SDLK_1, 0);
+        snes_savestate_menu_close();
+        remove(thumb);
+    }
 }
 
 /* States a player already has in any numbered slot show up, load and can be
@@ -206,6 +251,7 @@ static void test_refused_load(void) {
 }
 
 int main(void) {
+    test_status_names_the_row();
     test_every_slot();
     test_refused_load();
     test_slot_above_the_quick_one();
