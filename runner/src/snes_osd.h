@@ -94,7 +94,8 @@ int  snes_osd_turbo(void);
 
 /* ---- toasts ------------------------------------------------------------- */
 
-/* Timed top-left message. duration_ms <= 0 uses the 2000ms default. */
+/* Timed top-left message. duration_ms <= 0 uses the 2000ms default. A message
+ * wider than the 256-pixel picture (31 characters) wraps, up to four lines. */
 void snes_osd_push(const char *msg, int duration_ms);
 
 /* Convenience for the save-state paths: "Slot N saved" / "Slot N loaded" /
