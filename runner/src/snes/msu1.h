@@ -24,10 +24,11 @@
 #include <stddef.h>
 
 /* Optional host PCM routing. Called when selecting a track, under the APU
- * lock; do not call MSU APIs from the callback. Write the full PCM filename
- * and return true, or return false for missing-track/SPC fallback. A NULL
- * callback restores ordinary <base>-<N>.pcm lookup. Registration survives
- * chip resets; it does not change the .msu data channel or enable the chip. */
+ * lock; do not call MSU APIs from the callback, and do not read files in it.
+ * Write the full PCM filename and return true, or return false for
+ * missing-track/SPC fallback. A NULL callback restores ordinary
+ * <base>-<N>.pcm lookup. Registration survives chip resets; it does not
+ * change the .msu data channel or enable the chip. */
 typedef bool (*Msu1TrackResolver)(void *context, const char *base, uint16_t track,
                                   char *path, size_t capacity);
 void msu1_set_track_resolver(Msu1TrackResolver resolver, void *context);
@@ -84,6 +85,17 @@ void msu1_init(void);
 /* True once msu1_init armed the chip AND a usable base path is known.
  * When false, msu1_read returns 0 and msu1_write / msu1_mix are no-ops. */
 bool msu1_enabled(void);
+
+/* Whether track files are opened and read on a thread of their own (default
+ * false: in the caller, which keeps captures and tests repeatable). With true,
+ * neither the CPU thread nor the audio callback waits for a slow disk: the ring
+ * holds about 3 seconds, and what is not read yet plays as silence without
+ * moving the playback position. The shared desktop host turns it on when it
+ * opens a sound device; a title with its own host should do the same.
+ * $2005 still answers at once: the error bit says whether the file exists. A file
+ * that exists but cannot be opened sets the bit a moment later. Survives
+ * msu1_init. Returns whether reads are in the background now. */
+bool msu1_set_background_reads(bool on);
 
 /* Supply the loaded ROM's path so an "auto" base can be derived (strips
  * the directory-preserving extension: foo/game.sfc -> foo/game).

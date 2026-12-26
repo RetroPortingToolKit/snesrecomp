@@ -1,7 +1,9 @@
 /* MSU-1 hardware core. See msu1.h for the model and the threading
  * contract. Self-contained: no SDL dependency — it borrows the APU mutex
  * (RtlApuLock/RtlApuUnlock) to serialise its state against the audio
- * thread, the same lock the S-DSP ports already use. */
+ * thread, the same lock the S-DSP ports already use. Files are never opened
+ * or read under that lock while reads run in the background: see "track
+ * reader" below. */
 #ifndef _WIN32
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -22,6 +24,7 @@
 #include <windows.h>   /* FindFirstFileA / FindNextFileA — MSVC has no <dirent.h> */
 #else
 #include <dirent.h>
+#include <pthread.h>
 #endif
 
 #ifndef S_ISDIR
@@ -67,9 +70,11 @@ static struct {
     char   data_path[MSU1_PATH_MAX]; /* exact selected file, including extension case */
 
     /* Audio channel */
-    FILE  *track;        /* current <base>-<N>.pcm, positioned at the read cursor */
-    uint32_t loop_point; /* loop restart, in sample-frames from data start */
-    long   data_start;   /* byte offset of frame 0 (8 for MSU1 header, 0 if raw) */
+    bool   have_track;   /* its file exists; the reader may still be opening it */
+    bool   placed;       /* the reader has it open and `position` is set */
+    bool   started;      /* some of it was mixed */
+    bool   refilling;    /* ran dry: wait for more than the bare minimum */
+    uint64_t position;   /* track frame at the head of the reader's ring */
     bool   playing;
     bool   repeat;
     bool   audio_error;  /* last track select missing/invalid */
@@ -77,7 +82,7 @@ static struct {
     uint16_t track_lo;   /* latched low byte of $2004, committed on $2005 */
     uint16_t selected_track;
     bool selected;
-    bool audio_busy;     /* $2000 bit 6; loads are synchronous here, so never set today */
+    bool audio_busy;     /* $2000 bit 6; a guest may play at once, so never set today */
 
     /* Data channel */
     bool   data_busy;    /* $2000 bit 7; likewise never set today */
@@ -91,7 +96,7 @@ static struct {
  * (common_rtl.c) carries its native->device phase. s_mix_buf is a growable
  * scratch buffer sized to each call's need; s_mix_carry holds the handful of
  * frames (always < ~2, since need is sized per-call) not yet fully consumed.
- * Reset in msu_load_track so a stale tail from the previous track can never
+ * Reset in msu_select_track so a stale tail from the previous track can never
  * bleed into the next one. */
 static int16_t *s_mix_buf;
 static int s_mix_buf_cap;         /* frames capacity of s_mix_buf */
@@ -101,6 +106,328 @@ static int16_t s_mix_carry[8 * 2];
 static int s_mix_carry_count;
 static Msu1TrackResolver s_track_resolver;
 static void *s_track_context;
+
+/* ── track reader ────────────────────────────────────────────────────── */
+
+/* All track file access is here. The mixer takes frames out of a ring and
+ * never touches the file; the reader fills the ring. The reader runs on its own
+ * thread once msu1_set_background_reads(true) was called, else inline in the
+ * caller, which keeps captures and tests repeatable. Same code either way.
+ *
+ * r.lock is held for bookkeeping only, never across a file call. Lock order:
+ * APU lock, then r.lock. */
+#ifdef _WIN32
+typedef SRWLOCK MsuLock;
+typedef CONDITION_VARIABLE MsuCond;
+#define MSU_LOCK_INIT SRWLOCK_INIT
+#define MSU_COND_INIT CONDITION_VARIABLE_INIT
+static void msu_lock(MsuLock *l) { AcquireSRWLockExclusive(l); }
+static void msu_unlock(MsuLock *l) { ReleaseSRWLockExclusive(l); }
+static void msu_wait(MsuCond *c, MsuLock *l) { SleepConditionVariableSRW(c, l, INFINITE, 0); }
+static void msu_wake(MsuCond *c) { WakeAllConditionVariable(c); }
+#else
+typedef pthread_mutex_t MsuLock;
+typedef pthread_cond_t MsuCond;
+#define MSU_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
+#define MSU_COND_INIT PTHREAD_COND_INITIALIZER
+static void msu_lock(MsuLock *l) { pthread_mutex_lock(l); }
+static void msu_unlock(MsuLock *l) { pthread_mutex_unlock(l); }
+static void msu_wait(MsuCond *c, MsuLock *l) { pthread_cond_wait(c, l); }
+static void msu_wake(MsuCond *c) { pthread_cond_broadcast(c); }
+#endif
+
+/* The data channel (g.data, g.data_tried, g.seek) has its own lock. A guest read
+ * of $2001 needs its byte now, so the CPU thread waits for the disk there, but
+ * the audio thread must not. Taken after the APU lock when both are held. */
+static MsuLock s_data_lock = MSU_LOCK_INIT;
+static void msu_open_data(void) {
+    if (g.data || g.data_tried) return;
+    g.data_tried = true;
+    char dn[MSU1_PATH_MAX + 8];
+    if (g.data_path[0]) snprintf(dn, sizeof(dn), "%s", g.data_path);
+    else snprintf(dn, sizeof(dn), "%s.msu", g.base);
+    g.data = fopen(dn, "rb");
+}
+
+#define MSU_RING_FRAMES   131072u   /* 2.97 s */
+#define MSU_CHUNK_FRAMES  8192u     /* largest single read; also the refill step */
+#define MSU_FIRST_FRAMES  2048u     /* read into an empty ring, so sound starts soon */
+
+static struct {
+    MsuLock lock;
+    MsuCond work;        /* something for the reader */
+    MsuCond rest;        /* `busy` ended */
+    bool background;     /* the thread reads; false: the caller does */
+    bool have_thread;
+    bool busy;           /* a file call is running, outside the lock */
+
+    /* Request: the newest one wins. */
+    uint32_t wanted;
+    bool     want_open;  /* false: just let go of the file */
+    char     path[MSU1_PATH_MAX + 32];
+    uint64_t elapsed;    /* source frames already played */
+    bool     repeat;
+
+    /* Answer, valid while opened == wanted. */
+    uint32_t opened;
+    bool     failed;     /* could not open it, or it holds no sample */
+    bool     cut;        /* the file ended or failed before its size said */
+    uint32_t loop_point; /* in sample-frames from the first sample */
+    uint64_t frames;
+    uint64_t start;      /* track position of the first frame put in the ring */
+
+    /* The ring always continues at the loop point after the last frame, so the
+     * repeat bit can change at any time: the mixer stops there without it. */
+    unsigned head, count;
+
+    /* The reader's own. */
+    FILE    *file;
+    long     data_start; /* byte offset of frame 0 (8 for MSU1 header, 0 if raw) */
+    uint64_t file_pos;
+    bool     seek;       /* file cursor is not at file_pos */
+} r = { .lock = MSU_LOCK_INIT, .work = MSU_COND_INIT, .rest = MSU_COND_INIT };
+static int16_t s_ring[MSU_RING_FRAMES * 2];
+
+static bool msu_seek64(FILE *file, int64_t offset, int origin) {
+#ifdef _WIN32
+    return _fseeki64(file,offset,origin)==0;
+#else
+    return fseeko(file,(off_t)offset,origin)==0;
+#endif
+}
+static int64_t msu_tell64(FILE *file) {
+#ifdef _WIN32
+    return _ftelli64(file);
+#else
+    return (int64_t)ftello(file);
+#endif
+}
+
+/* Open a track and read its header. Standard MSU files carry an 8-byte "MSU1" +
+ * loop-point header; permissively, a file lacking the magic is treated as raw
+ * 44.1 kHz stereo PCM from byte 0 (loop to start). NULL when there is no
+ * complete sample frame in it. */
+static FILE *msu_open_track(const char *path, uint32_t *loop_point, long *data_start,
+                            uint64_t *frames) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t hdr[MSU1_PCM_HEADER];
+    *loop_point = 0;
+    *data_start = 0;
+    if (fread(hdr, 1, MSU1_PCM_HEADER, f) == MSU1_PCM_HEADER &&
+        hdr[0] == 'M' && hdr[1] == 'S' && hdr[2] == 'U' && hdr[3] == '1') {
+        *loop_point = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
+                      ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+        *data_start = MSU1_PCM_HEADER;
+    }
+    int64_t end = msu_seek64(f, 0, SEEK_END) ? msu_tell64(f) : 0;
+    if (end < *data_start + 4) { fclose(f); return NULL; }
+    *frames = (uint64_t)(end - *data_start) / 4;
+    return f;
+}
+
+/* Do one piece of file work. r.lock is held on entry and exit and released
+ * around the file calls. False: nothing to do now. */
+static bool msu_reader_step(void) {
+    static char path[sizeof(r.path)];   /* one reader at a time: see r.busy */
+    const uint32_t id = r.wanted;
+
+    if (r.opened != id) {
+        FILE *old = r.file, *f = NULL;
+        const bool open = r.want_open, repeat = r.repeat;
+        const uint64_t elapsed = r.elapsed;
+        uint32_t loop_point = 0;
+        long data_start = 0;
+        uint64_t frames = 0;
+        if (open) memcpy(path, r.path, sizeof(path));
+        r.file = NULL;
+        r.busy = true;
+        msu_unlock(&r.lock);
+        if (old) fclose(old);
+        if (open) f = msu_open_track(path, &loop_point, &data_start, &frames);
+        msu_lock(&r.lock);
+        r.busy = false;
+        msu_wake(&r.rest);
+        r.file = f;
+        if (r.wanted != id) return true;   /* replaced meanwhile: the next step closes it */
+        uint64_t position = elapsed;
+        if (f && position >= frames)
+            position = repeat && loop_point < frames
+                ? loop_point + (position - frames) % (frames - loop_point) : frames;
+        r.failed = open && !f;
+        r.cut = false;
+        r.loop_point = loop_point;
+        r.data_start = data_start;
+        r.frames = frames;
+        r.start = r.file_pos = position;
+        r.seek = true;
+        r.head = r.count = 0;
+        r.opened = id;
+        return true;
+    }
+
+    if (!r.file || r.cut || MSU_RING_FRAMES - r.count < MSU_CHUNK_FRAMES) return false;
+    if (r.file_pos >= r.frames) {
+        if (r.loop_point >= r.frames) return false;   /* nothing to loop to */
+        r.file_pos = r.loop_point;
+        r.seek = true;
+    }
+    const unsigned at = (r.head + r.count) % MSU_RING_FRAMES;
+    uint64_t n = r.count ? MSU_CHUNK_FRAMES : MSU_FIRST_FRAMES;
+    if (n > MSU_RING_FRAMES - at) n = MSU_RING_FRAMES - at;
+    if (n > r.frames - r.file_pos) n = r.frames - r.file_pos;
+    FILE *f = r.file;
+    const bool seek = r.seek;
+    const int64_t offset = r.data_start + (int64_t)r.file_pos * 4;
+    r.busy = true;
+    msu_unlock(&r.lock);
+    /* The mixer reads only the `count` frames from `head`, so this part of the
+     * ring is the reader's until count grows. */
+    size_t got = 0;
+    if (!seek || msu_seek64(f, offset, SEEK_SET))
+        got = fread(s_ring + (size_t)at * 2, 4, (size_t)n, f);
+    msu_lock(&r.lock);
+    r.busy = false;
+    msu_wake(&r.rest);
+    if (r.wanted != id) return true;
+    r.seek = got != n;
+    r.file_pos += got;
+    r.count += (unsigned)got;
+    if (!got) r.cut = true;
+    return true;
+}
+
+#ifdef _WIN32
+static DWORD WINAPI msu_reader_main(LPVOID unused) {
+#else
+static void *msu_reader_main(void *unused) {
+#endif
+    (void)unused;
+    msu_lock(&r.lock);
+    for (;;)
+        if (!r.background || r.busy || !msu_reader_step()) msu_wait(&r.work, &r.lock);
+}
+
+/* Reads done by the caller. r.lock held. */
+static bool msu_read_inline(void) {
+    while (r.busy) msu_wait(&r.rest, &r.lock);
+    return msu_reader_step();
+}
+
+bool msu1_set_background_reads(bool on) {
+    msu_lock(&r.lock);
+    if (on && !r.have_thread) {
+#ifdef _WIN32
+        HANDLE t = CreateThread(NULL, 0, msu_reader_main, NULL, 0, NULL);
+        r.have_thread = t != NULL;
+        if (t) CloseHandle(t);
+#else
+        pthread_t t;
+        r.have_thread = pthread_create(&t, NULL, msu_reader_main, NULL) == 0;
+        if (r.have_thread) pthread_detach(t);
+#endif
+    }
+    r.background = on && r.have_thread;
+    on = r.background;
+    msu_wake(&r.work);
+    msu_unlock(&r.lock);
+    return on;
+}
+
+/* Ask for a track (path) or let go of the current one (NULL). */
+static void msu_request_track(const char *path, uint64_t elapsed, bool repeat) {
+    msu_lock(&r.lock);
+    r.wanted++;
+    r.want_open = path != NULL;
+    if (path) snprintf(r.path, sizeof(r.path), "%s", path);
+    r.elapsed = elapsed;
+    r.repeat = repeat;
+    if (r.background) msu_wake(&r.work);
+    else while (r.opened != r.wanted) msu_read_inline();
+    msu_unlock(&r.lock);
+}
+
+/* Whether a track file is there and long enough to hold a sample. Answered from
+ * the directory, without opening the file: a guest probing its tracks must get
+ * its error bit at once, and opening is what a sleeping disk or a virus scanner
+ * makes slow. */
+static bool msu_track_file_ok(const char *path) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a) ||
+        (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    if (a.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return true;  /* a link's own size is 0 */
+    const uint64_t size = (uint64_t)a.nFileSizeHigh << 32 | a.nFileSizeLow;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    const uint64_t size = (uint64_t)st.st_size;
+#endif
+    return size >= MSU1_PCM_HEADER + 4;
+}
+
+/* Take over the reader's answer once it is there. APU lock held. */
+static void msu_poll_track(void) {
+    if (!g.have_track || g.placed) return;
+    msu_lock(&r.lock);
+    if (r.opened == r.wanted) {
+        if (r.failed) {
+            g.have_track = false;
+            g.playing = false;
+            g.audio_error = true;
+        } else {
+            g.placed = true;
+            g.position = r.start;
+            if (r.start >= r.frames && !(g.repeat && r.loop_point < r.frames))
+                g.playing = false;   /* a bookmark at the end of the track */
+        }
+    }
+    msu_unlock(&r.lock);
+}
+
+/* ── audio track loading ─────────────────────────────────────────────── */
+
+static void msu_close_track(void) {
+    g.have_track = g.placed = g.started = g.refilling = false;
+    msu_request_track(NULL, 0, false);
+}
+
+/* Select a track, `elapsed` source frames in. Selecting stops playback (spec);
+ * the caller starts it again. Not called with the APU lock held: the lock is
+ * free while the file is looked up, so the sound never waits for that. */
+static void msu_select_track(uint16_t track, uint64_t elapsed, bool repeat) {
+    char fn[MSU1_PATH_MAX + 32] = {0};
+    bool ok = true;
+    RtlApuLock();
+    g.playing = false;
+    g.audio_error = false;
+    g.selected = true; g.selected_track = track;
+    /* A new track starts its own 44.1 kHz stream; don't let a leftover
+     * resample tail or phase from the previous track bleed into it. */
+    s_mix_phase = 0.0;
+    s_mix_consumed = elapsed;
+    s_mix_carry_count = 0;
+    if (s_track_resolver)
+        ok = s_track_resolver(s_track_context, g.base, track, fn, sizeof(fn)) &&
+             fn[0] && memchr(fn, 0, sizeof(fn));
+    else
+        snprintf(fn, sizeof(fn), "%s-%u.pcm", g.base, (unsigned)track);
+    RtlApuUnlock();
+
+    ok = ok && msu_track_file_ok(fn);
+
+    RtlApuLock();
+    if (ok) {
+        g.have_track = true;
+        g.placed = g.started = g.refilling = false;
+        msu_request_track(fn, elapsed, repeat);
+        msu_poll_track();
+    } else {
+        msu_close_track();
+        g.audio_error = true;
+    }
+    RtlApuUnlock();
+}
 
 void msu1_set_track_resolver(Msu1TrackResolver resolver, void *context) {
     RtlApuLock();
@@ -210,10 +537,13 @@ static void msu_resolve_base_if_dir(void) {
 }
 
 void msu1_init(void) {
-    /* Cold game/profile changes may initialize again in the same process. */
-    if (g.track) fclose(g.track);
+    /* Cold game/profile changes may initialize again in the same process. No APU
+     * lock: the first call comes before the host has created it. */
+    msu_close_track();
+    msu_lock(&s_data_lock);
     if (g.data) fclose(g.data);
     memset(&g, 0, sizeof(g));
+    msu_unlock(&s_data_lock);
     s_mix_phase = 0; s_mix_consumed = 0; s_mix_carry_count = 0;
     g.volume = 255;  /* full unless the game says otherwise */
     const char *e = getenv("SNESRECOMP_MSU1");
@@ -264,64 +594,6 @@ bool msu1_enabled(void) {
     return g.armed && g.have_base;
 }
 
-/* ── audio track loading ─────────────────────────────────────────────── */
-
-static void msu_close_track(void) {
-    if (g.track) { fclose(g.track); g.track = NULL; }
-}
-
-/* Open <base>-<track>.pcm and leave the file positioned at the first
- * sample. Standard MSU files carry an 8-byte "MSU1" + loop-point header;
- * permissively, a file lacking the magic is treated as raw 44.1 kHz stereo
- * PCM from byte 0 (loop to start). Selecting a track stops playback (spec). */
-static void msu_load_track(uint16_t track) {
-    msu_close_track();
-    g.playing = false;
-    g.audio_error = false;
-    g.selected = true; g.selected_track = track;
-    /* A new track starts its own 44.1 kHz stream; don't let a leftover
-     * resample tail or phase from the previous track bleed into it. */
-    s_mix_phase = 0.0;
-    s_mix_consumed = 0;
-    s_mix_carry_count = 0;
-
-    char fn[MSU1_PATH_MAX + 32] = {0};
-    if (s_track_resolver) {
-        if (!s_track_resolver(s_track_context, g.base, track, fn, sizeof(fn)) ||
-            !fn[0] || !memchr(fn, 0, sizeof(fn))) {
-            g.audio_error = true;
-            return;
-        }
-    } else {
-        snprintf(fn, sizeof(fn), "%s-%u.pcm", g.base, (unsigned)track);
-    }
-    FILE *f = fopen(fn, "rb");
-    if (!f) { g.audio_error = true; return; }
-
-    uint8_t hdr[MSU1_PCM_HEADER];
-    if (fread(hdr, 1, MSU1_PCM_HEADER, f) == MSU1_PCM_HEADER &&
-        hdr[0] == 'M' && hdr[1] == 'S' && hdr[2] == 'U' && hdr[3] == '1') {
-        g.loop_point = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
-                       ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
-        g.data_start = MSU1_PCM_HEADER;   /* positioned past header at frame 0 */
-    } else {
-        /* Header-less raw PCM: rewind to byte 0, no loop point. */
-        g.loop_point = 0;
-        g.data_start = 0;
-        fseek(f, 0, SEEK_SET);
-    }
-    /* Reject missing sample payloads before a caller switches its audio
-     * routes. A complete stereo frame is four bytes. */
-    uint8_t first_frame[4];
-    if (fread(first_frame, 1, sizeof(first_frame), f) != sizeof(first_frame) ||
-        fseek(f, g.data_start, SEEK_SET) != 0) {
-        fclose(f);
-        g.audio_error = true;
-        return;
-    }
-    g.track = f;
-}
-
 static void msu_put64(uint8_t *out, uint64_t value) {
     for (unsigned i=0; i<8; ++i) out[i]=(uint8_t)(value>>(i*8));
 }
@@ -333,6 +605,7 @@ static uint64_t msu_get64(const uint8_t *in) {
 _Static_assert(sizeof(double)==sizeof(uint64_t), "MSU bookmark requires a 64-bit double");
 void msu1_capture_playback(uint8_t out[MSU1_PLAYBACK_STATE_SIZE]) {
     RtlApuLock();
+    msu_poll_track();
     memset(out,0,MSU1_PLAYBACK_STATE_SIZE);memcpy(out,"MSUP",4);out[4]=1;
     out[5]=(uint8_t)(g.selected | g.playing<<1 | g.repeat<<2 | g.audio_error<<3);
     out[6]=g.volume;out[7]=(uint8_t)g.track_lo;
@@ -350,59 +623,30 @@ bool msu1_playback_state_valid(const uint8_t in[MSU1_PLAYBACK_STATE_SIZE]) {
     memcpy(&phase,&bits,sizeof(phase));
     return isfinite(phase) && phase>=0 && phase<1;
 }
-static bool msu_seek64(FILE *file, int64_t offset, int origin) {
-#ifdef _WIN32
-    return _fseeki64(file,offset,origin)==0;
-#else
-    return fseeko(file,(off_t)offset,origin)==0;
-#endif
-}
-static int64_t msu_tell64(FILE *file) {
-#ifdef _WIN32
-    return _ftelli64(file);
-#else
-    return (int64_t)ftello(file);
-#endif
-}
 bool msu1_restore_playback(const uint8_t in[MSU1_PLAYBACK_STATE_SIZE]) {
-    if (!msu1_playback_state_valid(in)) return false;
+    if (!msu1_playback_state_valid(in) || !msu1_enabled()) return false;
+    const uint16_t track=(uint16_t)(in[8]|(unsigned)in[9]<<8);
+    const bool open=(in[5]&9)==1;   /* selected, and not as a missing track */
+    if (open) msu_select_track(track,msu_get64(in+16),(in[5]&4)!=0);
     RtlApuLock();
-    if (!msu1_enabled()) {RtlApuUnlock();return false;}
-    msu_close_track();g.selected=false;g.selected_track=0;g.playing=false;g.audio_error=false;
-    s_mix_carry_count=0;s_mix_phase=0;s_mix_consumed=0;
-    g.repeat=(in[5]&4)!=0;g.volume=in[6];
-    bool ok=true;
-    if (in[5]&1) {
-        msu_load_track((uint16_t)(in[8]|(unsigned)in[9]<<8));
-        if (in[5]&8) {msu_close_track();g.audio_error=true;}
-        else if (!g.track || !msu_seek64(g.track,0,SEEK_END)) ok=false;
-        else {
-            int64_t end=msu_tell64(g.track);
-            uint64_t elapsed=msu_get64(in+16),position=elapsed;
-            uint64_t length=end>=g.data_start?(uint64_t)(end-g.data_start)/4:0;
-            if (position>=length) {
-                if (g.repeat && g.loop_point<length)
-                    position=g.loop_point+(position-length)%(length-g.loop_point);
-                else position=length;
-            }
-            if (!length || position>(uint64_t)(INT64_MAX-g.data_start)/4 ||
-                !msu_seek64(g.track,g.data_start+(int64_t)position*4,SEEK_SET)) ok=false;
-            if (ok) {
-                uint64_t bits=msu_get64(in+24);memcpy(&s_mix_phase,&bits,sizeof(bits));
-                s_mix_consumed=elapsed;
-                g.playing=(in[5]&2)!=0 && position<length;
-            }
-        }
+    if (!open) {
+        msu_close_track();
+        g.selected=(in[5]&1)!=0;g.selected_track=g.selected?track:0;
+        g.playing=false;g.audio_error=(in[5]&8)!=0;
+        s_mix_carry_count=0;s_mix_phase=0;s_mix_consumed=0;
     }
-    g.track_lo=in[7];
-    if (!ok) {msu_close_track();g.playing=false;g.audio_error=true;}
+    g.repeat=(in[5]&4)!=0;g.volume=in[6];g.track_lo=in[7];
+    const bool ok=!open || g.have_track;
+    if (open && ok) {
+        uint64_t bits=msu_get64(in+24);memcpy(&s_mix_phase,&bits,sizeof(bits));
+        g.playing=(in[5]&2)!=0;
+        /* Already open (reads in the caller): a bookmark at the end stops now. */
+        if (g.placed) {g.placed=false;msu_poll_track();}
+    }
     RtlApuUnlock();return ok;
 }
 
-
 /* ── whole-chip save state ───────────────────────────────────────────── */
-
-static void msu_open_data(void);
 
 void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) {
     RtlApuLock();
@@ -411,9 +655,12 @@ void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) {
     out[4] = 1;
     out[5] = (uint8_t)((g.data_busy ? MSU1_ST_DATA_BUSY : 0) |
                        (g.audio_busy ? MSU1_ST_AUDIO_BUSY : 0));
+    msu_lock(&s_data_lock);
+    const int64_t data_pos = g.data ? msu_tell64(g.data) : 0;
     out[6] = g.data != NULL;
     memcpy(out + 8, g.seek, 4);
-    msu_put64(out + 16, g.data ? (uint64_t)(msu_tell64(g.data) < 0 ? 0 : msu_tell64(g.data)) : 0);
+    msu_unlock(&s_data_lock);
+    msu_put64(out + 16, data_pos < 0 ? 0 : (uint64_t)data_pos);
     msu1_capture_playback(out + 32);
     RtlApuUnlock();
 }
@@ -442,11 +689,12 @@ void msu1_state_absent(void) {
 }
 
 bool msu1_load_state(const uint8_t *in, size_t size) {
-    if (!msu1_state_valid(in, size)) return false;
+    if (!msu1_state_valid(in, size) || !msu1_enabled()) return false;
     RtlApuLock();
-    if (!msu1_enabled()) { RtlApuUnlock(); return false; }
     g.data_busy = (in[5] & MSU1_ST_DATA_BUSY) != 0;
     g.audio_busy = (in[5] & MSU1_ST_AUDIO_BUSY) != 0;
+    RtlApuUnlock();
+    msu_lock(&s_data_lock);
     memcpy(g.seek, in + 8, 4);
     if (g.data) { fclose(g.data); g.data = NULL; }
     g.data_tried = false;
@@ -457,82 +705,75 @@ bool msu1_load_state(const uint8_t *in, size_t size) {
             fclose(g.data); g.data = NULL;
         }
     }
+    msu_unlock(&s_data_lock);
     /* A missing or short track leaves the error status the hardware shows
      * and playback stopped; the rest of the chip still restores. */
     msu1_restore_playback(in + 32);
-    RtlApuUnlock();
     return true;
 }
 
 /* ── register interface (CPU thread) ─────────────────────────────────── */
 
-static void msu_open_data(void) {
-    if (g.data || g.data_tried) return;
-    g.data_tried = true;
-    char dn[MSU1_PATH_MAX + 8];
-    if (g.data_path[0]) snprintf(dn, sizeof(dn), "%s", g.data_path);
-    else snprintf(dn, sizeof(dn), "%s.msu", g.base);
-    g.data = fopen(dn, "rb");
-}
-
-
 bool msu1_seek_playback(uint64_t source_frames) {
     uint8_t state[MSU1_PLAYBACK_STATE_SIZE];
-    RtlApuLock();
     msu1_capture_playback(state);
     msu_put64(state+16,source_frames);msu_put64(state+24,0);
-    bool ok=(state[5]&1) && msu1_restore_playback(state);
-    RtlApuUnlock();return ok;
+    return (state[5]&1) && msu1_restore_playback(state);
 }
 
 uint8_t msu1_read(uint16_t reg) {
     if (!msu1_enabled()) return 0;
-    RtlApuLock();
     uint8_t out = 0;
     switch (reg & 0x7) {
         case 0x0: /* $2000 status */
+            RtlApuLock();
+            msu_poll_track();
             out = (uint8_t)((g.data_busy   ? MSU1_ST_DATA_BUSY    : 0) |
                             (g.audio_busy  ? MSU1_ST_AUDIO_BUSY   : 0) |
                             (g.repeat      ? MSU1_ST_AUDIO_REPEAT : 0) |
                             (g.playing     ? MSU1_ST_AUDIO_PLAY   : 0) |
                             (g.audio_error ? MSU1_ST_AUDIO_ERROR  : 0) |
                             (MSU1_REVISION & 0x07));
+            RtlApuUnlock();
             break;
         case 0x1: /* $2001 data read port (auto-increment via file pos) */
+            msu_lock(&s_data_lock);
             msu_open_data();
             if (g.data) {
                 int c = fgetc(g.data);
                 out = (c == EOF) ? 0 : (uint8_t)c;
             }
+            msu_unlock(&s_data_lock);
             break;
         default:  /* $2002-$2007 identification "S-MSU1" */
             out = (uint8_t)kMsuId[(reg & 0x7) - 0x2];
             break;
     }
-    RtlApuUnlock();
     return out;
 }
 
 void msu1_write(uint16_t reg, uint8_t val) {
     if (!msu1_enabled()) return;
-    RtlApuLock();
-    switch (reg & 0x7) {
-        case 0x0: case 0x1: case 0x2: /* $2000-$2002 data seek bytes (latch) */
-            g.seek[reg & 0x7] = val;
-            break;
-        case 0x3: { /* $2003 commits the 32-bit data seek */
-            g.seek[3] = val;
+    if ((reg & 0x7) < 0x4) { /* data channel */
+        msu_lock(&s_data_lock);
+        g.seek[reg & 0x7] = val;       /* $2000-$2002 latch */
+        if ((reg & 0x7) == 0x3) {      /* $2003 commits the 32-bit data seek */
             uint32_t off = (uint32_t)g.seek[0] | ((uint32_t)g.seek[1] << 8) |
                            ((uint32_t)g.seek[2] << 16) | ((uint32_t)g.seek[3] << 24);
             msu_open_data();
-            if (g.data) fseek(g.data, (long)off, SEEK_SET);
-            break;
+            if (g.data) msu_seek64(g.data, off, SEEK_SET);
         }
+        msu_unlock(&s_data_lock);
+        return;
+    }
+    if ((reg & 0x7) == 0x5) { /* $2005 commits the 16-bit track select + loads it */
+        msu_select_track((uint16_t)(g.track_lo | ((uint16_t)val << 8)), 0, g.repeat);
+        return;
+    }
+    RtlApuLock();
+    switch (reg & 0x7) {
         case 0x4: /* $2004 track number low byte (latch) */
             g.track_lo = val;
-            break;
-        case 0x5: /* $2005 commits the 16-bit track select + loads it */
-            msu_load_track((uint16_t)(g.track_lo | ((uint16_t)val << 8)));
             break;
         case 0x6: /* $2006 volume */
             g.volume = val;
@@ -541,7 +782,8 @@ void msu1_write(uint16_t reg, uint8_t val) {
             g.repeat = (val & 0x2) != 0;
             if (val & 0x1) {
                 /* Resume from the current cursor; only a valid track plays. */
-                g.playing = (g.track != NULL && !g.audio_error);
+                msu_poll_track();
+                g.playing = (g.have_track && !g.audio_error);
             } else {
                 g.playing = false;  /* pause, cursor retained */
             }
@@ -552,33 +794,58 @@ void msu1_write(uint16_t reg, uint8_t val) {
 
 /* ── audio mix (audio thread, APU lock already held) ─────────────────── */
 
-/* Fill `frames` stereo frames from the track, looping or stopping at EOF.
- * Returns the count actually backed by audio; the remainder is zeroed.
- *
- * KNOWN REMAINING ISSUE: this fread()s straight off disk from inside the
- * audio callback (msu1_mix -> here, under the APU lock). A slow/contended
- * filesystem can stall the audio thread. Not addressed here -- fixing it
- * means moving track I/O off-thread (background prefetch into a ring the
- * callback only drains), which is a larger change than this pass's scope
- * (msu1_mix's per-call resample math). Recorded for a future pass. */
+/* True when the ring holds what this call needs: `frames`, or all that is left
+ * of a track that stops at its end. After running dry it waits for a little
+ * more, so a slow disk gives one gap instead of a stutter. */
+static bool msu_frames_ready(int frames) {
+    bool ready = true;
+    msu_lock(&r.lock);
+    if (r.background && !r.cut) {
+        uint64_t want = (uint64_t)frames;
+        if (g.refilling && want < MSU_CHUNK_FRAMES) want = MSU_CHUNK_FRAMES;
+        if (want > MSU_RING_FRAMES - MSU_CHUNK_FRAMES) want = MSU_RING_FRAMES - MSU_CHUNK_FRAMES;
+        if (!(g.repeat && r.loop_point < r.frames) && want > r.frames - g.position)
+            want = r.frames - g.position;
+        ready = r.count >= want;
+        if (!ready) msu_wake(&r.work);
+    }
+    msu_unlock(&r.lock);
+    if (ready) g.started = true;
+    g.refilling = !ready && g.started;
+    return ready;
+}
+
+/* Fill `frames` stereo frames from the ring, looping or stopping at the end of
+ * the track. Returns the count actually backed by audio; the remainder is
+ * zeroed. Never touches the file, except when reads are not in the background. */
 static int msu_read_frames(int16_t *dst, int frames) {
     int filled = 0;
-    bool looped = false;
+    msu_lock(&r.lock);
     while (filled < frames) {
-        size_t n = fread(dst + (size_t)filled * 2, 4,
-                         (size_t)(frames - filled), g.track);
-        filled += (int)n;
-        if (filled >= frames) break;
-        /* short read => end of file */
-        if (g.repeat && !looped) {
-            long off = g.data_start + (long)g.loop_point * 4;
-            if (fseek(g.track, off, SEEK_SET) == 0) { looped = true; continue; }
-            g.playing = false;
+        if (g.position >= r.frames) {
+            if (!g.repeat || r.loop_point >= r.frames) {
+                g.playing = false;   /* no repeat (or empty loop region): stop */
+                break;
+            }
+            g.position = r.loop_point;
+        }
+        if (!r.count) {
+            if (!r.background && msu_read_inline()) continue;
+            if (r.cut) g.playing = false;
             break;
         }
-        g.playing = false;   /* no repeat (or empty loop region): stop */
-        break;
+        uint64_t n = (uint64_t)(frames - filled);
+        if (n > r.count) n = r.count;
+        if (n > MSU_RING_FRAMES - r.head) n = MSU_RING_FRAMES - r.head;
+        if (n > r.frames - g.position) n = r.frames - g.position;
+        memcpy(dst + (size_t)filled * 2, s_ring + (size_t)r.head * 2, (size_t)n * 4);
+        r.head = (r.head + (unsigned)n) % MSU_RING_FRAMES;
+        r.count -= (unsigned)n;
+        g.position += n;
+        filled += (int)n;
     }
+    if (r.background && MSU_RING_FRAMES - r.count >= MSU_RING_FRAMES / 4) msu_wake(&r.work);
+    msu_unlock(&r.lock);
     if (filled < frames)
         memset(dst + (size_t)filled * 2, 0, (size_t)(frames - filled) * 4);
     return filled;
@@ -589,8 +856,10 @@ static inline int16_t clamp_s16(int v) {
 }
 
 void msu1_mix(int16_t *out, int out_frames) {
-    if (!msu1_enabled() || !g.playing || !g.track || out_frames <= 0)
+    if (!msu1_enabled() || !g.playing || out_frames <= 0)
         return;
+    msu_poll_track();
+    if (!g.playing || !g.placed) return;   /* still opening: silence, nothing moves */
 
     /* Continuous-phase resample from the fixed 44.1 kHz track rate onto
      * whatever the host asks for THIS call (out_frames, at s_render_output_rate
@@ -626,6 +895,8 @@ void msu1_mix(int16_t *out, int out_frames) {
     int have = s_mix_carry_count < need ? s_mix_carry_count : need;
     if (have > 0)
         memcpy(s_mix_buf, s_mix_carry, (size_t)have * 2 * sizeof(int16_t));
+    if (need > have && !msu_frames_ready(need - have))
+        return;   /* the disk is behind: silence, and the position stays put */
     if (need > have)
         /* msu_read_frames always fills its full request (zero-padding past
          * EOF when not looping), so s_mix_buf[0..need) is fully populated

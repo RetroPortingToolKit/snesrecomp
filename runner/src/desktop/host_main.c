@@ -5698,6 +5698,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
      * recomp-audio-core converts onto the device rate and cannot infer it. */
     RtlSetAudioOutputRate(have.freq);
     audio_output_rate = have.freq;
+    /* Music packs: a slow disk must not hold up the callback or the game.
+     * Capture mode has no device and keeps its repeatable reads. */
+    if (!msu1_set_background_reads(true))
+      host_report_breadcrumb("MSU-1: no reader thread, tracks are read in the callback");
     host_report_breadcrumb(
         "audio device opened: freq=%d (want %d) ch=%d samples=%d delivery=recomp-audio-core",
         have.freq, want.freq, have.channels,
