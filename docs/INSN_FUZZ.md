@@ -78,9 +78,10 @@ Three other sections follow the state mismatches:
 
 - **E=1** groups: emulation mode at either end of the case. The recompiler
   supports emulation mode only for the boot-time XCE
-  (docs/ANALYZER_GAPS_INVENTORY.md, J2): it does not wrap the stack in page 1
-  or keep M/X set when REP, PLP or RTI write P in emulation mode. These are
-  reported but do not fail the run unless `--strict-e` is given.
+  (docs/ANALYZER_GAPS_INVENTORY.md, J2): TXS and TCS keep S in page 1, but
+  generated pushes and pulls do not wrap there, and M/X do not stay set when
+  REP, PLP or RTI write P in emulation mode. These are reported but do not
+  fail the run unless `--strict-e` is given.
 - **cycles**: known approximations. The (dp),Y page-cross cycle is charged
   only when the pointer is in low WRAM (emit_function.py), and an
   emulation-mode RTI is charged the native 7 cycles.

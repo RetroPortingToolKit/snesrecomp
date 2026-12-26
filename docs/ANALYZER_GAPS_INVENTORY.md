@@ -685,7 +685,7 @@ called out separately because the wrapper-class bug surfaced in
 
 ### J2. e-flag (emulation mode) re-entry
 - **Construct:** XCE with C=1 enters emulation mode; m,x forced
-  to 1; D forced to 0.
+  to 1; S forced into page 1. D keeps its value.
 - **Status:** CLOSED for boot-only (SMW does XCE once at I_RESET).
   N/A-SMW for repeated XCE.
 
