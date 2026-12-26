@@ -252,9 +252,9 @@ typedef struct SnesDesktopHostGame {
   int num_known_sha1;
 
   /* Offer the launcher's rewind rows (on/off, buffer depth, interval) and
-   * persist them to config.ini [Rewind]. The runtime has always had rewind;
-   * without this there is no way for a player to configure it, and
-   * WriteConfigFile leaves any [Rewind] lines in the file untouched. The ring
+   * persist them to config.ini [Rewind]. The host honours [Rewind] Enabled,
+   * Depth and Interval with or without this; without it WriteConfigFile
+   * leaves any [Rewind] lines in the file untouched. The ring
    * holds whole-machine snapshots, so a port that wants it off out of the box
    * ships `[Rewind] Enabled = 0` in default_config_ini. */
   int rewind_settings;

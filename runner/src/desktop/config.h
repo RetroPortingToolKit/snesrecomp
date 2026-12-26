@@ -163,7 +163,8 @@ typedef struct Config {
   bool frame_blend;
   uint8 vsync;
 
-  /* config.ini [Rewind], for a host whose descriptor sets rewind_settings.
+  /* config.ini [Rewind], honoured for every port; written back only for a host
+   * whose descriptor sets rewind_settings.
    * The ring holds whole-machine snapshots on a frame cadence, so depth and
    * interval are memory decisions, not cosmetics. Seeded from snes_rewind.c's
    * own defaults; a port that wants rewind off out of the box ships

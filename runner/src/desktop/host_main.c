@@ -5768,12 +5768,12 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   if (framedump_dir)
     FrameDump_Init(framedump_dir);
 
-  /* The player's rewind choices, before snes_rewind_configure() sizes the
-   * ring. A port that does not offer the rows never calls this, so the ring
-   * keeps the built-in defaults exactly as it always has. */
-  if (game->rewind_settings)
-    snes_rewind_set_defaults(g_config.rewind_enabled, g_config.rewind_depth,
-                             g_config.rewind_interval);
+  /* config.ini [Rewind], before snes_rewind_configure() sizes the ring. Read
+   * for every port: rewind_settings only offers the launcher rows and has the
+   * host write the keys, and a port with a launcher of its own must not find
+   * `Enabled = 0` ignored. Without the keys these are the built-in defaults. */
+  snes_rewind_set_defaults(g_config.rewind_enabled, g_config.rewind_depth,
+                           g_config.rewind_interval);
 
   RtlEnableExtendedFrameTiming();
   bool running = true;
