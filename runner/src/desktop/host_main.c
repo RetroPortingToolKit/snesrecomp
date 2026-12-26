@@ -205,6 +205,9 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len);
 static const char *DefaultConfigIni(void);
 static void OpenOneGamepad(int i);
 static void OpenOneJoystick(int i);
+static void GamepadsBackgrounded(void);
+static void GamepadsForegrounded(void);
+static void GamepadsRestoreSeats(void);
 static void UnseatRawJoystick(GamepadInfo *gi);
 static bool SeatHeldForOtherPad(int seat, uint32 joystick_id);
 static void RefreshGameCursor(bool force);
@@ -2295,8 +2298,37 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
   }
   GamepadInfo *gi;
   switch (event->type) {
+  /* Sleep can bring a pad back as a new device: see GamepadsRestoreSeats.
+   * Not consumed: the game's own event hook still sees these. */
+  case SDL_APP_WILLENTERBACKGROUND:
+  case SDL_APP_DIDENTERBACKGROUND:
+    GamepadsBackgrounded();
+    return false;
+  case SDL_APP_DIDENTERFOREGROUND:
+    GamepadsForegrounded();
+    return false;
+#if SNESRECOMP_SDL3
+  case SDL_EVENT_WINDOW_FOCUS_LOST:
+    if (g_window && event->window.windowID == SDL_GetWindowID(g_window))
+      GamepadsBackgrounded();
+    return false;
+  case SDL_EVENT_WINDOW_FOCUS_GAINED:
+    if (g_window && event->window.windowID == SDL_GetWindowID(g_window))
+      GamepadsForegrounded();
+    return false;
+#else
+  case SDL_WINDOWEVENT:
+    if (g_window && event->window.windowID == SDL_GetWindowID(g_window)) {
+      if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+        GamepadsBackgrounded();
+      else if (event->window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+        GamepadsForegrounded();
+    }
+    return false;
+#endif
   case SDL_CONTROLLERDEVICEADDED:
     OpenOneGamepad(event->cdevice.which);
+    GamepadsRestoreSeats();
     return true;
   case SDL_CONTROLLERDEVICEREMOVED:
     gi = GetGamepadInfo(SNESRECOMP_SDL_EVENT_DEVICE(*event));
@@ -2307,6 +2339,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
       memset(gi, 0, sizeof(GamepadInfo));
       gi->joystick_id = -1;
     }
+    GamepadsRestoreSeats();
     return true;
   case SDL_CONTROLLERAXISMOTION:
     gi = GetGamepadInfo(SNESRECOMP_SDL_EVENT_AXIS_DEVICE(*event));
@@ -2327,6 +2360,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
    * virtual gamepad layout is the standard Xbox button order. */
   case SDL_JOYDEVICEADDED:
     OpenOneJoystick(event->jdevice.which);
+    GamepadsRestoreSeats();
     return true;
   case SDL_JOYDEVICEREMOVED:
     gi = GetGamepadInfo(event->jdevice.which);
@@ -2335,6 +2369,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
       UnseatRawJoystick(gi);
       if (joystick) SDL_JoystickClose(joystick);
     }
+    GamepadsRestoreSeats();
     return true;
   case SDL_JOYAXISMOTION:
     gi = GetGamepadInfo(event->jaxis.which);
@@ -4173,6 +4208,106 @@ static void ReassignGamepads(void) {
   g_state_menu_pad_armed = false;
   g_state_menu_pad_was_held = false;
   OpenAllGamepads();
+}
+
+/* Sleep takes some controllers away and brings them back as new devices: a
+ * handheld's built-in pad is a USB device, gone while the machine sleeps and
+ * enumerated again when it wakes. SDL can report the new one before the old
+ * one is removed. It then lands in the next player's seat, the removal frees
+ * its own, and player 1 has no pad until a restart.
+ *
+ * So the seats are noted as the app leaves the foreground. After its return a
+ * pad that was not there before takes the seat of one that is gone. Nobody
+ * else moves: a second player's pad is never made player 1. */
+enum { kPadWakeMs = 15000 };   /* SDL looks for new pads every few seconds */
+static struct { SDL_JoystickID id; bool raw; } g_pad_before[kSnesHostPadSeats];
+static bool g_pads_backgrounded, g_pads_returning;
+static uint32 g_pads_returned_ms;
+
+static bool GamepadsWakeWindow(void) {
+  if (g_pads_returning && (uint32)SDL_GetTicks() - g_pads_returned_ms > kPadWakeMs)
+    g_pads_returning = false;
+  return g_pads_returning;
+}
+
+static void GamepadsBackgrounded(void) {
+  if (g_pads_backgrounded) return;
+  g_pads_backgrounded = true;
+  /* Asleep again before the last wake settled: the older note still holds. */
+  if (GamepadsWakeWindow()) return;
+  for (int i = 0; i < kSnesHostPadSeats; ++i) {
+    g_pad_before[i].id = g_gamepad[i].joystick_id;
+    g_pad_before[i].raw = g_gamepad[i].raw_joystick;
+  }
+}
+
+static void GamepadsForegrounded(void) {
+  if (!g_pads_backgrounded) return;
+  g_pads_backgrounded = false;
+  g_pads_returning = true;
+  g_pads_returned_ms = (uint32)SDL_GetTicks();
+  GamepadsRestoreSeats();
+}
+
+/* As when a pad is unplugged: held buttons are let go first. */
+static void GamepadReleaseSeat(GamepadInfo *gi) {
+  SDL_Joystick *raw = gi->raw_joystick ? gi->joystick : NULL;
+  UnseatRawJoystick(gi);
+  if (raw) SDL_JoystickClose(raw);
+}
+
+/* On the return to the foreground, and at each pad event for a while after. */
+static void GamepadsRestoreSeats(void) {
+  if (g_pads_backgrounded || !GamepadsWakeWindow()) return;
+#if SNESRECOMP_SDL3
+  int n = 0;
+  SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+  if (!ids) return;
+#define PAD_ID(k) ids[k]
+#define PAD_DEVICE(k) ids[k]
+#else
+  const int n = SDL_NumJoysticks();
+#define PAD_ID(k) SDL_JoystickGetDeviceInstanceID(k)
+#define PAD_DEVICE(k) (k)
+#endif
+  for (int seat = 0; seat < kSnesHostPadSeats; ++seat) {
+    const SDL_JoystickID old = g_pad_before[seat].id;
+    GamepadInfo *gi = &g_gamepad[seat];
+    if (old == (SDL_JoystickID)-1) continue;
+    bool gone = true;
+    for (int k = 0; k < n; ++k) gone &= PAD_ID(k) != old;
+    if (!gone) continue;
+    int found = -1;
+    for (int k = 0; found < 0 && k < n; ++k) {
+      bool known = !SDL_IsGameController(PAD_DEVICE(k)) != g_pad_before[seat].raw;
+      for (int i = 0; i < kSnesHostPadSeats; ++i) known |= g_pad_before[i].id == PAD_ID(k);
+      if (!known) found = k;
+    }
+    if (found < 0) continue;
+    const SDL_JoystickID id = PAD_ID(found);
+    g_pad_before[seat].id = id;   /* tried once, also if the seat refuses it */
+    if (gi->joystick_id == id) continue;
+    if (gi->joystick_id == old) GamepadReleaseSeat(gi);
+    if (gi->joystick_id != -1) continue;   /* another pad has it by now */
+    GamepadInfo *landed = GetGamepadInfo(id);
+    if (landed) GamepadReleaseSeat(landed);
+    /* OpenOneGamepad tries SDL's player index first. */
+    SDL_Joystick *joystick = SDL_JoystickOpen(PAD_DEVICE(found));
+    if (joystick) {
+      SDL_JoystickSetPlayerIndex(joystick, seat);
+      SDL_JoystickClose(joystick);
+    }
+    printf("[Gamepad] Player %d's pad came back as a new device\n", seat + 1);
+    OpenOneGamepad(PAD_DEVICE(found));
+    g_state_menu_pad_hotkey = false;
+    g_state_menu_pad_armed = false;
+    g_state_menu_pad_was_held = false;
+  }
+#undef PAD_ID
+#undef PAD_DEVICE
+#if SNESRECOMP_SDL3
+  SDL_free(ids);
+#endif
 }
 
 #if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_ROM_REVISIONS)
