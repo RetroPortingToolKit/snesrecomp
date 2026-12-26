@@ -95,15 +95,21 @@ echo "=== MSU soundtrack routing ==="
 "$CC" -std=c11 -Wall -Wextra -O1 \
     -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" \
     "$ROOT/tests/audio/msu_track_resolver_test.c" \
-    "$ROOT/runner/src/snes/msu1.c" -lm -o "$OUT/msu_track_resolver_test"
+    "$ROOT/runner/src/snes/msu1.c" -lpthread -lm -o "$OUT/msu_track_resolver_test"
 (cd "$OUT" && ./msu_track_resolver_test)
 
 echo "=== MSU-1 auto-detect and save state ==="
 "$CC" -std=c11 -Wall -Wextra -O1 \
     -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" \
     "$ROOT/tests/audio/msu_auto_state_test.c" \
-    "$ROOT/runner/src/snes/msu1.c" -lm -o "$OUT/msu_auto_state_test"
+    "$ROOT/runner/src/snes/msu1.c" -lpthread -lm -o "$OUT/msu_auto_state_test"
 (cd "$OUT" && ./msu_auto_state_test)
+
+echo "=== MSU-1 on a slow disk ==="
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" "$ROOT/tests/audio/msu_slow_disk_test.c" \
+    -lpthread -lm -o "$OUT/msu_slow_disk_test"
+(cd "$OUT" && ./msu_slow_disk_test)
 
 echo "=== PPU sprite limits ==="
 "$CC" -std=c11 -Wall -Wextra -O1 \
