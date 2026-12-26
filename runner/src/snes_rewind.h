@@ -24,9 +24,10 @@ extern "C" {
  * exactly this case. snes_rewind_note_frame() captures nothing while
  * snes_netplay_active(), and open() refuses.
  *
- * Cost is honest about itself: a snapshot is the whole machine (~256 KB), and
- * the ring is depth x that. Defaults to 60 snapshots every 6 frames — six
- * seconds of history for ~16 MB. Env overrides:
+ * A snapshot is the whole machine (1.2 MB on a beam-frame-driver title, most
+ * of it unused table written as zeros); the ring keeps only its non-zero
+ * blocks. Defaults to 60 snapshots every 6 frames, six seconds of history. The
+ * size is logged once the ring is full. Env overrides:
  *   SNESRECOMP_REWIND=0        disable entirely
  *   SNESRECOMP_REWIND_DEPTH    snapshots kept (4..240, default 60)
  *   SNESRECOMP_REWIND_INTERVAL guest frames between captures (1..60, default 6)

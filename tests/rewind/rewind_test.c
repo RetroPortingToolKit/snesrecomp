@@ -20,6 +20,34 @@
 
 #include "../posix_env_compat.h"
 
+/* The ring is compiled in here so that the memory it holds can be counted. */
+static size_t g_held;
+static void *counted_malloc(size_t n) {
+    size_t *p = malloc(n + 16);
+    if (!p) return NULL;
+    *p = n;
+    g_held += n;
+    return (char *)p + 16;
+}
+static void counted_free(void *p) {
+    if (!p) return;
+    p = (char *)p - 16;
+    g_held -= *(size_t *)p;
+    free(p);
+}
+static void *counted_calloc(size_t n, size_t size) {
+    void *p = counted_malloc(n * size);
+    if (p) memset(p, 0, n * size);
+    return p;
+}
+#define malloc counted_malloc
+#define calloc counted_calloc
+#define free counted_free
+#include "../../runner/src/snes_rewind.c"
+#undef malloc
+#undef calloc
+#undef free
+
 static int failures;
 static void check(int ok, const char *what) {
     printf("  %s  %s\n", ok ? "ok  " : "FAIL", what);
@@ -32,17 +60,35 @@ static uint32_t g_fake_frame;      /* "the machine": one number */
 static uint32_t g_restored;        /* what the last load put back */
 static int      g_refuse_load;
 
-size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
-    if (capacity < sizeof(uint32_t) * 2) return 0;
-    ((uint32_t *)data)[0] = 0x5245574eu;      /* 'REWN' */
-    ((uint32_t *)data)[1] = g_fake_frame;
-    return sizeof(uint32_t) * 2;
+/* The rest of the machine: mostly zeros with a few bytes that move with the
+ * frame, including single bytes at block edges and in the short last block,
+ * and now and then a snapshot with no zeros at all. The ring drops the zeros,
+ * so a load checks that every byte came back. */
+#define FAKE_BYTES 50003
+static void fake_machine(uint8_t *p, uint32_t frame) {
+    memset(p, frame % 5 == 4 ? 0xA5 : 0, FAKE_BYTES);
+    p[255] = (uint8_t)(frame | 1);
+    p[1024 + frame % 1024] = 7;
+    p[4096] = (uint8_t)(frame & 1);
+    p[FAKE_BYTES - 1] = (uint8_t)(frame % 3);
+    ((uint32_t *)p)[0] = 0x5245574eu;      /* 'REWN' */
+    ((uint32_t *)p)[1] = frame;
 }
 
-int RtlLoadSessionSnapshotFromMemory(const void *data, size_t size) {
+size_t RtlSaveSnapshotToMemory(void *data, size_t capacity) {
+    if (capacity < FAKE_BYTES) return 0;
+    fake_machine(data, g_fake_frame);
+    return FAKE_BYTES;
+}
+
+static int g_damaged_loads;
+bool RtlLoadSessionSnapshotFromMemory(const void *data, size_t size) {
+    static uint32_t want[FAKE_BYTES / 4 + 1];
     if (g_refuse_load) return 0;
-    if (size < sizeof(uint32_t) * 2) return 0;
+    if (size != FAKE_BYTES) return 0;
     if (((const uint32_t *)data)[0] != 0x5245574eu) return 0;
+    fake_machine((uint8_t *)want, ((const uint32_t *)data)[1]);
+    if (memcmp(want, data, FAKE_BYTES)) { g_damaged_loads++; return 0; }
     g_restored = ((const uint32_t *)data)[1];
     g_fake_frame = g_restored;
     return 1;
@@ -126,7 +172,29 @@ int main(void) {
         check(!snes_rewind_is_open(), "and leaves the overlay closed");
     }
 
+    /* Every slot, over several laps of the ring, comes back whole. */
+    {
+        int lap, back, ok = 1;
+        for (lap = 0; lap < 40; lap++) {
+            uint32_t newest;
+            advance(9);
+            newest = g_fake_frame;
+            back = lap % 8;
+            snes_rewind_open();
+            { int i; for (i = 0; i < back; i++) snes_rewind_step(-1); }
+            snes_rewind_commit();
+            if (g_fake_frame != newest - (uint32_t)back) ok = 0;
+        }
+        check(ok && !g_damaged_loads, "a snapshot comes back byte for byte");
+    }
+
+    /* What the zeros would take is not held: 8 snapshots of 50,003 bytes, two of
+     * them with no zeros, are 400,024 bytes. The slots' thumbnails do not count. */
+    check(g_held - 8 * sizeof(RwSlot) < 8u * FAKE_BYTES * 3 / 4,
+          "a snapshot's zeros take no memory");
+
     snes_rewind_shutdown();
+    check(g_held == 0, "shutdown gives everything back");
     printf(failures ? "FAILED\n" : "PASSED\n");
     return failures;
 }
