@@ -102,6 +102,14 @@ int main(int argc, char **argv) {
           !strcmp(snes_osd_status_text(), "0 FPS (0 interp)"),
           "pause/reset drops both stale measurement windows");
 
+    /* The guest stands still behind a menu; the time in it is not a frame. */
+    for (int i = 0; i < 10; i++) { snes_osd_note_frame(); SDL_Delay(10); }
+    SDL_Delay(1000);
+    for (int i = 0; i < 10; i++) { snes_osd_note_frame(); SDL_Delay(10); }
+    printf("  ..  ten frames after a 1 second menu: \"%s\"\n", snes_osd_status_text());
+    check(snes_osd_fps() > 40.0f, "time in a menu does not count as one slow frame");
+    snes_osd_reset_fps();
+
     snes_osd_toggle_fps();
     check(!snes_osd_fps_visible(), "toggle hides it again");
     snes_osd_toggle_fps();
