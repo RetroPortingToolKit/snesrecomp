@@ -68,7 +68,9 @@ mkdir -p "$WORK"; WORK=$(realpath "$WORK")
 # which work dir the project sits in, so identical sources hit across work dirs. NO_CCACHE=1 turns it off.
 CMAKE_CC=(-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++)
 if [ -z "${NO_CCACHE:-}" ] && command -v ccache >/dev/null; then
-    CMAKE_CC+=("-DCMAKE_C_COMPILER_LAUNCHER=env;CCACHE_BASEDIR=$WORK;ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=env;CCACHE_BASEDIR=$WORK;ccache")
+    # "cmake -E env", not "env": the MSYS env program mangles the backslashes of a Windows compile command.
+    BASE=$WORK; command -v cygpath >/dev/null && BASE=$(cygpath -m "$WORK")
+    CMAKE_CC+=("-DCMAKE_C_COMPILER_LAUNCHER=cmake;-E;env;CCACHE_BASEDIR=$BASE;ccache" "-DCMAKE_CXX_COMPILER_LAUNCHER=cmake;-E;env;CCACHE_BASEDIR=$BASE;ccache")
 fi
 
 # Routines whose control flow depends on run-time data (return-address rewrites, computed jumps off the stack, jumps into
