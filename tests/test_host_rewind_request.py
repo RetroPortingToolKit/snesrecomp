@@ -100,3 +100,40 @@ def test_rewind_request_opens_once(tmp_path):
     result = subprocess.run([str(exe)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'ok'
+
+
+SETTINGS = r'''
+#include <stdio.h>
+static struct { int rewind_enabled, rewind_depth, rewind_interval; } g_config = {0, 30, 12};
+typedef struct { int rewind_settings; } Game;
+static int enabled = -1, depth, interval;
+static void snes_rewind_set_defaults(int e, int d, int i) { enabled = e; depth = d; interval = i; }
+int main(void) {
+  /* A port with a launcher of its own: it does not offer the host's rows. */
+  static const Game descriptor = {0};
+  const Game *game = &descriptor;
+  (void)game;
+  STARTUP
+  printf("%d %d %d\n", enabled, depth, interval);
+  return 0;
+}
+'''
+
+
+def test_config_rewind_is_honoured_without_the_launcher_rows(tmp_path):
+    cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc')
+    if not cc:
+        pytest.skip('C compiler required')
+    source = (ROOT / 'runner/src/desktop/host_main.c').read_text(encoding='utf-8')
+    call = (r'(?:if \([^\n]*\)\s*)?snes_rewind_set_defaults\([^;]*;'
+            r'(?=\s*RtlEnableExtendedFrameTiming)')
+    startup = re.search(call, source)
+    assert startup, 'the host no longer passes [Rewind] on before the main loop'
+    cfile = tmp_path / 'rewind_settings.c'
+    cfile.write_text(SETTINGS.replace('STARTUP', startup.group(0)), encoding='utf-8')
+    exe = tmp_path / 'rewind_settings.exe'
+    build = subprocess.run([cc, '-std=c11', str(cfile), '-o', str(exe)],
+                           capture_output=True, text=True)
+    assert build.returncode == 0, build.stderr
+    result = subprocess.run([str(exe)], capture_output=True, text=True)
+    assert result.stdout.split() == ['0', '30', '12']
