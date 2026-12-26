@@ -91,11 +91,17 @@ class RomMap:
         return None if off is None else self.rom[off]
 
     def canon(self, pc24):
-        """The address the tools file code under: LoROM and HiROM fold the $80-$FF mirror onto $00-$7F (one compile entry per
-        routine); ExHiROM and SA-1 have no such mirror, so the address stays as reached."""
+        """The key the tools recognise a routine by: LoROM and HiROM fold the $80-$FF mirror onto $00-$7F (one compile entry
+        per routine); ExHiROM and SA-1 have no such mirror, so the address stays as reached."""
         if self.kind == LOROM or self.kind == SDD1 and (pc24 >> 16) < 0xC0 or self.kind == HIROM and (pc24 >> 16) not in (0xFE, 0xFF):
             return pc24 & 0x7FFFFF
         return pc24 & 0xFFFFFF
+
+    def seed_address(self, pc24):
+        """The address a routine is written to symbols.toml with. HiROM keeps the bank the code was reached through: the
+        analyzer follows its calls from the live bank, so a routine filed under $40-$7D while the game runs it at $C0-$FD
+        is generated under both. LoROM files under $00-$7F, as existing projects do."""
+        return pc24 & 0xFFFFFF if self.kind == HIROM else self.canon(pc24)
 
     def identity(self, pc24):
         """The ROM location pc24 reaches (its file offset), or None."""

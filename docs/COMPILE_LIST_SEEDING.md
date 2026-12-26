@@ -70,6 +70,13 @@ that session made. Check a build seeded this way against the interpreter before 
 
 After seeding: regenerate, then run the safety pass ([STACK_IDIOM_PASS.md](STACK_IDIOM_PASS.md)).
 
+## Banks
+
+On HiROM a routine is listed at the bank the game runs it from (usually `$C0-$FD`). A project seeded by an older version
+lists it under `$40-$7D`: that works too, since the runtime lookup tries both, but the routine is generated twice when
+other compiled code calls it. Neither seeder adds a second entry for a routine listed under its mirror. On LoROM
+everything is listed under `$00-$7D`.
+
 ## Tests
 
 `tests/test_compile_list_seed.py` covers the mapping detection per cartridge type, the descent (calls, tables, a RAM
