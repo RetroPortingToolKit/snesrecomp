@@ -2436,6 +2436,10 @@ def emit_function(rom: bytes, bank: int, start: int,
     # Preserve the latch around host return-PC sampling. cpu_read8 retains its
     # mapped read semantics; architectural RTS/RTL reads still latch normally.
     src.append(f'    uint8 _host_entry_bus = cpu->open_bus;')
+    if region_paced:
+        # A frame resumed between a $420B write and the next instruction: the
+        # waiting DMA starts in that instruction's first fetch, not here.
+        src.append('    uint8 _host_entry_dma = g_cpu_dma_pending; g_cpu_dma_pending = 0;')
     src.append(f'    uint16 _host_rpcl = cpu_read8(cpu, 0x00, (uint16)(_entry_s + 1u));')
     src.append(f'    uint16 _host_rpch = cpu_read8(cpu, 0x00, (uint16)(_entry_s + 2u));')
     src.append(f'    uint8 _host_rpb = (_hrv == 3) ? cpu_read8(cpu, 0x00, (uint16)(_entry_s + 3u)) : cpu->PB;')
@@ -2457,6 +2461,8 @@ def emit_function(rom: bytes, bank: int, start: int,
     else:
         src.append(f'        (uint16)((((_host_rpch << 8) | _host_rpcl) + 1u) & 0xFFFFu);')
     src.append(f'    cpu->open_bus = _host_entry_bus;')
+    if region_paced:
+        src.append('    g_cpu_dma_pending = _host_entry_dma;')
     src.append(f'  }}')
     src.append(f'  (void)_entry_s;  /* used by trampoline balance check */')
     src.append(f'  (void)_hrv;')
