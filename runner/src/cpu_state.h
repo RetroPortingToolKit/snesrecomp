@@ -853,6 +853,9 @@ RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24,
 /* A generated resume switch found no case for the armed instruction: the table
  * and the switch disagree. Fatal. */
 void cpu_aot_resume_miss(CpuState *cpu, uint32 key);
+/* A callee returned with other widths than its cfg declared. Generated code
+ * then continues at `next` in the interpreter; this reports each callee once. */
+void cpu_declared_exit_miss(CpuState *cpu, uint32 callee, uint32 next);
 
 /* Read-only exact-AOT probe used by interpreter bounce and RTS rewriting.
  * A known LLE-only row intentionally returns false. */
