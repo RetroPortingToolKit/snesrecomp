@@ -31,6 +31,28 @@ APU mutex through `RtlApuLock`. `msu1_mix()` runs inside
 `RtlRenderAudio()` while that mutex is already held, so it deliberately does
 not acquire it a second time.
 
+Track files are opened and read by a reader thread, which keeps about three
+seconds ready in memory. The audio callback only takes from there, so a slow or
+sleeping disk, a virus scanner or a synced folder stalls neither the sound nor
+the game (which waits for the APU mutex at every APU port access):
+
+- `$2005` answers at once from a look at the directory, without opening the file:
+  the error bit is right on the next read of `$2000`, so a game can probe all its
+  tracks at start. A file that is there but cannot be opened sets the bit a moment
+  later. A file under 12 bytes counts as missing.
+- `$2007` may start the track right away and the play bit shows. What is not read
+  yet is silence and does not move the position: the music starts late, it never
+  skips.
+- The position in bookmarks and save states is the position heard, not the one
+  read ahead.
+- The data port (`$2001`) needs its byte immediately, so there the game still
+  waits for the disk, but the sound does not.
+
+The shared desktop host turns this on when it opens a sound device. A title with
+its own host calls `msu1_set_background_reads(true)` at the same point. Without
+it, and in capture mode, tracks are read in the caller, so a recording is
+repeatable.
+
 ### Timing and resampling
 
 The runner renders one 60 Hz audio block at a time. MSU-1 therefore consumes
