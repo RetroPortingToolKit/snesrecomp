@@ -312,3 +312,17 @@ def test_insn_flag_set_only_on_folded_branch():
     # Predecessor LDX is unaffected.
     ldx = _insn_at(graph, 0x8000).insn
     assert ldx.const_z_fold_unconditional is False
+
+
+def test_unproven_call_on_the_dead_path_is_dropped():
+    # LDA #$00 ; BNE $8007 (never) ; JMP $800B ; JSR $9000 (dead) ; RTS
+    rom = make_lorom_bank0({
+        0x8000: bytes([
+            0xA9, 0x00, 0xD0, 0x03, 0x4C, 0x0B, 0x80,
+            0x20, 0x00, 0x90, 0xEA, 0x60,
+        ]),
+    })
+    graph = decode_function(rom, 0, 0x8000, entry_m=1, entry_x=1,
+                            stop_on_unknown_callee_exit=True)
+    assert _pcs(graph) == {0x8000, 0x8002, 0x8004, 0x800B}
+    assert graph.unknown_callee_exit_sites == []
