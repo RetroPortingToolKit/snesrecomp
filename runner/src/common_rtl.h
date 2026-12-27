@@ -281,6 +281,7 @@ static inline void rdb_indir_dbx_store16(uint8 dp_addr, uint16 offs, uint16 valu
  * anchors. Called by RtlReset and by SnesInit, so a soft reset and a cold boot
  * agree on what a fresh machine means. */
 void rtl_reset_host_pacing(void);
+/* mode & 1: keep SRAM; mode & 2: soft reset (the reset button: WRAM kept). */
 void RtlReset(int mode);
 
 enum {

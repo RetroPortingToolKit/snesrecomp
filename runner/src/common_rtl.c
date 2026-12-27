@@ -756,7 +756,9 @@ static void rtl_reset_audio_state(void) {
 void RtlReset(int mode) {
   ++s_state_generation;
   rtl_reset_host_pacing();
-  snes_reset(g_snes, true);
+  /* mode & 2: the console's reset button. Work RAM keeps its contents, as on
+   * hardware; without it the reset also clears WRAM, as a power cycle does. */
+  snes_reset(g_snes, !(mode & 2));
   snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   SnesEnterNativeMode();
   ppu_reset(g_ppu);
