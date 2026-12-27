@@ -1318,45 +1318,16 @@ static size_t rtl_save_snapshot_memory(void *data, size_t capacity, bool with_ms
 bool RtlSaveSnapshot(const char *filename) {
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
       !g_rtl_game_info->snapshot_allowed()) return false;
-  /* Guarded games use the same envelope and validation for files and memory.
-   * Count first: game extensions may contain a runtime-sized actor roster. */
-  if (g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity &&
-      g_rtl_game_info->snapshot_guard_identity()) {
-    size_t capacity=rtl_save_snapshot_memory(NULL,0,true,false);
-    if (!capacity) return false;
-    void *bytes=malloc(capacity);
-    if (!bytes) return false;
-    size_t size=rtl_save_snapshot_memory(bytes,capacity,true,false);
-    bool ok=false;
-    if (size) {
-      FILE *out=fopen(filename,"wb");
-      if (out) { ok=fwrite(bytes,1,size,out)==size; if(fclose(out)!=0)ok=false; }
-    }
-    free(bytes);
-    return ok;
-  }
-  FILE *f = fopen(filename, "wb");
-  if (!f) {
-    printf("Failed fopen for save: %s\n", filename);
-    return false;
-  }
-  uint32 hdr[2] = { RTL_SAV_MAGIC, RTL_SAV_VERSION };
-  bool header_ok = fwrite(hdr, sizeof(hdr), 1, f) == 1;
-  RtlApuLock();
-  FileSli fs = { { &file_sli_func }, f, true, !header_ok };
-  if (header_ok) {
-    snes_saveload_set_version(RTL_SAV_VERSION);
-    snes_saveload(g_snes, &fs.base);
-  }
-  /* v5: game-specific chunk (task-slot resume contexts etc.). Streamed
-   * through the same FileSli so the format stays one linear blob. */
-  if (g_rtl_game_info && g_rtl_game_info->state_save_extra)
-    g_rtl_game_info->state_save_extra(&fs.base);
-  if (header_ok) rtl_write_msu1_trailer(&fs.base);
-  RtlApuUnlock();
-  if (fs.error) printf("Save write error: %s\n", filename);
-  bool close_ok = fclose(f) == 0;
-  return !fs.error && close_ok;
+  /* Into memory first (counted, as game extensions may hold a runtime-sized
+   * actor roster), then onto the disk in one step: a failed or interrupted
+   * write leaves the slot's old state whole. */
+  const size_t capacity = rtl_save_snapshot_memory(NULL, 0, true, false);
+  void *bytes = capacity ? malloc(capacity) : NULL;
+  const size_t size = bytes ? rtl_save_snapshot_memory(bytes, capacity, true, false) : 0;
+  const bool ok = size && recomp_atomic_file_store(filename, bytes, size);
+  if (!ok) printf("Save write error: %s\n", filename);
+  free(bytes);
+  return ok;
 }
 
 static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file,
@@ -3476,15 +3447,17 @@ void RtlMigrateLegacySram(const char *legacy_title) {
   FILE *in = fopen(legacy, "rb");
   if (!in) return;
   RtlEnsureSaveDir();
-  FILE *out = fopen(cur_path, "wb");
-  if (!out) { fclose(in); return; }
-  char buf[4096];
-  size_t n;
-  while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
-    fwrite(buf, 1, n, out);
+  /* Whole or not at all: from then on save.srm wins, so half a copy would hide
+   * the good file. After a failure the next start tries again. */
+  long length = -1;
+  if (fseek(in, 0, SEEK_END) == 0) length = ftell(in);
+  uint8 *bytes = length > 0 && fseek(in, 0, SEEK_SET) == 0 ? malloc((size_t)length) : NULL;
+  const int ok = bytes && fread(bytes, 1, (size_t)length, in) == (size_t)length &&
+                 RtlWriteSramImage(cur_path, bytes, (size_t)length);
+  free(bytes);
   fclose(in);
-  fclose(out);
-  fprintf(stderr, "[saves] migrated legacy %s -> %s\n", legacy, cur_path);
+  fprintf(stderr, "[saves] %s legacy %s -> %s\n", ok ? "migrated" : "could not migrate",
+          legacy, cur_path);
 }
 
 void RtlReadSram(void) {

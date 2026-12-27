@@ -206,6 +206,9 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len);
 static const char *DefaultConfigIni(void);
 static void OpenOneGamepad(int i);
 static void OpenOneJoystick(int i);
+static void GamepadsBackgrounded(void);
+static void GamepadsForegrounded(void);
+static void GamepadsRestoreSeats(void);
 static void UnseatRawJoystick(GamepadInfo *gi);
 static bool SeatHeldForOtherPad(int seat, uint32 joystick_id);
 static void RefreshGameCursor(bool force);
@@ -226,6 +229,7 @@ static void HandleGamepadInput(GamepadInfo *gi, int button, bool pressed);
 static void EndPadTap(void);
 static void HandleInput(int keyCode, int keyMod, bool pressed);
 static void HandleCommand(uint32 j, bool pressed);
+static bool KeyRunsWhileHeld(int cmd);
 static void PollLocalControls(const uint8_t *keys);
 static uint16_t PollTitleActions(void);
 static void RequestScreenshot(void);
@@ -2308,8 +2312,37 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
   }
   GamepadInfo *gi;
   switch (event->type) {
+  /* Sleep can bring a pad back as a new device: see GamepadsRestoreSeats.
+   * Not consumed: the game's own event hook still sees these. */
+  case SDL_APP_WILLENTERBACKGROUND:
+  case SDL_APP_DIDENTERBACKGROUND:
+    GamepadsBackgrounded();
+    return false;
+  case SDL_APP_DIDENTERFOREGROUND:
+    GamepadsForegrounded();
+    return false;
+#if SNESRECOMP_SDL3
+  case SDL_EVENT_WINDOW_FOCUS_LOST:
+    if (g_window && event->window.windowID == SDL_GetWindowID(g_window))
+      GamepadsBackgrounded();
+    return false;
+  case SDL_EVENT_WINDOW_FOCUS_GAINED:
+    if (g_window && event->window.windowID == SDL_GetWindowID(g_window))
+      GamepadsForegrounded();
+    return false;
+#else
+  case SDL_WINDOWEVENT:
+    if (g_window && event->window.windowID == SDL_GetWindowID(g_window)) {
+      if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+        GamepadsBackgrounded();
+      else if (event->window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+        GamepadsForegrounded();
+    }
+    return false;
+#endif
   case SDL_CONTROLLERDEVICEADDED:
     OpenOneGamepad(event->cdevice.which);
+    GamepadsRestoreSeats();
     return true;
   case SDL_CONTROLLERDEVICEREMOVED:
     gi = GetGamepadInfo(SNESRECOMP_SDL_EVENT_DEVICE(*event));
@@ -2320,6 +2353,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
       memset(gi, 0, sizeof(GamepadInfo));
       gi->joystick_id = -1;
     }
+    GamepadsRestoreSeats();
     return true;
   case SDL_CONTROLLERAXISMOTION:
     gi = GetGamepadInfo(SNESRECOMP_SDL_EVENT_AXIS_DEVICE(*event));
@@ -2340,6 +2374,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
    * virtual gamepad layout is the standard Xbox button order. */
   case SDL_JOYDEVICEADDED:
     OpenOneJoystick(event->jdevice.which);
+    GamepadsRestoreSeats();
     return true;
   case SDL_JOYDEVICEREMOVED:
     gi = GetGamepadInfo(event->jdevice.which);
@@ -2348,6 +2383,7 @@ static bool HandleDeviceEvent(const SDL_Event *event) {
       UnseatRawJoystick(gi);
       if (joystick) SDL_JoystickClose(joystick);
     }
+    GamepadsRestoreSeats();
     return true;
   case SDL_JOYAXISMOTION:
     gi = GetGamepadInfo(event->jaxis.which);
@@ -3347,6 +3383,21 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len) {
 }
 #endif
 
+/* A PC without speakers, or a phone whose output is taken, still plays the
+ * game: only a missing picture is a reason to stop. */
+static bool InitSdl(Uint32 flags) {
+  if (snesrecomp_sdl_init(flags)) return true;
+  if (!(flags & SDL_INIT_AUDIO)) return false;
+  host_report_breadcrumb("SDL_Init FAILED with audio, trying without: %s", SDL_GetError());
+  return snesrecomp_sdl_init(flags & ~(Uint32)SDL_INIT_AUDIO);
+}
+
+/* From here on it is as if EnableAudio were 0, for this run only. */
+static void PlayWithoutSound(void) {
+  host_report_breadcrumb("audio device open FAILED, playing without sound: %s", SDL_GetError());
+  snes_osd_push("No sound: no audio device", 8000);
+}
+
 static void SetAudioPaused(bool paused) {
 #if SNESRECOMP_SDL3
   if (g_audio_stream) {
@@ -4242,6 +4293,106 @@ static void ReassignGamepads(void) {
   g_state_menu_pad_armed = false;
   g_state_menu_pad_was_held = false;
   OpenAllGamepads();
+}
+
+/* Sleep takes some controllers away and brings them back as new devices: a
+ * handheld's built-in pad is a USB device, gone while the machine sleeps and
+ * enumerated again when it wakes. SDL can report the new one before the old
+ * one is removed. It then lands in the next player's seat, the removal frees
+ * its own, and player 1 has no pad until a restart.
+ *
+ * So the seats are noted as the app leaves the foreground. After its return a
+ * pad that was not there before takes the seat of one that is gone. Nobody
+ * else moves: a second player's pad is never made player 1. */
+enum { kPadWakeMs = 15000 };   /* SDL looks for new pads every few seconds */
+static struct { SDL_JoystickID id; bool raw; } g_pad_before[kSnesHostPadSeats];
+static bool g_pads_backgrounded, g_pads_returning;
+static uint32 g_pads_returned_ms;
+
+static bool GamepadsWakeWindow(void) {
+  if (g_pads_returning && (uint32)SDL_GetTicks() - g_pads_returned_ms > kPadWakeMs)
+    g_pads_returning = false;
+  return g_pads_returning;
+}
+
+static void GamepadsBackgrounded(void) {
+  if (g_pads_backgrounded) return;
+  g_pads_backgrounded = true;
+  /* Asleep again before the last wake settled: the older note still holds. */
+  if (GamepadsWakeWindow()) return;
+  for (int i = 0; i < kSnesHostPadSeats; ++i) {
+    g_pad_before[i].id = g_gamepad[i].joystick_id;
+    g_pad_before[i].raw = g_gamepad[i].raw_joystick;
+  }
+}
+
+static void GamepadsForegrounded(void) {
+  if (!g_pads_backgrounded) return;
+  g_pads_backgrounded = false;
+  g_pads_returning = true;
+  g_pads_returned_ms = (uint32)SDL_GetTicks();
+  GamepadsRestoreSeats();
+}
+
+/* As when a pad is unplugged: held buttons are let go first. */
+static void GamepadReleaseSeat(GamepadInfo *gi) {
+  SDL_Joystick *raw = gi->raw_joystick ? gi->joystick : NULL;
+  UnseatRawJoystick(gi);
+  if (raw) SDL_JoystickClose(raw);
+}
+
+/* On the return to the foreground, and at each pad event for a while after. */
+static void GamepadsRestoreSeats(void) {
+  if (g_pads_backgrounded || !GamepadsWakeWindow()) return;
+#if SNESRECOMP_SDL3
+  int n = 0;
+  SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+  if (!ids) return;
+#define PAD_ID(k) ids[k]
+#define PAD_DEVICE(k) ids[k]
+#else
+  const int n = SDL_NumJoysticks();
+#define PAD_ID(k) SDL_JoystickGetDeviceInstanceID(k)
+#define PAD_DEVICE(k) (k)
+#endif
+  for (int seat = 0; seat < kSnesHostPadSeats; ++seat) {
+    const SDL_JoystickID old = g_pad_before[seat].id;
+    GamepadInfo *gi = &g_gamepad[seat];
+    if (old == (SDL_JoystickID)-1) continue;
+    bool gone = true;
+    for (int k = 0; k < n; ++k) gone &= PAD_ID(k) != old;
+    if (!gone) continue;
+    int found = -1;
+    for (int k = 0; found < 0 && k < n; ++k) {
+      bool known = !SDL_IsGameController(PAD_DEVICE(k)) != g_pad_before[seat].raw;
+      for (int i = 0; i < kSnesHostPadSeats; ++i) known |= g_pad_before[i].id == PAD_ID(k);
+      if (!known) found = k;
+    }
+    if (found < 0) continue;
+    const SDL_JoystickID id = PAD_ID(found);
+    g_pad_before[seat].id = id;   /* tried once, also if the seat refuses it */
+    if (gi->joystick_id == id) continue;
+    if (gi->joystick_id == old) GamepadReleaseSeat(gi);
+    if (gi->joystick_id != -1) continue;   /* another pad has it by now */
+    GamepadInfo *landed = GetGamepadInfo(id);
+    if (landed) GamepadReleaseSeat(landed);
+    /* OpenOneGamepad tries SDL's player index first. */
+    SDL_Joystick *joystick = SDL_JoystickOpen(PAD_DEVICE(found));
+    if (joystick) {
+      SDL_JoystickSetPlayerIndex(joystick, seat);
+      SDL_JoystickClose(joystick);
+    }
+    printf("[Gamepad] Player %d's pad came back as a new device\n", seat + 1);
+    OpenOneGamepad(PAD_DEVICE(found));
+    g_state_menu_pad_hotkey = false;
+    g_state_menu_pad_armed = false;
+    g_state_menu_pad_was_held = false;
+  }
+#undef PAD_ID
+#undef PAD_DEVICE
+#if SNESRECOMP_SDL3
+  SDL_free(ids);
+#endif
 }
 
 #if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_ROM_REVISIONS)
@@ -5466,7 +5617,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
    * so this MUST go through the shim. */
   const uint32 sdl_flags = capture_mode ? SDL_INIT_VIDEO
       : SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER;
-  if (!snesrecomp_sdl_init(sdl_flags)) {
+  if (!InitSdl(sdl_flags)) {
     host_report_breadcrumb("SDL_Init FAILED: %s", SDL_GetError());
     printf("Failed to init SDL: %s\n", SDL_GetError());
     return 1;
@@ -5768,24 +5919,27 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     g_audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
 #endif
     if (g_audio_device == 0) {
-      host_report_breadcrumb("audio device open FAILED: %s", SDL_GetError());
-      printf("Failed to open audio device: %s\n", SDL_GetError());
-      return 1;
-    }
-    RtlAudioSetProducerWait(HostWaitForAudioProducer);
-    /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000.
-     * recomp-audio-core converts onto the device rate and cannot infer it. */
-    RtlSetAudioOutputRate(have.freq);
-    audio_output_rate = have.freq;
-    host_report_breadcrumb(
-        "audio device opened: freq=%d (want %d) ch=%d samples=%d delivery=recomp-audio-core",
-        have.freq, want.freq, have.channels,
+      PlayWithoutSound();
+    } else {
+      RtlAudioSetProducerWait(HostWaitForAudioProducer);
+      /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000.
+       * recomp-audio-core converts onto the device rate and cannot infer it. */
+      RtlSetAudioOutputRate(have.freq);
+      audio_output_rate = have.freq;
+      /* Music packs: a slow disk must not hold up the callback or the game.
+       * Capture mode has no device and keeps its repeatable reads. */
+      if (!msu1_set_background_reads(true))
+        host_report_breadcrumb("MSU-1: no reader thread, tracks are read in the callback");
+      host_report_breadcrumb(
+          "audio device opened: freq=%d (want %d) ch=%d samples=%d delivery=recomp-audio-core",
+          have.freq, want.freq, have.channels,
 #if SNESRECOMP_SDL3
-        g_config.audio_samples
+          g_config.audio_samples
 #else
-        have.samples
+          have.samples
 #endif
-        );
+          );
+    }
   } else {
     host_report_breadcrumb("audio disabled in config");
   }
@@ -5847,12 +6001,12 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   if (framedump_dir)
     FrameDump_Init(framedump_dir);
 
-  /* The player's rewind choices, before snes_rewind_configure() sizes the
-   * ring. A port that does not offer the rows never calls this, so the ring
-   * keeps the built-in defaults exactly as it always has. */
-  if (game->rewind_settings)
-    snes_rewind_set_defaults(g_config.rewind_enabled, g_config.rewind_depth,
-                             g_config.rewind_interval);
+  /* config.ini [Rewind], before snes_rewind_configure() sizes the ring. Read
+   * for every port: rewind_settings only offers the launcher rows and has the
+   * host write the keys, and a port with a launcher of its own must not find
+   * `Enabled = 0` ignored. Without the keys these are the built-in defaults. */
+  snes_rewind_set_defaults(g_config.rewind_enabled, g_config.rewind_depth,
+                           g_config.rewind_interval);
 
   RtlEnableExtendedFrameTiming();
   bool running = true;
@@ -6051,6 +6205,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
           break;
         }
 #endif
+        if (SNESRECOMP_SDL_EVENT_REPEAT(event) &&
+            !KeyRunsWhileHeld(FindCmdForSdlKey(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event))))
+          break;
         HandleInput(SNESRECOMP_SDL_EVENT_KEY(event),
                     SNESRECOMP_SDL_EVENT_MOD(event), true);
         break;
@@ -6969,6 +7126,7 @@ static void HandleCommand(uint32 j, bool pressed) {
     case kKeys_DisplayPerf:
       snes_osd_toggle_fps();
       g_config.display_perf_title = snes_osd_fps_visible() != 0;
+      g_config_dirty = true;
       break;
     case kKeys_SaveStateMenu: g_savestate_menu_hotkey = 1; break;
     case kKeys_Rewind: g_rewind_hotkey = 1; break;
@@ -6997,13 +7155,23 @@ static void HandleCommand(uint32 j, bool pressed) {
       snesrecomp_set_frame_blend(!snesrecomp_get_frame_blend());
       break;
     case kKeys_ToggleRunAhead:
-      snesrecomp_set_run_ahead(g_config.run_ahead + 1);
+      snesrecomp_set_run_ahead(
+          g_config.run_ahead < SNES_RUNAHEAD_MAX ? g_config.run_ahead + 1 : 0);
       break;
     case kKeys_VolumeUp:
     case kKeys_VolumeDown: HandleVolumeAdjustment(j == kKeys_VolumeUp ? 1 : -1); break;
     default: assert(0);
     }
   }
+}
+
+/* The keyboard repeats a held key. Volume and window size may run on and the
+ * controls and Turbo are levels; any other command (pause, fullscreen, a state
+ * save) is one press. */
+static bool KeyRunsWhileHeld(int cmd) {
+  return cmd == kKeys_VolumeUp || cmd == kKeys_VolumeDown ||
+         cmd == kKeys_WindowBigger || cmd == kKeys_WindowSmaller || cmd == kKeys_Turbo ||
+         ConfigSeatForControl(cmd) >= 0;
 }
 
 static void HandleInput(int keyCode, int keyMod, bool pressed) {
@@ -7014,9 +7182,15 @@ static void HandleInput(int keyCode, int keyMod, bool pressed) {
         return; /* The shared quick action owns this key, ahead of slot keys. */
   }
   int j = FindCmdForSdlKey(keyCode, (SDL_Keymod)keyMod);
-  if (pressed && j != 0 && ConfigSeatForControl(j) < 0 && (keyMod & (KMOD_ALT | KMOD_CTRL | KMOD_SHIFT))) {
-    const SDL_Scancode sc = snesrecomp_sdl_scancode_from_key((SDL_Keycode)keyCode);
-    if (sc > SDL_SCANCODE_UNKNOWN && sc < SDL_SCANCODE_COUNT)
+  const SDL_Scancode sc = snesrecomp_sdl_scancode_from_key((SDL_Keycode)keyCode);
+  if (sc > SDL_SCANCODE_UNKNOWN && sc < SDL_SCANCODE_COUNT) {
+    /* A release ends what the press started. With a Shift, Alt or Ctrl taken
+     * up meanwhile (Select is Right Shift) it looks up another command or
+     * none, and a held one (Turbo) would stay on. */
+    static uint16 started[SDL_SCANCODE_COUNT];
+    if (pressed && j != 0) started[sc] = (uint16)j;
+    if (!pressed && started[sc]) j = started[sc], started[sc] = 0;
+    if (pressed && j != 0 && ConfigSeatForControl(j) < 0 && (keyMod & (KMOD_ALT | KMOD_CTRL | KMOD_SHIFT)))
       g_hotkey_keys[sc] = 1, g_hotkey_keys_any = true;
   }
   if (j != 0)
@@ -7244,8 +7418,10 @@ static void SetPadButtonOrFallthrough(uint32 j, bool pressed) {
       return;
     }
   }
-  if (g_overlay_modal)
-    return;   /* a panel owns the screen: no state loads behind it */
+  /* A panel owns the screen: no state loads behind it. A release still goes
+   * through, or fast forward held into a panel stays on after it closes. */
+  if (g_overlay_modal && pressed)
+    return;
   HandleCommand(j, pressed);
 }
 
@@ -7330,9 +7506,10 @@ static void HandleGamepadAxisInput(GamepadInfo *gi, int axis, Sint16 value) {
     *(axis == SDL_CONTROLLER_AXIS_LEFTX ? &gi->last_axis_x : &gi->last_axis_y) = value;
     int buttons = 0;
     int deadzone = ConfigPlayerDeadzone((int)(gi - g_gamepad));
-    /* 64 bits: at full up-left the sum of squares is 2^31. */
+    /* 64 bits: at full up-left the sum of squares is 2^31. A centred stick
+     * points nowhere, also with a deadzone of 0. */
     const int64_t x = gi->last_axis_x, y = gi->last_axis_y;
-    if (x * x + y * y >= (int64_t)deadzone * deadzone) {
+    if ((x || y) && x * x + y * y >= (int64_t)deadzone * deadzone) {
       // in the non deadzone part, divide the circle into eight 45 degree
       // segments rotated by 22.5 degrees that control which direction to move.
       static const uint8 kSegmentToButtons[8] = {

@@ -451,6 +451,51 @@ static void test_guid_preference_roundtrip(void) {
   CHECK(!strcmp(g_config.player_guid[1], second), "second preference survives restart");
 }
 
+/* A number stored as a word, with no format: the word survives a rewrite. */
+static uint8 s_voice = 0;
+static int parse_voice(void *data, const char *value) {
+  if (!strcmp(value, "none")) *(uint8 *)data = 0;
+  else if (!strcmp(value, "Zira")) *(uint8 *)data = 2;
+  else return 0;
+  return 1;
+}
+static void test_binding_text_kept(void) {
+  static const SnesConfigBinding kBind[] = {
+      {"MyTitle", "Voice", SNES_CONFIG_U8, &s_voice, 0, parse_voice, NULL}};
+  ConfigSetBindings(kBind, 1);
+  write_file("[MyTitle]\nVoice = Zira\n");
+  ParseConfigFile(kPath);
+  WriteConfigFile(kPath);
+  s_voice = 0;
+  ParseConfigFile(kPath);
+  CHECK(s_voice == 2, "the word was lost in a rewrite: %d", s_voice);
+  s_voice = 7;                       /* changed in memory: a number, as before */
+  WriteConfigFile(kPath);
+  CHECK(strstr(read_file(), "Voice = 7\n") != NULL, "a changed value was not saved");
+  ConfigSetBindings(NULL, 0);
+}
+
+/* More settings than any title has yet: each one is written and read back. */
+static void test_many_bindings(void) {
+  enum { kMany = 300 };
+  static int value[kMany];
+  static char key[kMany][16];
+  static SnesConfigBinding bind[kMany];
+  for (int i = 0; i < kMany; i++) {
+    snprintf(key[i], sizeof(key[i]), "Option%d", i);
+    bind[i] = (SnesConfigBinding){"Gameplay", key[i], SNES_CONFIG_INT, &value[i], 0, NULL, NULL};
+    value[i] = 1000 + i;
+  }
+  ConfigSetBindings(bind, kMany);
+  write_file("[Gameplay]\nOption0 = 5\n");
+  WriteConfigFile(kPath);
+  memset(value, 0, sizeof(value));
+  ParseConfigFile(kPath);
+  for (int i = 0; i < kMany; i++)
+    CHECK(value[i] == 1000 + i, "%s came back as %d", key[i], value[i]);
+  ConfigSetBindings(NULL, 0);
+}
+
 static int cmd_for(SDL_Keycode key, SDL_Keymod mod) { return FindCmdForSdlKey(key, mod); }
 
 /* What config.ini files of the earlier versions say, one per shipped kind. */
@@ -643,6 +688,8 @@ int main(void) {
   /* Last: it flips the process-wide opt-in and never flips it back. */
   test_rewind_opt_in();
   test_state_menu_binding();
+  test_binding_text_kept();
+  test_many_bindings();
   test_state_keys();
   test_retired_renderer_keys();
   remove(kPath);

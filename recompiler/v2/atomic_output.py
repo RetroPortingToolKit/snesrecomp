@@ -15,6 +15,9 @@ class AtomicOutputDir:
     Existing files are hard-linked into staging when possible. Changed files
     must therefore be replaced, never modified in place; ``write_if_changed``
     provides that contract. An interrupted swap is recovered on the next run.
+
+    The staging tree ignores itself in git: a killed run leaves it behind, and
+    it holds code derived from the ROM.
     """
 
     def __init__(self, target: pathlib.Path, *, seed_existing: bool = True):
@@ -32,6 +35,12 @@ class AtomicOutputDir:
         self.staging = pathlib.Path(raw)
         if seed_existing and self.target.exists():
             self._link_existing_tree(self.target, self.staging)
+        # A .gitignore linked from the live tree stays: writing it here would
+        # change the live file too.
+        ignore = self.staging / ".gitignore"
+        self._own_ignore = None if ignore.exists() else ignore
+        if self._own_ignore is not None:
+            self._own_ignore.write_text("*\n", encoding="utf-8")
         atexit.register(self.cleanup)
 
     def _recover_interrupted_publish(self) -> None:
@@ -63,6 +72,8 @@ class AtomicOutputDir:
             raise RuntimeError("generated-output workspace is not publishable")
         if self.previous.exists():
             shutil.rmtree(self.previous)
+        if self._own_ignore is not None:
+            self._own_ignore.unlink(missing_ok=True)
         moved_live = False
         try:
             if self.target.exists():

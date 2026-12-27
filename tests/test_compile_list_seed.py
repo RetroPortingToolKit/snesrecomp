@@ -229,6 +229,34 @@ def test_gsu_board_is_seeded(tmp_path):
     assert 0x009000 in funcs
 
 
+def test_hirom_seeds_keep_the_live_bank_and_match_either_mirror(tmp_path):
+    """Filed under $40-$7D, a routine the game runs at $C0-$FD was generated once for each bank."""
+    rom = synth("hirom")
+    rom[0xFFFC:0xFFFE] = struct.pack("<H", 0x8000)
+    rom[0x8000:0x8010] = bytes([0x18, 0xFB, 0x22, 0x00, 0x90, 0xC0, 0x22, 0x00, 0x90, 0x40,     # CLC XCE JSL $C09000 JSL $409000
+                                0x22, 0x00, 0xA0, 0xC0, 0xDB, 0x00])                          # JSL $C0A000 STP
+    rom[0x9000] = rom[0xA000] = 0x6B
+    proj = tmp_path / "proj"
+    (proj / "recomp").mkdir(parents=True)
+    symbols = proj / "recomp" / "symbols.toml"
+    symbols.write_text('[[func]]\nname = "old"\naddr = "a000"\nbank = 64\nemit = true\n')     # seeded by an older version
+    (tmp_path / "game.sfc").write_bytes(bytes(rom))
+    run = lambda tool, *args: subprocess.run([sys.executable, "-I", str(CL / tool), str(proj), str(tmp_path / "game.sfc"), *args],
+                                             check=True)
+    run("static_seed.py", "--no-reset-sim")
+    text = symbols.read_text()
+    assert text.count('addr = "9000"') == 1 and 'addr = "9000"\nbank = 192\n' in text
+    assert text.count('addr = "a000"') == 1
+    dyn, rm = _load("dyn_seed"), rommap.RomMap(bytes(rom))
+    cap = tmp_path / "cap.json"
+    cap.write_text(json.dumps({"discoveries": [
+        {"site_kind": "call_gap", "target_pc24": pc, "entry_mx": mx} for pc, mx in
+        (("0xC09000", "M1X1"), ("0x409000", "M1X0"), ("0xC0A000", "M1X1"))]}))
+    assert dyn.targets([cap], rm) == {0xC09000: {(1, 1), (1, 0)}, 0xC0A000: {(1, 1)}}
+    run("dyn_seed.py", str(cap))
+    assert symbols.read_text() == text                      # both are listed, one of them under $40
+
+
 def test_hirom_seeding(tmp_path):
     rom = synth("hirom")
     rom[0xFFFC:0xFFFE] = struct.pack("<H", 0x8000)
@@ -236,6 +264,23 @@ def test_hirom_seeding(tmp_path):
     rom[0x9000] = 0x60
     funcs, _ = seeded(tmp_path, bytes(rom))
     assert 0x009000 in funcs
+
+
+def test_seeders_write_four_digit_addresses(tmp_path):
+    """HiROM code below $1000 used to come out as "e83", which stack_idioms.py did not recognise."""
+    rom = synth("hirom")
+    rom[0xFFFC:0xFFFE] = struct.pack("<H", 0x8000)
+    rom[0x8000:0x8008] = bytes([0x18, 0xFB, 0x22, 0x83, 0x0E, 0x40, 0xDB, 0x00])   # CLC XCE JSL $400E83 STP
+    rom[0x0E83] = rom[0x0F00] = 0x6B
+    seeded(tmp_path, bytes(rom))
+    symbols = next(tmp_path.rglob("symbols.toml"))
+    assert 'addr = "0e83"\nbank = 64\n' in symbols.read_text()
+    (tmp_path / "low.sfc").write_bytes(bytes(rom))
+    (tmp_path / "cap.json").write_text(json.dumps({"discoveries": [
+        {"site_kind": "call_gap", "target_pc24": "0x400F00", "entry_mx": "M1X1"}]}))
+    subprocess.run([sys.executable, "-I", str(CL / "dyn_seed.py"), str(symbols.parent.parent),
+                    str(tmp_path / "low.sfc"), str(tmp_path / "cap.json")], check=True)
+    assert 'addr = "0f00"\nbank = 64\n' in symbols.read_text()
 
 
 def test_dyn_seed_adds_call_gaps_from_a_capture(tmp_path):

@@ -164,7 +164,8 @@ typedef struct Config {
   bool frame_blend;
   uint8 vsync;
 
-  /* config.ini [Rewind], for a host whose descriptor sets rewind_settings.
+  /* config.ini [Rewind], honoured for every port; written back only for a host
+   * whose descriptor sets rewind_settings.
    * The ring holds whole-machine snapshots on a frame cadence, so depth and
    * interval are memory decisions, not cosmetics. Seeded from snes_rewind.c's
    * own defaults; a port that wants rewind off out of the box ships
@@ -330,7 +331,8 @@ void ConfigChooseFullscreen(uint8 mode);
 /* Extra title settings use the shared parser/writer. Bindings and their data
  * remain alive for the process. A legacy codec for a core key must update its
  * core storage too; the writer retains the core key's canonical format.
- * Defaults and special enum meanings belong in the title, not this parser. */
+ * Defaults and special enum meanings belong in the title, not this parser.
+ * There is no limit on the number of bindings. */
 typedef enum SnesConfigBindingType {
   SNES_CONFIG_BOOL, SNES_CONFIG_U8, SNES_CONFIG_U16, SNES_CONFIG_INT,
   SNES_CONFIG_FLOAT, SNES_CONFIG_DOUBLE, SNES_CONFIG_STRING
@@ -341,6 +343,9 @@ typedef struct SnesConfigBinding {
   void *data;
   size_t capacity; /* string buffer capacity */
   int (*parse)(void *data, const char *value);
+  /* Give a parse its format too. Without one the writer keeps the text parse
+   * last took while the value is unchanged, then falls back to a plain number
+   * (with a warning), which parse must be able to read. */
   int (*format)(const void *data, char *out, size_t capacity);
 } SnesConfigBinding;
 void ConfigSetBindings(const SnesConfigBinding *bindings, int count);

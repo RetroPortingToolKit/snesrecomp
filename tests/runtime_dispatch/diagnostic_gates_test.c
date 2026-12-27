@@ -121,6 +121,8 @@ void tier2_capture_set_build_digest(const char *digest) { (void)digest; abort();
 /* The rest of SnesInit, snes_program_sources_require_hook and the exit
  * reports (execution_mode.c, program_sources.c, the interpreter bridge and
  * the coprocessors, none linked here): the PE linker keeps them too. */
+uint64_t g_snes_dma_charged, g_cpu_aot_fetch_dma;
+uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) { (void)cpu; (void)bank; (void)addr; return 0; }
 SnesrecompExecutionMode snesrecomp_execution_mode(SnesrecompExecutionMode mode) {
   (void)mode; abort();
 }

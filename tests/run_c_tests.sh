@@ -95,15 +95,21 @@ echo "=== MSU soundtrack routing ==="
 "$CC" -std=c11 -Wall -Wextra -O1 \
     -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" \
     "$ROOT/tests/audio/msu_track_resolver_test.c" \
-    "$ROOT/runner/src/snes/msu1.c" -lm -o "$OUT/msu_track_resolver_test"
+    "$ROOT/runner/src/snes/msu1.c" -lpthread -lm -o "$OUT/msu_track_resolver_test"
 (cd "$OUT" && ./msu_track_resolver_test)
 
 echo "=== MSU-1 auto-detect and save state ==="
 "$CC" -std=c11 -Wall -Wextra -O1 \
     -D_POSIX_C_SOURCE=200809L -I "$ROOT/runner/src" \
     "$ROOT/tests/audio/msu_auto_state_test.c" \
-    "$ROOT/runner/src/snes/msu1.c" -lm -o "$OUT/msu_auto_state_test"
+    "$ROOT/runner/src/snes/msu1.c" -lpthread -lm -o "$OUT/msu_auto_state_test"
 (cd "$OUT" && ./msu_auto_state_test)
+
+echo "=== MSU-1 on a slow disk ==="
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" "$ROOT/tests/audio/msu_slow_disk_test.c" \
+    -lpthread -lm -o "$OUT/msu_slow_disk_test"
+(cd "$OUT" && ./msu_slow_disk_test)
 
 echo "=== PPU sprite limits ==="
 "$CC" -std=c11 -Wall -Wextra -O1 \
@@ -1173,7 +1179,6 @@ echo "=== rewind ring (ordering, clamping, what commit discards) ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 -D_GNU_SOURCE \
     -I "$ROOT/runner/src" \
     "$ROOT/tests/rewind/rewind_test.c" \
-    "$ROOT/runner/src/snes_rewind.c" \
     "$ROOT/runner/src/snes_overlay_draw.c" \
     -o "$OUT/rewind_test"
 "$OUT/rewind_test"
@@ -1295,6 +1300,12 @@ if pkg-config --exists sdl2 2>/dev/null; then
         -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
     "$OUT/dma_snapshot_test"
 
+    echo "=== a failed state save leaves the slot's old state ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/state_file_replace_test.c" \
+        "$ROOT/runner/src/snapshot_guard.c" "$ROOT/runner/src/crc32.c" \
+        -Wl,--gc-sections -lm -o "$OUT/state_file_replace_test"
+    ( cd "$OUT" && ./state_file_replace_test )
+
     echo "=== 16-bit VRAM stores reach the raster journal ==="
     "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/ppu/vram_word_store_test.c" \
         "$ROOT/runner/src/snes/ppu.c" "$ROOT/runner/src/snes/ppu_legacy.c" \
@@ -1307,6 +1318,7 @@ else
              "APU port word writes on the master-clock timeline" \
              "master-clock APU timeline default and opt-out" \
              "DMA snapshot layouts" \
+             "a failed state save leaves the slot's old state" \
              "16-bit VRAM stores reach the raster journal"; do
         echo "=== $t ==="
         echo "  (skipped: no SDL headers)"

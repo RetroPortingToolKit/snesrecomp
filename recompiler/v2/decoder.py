@@ -3860,3 +3860,9 @@ def _apply_constant_z_fold(graph: FunctionDecodeGraph,
     for k in list(graph.insns.keys()):
         if k not in reachable:
             del graph.insns[k]
+    # A call on the removed path is not part of the function: its unproven
+    # callee must not hold the live code back. Mirrors the native decoder.
+    live_pcs = {k.pc & 0xFFFFFF for k in graph.insns}
+    graph.unknown_callee_exit_sites = [
+        site for site in graph.unknown_callee_exit_sites
+        if (site[0] & 0xFFFFFF) in live_pcs]

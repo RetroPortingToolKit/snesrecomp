@@ -434,10 +434,15 @@ extern uint8 g_cpu_dma_pending;
 void cpu_guest_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 value);
 void cpu_guest_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 value);
 
+/* The first fetch of a compiled instruction while a $420B write waits for its
+ * DMA: the fetch runs it. Its clocks are kept in g_cpu_aot_fetch_dma, because
+ * they come before cpu_aot_insn_begin although they belong to this instruction. */
+extern uint64_t g_cpu_aot_fetch_dma;
+void cpu_aot_fetch_dma(CpuState *cpu, uint16 pc);
 static inline void cpu_aot_fetch(CpuState *cpu, uint16 pc, uint8 last, bool has_operand) {
 #ifdef SNESRECOMP_AOT_DMA_CYCLES
     if (g_cpu_dma_pending) {
-        (void)cpu_read8(cpu, cpu->PB, pc);
+        cpu_aot_fetch_dma(cpu, pc);
         if (!has_operand) return;
     }
 #else
@@ -853,6 +858,9 @@ RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24,
 /* A generated resume switch found no case for the armed instruction: the table
  * and the switch disagree. Fatal. */
 void cpu_aot_resume_miss(CpuState *cpu, uint32 key);
+/* A callee returned with other widths than its cfg declared. Generated code
+ * then continues at `next` in the interpreter; this reports each callee once. */
+void cpu_declared_exit_miss(CpuState *cpu, uint32 callee, uint32 next);
 
 /* Read-only exact-AOT probe used by interpreter bounce and RTS rewriting.
  * A known LLE-only row intentionally returns false. */

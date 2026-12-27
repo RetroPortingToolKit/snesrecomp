@@ -49,6 +49,7 @@ class Descent:
         self.map = RomMap(rom)
         self.seen = set()                     # (canonical pc, m, x) decoded
         self.entries = {}                     # canonical pc -> {(m, x)}
+        self.reached = {}      # canonical pc -> the address written to symbols.toml
         self.work = []
         self.tables = 0
         self.shadow = {}                      # work RAM address -> byte left by the reset code (reset_sim)
@@ -106,7 +107,9 @@ class Descent:
         if not self.plausible(pc) or self.word((pc & 0xFF0000) | ((pc + 1) & 0xFFFF),
                                                width(_L[self.byte(pc)], m, x)) is None:
             return
-        self.entries.setdefault(self.canon(pc), set()).add((m, x))
+        key = self.canon(pc)
+        self.entries.setdefault(key, set()).add((m, x))
+        self.reached.setdefault(key, self.map.seed_address(pc))
         self.push(pc, m, x, ())
 
     def push(self, pc, m, x, php):
@@ -213,7 +216,7 @@ def write_entries(rom_path, out_path, dispatch_ptr, dispatch_ptr_long):
     with open(out_path, 'w') as f:
         f.write('# Entry points found by tools/compile_list/static_seed.py --write-entries:\n'
                 '# address and entry widths M?X?. Addresses only, no ROM contents.\n')
-        for pc, mxs in sorted(d.entries.items()):
+        for pc, mxs in sorted((d.reached[key], mxs) for key, mxs in d.entries.items()):
             for m, x in sorted(mxs):
                 f.write(f'{pc:06X} M{m}X{x}\n')
     print(f'{len(d.entries)} entry points written to {out_path}')
@@ -260,7 +263,7 @@ def main():
     steps = d.run()
     symbols = os.path.join(a.project, 'recomp', 'symbols.toml')
     have = listed(open(symbols).read(), d.map)
-    new = [(pc, sorted(mx)) for pc, mx in sorted(d.entries.items()) if pc not in have]
+    new = sorted((d.reached[key], sorted(mx)) for key, mx in d.entries.items() if key not in have)
     print(f'decoded {steps} instructions, {d.tables} jump tables, {len(d.entries)} entry points '
           f'({len(new)} new)')
     if a.dry_run:
@@ -270,7 +273,7 @@ def main():
             # one variant per address (the 8-bit widths when seen, the usual calling convention); other widths
             # reaching it run interpreted, which is correct, just not compiled
             m, x = (1, 1) if (1, 1) in mxs else mxs[0]
-            f.write(f'\n[[func]]\nname = "stat_{pc:06X}"\naddr = "{pc & 0xFFFF:x}"\nbank = {pc >> 16}\n'
+            f.write(f'\n[[func]]\nname = "stat_{pc:06X}"\naddr = "{pc & 0xFFFF:04x}"\nbank = {pc >> 16}\n'
                     f'entry_m = {m}\nentry_x = {x}\nemit = true\nnote = "static_seed.py"\n')
     print(f'{len(new)} [[func]] entries added to {symbols}')
     return 0

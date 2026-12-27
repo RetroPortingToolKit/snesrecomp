@@ -18,5 +18,5 @@ def test_msu_playback(tmp_path, fixture):
     exe = tmp_path / (fixture + ('.exe' if os.name == 'nt' else ''))
     subprocess.run([compiler, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O2', '-UNDEBUG',
                     '-I' + str(ROOT / 'runner/src'), str(ROOT / 'tests/audio' / (fixture + '.c')),
-                    str(ROOT / 'runner/src/snes/msu1.c'), '-o', str(exe)], check=True)
+                    str(ROOT / 'runner/src/snes/msu1.c'), '-lpthread', '-lm', '-o', str(exe)], check=True)
     subprocess.run([str(exe)], cwd=tmp_path, check=True)

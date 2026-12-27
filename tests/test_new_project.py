@@ -222,7 +222,7 @@ def test_scaffold_never_stages_the_rom():
                 if p.suffix.lower() in (".sfc", ".smc")]
         assert not roms, f"scaffold copied ROM data: {roms}"
         ignore = (project / ".gitignore").read_text(encoding="utf-8")
-        for pattern in ("*.sfc", "*.smc", "/src/gen/"):
+        for pattern in ("*.sfc", "*.smc", "/src/gen/", "/src/.gen*/"):
             assert pattern in ignore, f".gitignore is missing {pattern}"
 
 
