@@ -1,0 +1,35 @@
+name: PPU read-only layer tap
+on:
+  pull_request:
+    paths:
+      - 'runner/src/snes/ppu.h'
+      - 'runner/src/snes/ppu.c'
+      - 'runner/src/snes/raster_image.h'
+      - 'runner/tests/ppu_layer_tap/**'
+      - '.github/workflows/ppu-layer-tap.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'runner/src/snes/ppu.h'
+      - 'runner/src/snes/ppu.c'
+      - 'runner/src/snes/raster_image.h'
+      - 'runner/tests/ppu_layer_tap/**'
+      - '.github/workflows/ppu-layer-tap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure
+        run: cmake -S runner/tests/ppu_layer_tap -B build-ppu-layer-tap -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-ppu-layer-tap --config Release --parallel 2
+      - name: Test
+        run: ctest --test-dir build-ppu-layer-tap -C Release --output-on-failure
