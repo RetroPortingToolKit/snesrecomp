@@ -326,6 +326,8 @@ static int s_apu_master = -1;
 static uint32_t s_apu_lead;
 static int s_apu_kr, s_apu_kw;
 static int64_t s_apu_spc_offset;
+int64_t rtl_apu_snapshot_spc_offset(void) { return s_apu_spc_offset; }
+void rtl_apu_restore_spc_offset(int64_t offset) { s_apu_spc_offset = offset; }
 bool rtl_apu_master_clock(void) {
   if (s_apu_master < 0) {
     const char *e = getenv("SNESRECOMP_APU_MASTER_CLOCK");
