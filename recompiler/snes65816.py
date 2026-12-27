@@ -259,6 +259,7 @@ MODE_STR = {
 class Insn:
     __slots__ = ('addr', 'opcode', 'mnem', 'mode', 'operand', 'length',
                  'dispatch_entries', 'dispatch_kind', 'dispatch_idx_reg',
+                 'dispatch_helper_body',
                  'dispatch_table_bases', 'dispatch_index_bias',
                  'm_flag', 'x_flag', 'dispatch_terminal',
                  'dispatch_call', 'dispatch_pushed_call',
@@ -283,6 +284,10 @@ class Insn:
         self.length = length
         self.dispatch_entries = None
         self.dispatch_kind = None
+        # Jump-table helper sites: the helper's own instructions, decoded at
+        # this site's widths, without the final indirect jump. () when the
+        # helper is not straight-line code (decoder.dispatch_helper_body).
+        self.dispatch_helper_body = ()
         # cfg-resolved indirect_dispatch sites carry the index register
         # ('X' or 'Y') here so codegen emits a switch on the right
         # source. None for legacy dispatch-helper sites which use A.

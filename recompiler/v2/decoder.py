@@ -1770,6 +1770,58 @@ def classify_dispatch_helper(rom: bytes, bank: int, addr: int,
     return None
 
 
+# Straight-line instructions a jump-table helper may be made of. Anything
+# else (branches, calls, a stack or emulation-mode change, block moves, an
+# interrupt or halt) has no fixed effect to write out at the call site.
+_HELPER_BODY_MNEMS = frozenset((
+    'LDA', 'LDX', 'LDY', 'STA', 'STX', 'STY', 'STZ', 'ADC', 'SBC', 'AND',
+    'ORA', 'EOR', 'CMP', 'CPX', 'CPY', 'BIT', 'ASL', 'LSR', 'ROL', 'ROR',
+    'INC', 'DEC', 'INX', 'INY', 'DEX', 'DEY', 'TAX', 'TAY', 'TXA', 'TYA',
+    'TXY', 'TYX', 'TCD', 'TDC', 'TSC', 'TSX', 'XBA', 'TSB', 'TRB', 'NOP',
+    'REP', 'SEP', 'CLC', 'SEC', 'CLD', 'SED', 'CLV',
+    'PLA', 'PLX', 'PLY'))
+
+
+def dispatch_helper_body(rom: bytes, bank: int, addr: int, m: int, x: int):
+    """The jump-table helper at (bank, addr) as the instructions it runs before
+    its final indirect jump, decoded from entry widths (m, x).
+
+    The compiled site jumps through its own copy of the table, but the handler
+    may see what the helper left in the registers, flags and scratch bytes, so
+    the site runs these instructions too. Returns () unless the helper is
+    straight-line code that pulls exactly the three-byte long-call frame and
+    leaves with 8-bit registers: only then is the call site's stack balanced
+    and the handler entered at the width the table targets are compiled for.
+    """
+    from snes65816 import decode_insn, is_rom_address, lorom_offset
+    body, pulled, pc = [], 0, addr & 0xFFFF
+    while len(body) < 64:
+        if not is_rom_address(bank, pc):
+            return ()
+        offset = lorom_offset(bank, pc)
+        if offset >= image_length(rom):
+            return ()
+        insn = decode_insn(rom, offset, pc, bank, m=m, x=x)
+        if insn is None:
+            return ()
+        insn.m_flag, insn.x_flag = m, x
+        if insn.mnem in ('JMP', 'JML'):
+            return tuple(body) if (pulled, m, x) == (3, 1, 1) else ()
+        if insn.mnem not in _HELPER_BODY_MNEMS:
+            return ()
+        if insn.mnem in ('REP', 'SEP'):
+            width = int(insn.mnem == 'SEP')
+            if insn.operand & 0x20: m = width
+            if insn.operand & 0x10: x = width
+        elif insn.mnem == 'PLA':
+            pulled += 1 if m else 2
+        elif insn.mnem in ('PLX', 'PLY'):
+            pulled += 1 if x else 2
+        body.append(insn)
+        pc = (pc + insn.length) & 0xFFFF
+    return ()
+
+
 # ── decode_function memoization cache ───────────────────────────────
 #
 # decode_function is pure for fixed inputs: no module-level mutable
@@ -2447,6 +2499,9 @@ def _decode_function_uncached(rom: bytes, bank: int, start: int,
                 # caller, not to bytes after the JSL).
                 insn.dispatch_entries = entries
                 insn.dispatch_kind = helper_kind
+                insn.dispatch_helper_body = dispatch_helper_body(
+                    rom, (insn.operand >> 16) & 0xFF, insn.operand & 0xFFFF,
+                    insn.m_flag & 1, insn.x_flag & 1)
                 graph.insns[key] = DecodedInsn(key=key, insn=insn, successors=[])
                 continue
 

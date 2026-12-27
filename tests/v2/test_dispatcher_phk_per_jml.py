@@ -22,14 +22,16 @@ block.
 
 Fix: when a JML targets a registered dispatch helper (which the
 classifier already detects), the codegen now:
-  - skips emit for the immediately-preceding PHK/PEA/PER (trampoline
-    setup that the runtime dispatcher would have consumed);
+  - emits the dispatcher's own instructions up to its jump, which pull
+    the PHK/PER frame (test_dispatch_helper_leftovers.py runs this). A
+    dispatcher that is not straight-line code is not written out; the
+    preceding PHK/PEA/PER are then skipped instead;
   - synthesizes a switch over `cpu->A & 0xFF` calling each handler
     by name — a tail-call dispatch, terminator returning NORMAL.
 """
 from _helpers import make_lorom_bank0  # noqa: E402
 
-from v2 import codegen  # noqa: E402
+from v2 import codegen, decoder  # noqa: E402
 from v2.emit_function import emit_function  # noqa: E402
 
 
@@ -83,9 +85,11 @@ def _build_rom_with_dispatcher():
     return make_lorom_bank0(blobs)
 
 
-def test_phk_per_jml_dispatcher_synthesizes_switch_and_skips_trampoline():
-    """The dispatcher at $BFBC must emit a synthesized switch and skip
-    the PHK + PER trampoline-setup pushes."""
+def test_phk_per_jml_dispatcher_synthesizes_switch_and_skips_trampoline(monkeypatch):
+    """Without a dispatcher body to run, $BFBC must emit a synthesized
+    switch and skip the PHK + PER trampoline-setup pushes."""
+    monkeypatch.setattr(decoder, 'dispatch_helper_body', lambda *a: ())
+    decoder.clear_decode_cache()
     rom = _build_rom_with_dispatcher()
 
     # ExecutePtr lives at $00:86DF; v2_regen registers it via
@@ -123,28 +127,25 @@ def test_phk_per_jml_dispatcher_synthesizes_switch_and_skips_trampoline():
     assert 'cpu_write8(cpu, 0x00, cpu->S, (uint8)(cpu->PB))' not in src, (
         f'raw PHK write should have been skipped; src=\n{src[:4000]}'
     )
+    assert src.count('cpu->S = (uint16)(cpu->S - 1)') == 0
+    assert 'cpu_trace_px_record(cpu, 0, 1 /*SEP*/' in src.split('JSL dispatch')[1]
+    decoder.clear_decode_cache()
 
 
-def test_phk_per_jml_dispatcher_decrements_S_zero_times():
-    """Stack accounting check: the dispatcher body must NOT contain
-    `cpu->S = (uint16)(cpu->S - 1)`. Every `S - 1` decrement comes
-    from PHK / PEA / PER / push-helpers — all of which the trampoline
-    skip removes. If a future change reintroduces a raw push in the
-    dispatcher body, this test will catch it."""
+def test_phk_per_jml_dispatcher_pulls_every_byte_it_pushes():
+    """Stack accounting check: PHK + PER push three bytes and the
+    dispatcher's PLY + PLA (8-bit, then 16-bit) pull them again, so nothing
+    leaks whichever handler runs."""
     rom = _build_rom_with_dispatcher()
     src = emit_function(
         rom=rom, bank=0, start=0xBFBC, entry_m=0, entry_x=0,
         func_name='GenerateTile_Dispatch',
         dispatch_helpers={0x0086DF: 'short'},
     )
-    # Count S-decrement statements outside the call_with_pb_save
-    # block (which has its own bracketed scope per case body but does
-    # NOT touch cpu->S — only cpu->PB).
-    decrements = src.count('cpu->S = (uint16)(cpu->S - 1)')
-    assert decrements == 0, (
-        f'dispatcher must not push to simulated S after fix; '
-        f'found {decrements} decrement(s)\n{src[:6000]}'
-    )
+    assert 'trampoline setup' not in src
+    pushed = src.count('cpu->S = (uint16)(cpu->S - 1)')
+    pulled = src.count('cpu->S = (uint16)(cpu->S + 1)')
+    assert (pushed, pulled) == (3, 3), src[:6000]
 
 
 def test_phk_per_jml_dispatcher_calls_handlers_by_name():
