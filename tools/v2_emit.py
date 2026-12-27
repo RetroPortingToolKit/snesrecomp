@@ -293,8 +293,8 @@ def main() -> int:
         symbols = sync_symbols(pathlib.Path(args.cfg_dir).resolve())
         symbol_roots = tuple(VariantKey(s.pc24, s.entry_m, s.entry_x)
                              for s in symbols if s.emit and not s.interrupt)
-        # An interrupt keeps the interrupted M/X: root every width, as the
-        # architectural vectors are. Contradictory widths stay LLE.
+        # An interrupt keeps the interrupted M/X, so root every width, as
+        # compile_list/static_seed.py vectors() does for native NMI/IRQ.
         interrupt_roots = tuple(VariantKey(s.pc24, m, x)
                                 for s in symbols if s.emit and s.interrupt
                                 for m in (0, 1) for x in (0, 1))
