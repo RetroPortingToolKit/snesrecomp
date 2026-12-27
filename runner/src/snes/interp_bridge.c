@@ -2317,6 +2317,19 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
  * hook, then the watch). The common call is then one test and the hook. */
 static int s_cyc_watch = -1;
 static unsigned long s_cyc_watch_lo, s_cyc_watch_hi;
+/* SNESRECOMP_CYC_WATCH_FRAMES=lo-hi (decimal): limit SNESRECOMP_CYC_WATCH's
+ * lines, in both tiers, to those host frames. Unset or malformed: every frame. */
+static int cyc_watch_frame_ok(void) {
+    static int init = 0;
+    static long lo = 0, hi = -1;
+    if (!init) {
+        init = 1;
+        const char *e = getenv("SNESRECOMP_CYC_WATCH_FRAMES");
+        if (!e || sscanf(e, "%ld-%ld", &lo, &hi) != 2) { lo = 0; hi = -1; }
+    }
+    extern int snes_frame_counter;
+    return hi < lo || (snes_frame_counter >= lo && snes_frame_counter <= hi);
+}
 static inline void cpu_aot_pc_hook(uint32_t pc24, const CpuState *cpu) {
     g_interp_bridge_pc_hook_aot = 1;
     g_interp_bridge_pc_hook(pc24, cpu->m_flag ? 1 : 0, cpu->x_flag ? 1 : 0);
@@ -2329,7 +2342,8 @@ SNESRECOMP_COLD static void cpu_aot_insn_begin_watch(const CpuState *cpu, uint32
         s_cyc_watch = (e && e[0] &&
                        sscanf(e, "%lx-%lx", &s_cyc_watch_lo, &s_cyc_watch_hi) == 2) ? 1 : 0;
     }
-    if (!s_cyc_watch || pc24 < s_cyc_watch_lo || pc24 > s_cyc_watch_hi) return;
+    if (!s_cyc_watch || pc24 < s_cyc_watch_lo || pc24 > s_cyc_watch_hi ||
+        !cyc_watch_frame_ok()) return;
     extern int snes_frame_counter;
     fprintf(stderr, "[acyc] f=%d pc=$%06X start=%llu\n", snes_frame_counter,
             (unsigned)pc24, (unsigned long long)cpu->master_cycles);
@@ -4444,7 +4458,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             s_cycw = (_e && _e[0] &&
                       sscanf(_e, "%lx-%lx", &s_cycw_lo, &s_cycw_hi) == 2) ? 1 : 0;
         }
-        if (s_cycw && pc_before >= s_cycw_lo && pc_before <= s_cycw_hi) {
+        if (s_cycw && pc_before >= s_cycw_lo && pc_before <= s_cycw_hi &&
+            cyc_watch_frame_ok()) {
             extern int snes_frame_counter;
             fprintf(stderr,
                     "[cyc] f=%d pc=$%06X op=$%02X cyc=%d bus_xfers=%u "
