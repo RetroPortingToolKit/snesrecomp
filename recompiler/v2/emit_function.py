@@ -232,6 +232,28 @@ def _fetch_latch(rom, insn) -> str:
     return f"cpu_aot_fetch(cpu, 0x{insn.addr & 0xffff:04X}u, 0x{rom[offset]:02X}u, {operands});"
 
 
+def _dispatch_helper_lines(insn, call, value_factory) -> List[str]:
+    """What a jump-table helper does before its jump, as C for the call site.
+
+    The JSL (`call`) pushes its return frame here, which the helper pulls to
+    find the table; the JML form pulls the frame its PHK/PER pushed. The
+    instruction-fetch latch is left out: the handler's first fetch replaces it
+    and nothing in between reads open bus. The helper's clocks are not charged.
+    """
+    body = insn.dispatch_helper_body
+    if not body:
+        return []
+    from v2.codegen import _emit_return_frame_push
+    lines = ["{ /* the jump-table helper, up to its jump */"]
+    if call is not None:
+        lines.extend(_emit_return_frame_push(call))
+    for step in body:
+        for op in lower(step, value_factory=value_factory):
+            lines.extend(f"  {line}" for line in emit_op(op, step.addr))
+    lines.append("}")
+    return lines
+
+
 def _block_cycle_const(pairs) -> int:
     """Static (gen-time) 65816 CPU-cycle cost of a block's instructions.
 
@@ -1671,7 +1693,8 @@ def emit_function(rom: bytes, bank: int, start: int,
         # are TRAMPOLINE SETUP that the runtime dispatcher (ExecutePtr /
         # ExecutePtrLong) would consume — under the synthesized C switch
         # we inline the dispatch directly, so those pushes would leak 3
-        # garbage bytes onto the simulated SNES stack. Skip emit for them.
+        # garbage bytes onto the simulated SNES stack. Skip emit for them,
+        # unless the site runs the helper's own body, which pulls them.
         # Yoshi-block freeze ROOT 2026-05-02 — see project memory.
         #
         # Pre-scan #2: NLR PLA idiom. If this block was detected as NLR
@@ -1686,7 +1709,8 @@ def emit_function(rom: bytes, bank: int, start: int,
         skip_emit_idx = set()
         for ji, (jdi, _jops) in enumerate(pairs):
             if (jdi.mnem == 'JMP' and jdi.length == 4
-                    and getattr(jdi, 'dispatch_entries', None)):
+                    and getattr(jdi, 'dispatch_entries', None)
+                    and not jdi.dispatch_helper_body):
                 k2 = ji - 1
                 while k2 >= 0:
                     prev = pairs[k2][0]
@@ -1853,11 +1877,13 @@ def emit_function(rom: bytes, bank: int, start: int,
                     # insn.dispatch_entries. Synthesize a C switch that
                     # directly invokes each handler — this replaces the
                     # asm trampoline and keeps the simulated SNES stack
-                    # balanced (PHK+PER setup was skipped above).
+                    # balanced (the helper's body pulls the PHK+PER setup, or
+                    # the setup was skipped above).
                     insn = di_insn
                     if getattr(insn, 'dispatch_entries', None):
                         from v2.codegen import _emit_dispatch
-                        for ln in _emit_dispatch(insn):
+                        for ln in _emit_dispatch(
+                                insn, _dispatch_helper_lines(insn, None, vf)):
                             lines.append(ln)
                         block_terminated = True
                     else:
@@ -2225,7 +2251,8 @@ def emit_function(rom: bytes, bank: int, start: int,
                                 block_terminated = True
                         else:
                             from v2.codegen import _emit_dispatch
-                            for ln in _emit_dispatch(insn):
+                            for ln in _emit_dispatch(
+                                    insn, _dispatch_helper_lines(insn, op, vf)):
                                 lines.append(ln)
                             block_terminated = True
                     else:

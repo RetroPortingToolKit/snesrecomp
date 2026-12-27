@@ -2130,7 +2130,7 @@ def _emit_runtime_dispatch(insn) -> List[str]:
     ]
 
 
-def _emit_dispatch(insn) -> List[str]:
+def _emit_dispatch(insn, helper_lines: List[str] = ()) -> List[str]:
     """Emit a return-address jump-table dispatch as a static function-pointer
     array indexed by A. The 65816 dispatcher pops its return PC,
     indexes the table at that PC by A (×2 for short, ×3 for long),
@@ -2142,6 +2142,12 @@ def _emit_dispatch(insn) -> List[str]:
       - non-zero, in this bank: emit handler call by friendly name
         (or synthetic bank_BB_AAAA), update PB save/restore, etc.
       - zero: emit a `default: break;` which becomes RTS-style return
+
+    `helper_lines` is the helper routine itself, emitted from its decoded
+    instructions (emit_function._dispatch_helper_lines). It runs between
+    reading the index and the switch, so the handler sees the registers, flags
+    and scratch bytes the helper leaves. Empty when the helper has no
+    straight-line body; the site then only sets the handler's widths.
     """
     bank = (insn.addr >> 16) & 0xFF
     entries = insn.dispatch_entries
@@ -2180,6 +2186,7 @@ def _emit_dispatch(insn) -> List[str]:
         lines[0] = lines[0].replace("JSL dispatch", "JSR dispatch")
     lines.append(f"  static const uint16 _disp_n = {n};")
     lines.append(f"  uint16 _idx = (uint16){widths.masked('cpu->A', 1)};")
+    lines.extend(f"  {line}" for line in helper_lines)
     # OOB index: account the miss (previously a SILENT bare `return
     # NORMAL`), then abandon this invocation balanced. The dispatch is a
     # terminator — the matched handler's RTS pops the containing
@@ -2192,7 +2199,7 @@ def _emit_dispatch(insn) -> List[str]:
         f"    return cpu_unresolved_abandon_balanced(cpu, "
         f"0x{site_pc24:06x}u, _entry_s, _hrv); /* dispatch OOB */")
     lines.append("  }")
-    if not is_short_call_helper:
+    if not is_short_call_helper and not helper_lines:
         # Trampoline contract: dispatched handler observes (m=1, x=1).
         # Mirror the SEP #$30 the long-call helper performs.
         lines.append("  {")

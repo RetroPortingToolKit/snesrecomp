@@ -171,6 +171,9 @@ both `SNES_COSIM_APU_SHARED=1`) forks at **frame 2** and never re-converges on t
 `cpu`/`ram`/`ppu` hashes. This was drilled to root cause and proven benign — it is **not**
 a codegen semantic bug.
 
+> **Since 2026-12-26 this gap is closed** (see "The helper's own instructions run at the
+> site" below). The rest of this section describes builds generated before that.
+
 ### Root cause — the `$0086DF` static-dispatch optimization elides dead scratch
 
 SMW's `$00:86DF` is a **stack-based jump-table dispatcher**: `JSL $0086DF` is followed by
@@ -226,13 +229,18 @@ per-checkpoint `dumpram`+`dumpfb` diff, classifying diffs as live vs dead (`$00�
 stack page). That is the airtight faithfulness check for any game that uses the
 `$0086DF`-style dispatch-helper optimization.
 
-### Reproducing the dead scratch in codegen (NOT done — needs sign-off)
+### The helper's own instructions run at the site
 
-Making the synthesized dispatch replay the dispatcher's `A`/`$00–$03` writes would make the
-floor literally bit-exact, but it **changes shipped SMW/HLE codegen** (the optimization is
-shared with the default HLE build), re-adds dead computation the optimization deliberately
-removed, is per-dispatcher-site work, and yields **zero live/visible benefit**. Deferred
-pending explicit sign-off; the documented mask is the accepted resolution.
+A compiled `JSL`/`JML` to a dispatch helper now emits the helper's decoded instructions up
+to its final indirect jump, then the static switch (`decoder.dispatch_helper_body`,
+`emit_function._dispatch_helper_lines`). The handler is entered with the `A`, `Y`, flags,
+direct-page scratch and stack bytes the real helper leaves, for both the short and the long
+table form. Nothing is hard-coded: the instructions come from the ROM's own helper.
+
+- Only a straight-line helper that pulls exactly the three-byte call frame and leaves
+  `M=1, X=1` is written out. For any other helper the site still only sets the widths.
+- The helper's clocks are **not** charged, as before: a compiled dispatch is shorter than
+  the interpreted one by the helper's 54 (short) or 75 (long) CPU cycles.
 
 ### Dev tooling added for this drill (dev-only, `#ifdef SNES_COSIM`)
 
