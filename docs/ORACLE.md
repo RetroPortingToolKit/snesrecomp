@@ -114,6 +114,25 @@ The summary on stderr reads `[oracle] frames checked=… differing=… timing=�
 Host hooks that count guest reads across a frame see each frame twice in this
 mode, so they must be off. An example is a poll-synced input feeder.
 
+## Which games it can check, and what to expect
+
+This is the default tool for finding wrong compiled code. It needs a game that
+runs on the beam frame driver; a title with its own frame loop reports nothing.
+
+Reports on a clean build that are not a wrong body:
+
+- **Code replaced on purpose.** A body behind `hle_func` or `hle_spc_upload`
+  does the same job without the original's exit registers. It and its callers
+  are listed as `fail`.
+- **Jump-table helpers.** A compiled jump-table call (`JSL ExecutePtr` and
+  similar) goes straight to its target. It does not reproduce what the original
+  helper leaves in A, Y, the carry and its scratch bytes. This is a real
+  difference from the hardware, but one known cause, not one per caller.
+
+Per frame, compiled code must keep instruction-exact time (instruction blocks
+and region pacing). With ordinary blocks most frames differ in APU state or stop
+a few clocks apart, which hides real failures. Use the per-call mode there.
+
 ## Checked on Final Fantasy Mystic Quest
 
 The port uses instruction blocks and region pacing.
@@ -140,3 +159,14 @@ The port uses instruction blocks and region pacing.
   - 72 timing frames, traced to `$00:8DDF` and `$00:9891`, which end frames
     past the deadline.
   - The run took about 70 seconds.
+
+## Checked on Super Mario World and A Link to the Past
+
+Both were moved to the beam frame driver for this test and use ordinary blocks.
+
+- **Clean, per call:** every failure had one of the two causes above.
+- **Deliberately broken body:** one bit flipped in the X that Super Mario
+  World's `HexToDec` (`$00:9045`) returns. The oracle named that routine and its
+  caller `$00:8E1A` on their first calls. Nothing else changed in the report,
+  and the pictures looked the same.
+- **Per frame:** not usable on these builds, for the reason given above.
