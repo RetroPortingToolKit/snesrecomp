@@ -124,10 +124,11 @@ Reports on a clean build that are not a wrong body:
 - **Code replaced on purpose.** A body behind `hle_func` or `hle_spc_upload`
   does the same job without the original's exit registers. It and its callers
   are listed as `fail`.
-- **Jump-table helpers.** A compiled jump-table call (`JSL ExecutePtr` and
-  similar) goes straight to its target. It does not reproduce what the original
-  helper leaves in A, Y, the carry and its scratch bytes. This is a real
-  difference from the hardware, but one known cause, not one per caller.
+- **Jump-table helpers, only the unusual ones.** A compiled jump-table call
+  (`JSL ExecutePtr` and similar) runs the helper's own instructions, so it
+  leaves the same A, Y, flags and scratch bytes. A helper that is not
+  straight-line code is not run, and its callers may be reported. So may every
+  caller in code generated before 2026-12-26.
 
 Per frame, compiled code must keep instruction-exact time (instruction blocks
 and region pacing). With ordinary blocks most frames differ in APU state or stop
@@ -164,7 +165,9 @@ The port uses instruction blocks and region pacing.
 
 Both were moved to the beam frame driver for this test and use ordinary blocks.
 
-- **Clean, per call:** every failure had one of the two causes above.
+- **Clean, per call:** only sound-upload loops were reported (six variants in
+  Super Mario World, one in A Link to the Past). Before jump-table helpers ran
+  at the call site, four and three jump-table callers were reported as well.
 - **Deliberately broken body:** one bit flipped in the X that Super Mario
   World's `HexToDec` (`$00:9045`) returns. The oracle named that routine and its
   caller `$00:8E1A` on their first calls. Nothing else changed in the report,
