@@ -292,15 +292,21 @@ def main() -> int:
     try:
         symbols = sync_symbols(pathlib.Path(args.cfg_dir).resolve())
         symbol_roots = tuple(VariantKey(s.pc24, s.entry_m, s.entry_x)
-                             for s in symbols if s.emit)
+                             for s in symbols if s.emit and not s.interrupt)
+        # An interrupt keeps the interrupted M/X: root every width, as the
+        # architectural vectors are. Contradictory widths stay LLE.
+        interrupt_roots = tuple(VariantKey(s.pc24, m, x)
+                                for s in symbols if s.emit and s.interrupt
+                                for m in (0, 1) for x in (0, 1))
         with configured_authority(args.rom, args.cfg_dir) as (cfg_dir, probe_modes):
             args.disassembly_entry_modes |= probe_modes
-            return _generate(args, parser, cfg_dir, symbol_roots=symbol_roots)
+            return _generate(args, parser, cfg_dir, symbol_roots=symbol_roots,
+                             interrupt_roots=interrupt_roots)
     except (ValueError, KeyError, OSError) as exc:
         parser.error(str(exc))
 
 
-def _generate(args, parser, cfg_dir, *, symbol_roots=()):
+def _generate(args, parser, cfg_dir, *, symbol_roots=(), interrupt_roots=()):
     shard_threshold_bytes = max(0, args.bank_shard_threshold_kib) * 1024
     shard_pc_span = max(0, args.bank_shard_pc_span)
 
@@ -392,6 +398,7 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
         parsed[0][2].force_lle.update(profile_force_lle)
     additional_roots = tuple(sorted(
         set(host_roots) | set(profile_roots) | set(ram_routine_roots) | set(symbol_roots)
+        | set(interrupt_roots)
         | (set(discover_authority_roots(parsed)) if args.disassembly_entry_modes else set())))
 
     def generator_digest_for():

@@ -50,7 +50,7 @@ def test_sync_multibank_preserves_manual_cfg_and_removes_stale_symbols(tmp_path)
 
 @pytest.mark.parametrize("invalid", [
     'addr = "XXXX"', 'bank = 256', 'emit = "false"',
-    'name = "bad name"', 'entry_m = 2',
+    'name = "bad name"', 'entry_m = 2', 'interrupt = "yes"',
 ])
 def test_invalid_symbols_do_not_modify_any_cfg(tmp_path, invalid):
     path = tmp_path / "bank00.cfg"
@@ -178,3 +178,43 @@ def test_cli_generates_unreachable_hirom_symbol_and_honors_tier_toggle(tmp_path)
     assert not any(node["disposition"] == "aot_eligible"
                    for node in manifest["nodes"].values())
     assert "008000:M1X1" not in manifest["roots"]
+
+
+def test_interrupt_symbol_roots_every_width(tmp_path):
+    # An NMI/IRQ handler reached only through a RAM trampoline is entered with
+    # whatever M/X the interrupted code had. Synthetic ROM: $C0:0100 is
+    # PHP; REP #$30; PLP; RTI (valid at every width), unreachable from a vector.
+    rom = bytearray([0xff] * 0x10000)
+    rom[0x8000] = 0x60
+    rom[0x100:0x105] = bytes([0x08, 0xC2, 0x30, 0x28, 0x40])
+    rom[0xffd5] = 0x21
+    rom[0xffdc:0xffe0] = bytes([0xff, 0xff, 0, 0])
+    rom[0xfffc:0xfffe] = bytes([0, 0x80])
+    image = tmp_path / "fixture.sfc"
+    image.write_bytes(rom)
+    cfg = tmp_path / "recomp"
+    cfg.mkdir()
+    (cfg / "bank00.cfg").write_text("bank = 00\nauto_vectors\n")
+    out = tmp_path / "gen"
+    command = [sys.executable, str(ROOT / "snesrecomp_cli.py"), "generate",
+               "--rom", str(image), "--cfg-dir", str(cfg), "--out-dir", str(out),
+               "--funcs-h", str(cfg / "funcs.h"), "--no-host-root-scan", "--json-progress"]
+
+    def roots(interrupt):
+        (cfg / "symbols.toml").write_text(
+            '[[func]]\nname = "Handler"\nbank = 0xc0\naddr = "0100"\nemit = true\n'
+            'entry_m = 1\nentry_x = 0\n' + ('interrupt = true\n' if interrupt else ''),
+            encoding="utf-8")
+        result = subprocess.run(command, text=True, capture_output=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        manifest = json.loads((out / "program_manifest.json").read_text())
+        return {(r["m"], r["x"]) for r in manifest["roots"] if r["pc24"] == 0xC00100}, manifest
+
+    assert roots(False)[0] == {(1, 0)}
+    widths, manifest = roots(True)
+    assert widths == {(0, 0), (0, 1), (1, 0), (1, 1)}
+    for m in (0, 1):
+        for x in (0, 1):
+            assert manifest["nodes"][f"C00100:M{m}X{x}"]["disposition"] == "aot_eligible"
+    # The canonical width (cfg func line) is unchanged.
+    assert "func Handler 0100 entry_mx:1,0" in (cfg / "bankc0.cfg").read_text()
