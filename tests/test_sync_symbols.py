@@ -218,3 +218,35 @@ def test_interrupt_symbol_roots_every_width(tmp_path):
             assert manifest["nodes"][f"C00100:M{m}X{x}"]["disposition"] == "aot_eligible"
     # The canonical width (cfg func line) is unchanged.
     assert "func Handler 0100 entry_mx:1,0" in (cfg / "bankc0.cfg").read_text()
+
+
+def test_interrupt_symbol_root_that_decodes_to_brk_stays_lle(tmp_path):
+    # $C0:0100 is A9 00 00 40: LDA #$0000; RTI at M=0, but LDA #$00; BRK at
+    # M=1. The M=1 roots are still emitted, as interpreter-only variants; the
+    # generate run does not fail and the M=0 variants stay compiled.
+    rom = bytearray([0xff] * 0x10000)
+    rom[0x8000] = 0x60
+    rom[0x100:0x104] = bytes([0xA9, 0x00, 0x00, 0x40])
+    rom[0xffd5] = 0x21
+    rom[0xffdc:0xffe0] = bytes([0xff, 0xff, 0, 0])
+    rom[0xfffc:0xfffe] = bytes([0, 0x80])
+    image = tmp_path / "fixture.sfc"
+    image.write_bytes(rom)
+    cfg = tmp_path / "recomp"
+    cfg.mkdir()
+    (cfg / "bank00.cfg").write_text("bank = 00\nauto_vectors\n")
+    (cfg / "symbols.toml").write_text(
+        '[[func]]\nname = "Handler"\nbank = 0xc0\naddr = "0100"\nemit = true\n'
+        'entry_m = 0\nentry_x = 0\ninterrupt = true\n', encoding="utf-8")
+    out = tmp_path / "gen"
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "snesrecomp_cli.py"), "generate",
+         "--rom", str(image), "--cfg-dir", str(cfg), "--out-dir", str(out),
+         "--funcs-h", str(cfg / "funcs.h"), "--no-host-root-scan", "--json-progress"],
+        text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    nodes = json.loads((out / "program_manifest.json").read_text())["nodes"]
+    for x in (0, 1):
+        assert nodes[f"C00100:M0X{x}"]["disposition"] == "aot_eligible"
+        assert nodes[f"C00100:M1X{x}"]["disposition"] == "lle_only"
+        assert "brk_at_C00102" in nodes[f"C00100:M1X{x}"]["reasons"]
