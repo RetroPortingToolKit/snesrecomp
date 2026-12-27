@@ -43,7 +43,7 @@ def program(tmp_path_factory):
     source.write_text(f'#define WRITES {WRITES}\n#define OUT "{"#" * WIDTH}"\n#define ERR "{"~" * WIDTH}"\n' + PROGRAM)
     desktop = ROOT / 'runner/src/desktop'
     built = subprocess.run([cc, '-I', str(desktop), '-I', str(ROOT / 'runner/src'), str(source),
-                            str(desktop / 'startup.c'), '-o', str(exe)], capture_output=True, text=True)
+                            str(desktop / 'startup.c'), str(ROOT / 'runner/src/host_paths.c'), '-o', str(exe)], capture_output=True, text=True)
     assert built.returncode == 0, built.stderr
     return exe
 
