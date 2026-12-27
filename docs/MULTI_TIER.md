@@ -42,6 +42,7 @@ Never claim native execution merely because an address has a registered body.
 - [Exit-width contracts](EXIT_WIDTH_CONTRACTS.md) describe safe width selection.
 - [Disassembly authority](DISASSEMBLY_AUTHORITY.md) separates ROM facts from
   annotations and analysis guesses.
+- [The compiled-code oracle](ORACLE.md) checks compiled code against the interpreter per call or per frame in an ordinary build;
 - [Differential co-simulation](COSIM.md) describes the internal comparison gates;
   [benchmarking](BENCHMARKING.md) covers reproducible measurement.
 

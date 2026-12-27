@@ -21,5 +21,7 @@ bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) {
   (void)data; (void)size; abort();
 }
 bool PpuPixelsRequested(void) { abort(); }
+/* The compiled-code oracle (snes/aot_oracle.c) is not linked: off. */
+bool aot_oracle_frame(const AotOracleFrameOps *ops) { (void)ops; return false; }
 
 #endif

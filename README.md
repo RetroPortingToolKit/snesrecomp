@@ -377,6 +377,14 @@ between recompiled 65816 execution and interpreted execution. A clean internal
 co-sim is not proof that rendering or audio matches hardware because both sides
 intentionally share those device implementations.
 
+### Compiled-code oracle
+
+For wrong compiled code, start with [`docs/ORACLE.md`](docs/ORACLE.md): run the
+game with `SNESRECOMP_ORACLE=1` and it names the first routine whose result
+differs from the interpreter. It is in every build and off unless asked for, and
+needs a game on the beam frame driver. The co-simulation targets in `cosim/` do
+not build against the current engine and need repair before they can be used.
+
 ### Independent libretro reference
 
 Build the small SDL2 frontend, then provide an emulator core DLL and a legally

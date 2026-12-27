@@ -54,6 +54,8 @@ uint32_t cpu_region_speed(uint32_t addr24) { (void)addr24; return s_reads_pc ? 8
 uint8 interp_bridge_irq_poll_i(const CpuState *cpu) { return cpu->_flag_I; }
 void interp_bridge_irq_poll_reset(void) {}
 bool PpuPixelsRequested(void) { return false; }
+/* The compiled-code oracle (snes/aot_oracle.c) is not linked: off. */
+bool aot_oracle_frame(const AotOracleFrameOps *ops) { (void)ops; return false; }
 /* The driver's own state chunk is linked in (beam_frame_driver_state.c); what
  * it wraps besides the driver's cursor is not exercised here. */
 size_t ppu_rasterStateSize(void) { return 0; }
