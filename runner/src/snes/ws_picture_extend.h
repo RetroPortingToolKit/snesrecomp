@@ -22,7 +22,7 @@
 enum {
   kWsPictureMaxCols = 64,
   kWsPictureMaxRows = 32,
-  kWsPictureMaxSide = 32,
+  kWsPictureMaxSide = 36,  /* the widest side (kPpuMaxFrameExtra) and 2 for a shake */
 };
 
 /* The seam score of each side: how far its joins are from joins the picture
