@@ -250,7 +250,150 @@ static void test_refused_load(void) {
     remove(path);
 }
 
-int main(void) {
+#define CHECK(c) do { if (!(c)) { \
+    printf("line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
+enum { kPadB = 1 << 0, kPadUp = 1 << 4, kPadDown = 1 << 5, kPadA = 1 << 8, kPadX = 1 << 9 };
+
+static void press(uint32_t pad, uint32_t ms) {
+    snes_savestate_menu_poll_nav(pad, ms);
+    snes_savestate_menu_poll_nav(0, ms + 1);
+}
+static int stored_in(const char *path) {
+    int stored = -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    if (fread(&stored, sizeof(stored), 1, f) != 1) stored = -1;
+    fclose(f);
+    return stored;
+}
+
+/* With set_confirm on, a used slot asks before it is loaded or overwritten. */
+static void test_confirm(void) {
+    char path[96], thumb[128];
+    const int slots[2] = { 2, SNES_SAVESTATE_QUICK_SLOT };
+    snes_savestate_menu_set_confirm(1);
+    for (int q = 0; q < 2; ++q) {
+        const int jump = q ? SDLK_q : SDLK_3;
+        RtlSaveSlotPath(slots[q], path, sizeof(path));
+        snprintf(thumb, sizeof(thumb), "%s.thumb", path);
+        remove(path);
+        open_menu();
+        snes_savestate_menu_handle_key(jump, 0);
+
+        /* An empty slot never asks. */
+        press(kPadA, 100);
+        CHECK(!snes_savestate_menu_confirming());
+        CHECK(footer_says(q ? "QUICK SLOT IS EMPTY" : "SLOT 03 IS EMPTY"));
+        value = 10;
+        press(kPadX, 200);
+        CHECK(!snes_savestate_menu_confirming() && stored_in(path) == 10);
+
+        /* Overwriting: asks, ignores a double tap and a held button, then does it. */
+        value = 11;
+        snes_savestate_menu_poll_nav(kPadX, 1000);
+        CHECK(snes_savestate_menu_confirming() == SNES_SAVESTATE_CONFIRM_SAVE);
+        CHECK(footer_says(q ? "OVERWRITE QUICK SLOT? PRESS SAVE AGAIN"
+                            : "OVERWRITE SLOT 03? PRESS SAVE AGAIN"));
+        for (uint32_t t = 1016; t < 2000; t += 16) snes_savestate_menu_poll_nav(kPadX, t);
+        snes_savestate_menu_poll_nav(0, 2000);
+        CHECK(stored_in(path) == 10);
+        press(kPadB, 2010);
+        CHECK(!snes_savestate_menu_confirming() && snes_savestate_menu_is_open());
+        press(kPadX, 3000);
+        press(kPadX, 3200);
+        CHECK(stored_in(path) == 10 && snes_savestate_menu_confirming());
+        press(kPadX, 3400);
+        CHECK(stored_in(path) == 11 && !snes_savestate_menu_confirming());
+
+        /* The other action asks its own question and does nothing. */
+        value = 12;
+        press(kPadA, 4000);
+        CHECK(snes_savestate_menu_confirming() == SNES_SAVESTATE_CONFIRM_LOAD);
+        press(kPadX, 5000);
+        CHECK(snes_savestate_menu_confirming() == SNES_SAVESTATE_CONFIRM_SAVE);
+        CHECK(value == 12 && stored_in(path) == 11);
+
+        /* A direction, a slot key and Escape take it back; B closes only then. */
+        press(kPadDown, 6000);
+        CHECK(!snes_savestate_menu_confirming());
+        CHECK(snes_savestate_menu_selected() != slots[q]);
+        snes_savestate_menu_handle_key(jump, 0);
+        press(kPadA, 6100);
+        snes_savestate_menu_handle_key(jump, 0);
+        CHECK(!snes_savestate_menu_confirming());
+        press(kPadA, 6200);
+        snes_savestate_menu_handle_key(SDLK_ESCAPE, 0);
+        snes_savestate_menu_poll_nav(kPadB, 6300);   /* Escape bound to B */
+        snes_savestate_menu_poll_nav(0, 6301);
+        CHECK(!snes_savestate_menu_confirming() && snes_savestate_menu_is_open());
+        press(kPadA, 6400);
+        press(kPadA, 7000);
+        CHECK(value == 11 && !snes_savestate_menu_is_open());
+
+        /* The footer's keys, with key repeat, and a clock that wraps. */
+        open_menu();
+        snes_savestate_menu_handle_key(jump, 0);
+        value = 13;
+        snes_savestate_menu_handle_nav_key(SDLK_s, 0);
+        snes_savestate_menu_handle_nav_key(SDLK_s, 0);
+        CHECK(stored_in(path) == 11);
+        snes_savestate_menu_poll_nav(0, 0xFFFFFFF0u);
+        snes_savestate_menu_handle_nav_key(SDLK_s, 0);
+        CHECK(stored_in(path) == 11);
+        snes_savestate_menu_poll_nav(0, 400);
+        snes_savestate_menu_handle_nav_key(SDLK_s, 1);
+        CHECK(stored_in(path) == 11);
+        snes_savestate_menu_handle_nav_key(SDLK_s, 0);
+        CHECK(stored_in(path) == 13);
+
+        /* A question does not outlive the panel. */
+        press(kPadA, 1000);
+        CHECK(snes_savestate_menu_confirming());
+        snes_savestate_menu_close();
+        CHECK(!snes_savestate_menu_confirming());
+        remove(path); remove(thumb);
+    }
+    /* Netplay's shared menu keeps its single press. */
+    RtlSaveSlotPath(2, path, sizeof(path));
+    CHECK(RtlSaveSnapshot(path));
+    online = 1;
+    open_menu();
+    snes_savestate_menu_handle_key(SDLK_3, 0);
+    press(kPadA, 100);
+    CHECK(!snes_savestate_menu_confirming() && footer_says("LOADING SLOT 03 ON EVERY PEER"));
+    snes_savestate_menu_handle_key(SDLK_1, 0);
+    snes_savestate_menu_close();
+    online = 0;
+    remove(path);
+    snes_savestate_menu_set_confirm(0);
+    value = 7;
+}
+
+/* savestate_menu_test --picture out.ppm: the panel while it asks. */
+static int write_picture(const char *out, int save) {
+    char path[96];
+    const uint32_t *px; int w, h;
+    RtlSaveSlotPath(2, path, sizeof(path));
+    RtlSaveSnapshot(path);
+    snes_savestate_menu_set_confirm(1);
+    open_menu();
+    snes_savestate_menu_handle_key(SDLK_3, 0);
+    press(save ? kPadX : kPadA, 100);
+    CHECK(snes_savestate_menu_overlay_image(&px, &w, &h));
+    FILE *f = fopen(out, "wb");
+    CHECK(f);
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int i = 0; i < w * h; ++i) {
+        fputc((px[i] >> 16) & 255, f); fputc((px[i] >> 8) & 255, f); fputc(px[i] & 255, f);
+    }
+    fclose(f);
+    remove(path);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--picture")) return write_picture(argv[2], 1);
+    test_confirm();
     test_status_names_the_row();
     test_every_slot();
     test_refused_load();

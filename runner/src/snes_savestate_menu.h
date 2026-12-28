@@ -76,6 +76,23 @@ void snes_savestate_menu_handle_key(int key, int repeat);
  * Never call it for a key that is one of player 1's buttons. */
 void snes_savestate_menu_handle_nav_key(int key, int repeat);
 
+/* Ask before the panel loads a state or saves over one. Off by default. With
+ * it on, Load or Save on a used slot only asks, in the slot's own row; the
+ * same action pressed again does it, but not within 300 ms (a double tap).
+ * B, Escape or a direction takes the question back and leaves the panel open;
+ * the other action asks its own question instead. An empty slot, the
+ * shortcuts outside the panel and netplay's shared menu never ask. */
+void snes_savestate_menu_set_confirm(int on);
+
+/* What the panel is asking right now, so a host's own buttons (touch) can say
+ * "Sure?" while it does. */
+enum SnesSavestateConfirm {
+    SNES_SAVESTATE_CONFIRM_NONE = 0,
+    SNES_SAVESTATE_CONFIRM_LOAD = 1,
+    SNES_SAVESTATE_CONFIRM_SAVE = 2,
+};
+int  snes_savestate_menu_confirming(void);
+
 void snes_savestate_menu_close(void);
 
 /* Hand over the frame the player is looking at, in the PPU's native XRGB

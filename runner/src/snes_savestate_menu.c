@@ -63,6 +63,9 @@
 #define SSM_REPEAT_DELAY 350u
 #define SSM_REPEAT_RATE  90u
 
+/* A second press this soon after the question is a double tap, not an answer. */
+#define SSM_CONFIRM_DELAY 300u
+
 /* Runner input word bits. Documented in the host scaffold's read_keyboard()
  * and in keybinds.h; restated here so this file is readable on its own. */
 #define SSM_BTN_B      (1u << 0)
@@ -97,6 +100,19 @@ static void sample_thumb(const uint32_t *fb, int w, int h);
 
 /* Footer feedback remains visible while the browser is open. */
 static char s_status[48];
+
+/* The question before a load or an overwrite (set_confirm). s_ask is 0, or
+ * the SnesSavestateConfirm of the action that has to be pressed again. Its
+ * clock starts at the first poll_nav after the question: a key press carries
+ * no time of its own. */
+static int s_confirm_on;
+static int s_ask;
+static int s_ask_timed;
+static uint32_t s_ask_since;
+static uint32_t s_now;
+/* A key just answered "no". If it is also bound to B, the same press arrives
+ * in the next input word and must not close the menu as well. */
+static int s_key_cancelled;
 
 /* Held-direction state for auto-repeat. */
 static uint32_t s_prev_inputs;
@@ -368,6 +384,21 @@ static void rasterize_panel(void)
         }
 
         format_slot_status(i, buf, sizeof(buf));
+        if (sel && s_ask) {
+            /* In the row itself and at double size: the status line is easy
+             * to miss on a phone. */
+            fill_rect(s_panel, SSM_ROWS_X + 208, y + 3, SSM_ROWS_W - 211,
+                      SSM_ROW_H - 6, 0xFF6B1F24u);
+            draw_text(s_panel, SSM_ROWS_X + 212, y + 12, buf, sub, 1);
+            draw_text(s_panel, SSM_ROWS_X + 212, y + 34,
+                      s_ask == SNES_SAVESTATE_CONFIRM_SAVE ? "OVERWRITE?" : "LOAD?",
+                      0xFFFFD24Du, 2);
+            draw_text(s_panel, SSM_ROWS_X + 212, y + 60,
+                      s_ask == SNES_SAVESTATE_CONFIRM_SAVE ? "PRESS SAVE AGAIN"
+                                                           : "PRESS LOAD AGAIN",
+                      0xFFFFFFFFu, 2);
+            continue;
+        }
         draw_text(s_panel, SSM_ROWS_X + 222, y + 42, buf, sub, 1);
         if (sel)
             draw_text(s_panel, SSM_ROWS_X + SSM_ROWS_W - 72, y + 84,
@@ -380,7 +411,7 @@ static void rasterize_panel(void)
     draw_snes_button(s_panel, 116, 398, 'X', 0xFF5FA8FFu);
     draw_text(s_panel, 140, 402, "SAVE", 0xFFE2E5EBu, 1);
     draw_snes_button(s_panel, 212, 398, 'B', 0xFFFF6B6Bu);
-    draw_text(s_panel, 236, 402, "BACK", 0xFFE2E5EBu, 1);
+    draw_text(s_panel, 236, 402, s_ask ? "CANCEL" : "BACK", 0xFFE2E5EBu, 1);
     draw_text(s_panel, 316, 402, "UP DOWN SLOT", 0xFF7F8796u, 1);
     if (s_mirror)
         draw_text(s_panel, 20, 422, "NETPLAY: THE HOST CONTROLS THIS MENU", 0xFFB8BDC8u, 1);
@@ -412,8 +443,19 @@ static void set_local_status(const char *fmt, const char *quick)
     s_dirty = 1;
 }
 
+/* Take the question back. Returns whether there was one. */
+static int cancel_ask(void)
+{
+    if (!s_ask) return 0;
+    s_ask = 0;
+    s_status[0] = '\0';
+    s_dirty = 1;
+    return 1;
+}
+
 static void menu_move(int delta)
 {
+    cancel_ask();
     int row = (row_of(s_selected) + delta) % s_row_count;
     s_selected = s_rows[row < 0 ? row + s_row_count : row];
     s_status[0] = '\0';
@@ -453,6 +495,28 @@ int snes_savestate_menu_write_slot(int slot)
     return 1;
 }
 
+/* 1 when the action may go ahead, 0 while it only asks. A used slot asks on
+ * the first press; the other action asks its own question instead. */
+static int confirmed(int save)
+{
+    const int want = save ? SNES_SAVESTATE_CONFIRM_SAVE : SNES_SAVESTATE_CONFIRM_LOAD;
+    if (s_ask == want) {
+        if (!s_ask_timed || (uint32_t)(s_now - s_ask_since) < SSM_CONFIRM_DELAY)
+            return 0;
+        cancel_ask();
+        return 1;
+    }
+    cancel_ask();
+    if (!s_confirm_on || !slot_exists(s_selected)) return 1;
+    s_ask = want;
+    s_ask_timed = 0;
+    if (save) set_local_status("OVERWRITE SLOT %02d? PRESS SAVE AGAIN",
+                               "OVERWRITE QUICK SLOT? PRESS SAVE AGAIN");
+    else set_local_status("LOAD SLOT %02d? PRESS LOAD AGAIN",
+                          "LOAD QUICK SLOT? PRESS LOAD AGAIN");
+    return 0;
+}
+
 static void menu_submit(int save)
 {
     char path[RTL_SAVE_PATH_MAX];
@@ -470,6 +534,7 @@ static void menu_submit(int save)
             set_status("BUSY - TRY AGAIN: SLOT %02d", s_selected + 1);
         return;
     }
+    if (!confirmed(save)) return;
     RtlEnsureSaveDir();
     if (!slot_path(s_selected, path, sizeof(path))) {
         if (save) set_local_status("SAVE FAILED: SLOT %02d", "QUICK SAVE FAILED");
@@ -539,8 +604,21 @@ int snes_savestate_menu_selected(void)
     return s_selected;
 }
 
+void snes_savestate_menu_set_confirm(int on)
+{
+    s_confirm_on = on != 0;
+    if (!on) cancel_ask();
+}
+
+int snes_savestate_menu_confirming(void)
+{
+    return s_ask;
+}
+
 static void close_local(void)
 {
+    cancel_ask();
+    s_key_cancelled = 0;
     s_open = 0;
     s_mirror = 0;
     s_repeat_dir = 0;
@@ -564,6 +642,7 @@ void snes_savestate_menu_close(void)
 
 void snes_savestate_menu_netplay_show(void)
 {
+    cancel_ask();
     list_rows();
     if (!s_open) {
         s_open = 1;
@@ -664,6 +743,15 @@ void snes_savestate_menu_poll_nav(uint32_t inputs, uint32_t ticks_ms)
     }
     pressed = inputs & ~prev;
     s_prev_inputs = inputs;
+    s_now = ticks_ms;
+    if (s_ask && !s_ask_timed) {
+        s_ask_timed = 1;
+        s_ask_since = ticks_ms;
+    }
+    if (s_key_cancelled) {
+        s_key_cancelled = 0;
+        pressed &= ~SSM_BTN_B;
+    }
 
     /* Select+R closes as well as opens, so the gesture is its own toggle and
      * a player who opened it by accident undoes it the same way. */
@@ -672,6 +760,10 @@ void snes_savestate_menu_poll_nav(uint32_t inputs, uint32_t ticks_ms)
         snes_savestate_menu_close();
         return;
     }
+    /* Anything but Load and Save takes a question back; B does only that. */
+    if ((pressed & ~(SSM_BTN_A | SSM_BTN_X)) && cancel_ask() &&
+        (pressed & SSM_BTN_B))
+        return;
     if (pressed & SSM_BTN_B) {
         snes_savestate_menu_close();
         return;
@@ -723,7 +815,8 @@ void snes_savestate_menu_handle_key(int key, int repeat)
     /* SDLK_* is unsigned under SDL3 and signed under SDL2. Cast at every
      * comparison so neither backend warns and neither one compares wrong. */
     if (key == (int)SDLK_ESCAPE || key == (int)SDLK_BACKSPACE) {
-        snes_savestate_menu_close();
+        if (cancel_ask()) s_key_cancelled = 1;
+        else snes_savestate_menu_close();
         return;
     }
     if (key >= (int)SDLK_1 && key <= (int)SDLK_9)
@@ -738,6 +831,7 @@ void snes_savestate_menu_handle_key(int key, int repeat)
         slot = SNES_SAVESTATE_QUICK_SLOT;
     if (slot < 0 || row_of(slot) < 0)
         return;
+    cancel_ask();
     s_selected = slot;
     s_status[0] = '\0';
     s_dirty = 1;
