@@ -38,6 +38,10 @@ typedef struct WsGuardConfig {
                             the screen edges (a bridge that extends before the
                             player has seen it); off by default. Needs a map
                             512 pixels wide or more. */
+  int first_line, end_line; /* the screen lines (0-223) this layer shows the
+                               world on, end excluded; end 0 = 224. Leave out a
+                               status bar's lines: what the game keeps in the
+                               map behind it is not the room's. */
 } WsGuardConfig;
 
 typedef struct WsGuardStats {
