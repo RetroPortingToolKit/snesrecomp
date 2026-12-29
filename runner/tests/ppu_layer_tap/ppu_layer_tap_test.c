@@ -196,23 +196,26 @@ int main(void) {
 
     /* 1. Argument validation & raster_image deferral gating */
     failures += check(!PpuBindTapSurface(NULL, kPpuOverlaySource_Bg1,
-                                         s_tap_bufs[0], kFrameW * 4),
+                                         s_tap_bufs[0], kFrameW * 4, kFrameH),
                       "reject NULL ppu");
     failures += check(!PpuBindTapSurface(ppu, kPpuOverlaySource_Count,
-                                         s_tap_bufs[0], kFrameW * 4),
+                                         s_tap_bufs[0], kFrameW * 4, kFrameH),
                       "reject invalid source");
     failures += check(!PpuBindTapSurface(ppu, kPpuOverlaySource_Bg1,
-                                         s_tap_bufs[0], 255 * 4),
+                                         s_tap_bufs[0], 255 * 4, kFrameH),
                       "reject too-narrow pitch");
     failures += check(!PpuBindTapSurface(ppu, kPpuOverlaySource_Bg1,
-                                         s_tap_bufs[0], kFrameW * 4 + 2),
+                                         s_tap_bufs[0], kFrameW * 4 + 2, kFrameH),
                       "reject unaligned pitch");
+    failures += check(!PpuBindTapSurface(ppu, kPpuOverlaySource_Bg1,
+                                         s_tap_bufs[0], kFrameW * 4, 0),
+                      "reject zero height for non-NULL buffer");
 
     ppu_reset(ppu);
     failures += check(SnesRasterImageCanDefer(ppu),
                       "raster_image can defer when overlay and tap are off");
     failures += check(PpuBindTapSurface(ppu, kPpuOverlaySource_Bg1,
-                                        s_tap_bufs[0], kFrameW * 4),
+                                        s_tap_bufs[0], kFrameW * 4, kFrameH),
                       "bind tap BG1");
     failures += check(!SnesRasterImageCanDefer(ppu),
                       "raster_image bypasses deferral when tap is bound");
@@ -262,7 +265,8 @@ int main(void) {
     for (int s = 0; s < kPpuOverlaySource_Count; s++) {
         failures += check(PpuBindTapSurface(ppu, (PpuOverlaySource)s,
                                             s_tap_bufs[s],
-                                            (uint32_t)(kFrameW * sizeof(uint32_t))),
+                                            (uint32_t)(kFrameW * sizeof(uint32_t)),
+                                            kFrameH),
                           "bind tap surface");
     }
 
@@ -330,6 +334,112 @@ int main(void) {
     failures += check(ppu->overlayRenderBuffer[kPpuOverlaySource_Bg3] ==
                           (uint8_t *)s_overlay_tap,
                       "PpuClearTapBindings preserved game overlayRenderBuffer");
+
+    /* 5. Widescreen BG3 HUD split (Zelda values: 64, 64, 160, always visible,
+     * 43 px margin): output with all taps bound must equal output without. */
+    {
+        enum { kZeldaExtra = 43, kZeldaW = 256 + 2 * kZeldaExtra };
+        static uint32_t z_base[kZeldaW * kFrameH];
+        static uint32_t z_tap[kZeldaW * kFrameH];
+        static uint32_t z_tap_bufs[kPpuOverlaySource_Count][kZeldaW * kFrameH];
+
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        PpuSetExtraSpace(ppu, kZeldaExtra);
+        PpuSetWidescreenHudSplit(ppu, 64, 64, 160);
+        PpuSetWidescreenHudAlwaysVisible(ppu, true);
+        memset(z_base, 0, sizeof(z_base));
+        PpuBeginDrawing(ppu, (uint8_t *)z_base, kZeldaW * sizeof(uint32_t), 0);
+        ppu_runLine(ppu, 0);
+        for (int line = 1; line <= kFrameH; line++) ppu_runLine(ppu, line);
+
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        PpuSetExtraSpace(ppu, kZeldaExtra);
+        PpuSetWidescreenHudSplit(ppu, 64, 64, 160);
+        PpuSetWidescreenHudAlwaysVisible(ppu, true);
+        memset(z_tap, 0, sizeof(z_tap));
+        memset(z_tap_bufs, 0xaa, sizeof(z_tap_bufs));
+        for (int s = 0; s < kPpuOverlaySource_Count; s++) {
+            failures += check(PpuBindTapSurface(ppu, (PpuOverlaySource)s,
+                                                z_tap_bufs[s],
+                                                (uint32_t)(kZeldaW * sizeof(uint32_t)),
+                                                kFrameH),
+                              "bind Zelda HUD-split tap surface");
+        }
+        PpuBeginDrawing(ppu, (uint8_t *)z_tap, kZeldaW * sizeof(uint32_t), 0);
+        ppu_runLine(ppu, 0);
+        for (int line = 1; line <= kFrameH; line++) ppu_runLine(ppu, line);
+
+        failures += check(memcmp(z_base, z_tap, sizeof(z_base)) == 0,
+                          "Zelda widescreen BG3 HUD split byte-identical with taps bound");
+        failures += check((PpuTapLineCapturedMask(ppu, 0) & (1u << kPpuOverlaySource_Bg3)) != 0,
+                          "PpuTapLineCapturedMask reports BG3 captured on Mode 1 row");
+    }
+
+    /* 6. Legacy fallback line (Mode 4) clears stale tap rows & reports 0 mask */
+    {
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        ppu_write(ppu, 0x05, 0x04); /* BGMODE = Mode 4 (legacy renderer) */
+        memset(s_tap_bufs, 0x77, sizeof(s_tap_bufs));
+        for (int s = 0; s < kPpuOverlaySource_Count; s++) {
+            PpuBindTapSurface(ppu, (PpuOverlaySource)s, s_tap_bufs[s],
+                              (uint32_t)(kFrameW * sizeof(uint32_t)), kFrameH);
+        }
+        run_lines(ppu, s_frame_tap);
+        failures += check(s_tap_bufs[kPpuOverlaySource_Bg1][0] == 0 &&
+                              s_tap_bufs[kPpuOverlaySource_Bg1][kFrameW * 4 + 10] == 0,
+                          "legacy fallback line cleared stale tap rows to 0");
+        failures += check(PpuTapLineCapturedMask(ppu, 0) == 0,
+                          "legacy fallback line reports 0 captured mask");
+    }
+
+    /* 7. OBJ tap still captures sprites removed by a RemoveFromGame overlay */
+    {
+        static uint32_t obj_ov[kFrameW * kFrameH];
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        memset(obj_ov, 0, sizeof(obj_ov));
+        memset(s_tap_bufs, 0, sizeof(s_tap_bufs));
+        failures += check(PpuBindOverlaySurface(ppu, kPpuOverlaySource_Obj,
+                                                (uint8_t *)obj_ov,
+                                                kFrameW * sizeof(uint32_t)),
+                          "bind OBJ overlay surface");
+        failures += check(PpuSetOverlayCapture(ppu, kPpuOverlaySource_Obj,
+                                               0, 0, 256, kFrameH,
+                                               kPpuOverlayFlag_RemoveFromGame),
+                          "set OBJ RemoveFromGame overlay");
+        failures += check(PpuBindTapSurface(ppu, kPpuOverlaySource_Obj,
+                                            s_tap_bufs[kPpuOverlaySource_Obj],
+                                            (uint32_t)(kFrameW * sizeof(uint32_t)),
+                                            kFrameH),
+                          "bind OBJ tap surface");
+        run_lines(ppu, s_frame_tap);
+        failures += check(count_color(s_tap_bufs[kPpuOverlaySource_Obj],
+                                      kFrameW * kFrameH, c_obj) == 64u,
+                          "OBJ tap captured sprites even when RemoveFromGame overlay lifted them");
+    }
+
+    /* 8. PpuDrawDetachedLine does not clobber live tap rows */
+    {
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        memset(s_tap_bufs, 0x55, sizeof(s_tap_bufs));
+        PpuBindTapSurface(ppu, kPpuOverlaySource_Bg1,
+                          s_tap_bufs[kPpuOverlaySource_Bg1],
+                          (uint32_t)(kFrameW * sizeof(uint32_t)), kFrameH);
+        PpuBeginDrawing(ppu, (uint8_t *)s_frame_tap, kFrameW * sizeof(uint32_t), 0);
+        PpuDrawDetachedLine(ppu, 0);
+        PpuDrawDetachedLine(ppu, 1);
+        failures += check(s_tap_bufs[kPpuOverlaySource_Bg1][0] == 0x55555555u,
+                          "PpuDrawDetachedLine left bound tap row untouched");
+    }
 
     ppu_free(ppu);
     if (failures) {

@@ -75,6 +75,7 @@ static inline bool SnesRasterImageMaterializePrefix(SnesRasterImage *image,
   memset(p->overlayRenderBuffer, 0, sizeof(p->overlayRenderBuffer));
   memset(p->tapRenderBuffer, 0, sizeof(p->tapRenderBuffer));
   memset(p->tapRenderPitch, 0, sizeof(p->tapRenderPitch));
+  memset(p->tapRenderHeight, 0, sizeof(p->tapRenderHeight));
   void (*draw_line)(Ppu *, int, bool) = image->inspection ?
       ppu_drawInspectionLine : ppu_drawCapturedLine;
   draw_line(p, 0, false);

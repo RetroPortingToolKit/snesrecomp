@@ -4,7 +4,11 @@ on:
     paths:
       - 'runner/src/snes/ppu.h'
       - 'runner/src/snes/ppu.c'
+      - 'runner/src/snes/ppu_legacy.c'
+      - 'runner/src/snes/hd_jobs.c'
+      - 'runner/src/snes/execution_mode.c'
       - 'runner/src/snes/raster_image.h'
+      - 'runner/src/debug_server.c'
       - 'runner/tests/ppu_layer_tap/**'
       - '.github/workflows/ppu-layer-tap.yml'
   push:
@@ -12,7 +16,11 @@ on:
     paths:
       - 'runner/src/snes/ppu.h'
       - 'runner/src/snes/ppu.c'
+      - 'runner/src/snes/ppu_legacy.c'
+      - 'runner/src/snes/hd_jobs.c'
+      - 'runner/src/snes/execution_mode.c'
       - 'runner/src/snes/raster_image.h'
+      - 'runner/src/debug_server.c'
       - 'runner/tests/ppu_layer_tap/**'
       - '.github/workflows/ppu-layer-tap.yml'
   workflow_dispatch:
