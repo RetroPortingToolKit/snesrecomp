@@ -4,6 +4,17 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     enable_testing()
 endif()
 
+if(MSVC)
+    foreach(_cfg_var
+        CMAKE_C_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELEASE
+        CMAKE_C_FLAGS_RELWITHDEBINFO CMAKE_CXX_FLAGS_RELWITHDEBINFO
+        CMAKE_C_FLAGS_MINSIZEREL CMAKE_CXX_FLAGS_MINSIZEREL)
+        string(REGEX REPLACE "/DNDEBUG" "" ${_cfg_var} "${${_cfg_var}}")
+    endforeach()
+    string(REGEX REPLACE "/RTC[1su]*" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+    string(REGEX REPLACE "/Od" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
+endif()
+
 set(SNESRECOMP_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../..")
 set(RECOMP_REMIX_API_DIR "${SNESRECOMP_ROOT}/external/shared-cores/recomp-remix-api"
     CACHE PATH "Path to recomp-remix-api submodule")
@@ -71,10 +82,6 @@ set(_mod_runtime_sources
 
 # Real desktop host_main.c off-path parity test (Windows MSVC/MinGW, Linux, and macOS).
 # Uses real SDL2 when installed; otherwise falls back to test-only sdl2_stub/SDL.h.
-if(MSVC)
-    string(REGEX REPLACE "/RTC[1su]*" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
-    string(REGEX REPLACE "/Od" "" CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG}")
-endif()
 option(RRMX_FORCE_SDL2_STUB "Force test-only sdl2_stub/SDL.h for host parity tests" OFF)
 set(_rrmx_use_real_sdl2 OFF)
 set(_rrmx_sdl2_inc "")

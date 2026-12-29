@@ -191,6 +191,22 @@ unsigned snes_audio_report_note(int enabled, const SnesDesktopHostFrameStats *fr
   return 0u;
 }
 void snes_runahead_set_frames(int n) { (void)n; }
+void RtlAudioWaitForConsumer(void) {}
+uint64_t RtlStateGeneration(void) { return 0u; }
+SnesDisplayViewport SnesDisplayLayout_Place(int drawable_width, int drawable_height,
+                                            int logical_width, int logical_height,
+                                            bool integer_scale) {
+  (void)logical_width; (void)logical_height; (void)integer_scale;
+  SnesDisplayViewport vp = {0, 0, drawable_width, drawable_height};
+  return vp;
+}
+void audio_trace_get_stats(AudioTraceStats *out) {
+  if (out) memset(out, 0, sizeof(*out));
+}
+void snes_audio_report_emit(const AudioTraceStats *audio,
+                            const SnesAudioReportContext *context) {
+  (void)audio; (void)context;
+}
 
 uint16_t WsShadowTile(int l, int sx, uint32_t wy, uint16_t hs, uint16_t ma, uint16_t rt) {
   (void)l; (void)sx; (void)wy; (void)hs; (void)ma; return rt;
@@ -255,6 +271,69 @@ void SDL_SetWindowSize(SDL_Window *window, int w, int h) {
 }
 int SDL_ShowCursor(int toggle) { (void)toggle; return 0; }
 int SDL_UnlockMutex(SDL_mutex *mutex) { (void)mutex; return 0; }
+Uint32 SDL_WasInit(Uint32 flags) { (void)flags; return 0u; }
+SDL_bool SDL_SetHint(const char *name, const char *value) {
+  (void)name; (void)value; return SDL_TRUE;
+}
+const char *SDL_GetCurrentVideoDriver(void) { return ""; }
+const char *SDL_GetCurrentAudioDriver(void) { return ""; }
+SDL_Renderer *SDL_CreateRenderer(SDL_Window *window, int index, Uint32 flags) {
+  (void)window; (void)index; (void)flags; return NULL;
+}
+void SDL_DestroyRenderer(SDL_Renderer *renderer) { (void)renderer; }
+int SDL_GetRendererInfo(SDL_Renderer *renderer, SDL_RendererInfo *info) {
+  (void)renderer;
+  if (info) memset(info, 0, sizeof(*info));
+  return 0;
+}
+int SDL_GetRendererOutputSize(SDL_Renderer *renderer, int *w, int *h) {
+  (void)renderer;
+  if (w) *w = 0;
+  if (h) *h = 0;
+  return 0;
+}
+int SDL_RenderSetVSync(SDL_Renderer *renderer, int vsync) {
+  (void)renderer; (void)vsync; return 0;
+}
+int SDL_RenderClear(SDL_Renderer *renderer) { (void)renderer; return 0; }
+int SDL_RenderCopy(SDL_Renderer *renderer, SDL_Texture *texture,
+                   const SDL_Rect *srcrect, const SDL_Rect *dstrect) {
+  (void)renderer; (void)texture; (void)srcrect; (void)dstrect; return 0;
+}
+void SDL_RenderPresent(SDL_Renderer *renderer) { (void)renderer; }
+int SDL_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect *rect,
+                         Uint32 format, void *pixels, int pitch) {
+  (void)renderer; (void)rect; (void)format; (void)pixels; (void)pitch; return 0;
+}
+SDL_Texture *SDL_CreateTexture(SDL_Renderer *renderer, Uint32 format,
+                               int access, int w, int h) {
+  (void)renderer; (void)format; (void)access; (void)w; (void)h; return NULL;
+}
+void SDL_DestroyTexture(SDL_Texture *texture) { (void)texture; }
+int SDL_QueryTexture(SDL_Texture *texture, Uint32 *format, int *access,
+                     int *w, int *h) {
+  (void)texture;
+  if (format) *format = 0u;
+  if (access) *access = 0;
+  if (w) *w = 0;
+  if (h) *h = 0;
+  return 0;
+}
+int SDL_LockTexture(SDL_Texture *texture, const SDL_Rect *rect,
+                    void **pixels, int *pitch) {
+  (void)texture; (void)rect;
+  if (pixels) *pixels = NULL;
+  if (pitch) *pitch = 0;
+  return -1;
+}
+void SDL_UnlockTexture(SDL_Texture *texture) { (void)texture; }
+int SDL_UpdateTexture(SDL_Texture *texture, const SDL_Rect *rect,
+                      const void *pixels, int pitch) {
+  (void)texture; (void)rect; (void)pixels; (void)pitch; return 0;
+}
+int SDL_SetTextureBlendMode(SDL_Texture *texture, int blendMode) {
+  (void)texture; (void)blendMode; return 0;
+}
 #endif
 
 #define CHECK(cond)                                                            \

@@ -32,6 +32,14 @@ extern "C" {
 #include <fstream>
 #include <string>
 
+#ifdef _WIN32
+#include <process.h>
+#define RRMX_MOD_GETPID _getpid
+#else
+#include <unistd.h>
+#define RRMX_MOD_GETPID getpid
+#endif
+
 namespace fs = std::filesystem;
 
 extern "C" {
@@ -121,7 +129,9 @@ static void write_state(const fs::path &root, const char *pkg_id, bool enabled) 
 }
 
 int main(void) {
-  fs::path root = fs::current_path() / "rrmx_mod_runtime_fixture";
+  fs::path root = fs::current_path() /
+                  ("rrmx_mod_runtime_fixture_" +
+                   std::to_string((unsigned long)RRMX_MOD_GETPID()));
   fs::remove_all(root);
   fs::create_directories(root);
 
