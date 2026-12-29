@@ -284,6 +284,10 @@ int snes_mod_runtime_exempted_packages_c(char* out, uint32_t cap);
  * must treat these as simulation-affecting -- not because they necessarily
  * are, but because no authority has said they are not. Returns the bytes that
  * WOULD be written, so truncation is distinguishable from emptiness. */
+/* First non-blocking Mods-tab warning attached to `package_id` by the latest
+ * validation pass, or 0 (writing "") when none exists. */
+int snes_mod_runtime_warning_c(const char* package_id, char* out, uint32_t cap);
+
 int snes_mod_runtime_unapproved_cosmetics_c(char* out, uint32_t cap);
 
 int snes_mod_runtime_effective_set_c(char* out, uint32_t cap);

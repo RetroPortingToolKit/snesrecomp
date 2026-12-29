@@ -13,6 +13,7 @@ on:
       - 'runner/src/desktop/snes_remix.h'
       - 'runner/src/desktop/snes_remix.c'
       - 'runner/tests/remix_integration/**'
+      - 'docs/MOD_PACKAGES.md'
       - 'docs/REMIX_ABI.md'
       - '.github/workflows/remix-integration.yml'
   push:
@@ -29,6 +30,7 @@ on:
       - 'runner/src/desktop/snes_remix.h'
       - 'runner/src/desktop/snes_remix.c'
       - 'runner/tests/remix_integration/**'
+      - 'docs/MOD_PACKAGES.md'
       - 'docs/REMIX_ABI.md'
       - '.github/workflows/remix-integration.yml'
   workflow_dispatch:
@@ -45,6 +47,24 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: true
+      - name: Install SDL2 headers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libsdl2-dev
+      - name: Ensure SDL2 headers (macOS)
+        if: runner.os == 'macOS'
+        run: brew list sdl2 >/dev/null 2>&1 || brew install sdl2
+      - name: Verify invalid RECOMP_REMIX_CORE_DIR fails configure
+        shell: bash
+        run: |
+          set -o pipefail
+          if cmake -S runner/tests/remix_integration -B build-bad-core -DRECOMP_REMIX_CORE_DIR=/nonexistent/remix-core-path 2>&1 | tee bad-core.log; then
+            echo "ERROR: bogus RECOMP_REMIX_CORE_DIR unexpectedly configured cleanly"
+            exit 1
+          fi
+          tr '\n' ' ' < bad-core.log | grep -q "does not contain .*CMakeLists.txt"
+          rm -rf build-bad-core bad-core.log
       - name: Configure (public stub + sample core, no private core)
         run: cmake -S runner/tests/remix_integration -B build-remix-integration -DCMAKE_BUILD_TYPE=Release
       - name: Build

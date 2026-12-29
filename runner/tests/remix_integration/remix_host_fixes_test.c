@@ -59,6 +59,9 @@ static RrmxLayer2D s_last_layers[RECOMP_REMIX_MAX_LAYERS];
 static uint32_t s_last_layer0_row0[512];
 static size_t s_last_layer_count = 0;
 static bool s_destroy_saw_tap_bound = false;
+static uint32_t s_spy_out_px[4];
+static int s_spy_out_w = 0;
+static int s_spy_out_h = 0;
 
 uint32_t rrmx_api_version(void) { return RECOMP_REMIX_API_VERSION; }
 void rrmx_api_get_build_info(RrmxBuildInfo *out) {
@@ -121,8 +124,13 @@ bool rrmx_api_on_frame_argb(RrmxContext *ctx, uint32_t *pixels, size_t stride, i
 }
 bool rrmx_api_get_output_frame_argb(const RrmxContext *ctx, const uint32_t **out_px,
                                     int *out_w, int *out_h, int *out_sc) {
-  (void)ctx; (void)out_px; (void)out_w; (void)out_h; (void)out_sc;
-  return false;
+  (void)ctx;
+  if (s_spy_out_w <= 0 || s_spy_out_h <= 0) return false;
+  if (out_px) *out_px = s_spy_out_px;
+  if (out_w) *out_w = s_spy_out_w;
+  if (out_h) *out_h = s_spy_out_h;
+  if (out_sc) *out_sc = 2;
+  return true;
 }
 bool rrmx_api_has_active_overrides(const RrmxContext *ctx) { (void)ctx; return false; }
 const char *rrmx_api_active_backend_name(const RrmxContext *ctx) { (void)ctx; return "spy"; }
@@ -250,6 +258,119 @@ int main(void) {
   uint32_t px_row31 = s_last_sprite_pixels[0][31 * 16 + 0];
   CHECK(((px_row15 >> 16) & 0xFFu) > 200u && ((px_row15 >> 8) & 0xFFu) == 0u); /* red at row 15 */
   CHECK(((px_row31 >> 8) & 0xFFu) > 200u && ((px_row31 >> 16) & 0xFFu) == 0u); /* green at row 31 */
+
+  /* Defect #9a: Widescreen HUD OAM adjustment matches PpuAdjustWidescreenHudOamX
+   * across left, middle, right zones and wrapped raw_y >= 224 for both full_budget
+   * and live-margin modes. */
+  for (int full_budget = 0; full_budget <= 1; ++full_budget) {
+    ppu_reset(ppu);
+    memset(ppu->vram, 0, sizeof(ppu->vram));
+    memset(ppu->cgram, 0, sizeof(ppu->cgram));
+    for (int i = 0; i < 128; ++i) ppu->oam[i * 2] = 0xE000u;
+    memset(ppu->highOam, 0, sizeof(ppu->highOam));
+    ppu->obsel = 0x00; /* 8x8 */
+    ppu->cgram[129] = 0x001Fu;
+    for (int r = 0; r < 8; ++r) ppu->vram[1 * 16 + r] = 0x00FFu;
+
+    ppu->extraLeftRight = 43;
+    ppu->extraFrameLeft = 20;
+    ppu->extraFrameRight = 66;
+    ppu->extraLeftCur = 12;
+    ppu->extraRightCur = 30;
+    ppu->wsHudOamHeight = 58;
+    ppu->wsHudSplitHeight = (uint8_t)((full_budget ? 0x80u : 0x00u) | 58u);
+    ppu->wsHudLeftEnd = 80;
+    ppu->wsHudRightStart = 176;
+    ppu->wsHudOamFirstSlot = 0;
+    ppu->wsHudOamSlots = 4;
+
+    /* Slot 0: left zone (x=10, y=12) */
+    ppu->oam[0] = (uint16_t)((12u << 8) | 10u);
+    ppu->oam[1] = 0x0001u;
+    /* Slot 1: middle zone (x=120, y=12) */
+    ppu->oam[2] = (uint16_t)((12u << 8) | 120u);
+    ppu->oam[3] = 0x0001u;
+    /* Slot 2: right zone (x=200, y=12) */
+    ppu->oam[4] = (uint16_t)((12u << 8) | 200u);
+    ppu->oam[5] = 0x0001u;
+    /* Slot 3: wrapped bottom/top HUD row (raw_y=252 -> sy=-4, x=120) */
+    ppu->oam[6] = (uint16_t)((252u << 8) | 120u);
+    ppu->oam[7] = 0x0001u;
+
+    snes_remix_capture_ppu_state();
+    snes_remix_on_frame((uint8_t *)s_fb512, 342u * sizeof(uint32_t), 342, 224);
+    CHECK(s_last_sprite_count == 4u);
+    const int left_extra = full_budget ? 20 : 12;
+    const int right_extra = full_budget ? 66 : 30;
+    CHECK(s_last_sprites[0].is_hud && s_last_sprites[0].x == (10 + 20 - left_extra));
+    CHECK(s_last_sprites[1].is_hud && s_last_sprites[1].x == (120 + 20 + (43 - 20)));
+    CHECK(s_last_sprites[2].is_hud && s_last_sprites[2].x == (200 + 20 + right_extra));
+    CHECK(s_last_sprites[3].is_hud && s_last_sprites[3].y == -4 &&
+          s_last_sprites[3].x == (120 + 20 + (43 - 20)));
+  }
+
+  /* Defect #9b: Tall sprite (64px) at raw_y=210 wraps past 255 -> emits BOTH
+   * primary (y=210) and wrapped (y=-46) entries. */
+  ppu_reset(ppu);
+  memset(ppu->vram, 0, sizeof(ppu->vram));
+  memset(ppu->cgram, 0, sizeof(ppu->cgram));
+  for (int i = 0; i < 128; ++i) ppu->oam[i * 2] = 0xE000u;
+  memset(ppu->highOam, 0, sizeof(ppu->highOam));
+  ppu->obsel = (uint8_t)(2u << 5); /* size_sel 2: small=8x8, large=64x64 */
+  ppu->highOam[0] = 0x02u;         /* slot 0 large */
+  ppu->cgram[129] = 0x001Fu;
+  for (int r = 0; r < 8; ++r) ppu->vram[0 * 16 + r] = 0x00FFu;
+  ppu->oam[0] = (uint16_t)((210u << 8) | 16u);
+  ppu->oam[1] = 0x0000u;
+  snes_remix_capture_ppu_state();
+  snes_remix_on_frame((uint8_t *)s_fb512, 256u * sizeof(uint32_t), 256, 224);
+  CHECK(s_last_sprite_count == 2u);
+  CHECK(s_last_sprites[0].y == 210 && s_last_sprites[1].y == -46);
+
+  /* Defect #9c: OBJ interlace halves submitted height (16x16 -> 16x8) and
+   * samples even rows on evenFrame=true, odd rows on evenFrame=false. */
+  ppu_reset(ppu);
+  memset(ppu->vram, 0, sizeof(ppu->vram));
+  memset(ppu->cgram, 0, sizeof(ppu->cgram));
+  for (int i = 0; i < 128; ++i) ppu->oam[i * 2] = 0xE000u;
+  memset(ppu->highOam, 0, sizeof(ppu->highOam));
+  ppu->setini = 0x02u;             /* OBJ interlace ON */
+  ppu->obsel = (uint8_t)(3u << 5); /* size_sel 3: small=16x16 */
+  ppu->cgram[129] = 0x001Fu;       /* row 0: red */
+  ppu->cgram[130] = 0x03E0u;       /* row 1: green */
+  ppu->vram[0 * 16 + 0] = 0x00FFu; /* VRAM row 0 -> ci=1 (red) */
+  ppu->vram[0 * 16 + 1] = 0xFF00u; /* VRAM row 1 -> ci=2 (green) */
+  ppu->oam[0] = (uint16_t)((16u << 8) | 16u);
+  ppu->oam[1] = 0x0000u;
+  ppu->evenFrame = true;
+  snes_remix_capture_ppu_state();
+  snes_remix_on_frame((uint8_t *)s_fb512, 256u * sizeof(uint32_t), 256, 224);
+  CHECK(s_last_sprite_count == 1u);
+  CHECK(s_last_sprites[0].w == 16 && s_last_sprites[0].h == 8);
+  CHECK(((s_last_sprite_pixels[0][0] >> 16) & 0xFFu) > 200u &&
+        ((s_last_sprite_pixels[0][0] >> 8) & 0xFFu) == 0u);
+  ppu->evenFrame = false;
+  snes_remix_capture_ppu_state();
+  snes_remix_on_frame((uint8_t *)s_fb512, 256u * sizeof(uint32_t), 256, 224);
+  CHECK(s_last_sprite_count == 1u);
+  CHECK(s_last_sprites[0].w == 16 && s_last_sprites[0].h == 8);
+  CHECK(((s_last_sprite_pixels[0][0] >> 8) & 0xFFu) > 200u &&
+        ((s_last_sprite_pixels[0][0] >> 16) & 0xFFu) == 0u);
+
+  /* Defect #9d: 16384 output dimension clamp rejects 16385x448 and accepts 512x448. */
+  {
+    const uint32_t *out_px = NULL;
+    int out_w = 0, out_h = 0;
+    s_spy_out_w = RECOMP_REMIX_MAX_OUTPUT_DIM + 1;
+    s_spy_out_h = 448;
+    CHECK(!snes_remix_get_hd_frame(&out_px, &out_w, &out_h));
+    s_spy_out_w = 512;
+    s_spy_out_h = 448;
+    CHECK(snes_remix_get_hd_frame(&out_px, &out_w, &out_h));
+    CHECK(out_px == s_spy_out_px && out_w == 512 && out_h == 448);
+    s_spy_out_w = 0;
+    s_spy_out_h = 0;
+  }
 
   /* Defect #4: Shutdown calls rrmx_api_destroy() BEFORE freeing tap surfaces. */
   s_destroy_saw_tap_bound = false;

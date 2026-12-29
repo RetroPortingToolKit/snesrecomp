@@ -10,6 +10,11 @@ set(RECOMP_REMIX_API_DIR "${SNESRECOMP_ROOT}/external/shared-cores/recomp-remix-
 set(RECOMP_REMIX_CORE_DIR ""
     CACHE PATH "Optional path to private recomp-remix-core (for private official workflow tests)")
 
+if(RECOMP_REMIX_CORE_DIR AND NOT EXISTS "${RECOMP_REMIX_CORE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR
+        "RECOMP_REMIX_CORE_DIR='${RECOMP_REMIX_CORE_DIR}' does not contain CMakeLists.txt")
+endif()
+
 if(NOT TARGET recomp-remix-api::headers)
     set(_saved_testing ${BUILD_TESTING})
     set(BUILD_TESTING OFF)
@@ -46,6 +51,56 @@ function(_configure_remix_test target)
     endif()
 endfunction()
 
+# Optional host_main.c off-path parity test (POSIX section GC, mirrors test_host_exit_api.py).
+set(_has_host_parity OFF)
+if(UNIX)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(RRMX_SDL2 QUIET sdl2)
+    endif()
+    if(RRMX_SDL2_FOUND)
+        set(_has_host_parity ON)
+        message(STATUS "snes_remix_integration: host_main.c off-path parity tests ENABLED (SDL2 ${RRMX_SDL2_VERSION})")
+    else()
+        message(STATUS "snes_remix_integration: host_main.c off-path parity tests skipped (SDL2 not found)")
+    endif()
+endif()
+
+function(_add_host_parity_test name mode link_target)
+    add_executable(${name}_test
+        remix_host_parity_test.c
+        ${_ppu_sources})
+    target_compile_definitions(${name}_test PRIVATE
+        SNESRECOMP_SDL3=0
+        LNG_SDL3=0
+        SDL_MAIN_HANDLED
+        SNESRECOMP_ENABLE_MODS=0
+        SNESRECOMP_REVERSE_DEBUG=0
+        SNESRECOMP_TRACE=0
+        RRMX_TEST_MODE=${mode})
+    target_include_directories(${name}_test PRIVATE
+        ../../src
+        ../../src/snes
+        ../../src/desktop
+        ../../../third_party
+        ../../../third_party/gl_core
+        ../../../external/shared-cores/recomp-input-core/include
+        ../../../external/shared-cores/recomp-persistence-core/include
+        ../../../external/shared-cores/recomp-audio-core/include
+        ../../../external/shared-cores/recomp-diagnostics-core/include
+        ../../../external/shared-cores/recomp-presentation-core/include
+        ${RRMX_SDL2_INCLUDE_DIRS})
+    target_compile_features(${name}_test PRIVATE c_std_11)
+    target_compile_options(${name}_test PRIVATE -UNDEBUG -ffunction-sections -fdata-sections)
+    if(APPLE)
+        target_link_options(${name}_test PRIVATE -Wl,-dead_strip)
+    else()
+        target_link_options(${name}_test PRIVATE -Wl,--gc-sections)
+    endif()
+    target_link_libraries(${name}_test PRIVATE ${link_target} ${RRMX_SDL2_LINK_LIBRARIES} m)
+    add_test(NAME ${name} COMMAND ${name}_test)
+endfunction()
+
 # 1. Public stub build test (core absent: builds, passes, frame-hash parity vs main)
 add_executable(snes_remix_stub_test
     remix_integration_test.c
@@ -54,6 +109,9 @@ _configure_remix_test(snes_remix_stub_test)
 target_compile_definitions(snes_remix_stub_test PRIVATE RRMX_TEST_MODE=0)
 target_link_libraries(snes_remix_stub_test PRIVATE recomp-remix-api::stub)
 add_test(NAME snes_remix_stub COMMAND snes_remix_stub_test)
+if(_has_host_parity)
+    _add_host_parity_test(snes_remix_host_parity_stub 0 recomp-remix-api::stub)
+endif()
 
 # 2. Public sample core test (no private core required: parity + malformed pack fail-closed)
 add_executable(snes_remix_sample_core_test
@@ -63,6 +121,9 @@ _configure_remix_test(snes_remix_sample_core_test)
 target_compile_definitions(snes_remix_sample_core_test PRIVATE RRMX_TEST_MODE=1)
 target_link_libraries(snes_remix_sample_core_test PRIVATE recomp-remix-api::sample_core)
 add_test(NAME snes_remix_sample_core COMMAND snes_remix_sample_core_test)
+if(_has_host_parity)
+    _add_host_parity_test(snes_remix_host_parity_sample_core 1 recomp-remix-api::sample_core)
+endif()
 
 # 3. Host-side Part 3 regression tests (sprite Y, 512-wide doubling, pixel-only hash64,
 #    destroy-before-free shutdown, run-ahead pre-rewind capture, non-HUD kDefaultZ, 16x32 vflip)
@@ -111,15 +172,17 @@ endforeach()
 
 # 5. Private official workflow test: core compiled in, no package installed ->
 #    presented frames equal main; version string reports core presence.
-if(RECOMP_REMIX_CORE_DIR AND EXISTS "${RECOMP_REMIX_CORE_DIR}/CMakeLists.txt")
+if(RECOMP_REMIX_CORE_DIR)
     if(NOT TARGET recomp-remix-core::core)
         set(_saved_testing ${BUILD_TESTING})
         set(BUILD_TESTING OFF)
+        set(RECOMP_REMIX_BUILD_PURPOSE "player" CACHE STRING "Build purpose" FORCE)
         set(RECOMP_REMIX_ENABLE_DEV_TOOLS OFF CACHE BOOL "" FORCE)
         add_subdirectory("${RECOMP_REMIX_CORE_DIR}"
             "${CMAKE_CURRENT_BINARY_DIR}/recomp-remix-core" EXCLUDE_FROM_ALL)
         set(BUILD_TESTING ${_saved_testing})
     endif()
+    message(STATUS "snes_remix_integration: Visual Remix linked: recomp-remix-core (${RECOMP_REMIX_CORE_DIR})")
     add_executable(snes_remix_private_core_test
         remix_integration_test.c
         ${_ppu_sources})
@@ -127,4 +190,9 @@ if(RECOMP_REMIX_CORE_DIR AND EXISTS "${RECOMP_REMIX_CORE_DIR}/CMakeLists.txt")
     target_compile_definitions(snes_remix_private_core_test PRIVATE RRMX_TEST_MODE=2)
     target_link_libraries(snes_remix_private_core_test PRIVATE recomp-remix-core::core)
     add_test(NAME snes_remix_private_core COMMAND snes_remix_private_core_test)
+    if(_has_host_parity)
+        _add_host_parity_test(snes_remix_host_parity_private_core 2 recomp-remix-core::core)
+    endif()
+else()
+    message(STATUS "snes_remix_integration: Visual Remix linked: recomp-remix-api::stub / sample_core")
 endif()

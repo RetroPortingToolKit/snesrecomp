@@ -167,6 +167,9 @@ int main(void) {
   for (int f = 0; f < kFrames; ++f) {
     uint64_t h = render_one_frame(snes.ppu, f, true);
     CHECK(h == main_hashes[f]);
+    for (int t = 0; t < kPpuOverlaySource_Count; ++t) {
+      CHECK(snes.ppu->tapRenderBuffer[t] == NULL);
+    }
   }
 
   char err[256] = {0};
@@ -181,8 +184,11 @@ int main(void) {
         err, sizeof(err));
     CHECK(st == RRMX_STATUS_CORE_ABSENT);
     CHECK(!snes_remix_is_active());
-    CHECK(err[0] != '\0');
+    CHECK(strstr(err, "not compiled in") != NULL);
     CHECK(render_one_frame(snes.ppu, 0, true) == main_hashes[0]);
+    for (int t = 0; t < kPpuOverlaySource_Count; ++t) {
+      CHECK(snes.ppu->tapRenderBuffer[t] == NULL);
+    }
   }
   printf("PASS: snes_remix_stub_test (version=%s, 10/10 frame hashes match main)\n", ver);
 #else
@@ -203,6 +209,7 @@ int main(void) {
                                      "remix.json", err, sizeof(err));
     CHECK(st == RRMX_STATUS_PACKAGE_PATH_UNSAFE);
     CHECK(!snes_remix_is_active());
+    CHECK(err[0] != '\0');
     CHECK(render_one_frame(snes.ppu, 2, true) == main_hashes[2]);
 
     st = snes_remix_activate_package("example-game-us", "Example Game",
@@ -210,6 +217,7 @@ int main(void) {
                                      "remix.json", err, sizeof(err));
     CHECK(st == RRMX_STATUS_PACKAGE_INVALID);
     CHECK(!snes_remix_is_active());
+    CHECK(err[0] != '\0');
     CHECK(render_one_frame(snes.ppu, 3, true) == main_hashes[3]);
 
     st = snes_remix_activate_package("wrong-game-id", "Wrong Game",
@@ -217,6 +225,7 @@ int main(void) {
                                      "remix.json", err, sizeof(err));
     CHECK(st == RRMX_STATUS_GAME_MISMATCH);
     CHECK(!snes_remix_is_active());
+    CHECK(err[0] != '\0');
     CHECK(render_one_frame(snes.ppu, 4, true) == main_hashes[4]);
 
     /* 4. Valid sample package activates cleanly and produces clamped HD output. */
@@ -232,10 +241,13 @@ int main(void) {
     CHECK(hd_px != NULL && hdw == 512 && hdh == 448);
     CHECK(hdw <= RECOMP_REMIX_MAX_OUTPUT_DIM && hdh <= RECOMP_REMIX_MAX_OUTPUT_DIM);
 
-    /* Shutdown restores exact parity with main. */
+    /* Shutdown restores exact parity with main and leaves no taps bound. */
     snes_remix_shutdown();
     CHECK(!snes_remix_is_active());
     CHECK(render_one_frame(snes.ppu, 0, true) == main_hashes[0]);
+    for (int t = 0; t < kPpuOverlaySource_Count; ++t) {
+      CHECK(snes.ppu->tapRenderBuffer[t] == NULL);
+    }
   } else {
     RrmxStatus st = snes_remix_activate_package(
         "example-game-us", "Example Game",

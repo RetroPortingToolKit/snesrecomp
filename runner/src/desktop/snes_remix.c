@@ -21,10 +21,19 @@
 #include "mod_runtime.h"
 #endif
 
+#include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+_Static_assert(RECOMP_REMIX_API_VERSION_MAJOR == 1u &&
+                   RECOMP_REMIX_API_VERSION_MINOR == 0u,
+               "snes_remix.c requires recomp-remix-api v1.0.x");
 
 extern Snes *g_snes;
 
@@ -66,6 +75,9 @@ typedef struct SnesRemixCapturedSprite {
   bool vflip;
   bool is_hud;
   bool hud_adjust_ws;
+  bool hud_full_budget;
+  uint8_t hud_left_end;
+  uint8_t hud_right_start;
   uint64_t hash64;
   size_t pool_index;
 } SnesRemixCapturedSprite;
@@ -76,6 +88,7 @@ static int16_t g_cap_scroll_x[4];
 static int16_t g_cap_scroll_y[4];
 static int g_cap_extra_lr = 0;
 static int g_cap_extra_frame_left = 0;
+static int g_cap_extra_frame_right = 0;
 static int g_cap_extra_left_cur = 0;
 static int g_cap_extra_right_cur = 0;
 static bool g_cap_valid = false;
@@ -179,6 +192,7 @@ static void snes_capture_from_ppu(const Ppu *ppu) {
   }
   g_cap_extra_lr = (int)ppu->extraLeftRight;
   g_cap_extra_frame_left = (int)ppu->extraFrameLeft;
+  g_cap_extra_frame_right = (int)ppu->extraFrameRight;
   g_cap_extra_left_cur = (int)ppu->extraLeftCur;
   g_cap_extra_right_cur = (int)ppu->extraRightCur;
 
@@ -196,6 +210,12 @@ static void snes_capture_from_ppu(const Ppu *ppu) {
   uint32_t base_word = (uint32_t)(obsel & 7u) << 13;
   uint32_t name_gap = (uint32_t)(((obsel >> 3) & 3u) + 1u) << 12;
   uint8_t size_sel = (obsel >> 5) & 7u;
+  bool ws_hud_full_budget = (ppu->wsHudSplitHeight & 0x80) != 0;
+  uint8_t ws_hud_left_end = ppu->wsHudLeftEnd;
+  uint8_t ws_hud_right_start = ppu->wsHudRightStart;
+  bool obj_interlace = PPU_objInterlace(ppu);
+  bool even_frame = ppu->evenFrame;
+  size_t pool_cursor = 0u;
 
   for (int slot = 0; slot < 128 && g_cap_sprite_count < RECOMP_REMIX_MAX_SPRITES; ++slot) {
     uint16_t w0 = ppu->oam[slot * 2];
@@ -205,15 +225,15 @@ static void snes_capture_from_ppu(const Ppu *ppu) {
     int sx = (int)(w0 & 0xFFu) | ((hi & 1u) ? 256 : 0);
     if (sx >= 256 + (int)ppu->extraRightCur) sx -= 512;
     /* PPU places OAM row Y directly at framebuffer row Y (no +1 offset). */
-    int sy = (int)((w0 >> 8) & 0xFFu);
-    if (sy >= 240) sy -= 256;
+    uint8_t raw_y = (uint8_t)((w0 >> 8) & 0xFFu);
+    int sy = (raw_y >= 240u) ? ((int)raw_y - 256) : (int)raw_y;
 
     uint8_t sw = 8, sh = 8;
     snes_obj_dims(size_sel, (hi & 2u) != 0, &sw, &sh);
 
     bool is_hud = false;
     bool hud_adjust_ws = false;
-    if (ppu->wsHudOamHeight > 0 && sy < (int)ppu->wsHudOamHeight) {
+    if (ppu->wsHudOamHeight > 0 && (raw_y >= 224u || raw_y < ppu->wsHudOamHeight)) {
       bool in_hud1 = ppu->wsHudOamSlots > 0 && slot >= (int)ppu->wsHudOamFirstSlot &&
                      slot < (int)ppu->wsHudOamFirstSlot + (int)ppu->wsHudOamSlots;
       bool in_hud2 = ppu->wsHudOamSlots2 > 0 && slot >= (int)ppu->wsHudOamFirstSlot2 &&
@@ -231,9 +251,10 @@ static void snes_capture_from_ppu(const Ppu *ppu) {
     bool hflip = (attr & 0x40u) != 0;
     bool vflip = (attr & 0x80u) != 0;
 
+    uint8_t disp_h = obj_interlace ? (uint8_t)(sh >> 1) : sh;
     uint8_t cap_w = sw > SNES_REMIX_MAX_SPRITE_DIM ? (uint8_t)SNES_REMIX_MAX_SPRITE_DIM : sw;
-    uint8_t cap_h = sh > SNES_REMIX_MAX_SPRITE_DIM ? (uint8_t)SNES_REMIX_MAX_SPRITE_DIM : sh;
-    uint32_t *dst_px = g_sprite_pix_pool + g_cap_sprite_count * sprite_stride;
+    uint8_t cap_h = disp_h > SNES_REMIX_MAX_SPRITE_DIM ? (uint8_t)SNES_REMIX_MAX_SPRITE_DIM : disp_h;
+    uint32_t *dst_px = g_sprite_pix_pool + pool_cursor * sprite_stride;
 
     /* Pixel-only canonical unflipped FNV-1a hash: hashes (w, h) and unflipped
      * tile pixel color indices ONLY (no tile_base or palette mixed in), matching
@@ -245,10 +266,19 @@ static void snes_capture_from_ppu(const Ppu *ppu) {
     hash *= 1099511628211ULL;
 
     int opaque_count = 0;
-    for (int src_y = 0; src_y < (int)cap_h; ++src_y) {
-      int dst_y = vflip ? snes_remix_flip_row((int)cap_w, (int)cap_h, src_y) : src_y;
-      int ty = src_y >> 3;
-      int row = src_y & 7;
+    for (int dy = 0; dy < (int)cap_h; ++dy) {
+      int vram_y;
+      int dst_y;
+      if (obj_interlace) {
+        int sample_y = dy * 2 + (even_frame ? 0 : 1);
+        vram_y = vflip ? snes_remix_flip_row((int)cap_w, (int)sh, sample_y) : sample_y;
+        dst_y = dy;
+      } else {
+        vram_y = dy;
+        dst_y = vflip ? snes_remix_flip_row((int)cap_w, (int)cap_h, dy) : dy;
+      }
+      int ty = vram_y >> 3;
+      int row = vram_y & 7;
       for (int src_x = 0; src_x < (int)cap_w; ++src_x) {
         int dst_x = hflip ? ((int)cap_w - 1 - src_x) : src_x;
         int tx = src_x >> 3;
@@ -290,9 +320,19 @@ static void snes_capture_from_ppu(const Ppu *ppu) {
     cs->vflip = vflip;
     cs->is_hud = is_hud;
     cs->hud_adjust_ws = hud_adjust_ws;
+    cs->hud_full_budget = ws_hud_full_budget;
+    cs->hud_left_end = ws_hud_left_end;
+    cs->hud_right_start = ws_hud_right_start;
     cs->hash64 = hash;
-    cs->pool_index = g_cap_sprite_count;
+    cs->pool_index = pool_cursor++;
     g_cap_sprite_count++;
+
+    if (raw_y < 240u && (int)raw_y + (int)cap_h > 256 &&
+        g_cap_sprite_count < RECOMP_REMIX_MAX_SPRITES) {
+      SnesRemixCapturedSprite *wrap = &g_cap_sprites[g_cap_sprite_count++];
+      *wrap = *cs;
+      wrap->y = (int16_t)((int)raw_y - 256);
+    }
   }
   g_cap_valid = true;
 }
@@ -321,8 +361,13 @@ static void snes_submit_oam_sprites(int fb_w, int fb_h) {
     const SnesRemixCapturedSprite *cs = &g_cap_sprites[i];
     int draw_x = (int)cs->x + x_offset;
     if (cs->hud_adjust_ws) {
-      if (cs->x < 128) draw_x -= g_cap_extra_left_cur;
-      else draw_x += g_cap_extra_right_cur;
+      const int left_extra =
+          cs->hud_full_budget ? g_cap_extra_frame_left : g_cap_extra_left_cur;
+      const int right_extra =
+          cs->hud_full_budget ? g_cap_extra_frame_right : g_cap_extra_right_cur;
+      if (cs->x >= 0 && cs->x < (int)cs->hud_left_end) draw_x -= left_extra;
+      else if (cs->x >= (int)cs->hud_right_start && cs->x < 256) draw_x += right_extra;
+      else if (cs->x >= 0 && cs->x < 256) draw_x += g_cap_extra_lr - g_cap_extra_frame_left;
     }
     int draw_y = (int)cs->y;
     const uint32_t *src_px = g_sprite_pix_pool + cs->pool_index * sprite_stride;
@@ -550,10 +595,249 @@ RrmxStatus snes_remix_activate_package(const char *game_id, const char *display_
 }
 
 #if defined(SNESRECOMP_ENABLE_MODS) && SNESRECOMP_ENABLE_MODS
+static FILE *snes_remix_fopen_utf8(const char *path, const char *mode) {
+#ifdef _WIN32
+  wchar_t wpath[MAX_PATH * 4];
+  wchar_t wmode[16];
+  if (!path || !mode) return NULL;
+  if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int)(sizeof(wpath) / sizeof(wpath[0]))) <= 0)
+    return NULL;
+  if (MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, (int)(sizeof(wmode) / sizeof(wmode[0]))) <= 0)
+    return NULL;
+  return _wfopen(wpath, wmode);
+#else
+  return fopen(path, mode);
+#endif
+}
+
+static void snes_remix_skip_ws(const char **p) {
+  while (**p == ' ' || **p == '\t' || **p == '\r' || **p == '\n') (*p)++;
+}
+
+static bool snes_remix_parse_json_string(const char **p, char *out, size_t cap) {
+  if (**p != '"') return false;
+  (*p)++;
+  size_t len = 0u;
+  while (**p) {
+    unsigned char ch = (unsigned char)**p;
+    if (ch < 0x20u) return false;
+    if (ch == '"') {
+      (*p)++;
+      if (out && cap > 0u) out[len < cap ? len : cap - 1u] = '\0';
+      return true;
+    }
+    if (ch == '\\') {
+      (*p)++;
+      char esc = **p;
+      if (!esc) return false;
+      if (esc == 'u') {
+        for (int i = 0; i < 4; ++i) {
+          char h = (*p)[1 + i];
+          bool ok = (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F');
+          if (!ok) return false;
+        }
+        *p += 5;
+        if (out && cap > 0u && len + 1u < cap) out[len++] = '?';
+        continue;
+      }
+      if (esc != '"' && esc != '\\' && esc != '/' && esc != 'b' &&
+          esc != 'f' && esc != 'n' && esc != 'r' && esc != 't') {
+        return false;
+      }
+      ch = (unsigned char)esc;
+    }
+    (*p)++;
+    if (out && cap > 0u && len + 1u < cap) out[len++] = (char)ch;
+  }
+  return false;
+}
+
+static bool snes_remix_skip_json_value(const char **p, int depth);
+
+static bool snes_remix_skip_json_number(const char **p) {
+  if (**p == '-') (*p)++;
+  if (**p == '0') {
+    (*p)++;
+  } else if (**p >= '1' && **p <= '9') {
+    while (**p >= '0' && **p <= '9') (*p)++;
+  } else {
+    return false;
+  }
+  if (**p == '.') {
+    (*p)++;
+    if (!(**p >= '0' && **p <= '9')) return false;
+    while (**p >= '0' && **p <= '9') (*p)++;
+  }
+  if (**p == 'e' || **p == 'E') {
+    (*p)++;
+    if (**p == '+' || **p == '-') (*p)++;
+    if (!(**p >= '0' && **p <= '9')) return false;
+    while (**p >= '0' && **p <= '9') (*p)++;
+  }
+  return true;
+}
+
+static bool snes_remix_skip_json_container(const char **p, char open_ch, char close_ch, int depth) {
+  if (depth > 32 || **p != open_ch) return false;
+  (*p)++;
+  snes_remix_skip_ws(p);
+  if (**p == close_ch) {
+    (*p)++;
+    return true;
+  }
+  for (;;) {
+    snes_remix_skip_ws(p);
+    if (open_ch == '{') {
+      if (!snes_remix_parse_json_string(p, NULL, 0u)) return false;
+      snes_remix_skip_ws(p);
+      if (**p != ':') return false;
+      (*p)++;
+      snes_remix_skip_ws(p);
+    }
+    if (!snes_remix_skip_json_value(p, depth + 1)) return false;
+    snes_remix_skip_ws(p);
+    if (**p == ',') {
+      (*p)++;
+      continue;
+    }
+    if (**p == close_ch) {
+      (*p)++;
+      return true;
+    }
+    return false;
+  }
+}
+
+static bool snes_remix_skip_json_value(const char **p, int depth) {
+  snes_remix_skip_ws(p);
+  if (**p == '"') return snes_remix_parse_json_string(p, NULL, 0u);
+  if (**p == '{') return snes_remix_skip_json_container(p, '{', '}', depth);
+  if (**p == '[') return snes_remix_skip_json_container(p, '[', ']', depth);
+  if (**p == '-' || (**p >= '0' && **p <= '9')) return snes_remix_skip_json_number(p);
+  if (strncmp(*p, "true", 4) == 0) { *p += 4; return true; }
+  if (strncmp(*p, "false", 5) == 0) { *p += 5; return true; }
+  if (strncmp(*p, "null", 4) == 0) { *p += 4; return true; }
+  return false;
+}
+
+static bool snes_remix_prevalidate_package(const char *package_root, char *out, uint32_t cap) {
+  if (!package_root || !package_root[0]) return false;
+  char path[1200];
+  int n = snprintf(path, sizeof(path), "%s/remix.json", package_root);
+  if (n <= 0 || (size_t)n >= sizeof(path)) {
+    snprintf(out, cap, "Missing remix.json in Visual Remix package.");
+    return true;
+  }
+  FILE *f = snes_remix_fopen_utf8(path, "rb");
+  if (!f) {
+    snprintf(out, cap, "Missing remix.json in Visual Remix package.");
+    return true;
+  }
+  if (fseek(f, 0, SEEK_END) != 0) {
+    fclose(f);
+    snprintf(out, cap, "Missing remix.json in Visual Remix package.");
+    return true;
+  }
+  long fsize = ftell(f);
+  if (fsize <= 0 || fsize > 1024L * 1024L || fseek(f, 0, SEEK_SET) != 0) {
+    fclose(f);
+    snprintf(out, cap, fsize <= 0 ? "Missing remix.json in Visual Remix package."
+                                  : "Malformed remix.json in Visual Remix package.");
+    return true;
+  }
+  char *buf = (char *)malloc((size_t)fsize + 1u);
+  if (!buf) {
+    fclose(f);
+    return false;
+  }
+  size_t got = fread(buf, 1u, (size_t)fsize, f);
+  fclose(f);
+  if (got != (size_t)fsize || memchr(buf, '\0', got) != NULL) {
+    free(buf);
+    snprintf(out, cap, "Malformed remix.json in Visual Remix package.");
+    return true;
+  }
+  buf[got] = '\0';
+
+  const char *scan = buf;
+  snes_remix_skip_ws(&scan);
+  bool valid_obj = snes_remix_skip_json_container(&scan, '{', '}', 0);
+  if (valid_obj) {
+    snes_remix_skip_ws(&scan);
+    if (*scan != '\0') valid_obj = false;
+  }
+  if (!valid_obj) {
+    free(buf);
+    snprintf(out, cap, "Malformed remix.json in Visual Remix package.");
+    return true;
+  }
+
+  /* Scan top-level keys only for schema_version and game_id. */
+  bool has_schema = false;
+  long long schema_val = -1;
+  bool has_game_id = false;
+  char game_id[128] = {0};
+  const char *p = buf;
+  snes_remix_skip_ws(&p);
+  if (*p == '{') {
+    p++;
+    snes_remix_skip_ws(&p);
+    while (*p && *p != '}') {
+      char key[64] = {0};
+      if (!snes_remix_parse_json_string(&p, key, sizeof(key))) break;
+      snes_remix_skip_ws(&p);
+      if (*p != ':') break;
+      p++;
+      snes_remix_skip_ws(&p);
+      if (strcmp(key, "schema_version") == 0) {
+        char *endp = NULL;
+        errno = 0;
+        long long v = strtoll(p, &endp, 10);
+        bool int_ok = (endp != p && errno == 0 && v >= INT_MIN && v <= INT_MAX &&
+                       *endp != '.' && *endp != 'e' && *endp != 'E');
+        if (!int_ok) {
+          free(buf);
+          snprintf(out, cap, "Unsupported remix.json schema_version (expected 1).");
+          return true;
+        }
+        has_schema = true;
+        schema_val = v;
+        p = endp;
+      } else if (strcmp(key, "game_id") == 0) {
+        if (!snes_remix_parse_json_string(&p, game_id, sizeof(game_id))) {
+          free(buf);
+          snprintf(out, cap, "remix.json game_id does not match this game.");
+          return true;
+        }
+        has_game_id = true;
+      } else {
+        if (!snes_remix_skip_json_value(&p, 1)) break;
+      }
+      snes_remix_skip_ws(&p);
+      if (*p == ',') p++;
+      snes_remix_skip_ws(&p);
+    }
+  }
+  free(buf);
+
+  if (!has_schema || schema_val != (long long)RECOMP_REMIX_PACKAGE_SCHEMA_VERSION) {
+    snprintf(out, cap, "Unsupported remix.json schema_version (expected 1).");
+    return true;
+  }
+  if (!has_game_id || !game_id[0] ||
+      (g_remix_identity_set && g_remix_game_id[0] && strcmp(game_id, g_remix_game_id) != 0)) {
+    snprintf(out, cap, "remix.json game_id does not match this game.");
+    return true;
+  }
+  return false;
+}
+
 static void snes_remix_mod_reset(void) {
   g_pending_mod_activation = false;
   g_pending_pkg_id[0] = '\0';
   g_pending_pkg_root[0] = '\0';
+  g_notice_pkg_id[0] = '\0';
+  g_notice_text[0] = '\0';
   snes_remix_shutdown();
 }
 
@@ -580,7 +864,6 @@ static void snes_remix_mod_activate(void) {
  * With no remix package enabled, this is never called and emits zero notice. */
 static int snes_remix_mod_notice(const char *package_id, const char *package_root,
                                  char *out, uint32_t cap) {
-  (void)package_root;
   if (!out || cap == 0u) return 0;
   char notice[256] = {0};
   if (!rrmx_api_platform_supported(notice, sizeof(notice))) {
@@ -591,6 +874,9 @@ static int snes_remix_mod_notice(const char *package_id, const char *package_roo
   if (package_id && g_notice_pkg_id[0] && g_notice_text[0] &&
       strcmp(package_id, g_notice_pkg_id) == 0) {
     snprintf(out, cap, "%s", g_notice_text);
+    return 1;
+  }
+  if (package_root && package_root[0] && snes_remix_prevalidate_package(package_root, out, cap)) {
     return 1;
   }
   return 0;

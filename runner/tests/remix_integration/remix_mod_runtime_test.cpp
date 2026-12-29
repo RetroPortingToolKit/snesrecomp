@@ -67,8 +67,9 @@ static const char *kGameId = "example-game-us";
     }                                                                          \
   } while (0)
 
-static void write_remix_pkg(const fs::path &root, const char *pkg_id,
-                            const char *target_game, const char *remix_json) {
+static void write_remix_pkg_with_plugin(const fs::path &root, const char *pkg_id,
+                                        const char *target_game, const char *plugin_id,
+                                        const char *remix_json) {
   fs::path dir = root / "packages" / pkg_id / "1.0.0";
   fs::create_directories(dir);
   std::ofstream m(dir / "manifest.toml");
@@ -91,10 +92,19 @@ static void write_remix_pkg(const fs::path &root, const char *pkg_id,
     << "presentation_only = true\n"
     << "[[plugin]]\n"
     << "feature = \"visual-remix\"\n"
-    << "id = \"" << SNES_REMIX_MOD_PLUGIN_ID << "\"\n";
-  std::ofstream j(dir / "remix.json");
-  j << remix_json;
+    << "id = \"" << plugin_id << "\"\n";
+  if (remix_json) {
+    std::ofstream j(dir / "remix.json");
+    j << remix_json;
+  }
 }
+
+static void write_remix_pkg(const fs::path &root, const char *pkg_id,
+                            const char *target_game, const char *remix_json) {
+  write_remix_pkg_with_plugin(root, pkg_id, target_game, SNES_REMIX_MOD_PLUGIN_ID, remix_json);
+}
+
+static void dummy_other_presentation_plugin(void) {}
 
 static void write_state(const fs::path &root, const char *pkg_id, bool enabled) {
   std::ofstream s(root / "state.toml");
@@ -116,6 +126,8 @@ int main(void) {
   fs::create_directories(root);
 
   snes_remix_register_mod_plugin();
+  snes_mod_register_presentation_plugin("example.other_presentation",
+                                        dummy_other_presentation_plugin);
   snes_remix_init(kGameId, "Example Game");
 
   /* 1. Empty catalog (no remix package installed): commits cleanly, remix OFF. */
@@ -155,6 +167,92 @@ int main(void) {
   snes_mod_runtime_activate_plugins_c();
   const bool plat_ok = rrmx_api_platform_supported(nullptr, 0u);
   CHECK(snes_remix_is_active() == plat_ok);
+  char warn_buf[512] = {0};
+  int has_warn = snes_mod_runtime_warning_c("example.visual-remix", warn_buf, sizeof(warn_buf));
+  if (!plat_ok) {
+    CHECK(has_warn == 1 && warn_buf[0] != '\0');
+  } else {
+    CHECK(has_warn == 0 && warn_buf[0] == '\0');
+  }
+
+  /* 3b. Netplay presentation-only admissibility for remix data files:
+   *     manifest.toml + remix.json + .vox + .rmdn IS admissible (appears in
+   *     unapproved cosmetics when no allowlist grant is set). */
+  {
+    fs::path pkg_dir = root / "packages" / "example.visual-remix" / "1.0.0";
+    fs::create_directories(pkg_dir / "models");
+    fs::create_directories(pkg_dir / "textures");
+    { std::ofstream f(pkg_dir / "models" / "hero.vox", std::ios::binary); f << "VOX "; }
+    { std::ofstream f(pkg_dir / "textures" / "tile.rmdn", std::ios::binary); f << "RMDN"; }
+    snes_mod_runtime_set_cosmetic_allow_c(nullptr);
+    CHECK(snes_mod_runtime_initialize_c(root.string().c_str(), kGameId, kSha) == 1);
+    CHECK(snes_mod_runtime_commit_c(nullptr) == 1);
+    char unapproved[256] = {0};
+    CHECK(snes_mod_runtime_unapproved_cosmetics_c(unapproved, sizeof(unapproved)) > 0);
+    CHECK(std::strstr(unapproved, "example.visual-remix@1.0.0/visual-remix") != nullptr);
+
+    /* Adding an extra .lua file refuses the presentation-only claim! */
+    { std::ofstream f(pkg_dir / "extra.lua"); f << "print(1)\n"; }
+    CHECK(snes_mod_runtime_initialize_c(root.string().c_str(), kGameId, kSha) == 1);
+    CHECK(snes_mod_runtime_commit_c(nullptr) == 1);
+    unapproved[0] = '\0';
+    CHECK(snes_mod_runtime_unapproved_cosmetics_c(unapproved, sizeof(unapproved)) == 0);
+    char eff[256] = {0};
+    CHECK(snes_mod_runtime_effective_set_c(eff, sizeof(eff)) > 0);
+    CHECK(std::strstr(eff, "example.visual-remix@1.0.0/visual-remix") != nullptr);
+    fs::remove(pkg_dir / "extra.lua");
+
+    /* Adding a .toml file also refuses the presentation-only claim! */
+    { std::ofstream f(pkg_dir / "strings.toml"); f << "a = 1\n"; }
+    CHECK(snes_mod_runtime_initialize_c(root.string().c_str(), kGameId, kSha) == 1);
+    CHECK(snes_mod_runtime_commit_c(nullptr) == 1);
+    unapproved[0] = '\0';
+    CHECK(snes_mod_runtime_unapproved_cosmetics_c(unapproved, sizeof(unapproved)) == 0);
+    fs::remove(pkg_dir / "strings.toml");
+  }
+
+  /* 3c. A package with remix.json claiming a non-remix presentation plugin fails
+   *     admissibility. */
+  {
+    fs::path non_remix_root = root / "non_remix_case";
+    fs::create_directories(non_remix_root);
+    write_remix_pkg_with_plugin(non_remix_root, "example.other-remix", kGameId,
+                                "example.other_presentation", valid_json);
+    write_state(non_remix_root, "example.other-remix", true);
+    CHECK(snes_mod_runtime_initialize_c(non_remix_root.string().c_str(), kGameId, kSha) == 1);
+    CHECK(snes_mod_runtime_commit_c(nullptr) == 1);
+    char unapproved[256] = {0};
+    CHECK(snes_mod_runtime_unapproved_cosmetics_c(unapproved, sizeof(unapproved)) == 0);
+  }
+
+  /* 3d. Pre-Play warning on malformed/mismatched remix.json (before activate)
+   *     and clearing stale warning when switching back to a valid package. */
+  if (plat_ok) {
+    fs::path bad_root = root / "bad_notice_case";
+    fs::create_directories(bad_root);
+    write_remix_pkg(bad_root, "bad.json-remix", kGameId, "{\"schema_version\":1,\"game_id\":\"example-game-us\"");
+    write_state(bad_root, "bad.json-remix", true);
+    CHECK(snes_mod_runtime_initialize_c(bad_root.string().c_str(), kGameId, kSha) == 1);
+    CHECK(snes_mod_runtime_commit_c(nullptr) == 1);
+    warn_buf[0] = '\0';
+    /* Checked BEFORE snes_mod_runtime_activate_plugins_c() runs! */
+    CHECK(snes_mod_runtime_warning_c("bad.json-remix", warn_buf, sizeof(warn_buf)) == 1);
+    CHECK(std::strstr(warn_buf, "Malformed remix.json") != nullptr);
+
+    /* Activate bad package to populate cached notice, then reset and enable valid pkg. */
+    snes_mod_runtime_activate_plugins_c();
+    CHECK(!snes_remix_is_active());
+
+    write_remix_pkg(bad_root, "good.json-remix", kGameId, valid_json);
+    write_state(bad_root, "good.json-remix", true);
+    CHECK(snes_mod_runtime_initialize_c(bad_root.string().c_str(), kGameId, kSha) == 1);
+    CHECK(snes_mod_runtime_commit_c(nullptr) == 1);
+    warn_buf[0] = '\0';
+    CHECK(snes_mod_runtime_warning_c("bad.json-remix", warn_buf, sizeof(warn_buf)) == 0);
+    CHECK(snes_mod_runtime_warning_c("good.json-remix", warn_buf, sizeof(warn_buf)) == 0);
+    snes_mod_runtime_activate_plugins_c();
+    CHECK(snes_remix_is_active());
+  }
 
   /* 4. Disabling package and re-activating runs reset callback -> remix OFF! */
   write_state(root, "example.visual-remix", false);

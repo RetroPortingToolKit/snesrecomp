@@ -323,6 +323,10 @@ struct Runtime {
     /* id@version -> "carries nothing but manifest.toml", memoised for the same
      * reason the digest is: it walks a directory. */
     std::map<std::string, bool> manifest_only_cache;
+    /* id@version -> "contains only manifest.toml, root remix.json, and .vox/.rmdn
+     * regular files with zero symlinks", memoised separately so non-remix packages
+     * cannot piggyback on it. */
+    std::map<std::string, bool> remix_data_only_cache;
 };
 
 Runtime& state() {
@@ -1470,6 +1474,62 @@ bool package_is_manifest_only(Runtime& runtime, const Package& package) {
     return only;
 }
 
+bool feature_is_visual_remix_only(const Package& package,
+                                  const Feature& feature) {
+    constexpr const char* kRemixPlugin = "snesrecomp.visual_remix";
+    if (!feature.presentation_only || feature.plugins.empty()) return false;
+    if (!package.patches.empty() || !package.variants.empty() ||
+        !package.resources.empty())
+        return false;
+    for (const std::string& plugin_id : feature.plugins) {
+        if (plugin_id != kRemixPlugin) return false;
+    }
+    bool any_remix = false;
+    for (const Feature& other : package.features) {
+        if (!other.presentation_only) return false;
+        for (const std::string& plugin_id : other.plugins) {
+            if (plugin_id != kRemixPlugin) return false;
+            any_remix = true;
+        }
+    }
+    return any_remix;
+}
+
+bool package_is_remix_data_only(Runtime& runtime, const Package& package) {
+    const std::string key = package.id + "@" + package.version;
+    const auto hit = runtime.remix_data_only_cache.find(key);
+    if (hit != runtime.remix_data_only_cache.end()) return hit->second;
+
+    bool ok = true;
+    std::error_code ec;
+    std::vector<fs::path> pending{package.root};
+    while (ok && !pending.empty()) {
+        const fs::path directory = std::move(pending.back());
+        pending.pop_back();
+        const auto entries = ModPaths::entries(directory, ec);
+        if (ec) { ok = false; break; }
+        for (const auto& path : entries) {
+            if (ModPaths::is_symlink(path, ec) || ec) { ok = false; break; }
+            if (ModPaths::is_regular_file(path, ec) && !ec) {
+                const bool at_root = (directory == package.root);
+                const std::string name = path_utf8(path.filename());
+                const std::string ext = path_utf8(path.extension());
+                const bool allowed =
+                    (at_root && (name == "manifest.toml" || name == "remix.json")) ||
+                    ext == ".vox" || ext == ".rmdn";
+                if (!allowed) { ok = false; break; }
+            } else if (!ec && ModPaths::is_directory(path, ec) && !ec) {
+                pending.push_back(path);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+    }
+    runtime.remix_data_only_cache[key] = ok;
+    return ok;
+}
+
 /*
  * Is the CLAIM even admissible, before asking whether anyone granted it?
  *
@@ -1507,7 +1567,9 @@ bool claim_admissible(Runtime& runtime, const Package& package,
             return false;
         }
     }
-    if (!package_is_manifest_only(runtime, package)) {
+    if (!package_is_manifest_only(runtime, package) &&
+        !(feature_is_visual_remix_only(package, feature) &&
+          package_is_remix_data_only(runtime, package))) {
         std::fprintf(stderr,
             "mods: %s claims presentation_only but ships files beyond its "
             "manifest -- the claim is refused\n", package.id.c_str());
@@ -3671,6 +3733,22 @@ extern "C" int snes_mod_runtime_exempted_packages_c(char* out, uint32_t cap) {
     }
     if (out && cap) std::snprintf(out, cap, "%s", text.c_str());
     return (int)text.size();
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_warning_c(const char* package_id,
+                                          char* out, uint32_t cap) {
+    SNES_MOD_C_BEGIN
+    if (out && cap) out[0] = '\0';
+    if (!package_id || !*package_id) return 0;
+    const SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    for (const SNESRecomp::Diagnostic& diagnostic : runtime.validation.diagnostics) {
+        if (diagnostic.warning && diagnostic.package_id == package_id) {
+            if (out && cap) std::snprintf(out, cap, "%s", diagnostic.message.c_str());
+            return 1;
+        }
+    }
+    return 0;
     SNES_MOD_C_END(0)
 }
 
