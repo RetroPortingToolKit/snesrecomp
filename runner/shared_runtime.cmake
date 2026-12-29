@@ -31,6 +31,11 @@ option(SNESRECOMP_REMIX_USE_SAMPLE_CORE
     "Link the small public recomp-remix-api sample core instead of the stub (for public tests only)"
     OFF)
 if(NOT TARGET recomp-remix-api::headers)
+    if(NOT EXISTS "${RECOMP_SHARED_CORE_ROOT}/recomp-remix-api/CMakeLists.txt")
+        message(FATAL_ERROR
+            "Missing recomp-remix-api submodule at '${RECOMP_SHARED_CORE_ROOT}/recomp-remix-api'. "
+            "Run `git submodule update --init --recursive` (or `git submodule update --init external/shared-cores/recomp-remix-api`) and re-configure.")
+    endif()
     if(SNESRECOMP_REMIX_USE_SAMPLE_CORE)
         set(RECOMP_REMIX_API_BUILD_SAMPLE ON CACHE BOOL "" FORCE)
     endif()
