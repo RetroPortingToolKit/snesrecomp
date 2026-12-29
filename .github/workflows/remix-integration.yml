@@ -1,0 +1,53 @@
+name: Visual Remix integration (no private core)
+on:
+  pull_request:
+    paths:
+      - 'external/shared-cores/recomp-remix-api'
+      - 'runner/shared_runtime.cmake'
+      - 'runner/runner.cmake'
+      - 'runner/src/mod_runtime.h'
+      - 'runner/src/mod_runtime.cpp'
+      - 'runner/src/desktop/host_main.c'
+      - 'runner/src/desktop/opengl.h'
+      - 'runner/src/desktop/opengl.c'
+      - 'runner/src/desktop/snes_remix.h'
+      - 'runner/src/desktop/snes_remix.c'
+      - 'runner/tests/remix_integration/**'
+      - 'docs/REMIX_ABI.md'
+      - '.github/workflows/remix-integration.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'external/shared-cores/recomp-remix-api'
+      - 'runner/shared_runtime.cmake'
+      - 'runner/runner.cmake'
+      - 'runner/src/mod_runtime.h'
+      - 'runner/src/mod_runtime.cpp'
+      - 'runner/src/desktop/host_main.c'
+      - 'runner/src/desktop/opengl.h'
+      - 'runner/src/desktop/opengl.c'
+      - 'runner/src/desktop/snes_remix.h'
+      - 'runner/src/desktop/snes_remix.c'
+      - 'runner/tests/remix_integration/**'
+      - 'docs/REMIX_ABI.md'
+      - '.github/workflows/remix-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - name: Configure (public stub + sample core, no private core)
+        run: cmake -S runner/tests/remix_integration -B build-remix-integration -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-remix-integration --config Release --parallel 2
+      - name: Test
+        run: ctest --test-dir build-remix-integration -C Release --output-on-failure -V

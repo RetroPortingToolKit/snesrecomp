@@ -113,10 +113,12 @@ void snesrecomp_opengl_set_hd_surface(int (*compose)(SnesHdGpu *,
 static const SnesHdFrame *g_hd_frame;
 static const uint32_t *g_hd_overlay;
 static size_t g_hd_overlay_pitch;
+static bool g_hd_bypass;
 void snesrecomp_opengl_set_hd(const SnesHdFrame *frame,
                             const uint32_t *overlay, size_t pitch) {
   g_hd_frame = frame; g_hd_overlay = overlay; g_hd_overlay_pitch = pitch;
 }
+void snesrecomp_opengl_set_bypass_hd(int bypass) { g_hd_bypass = bypass != 0; }
 static bool g_want_screenshot;
 static double g_screenshot_flash_start_time = -1.0;
 static const double kScreenshotFlashSeconds = 0.15;
@@ -592,7 +594,9 @@ static void OpenGLRenderer_EndDraw(void) {
   SnesHdGpuImage hd_image;
   bool enhanced = false;
   bool custom_hd = false;
-  if (g_config.mode7.enabled && (g_hd_surface || g_hd_frame)) {
+  const bool bypass_hd = g_hd_bypass;
+  g_hd_bypass = false;
+  if (!bypass_hd && g_config.mode7.enabled && (g_hd_surface || g_hd_frame)) {
     if (!g_hd_tried) { g_hd_gpu = SnesHdGpuCreate(); g_hd_tried = true; }
     if (g_hd_gpu && g_hd_surface)
       custom_hd = enhanced = g_hd_surface(g_hd_gpu, g_config.mode7.scale,

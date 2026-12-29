@@ -25,6 +25,33 @@ if(NOT TARGET retro_presentation)
     add_subdirectory("${RECOMP_SHARED_CORE_ROOT}/recomp-presentation-core"
         "${CMAKE_BINARY_DIR}/shared-cores/recomp-presentation-core" EXCLUDE_FROM_ALL)
 endif()
+set(RECOMP_REMIX_CORE_DIR "" CACHE PATH
+    "Optional path to private recomp-remix-core checkout (git-ignored; empty compiles the public stub)")
+option(SNESRECOMP_REMIX_USE_SAMPLE_CORE
+    "Link the small public recomp-remix-api sample core instead of the stub (for public tests only)"
+    OFF)
+if(NOT TARGET recomp-remix-api::headers)
+    if(SNESRECOMP_REMIX_USE_SAMPLE_CORE)
+        set(RECOMP_REMIX_API_BUILD_SAMPLE ON CACHE BOOL "" FORCE)
+    endif()
+    add_subdirectory("${RECOMP_SHARED_CORE_ROOT}/recomp-remix-api"
+        "${CMAKE_BINARY_DIR}/shared-cores/recomp-remix-api" EXCLUDE_FROM_ALL)
+endif()
+if(NOT TARGET snesrecomp_remix_impl)
+    add_library(snesrecomp_remix_impl INTERFACE)
+    if(RECOMP_REMIX_CORE_DIR AND EXISTS "${RECOMP_REMIX_CORE_DIR}/CMakeLists.txt")
+        if(NOT TARGET recomp-remix-core::core)
+            set(RECOMP_REMIX_ENABLE_DEV_TOOLS OFF CACHE BOOL "" FORCE)
+            add_subdirectory("${RECOMP_REMIX_CORE_DIR}"
+                "${CMAKE_BINARY_DIR}/private-cores/recomp-remix-core" EXCLUDE_FROM_ALL)
+        endif()
+        target_link_libraries(snesrecomp_remix_impl INTERFACE recomp-remix-core::core)
+    elseif(SNESRECOMP_REMIX_USE_SAMPLE_CORE)
+        target_link_libraries(snesrecomp_remix_impl INTERFACE recomp-remix-api::sample_core)
+    else()
+        target_link_libraries(snesrecomp_remix_impl INTERFACE recomp-remix-api::stub)
+    endif()
+endif()
 if(_snes_shared_had_testing)
     set(BUILD_TESTING "${_snes_shared_saved_testing}")
 else()
@@ -74,7 +101,7 @@ if(NOT TARGET snesrecomp_host_cores)
 endif()
 list(APPEND SNESRECOMP_RUNNER_LIBRARIES
     recomp-mod-core::core recomp-persistence-core::core
-    recomp-diagnostics-core::core snesrecomp_host_cores)
+    recomp-diagnostics-core::core snesrecomp_host_cores snesrecomp_remix_impl)
 if(SNESRECOMP_STANDARD_REVIEW)
     list(APPEND SNESRECOMP_RUNNER_LIBRARIES recomp-diagnostics-core::review)
     find_package(Git REQUIRED)

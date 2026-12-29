@@ -83,3 +83,6 @@ dsp1.bin
 /build-content-pack/
 # Local paired renderer qualification artifacts.
 /build-ppu-hle/
+
+# Optional private visual remix core checkout (never listed in .gitmodules).
+/external/private/
