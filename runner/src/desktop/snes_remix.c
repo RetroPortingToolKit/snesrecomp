@@ -936,8 +936,14 @@ void snes_remix_on_frame(uint8_t *pixel_buffer, size_t pitch_bytes, int width, i
   if (!g_remix_ctx || !pixel_buffer) return;
   snes_submit_oam_sprites(width, height);
   snes_submit_ppu_layers(width, height);
-  (void)rrmx_api_on_frame_argb(g_remix_ctx, (uint32_t *)pixel_buffer, pitch_bytes / 4u,
-                               width, height);
+  bool ok = rrmx_api_on_frame_argb(g_remix_ctx, (uint32_t *)pixel_buffer, pitch_bytes / 4u,
+                                   width, height);
+  if (!ok && strcmp(rrmx_api_active_backend_name(g_remix_ctx), "none") == 0) {
+    char pkg_copy[sizeof(g_pending_pkg_id)];
+    snprintf(pkg_copy, sizeof(pkg_copy), "%s", g_pending_pkg_id);
+    snes_remix_shutdown();
+    snes_remix_set_notice(pkg_copy, "Visual Remix disabled after GPU device loss.");
+  }
 }
 
 void snes_remix_on_external_frame(uint8_t *pixel_buffer, size_t pitch_bytes,
@@ -950,8 +956,14 @@ void snes_remix_on_external_frame(uint8_t *pixel_buffer, size_t pitch_bytes,
     rrmx_api_submit_sprites_2d(g_remix_ctx, NULL, 0u);
     rrmx_api_submit_layers_2d(g_remix_ctx, NULL, 0u);
   }
-  (void)rrmx_api_on_frame_argb(g_remix_ctx, (uint32_t *)pixel_buffer, pitch_bytes / 4u,
-                               width, height);
+  bool ok = rrmx_api_on_frame_argb(g_remix_ctx, (uint32_t *)pixel_buffer, pitch_bytes / 4u,
+                                   width, height);
+  if (!ok && strcmp(rrmx_api_active_backend_name(g_remix_ctx), "none") == 0) {
+    char pkg_copy[sizeof(g_pending_pkg_id)];
+    snprintf(pkg_copy, sizeof(pkg_copy), "%s", g_pending_pkg_id);
+    snes_remix_shutdown();
+    snes_remix_set_notice(pkg_copy, "Visual Remix disabled after GPU device loss.");
+  }
 }
 
 bool snes_remix_get_hd_frame(const uint32_t **out_pixels, int *out_width, int *out_height) {
