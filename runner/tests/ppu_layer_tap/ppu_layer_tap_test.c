@@ -346,6 +346,7 @@ int main(void) {
         PpuClearOverlayBindings(ppu);
         PpuClearTapBindings(ppu);
         populate_scene(ppu);
+        ppu->screenEnabled[0] = 0x04;
         PpuSetExtraSpace(ppu, kZeldaExtra);
         PpuSetWidescreenHudSplit(ppu, 64, 64, 160);
         PpuSetWidescreenHudAlwaysVisible(ppu, true);
@@ -357,6 +358,7 @@ int main(void) {
         PpuClearOverlayBindings(ppu);
         PpuClearTapBindings(ppu);
         populate_scene(ppu);
+        ppu->screenEnabled[0] = 0x04;
         PpuSetExtraSpace(ppu, kZeldaExtra);
         PpuSetWidescreenHudSplit(ppu, 64, 64, 160);
         PpuSetWidescreenHudAlwaysVisible(ppu, true);
@@ -439,6 +441,106 @@ int main(void) {
         PpuDrawDetachedLine(ppu, 1);
         failures += check(s_tap_bufs[kPpuOverlaySource_Bg1][0] == 0x55555555u,
                           "PpuDrawDetachedLine left bound tap row untouched");
+    }
+
+    /* 9. OBJ tap with partial lifting follows OAM order, not higher z */
+    {
+        static uint32_t obj_ov[kFrameW * kFrameH];
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        ppu->cgram[0x91] = 0x7C1F; /* magenta for OAM slot 1 */
+        const uint32_t c_slot1 = expected_argb(ppu, 0x7C1F);
+        /* Slot 0: lower OAM index, priority 0, palette 0 (c_obj) */
+        ppu->oam[0] = (uint16_t)((8 << 8) | 40);
+        ppu->oam[1] = 0x0001;
+        /* Slot 1: higher OAM index, priority 3, palette 1 (c_slot1) */
+        ppu->oam[2] = (uint16_t)((8 << 8) | 40);
+        ppu->oam[3] = 0x3201;
+        memset(obj_ov, 0, sizeof(obj_ov));
+        memset(s_tap_bufs, 0, sizeof(s_tap_bufs));
+        failures += check(PpuBindOverlaySurface(ppu, kPpuOverlaySource_Obj,
+                                                (uint8_t *)obj_ov,
+                                                kFrameW * sizeof(uint32_t)),
+                          "bind OBJ partial overlay surface");
+        failures += check(PpuSetOverlayCapture(ppu, kPpuOverlaySource_Obj,
+                                               0, 0, 256, kFrameH,
+                                               kPpuOverlayFlag_RemoveFromGame),
+                          "set OBJ partial RemoveFromGame overlay");
+        failures += check(PpuSetOverlayOamRange(ppu, 0, 1),
+                          "limit OBJ overlay to slot 0");
+        failures += check(PpuBindTapSurface(ppu, kPpuOverlaySource_Obj,
+                                            s_tap_bufs[kPpuOverlaySource_Obj],
+                                            (uint32_t)(kFrameW * sizeof(uint32_t)),
+                                            kFrameH),
+                          "bind OBJ tap for partial lift test");
+        run_lines(ppu, s_frame_tap);
+        uint32_t got_px = s_tap_bufs[kPpuOverlaySource_Obj][9 * kFrameW + kWsExtra + 40];
+        failures += check(got_px == c_obj && got_px != c_slot1,
+                          "OBJ partial lift tap follows OAM order (slot 0 wins over prio-3 slot 1)");
+    }
+
+    /* 10. PpuTapLineCapturedMask reports OBJ on rows with zero sprites */
+    {
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        for (int i = 0; i < 128; i++) ppu->oam[i * 2] = 0xF000;
+        memset(s_tap_bufs, 0, sizeof(s_tap_bufs));
+        PpuBindTapSurface(ppu, kPpuOverlaySource_Obj,
+                          s_tap_bufs[kPpuOverlaySource_Obj],
+                          (uint32_t)(kFrameW * sizeof(uint32_t)), kFrameH);
+        run_lines(ppu, s_frame_tap);
+        failures += check((PpuTapLineCapturedMask(ppu, 0) & (1u << kPpuOverlaySource_Obj)) != 0,
+                          "OBJ captured mask set on sprite-free row when OBJ enabled");
+    }
+
+    /* 11. Mode 3 with BG2 overlay capture bound and NO tap renders cleanly */
+    {
+        static uint32_t m3_base[kFrameW * kFrameH];
+        static uint32_t m3_ov[kFrameW * kFrameH];
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        ppu->bgmode = 3;
+        ppu->screenEnabled[0] = 0x03;
+        ppu->screenEnabled[1] = 0x00;
+        memset(m3_base, 0, sizeof(m3_base));
+        run_lines(ppu, m3_base);
+
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        ppu->bgmode = 3;
+        ppu->screenEnabled[0] = 0x03;
+        ppu->screenEnabled[1] = 0x00;
+        memset(m3_ov, 0xaa, sizeof(m3_ov));
+        memset(s_frame_tap, 0, sizeof(s_frame_tap));
+        PpuBindOverlaySurface(ppu, kPpuOverlaySource_Bg2, (uint8_t *)m3_ov,
+                              kFrameW * sizeof(uint32_t));
+        PpuSetOverlayCapture(ppu, kPpuOverlaySource_Bg2, 0, 0, 64, 16,
+                             kPpuOverlayFlag_RemoveFromGame);
+        run_lines(ppu, s_frame_tap);
+        failures += check(memcmp(m3_base, s_frame_tap, sizeof(m3_base)) == 0,
+                          "Mode 3 BG2 overlay capture leaves main frame unchanged with no tap");
+        failures += check(m3_ov[0] == 0 && count_color(m3_ov, kFrameW * kFrameH, c_bg2) == 0,
+                          "Mode 3 BG2 overlay buffer has zero captured pixels (isolation reverted)");
+
+        /* Also verify Mode 3 BG2 tap is empty and mask bit is 0 when tap is bound */
+        PpuClearOverlayBindings(ppu);
+        PpuClearTapBindings(ppu);
+        populate_scene(ppu);
+        ppu->bgmode = 3;
+        ppu->screenEnabled[0] = 0x03;
+        ppu->screenEnabled[1] = 0x00;
+        memset(s_tap_bufs, 0x77, sizeof(s_tap_bufs));
+        PpuBindTapSurface(ppu, kPpuOverlaySource_Bg2,
+                          s_tap_bufs[kPpuOverlaySource_Bg2],
+                          (uint32_t)(kFrameW * sizeof(uint32_t)), kFrameH);
+        run_lines(ppu, s_frame_tap);
+        failures += check(s_tap_bufs[kPpuOverlaySource_Bg2][0] == 0 &&
+                              (PpuTapLineCapturedMask(ppu, 0) & (1u << kPpuOverlaySource_Bg2)) == 0,
+                          "Mode 3 BG2 is cleared and not marked captured in tap mask");
     }
 
     ppu_free(ppu);

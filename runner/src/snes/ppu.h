@@ -385,6 +385,8 @@ struct Ppu {
   uint32_t tapRenderPitch[kPpuOverlaySource_Count];
   uint32_t tapRenderHeight[kPpuOverlaySource_Count];
   uint32_t *tapRenderBuffer[kPpuOverlaySource_Count];
+  PpuPixelPrioBufs tapObjBuffer;
+  bool tapObjUsed;
   uint8_t tapCapturedMask[240];
   uint8_t brightnessMult[32 + 31];
   uint8_t brightnessMultHalf[32 * 2];
@@ -833,8 +835,8 @@ bool PpuBindOverlaySurface(Ppu *ppu, PpuOverlaySource source,
 //
 // Supported capture coverage on span-rendered scanlines:
 // - Modes 0, 1, and 7: all active BG layers + OBJ.
-// - Mode 3: BG2 + OBJ (Mode 3 BG1 8bpp is not isolated into a tap).
-// - Mode 2: OBJ only (Mode 2 offset-per-tile BGs are not isolated into a tap).
+// - Modes 2 and 3: OBJ only (Mode 2 offset-per-tile BGs and Mode 3 BGs are
+//   not isolated into a tap).
 // - Legacy compatibility fallback lines (modes 4, 5, 6, Mode 7 EXTBG/direct
 //   color): tap rows are cleared to 0 before rendering and not captured.
 // Call PpuTapLineCapturedMask(ppu, screen_y) to check which PpuOverlaySource

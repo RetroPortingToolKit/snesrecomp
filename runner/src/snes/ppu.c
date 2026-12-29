@@ -119,6 +119,7 @@ void ppu_sec_read(double *eval, double *line, double *bg, double *spr,
 
 static void PpuDrawWholeLine(Ppu *ppu, uint y);
 static void PpuClearTapRenderLine(Ppu *ppu, uint y);
+static bool PpuTapActive(const Ppu *ppu, PpuOverlaySource source);
 static bool PpuOverlayActiveOnLine(const Ppu *ppu, PpuOverlaySource source, int screen_y);
 
 static bool ppu_evaluateSprites(Ppu* ppu, int line);
@@ -1085,6 +1086,11 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
   if (ppu->overlayRenderBuffer[kPpuOverlaySource_Obj])
     memset(&ppu->overlayBuffers[kPpuOverlaySource_Obj], 0,
            sizeof(ppu->overlayBuffers[kPpuOverlaySource_Obj]));
+  ppu->tapObjUsed = line > 0 &&
+                    PpuTapActive(ppu, kPpuOverlaySource_Obj) &&
+                    PpuOverlayActiveOnLine(ppu, kPpuOverlaySource_Obj, line - 1);
+  if (ppu->tapObjUsed)
+    memset(&ppu->tapObjBuffer, 0, sizeof(ppu->tapObjBuffer));
   ppu->lineHasSprites = !PPU_forcedBlank(ppu) && ppu_evaluateSprites(ppu, line - 1);
 
   if (!pixels || !s_pixels_requested) {
@@ -1154,6 +1160,8 @@ void PpuDrawDetachedLine(Ppu *ppu, int line) {
   uint32_t *tapBuffer[kPpuOverlaySource_Count];
   uint32_t tapPitch[kPpuOverlaySource_Count];
   uint32_t tapHeight[kPpuOverlaySource_Count];
+  uint8_t saved_tap_mask = (line > 0 && line <= 240) ? ppu->tapCapturedMask[line - 1] : 0;
+  bool saved_tap_obj_used = ppu->tapObjUsed;
   memcpy(tapBuffer, ppu->tapRenderBuffer, sizeof(tapBuffer));
   memcpy(tapPitch, ppu->tapRenderPitch, sizeof(tapPitch));
   memcpy(tapHeight, ppu->tapRenderHeight, sizeof(tapHeight));
@@ -1162,12 +1170,16 @@ void PpuDrawDetachedLine(Ppu *ppu, int line) {
   memset(ppu->tapRenderBuffer, 0, sizeof(ppu->tapRenderBuffer));
   memset(ppu->tapRenderPitch, 0, sizeof(ppu->tapRenderPitch));
   memset(ppu->tapRenderHeight, 0, sizeof(ppu->tapRenderHeight));
+  ppu->tapObjUsed = false;
   ++s_detached_line_depth;
   PpuDrawVisibleLine(ppu, line, true, false);
   --s_detached_line_depth;
   memcpy(ppu->tapRenderBuffer, tapBuffer, sizeof(tapBuffer));
   memcpy(ppu->tapRenderPitch, tapPitch, sizeof(tapPitch));
   memcpy(ppu->tapRenderHeight, tapHeight, sizeof(tapHeight));
+  ppu->tapObjUsed = saved_tap_obj_used;
+  if (line > 0 && line <= 240)
+    ppu->tapCapturedMask[line - 1] = saved_tap_mask;
   ppu->widescreenLineEnhancer = enhancer;
   ppu->widescreenLineEnhancerContext = context;
   ppu->rangeOver = range_over;
@@ -2748,8 +2760,7 @@ static void PpuDrawSprites(Ppu *ppu, uint y, uint sub, bool clear_backdrop) {
   }
   const bool obj_tap = y > 0 && PpuTapActive(ppu, kPpuOverlaySource_Obj) &&
                        (uint32_t)(y - 1) < ppu->tapRenderHeight[kPpuOverlaySource_Obj];
-  const bool obj_overlay_active =
-      obj_tap && PpuOverlayActiveOnLine(ppu, kPpuOverlaySource_Obj, (int)y - 1);
+  const PpuPixelPrioBufs *tap_src = ppu->tapObjUsed ? &ppu->tapObjBuffer : &ppu->objBuffer;
   uint32_t *tap_dst = NULL;
   int tap_width = 0;
   int tap_extra_left = (int)ppu->extraFrameLeft;
@@ -2786,24 +2797,14 @@ static void PpuDrawSprites(Ppu *ppu, uint y, uint sub, bool clear_backdrop) {
           int dx = x + tap_extra_left;
           if (tap_dst[dx] == 0) {
             size_t bi = (size_t)(x + kPpuLineBorder);
-            PpuZbufType pix = ppu->objBuffer.data[bi];
-            if (obj_overlay_active) {
-              PpuZbufType ov = ppu->overlayBuffers[kPpuOverlaySource_Obj].data[bi];
-              if (ov > pix) pix = ov;
-            }
-            uint32_t c = PpuTapColor(ppu, pix, bi);
+            uint32_t c = PpuTapColor(ppu, tap_src->data[bi], bi);
             if (c != 0) tap_dst[dx] = c;
           }
         }
       } else {
         for (int x = tx0; x < tx1; x++) {
           size_t bi = (size_t)(x + kPpuLineBorder);
-          PpuZbufType pix = ppu->objBuffer.data[bi];
-          if (obj_overlay_active) {
-            PpuZbufType ov = ppu->overlayBuffers[kPpuOverlaySource_Obj].data[bi];
-            if (ov > pix) pix = ov;
-          }
-          tap_dst[x + tap_extra_left] = PpuTapColor(ppu, pix, bi);
+          tap_dst[x + tap_extra_left] = PpuTapColor(ppu, tap_src->data[bi], bi);
         }
       }
     }
@@ -2999,6 +3000,13 @@ enum {
 
 static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
   PPU_T0_DECL
+  if (!ppu->lineHasSprites && y > 0 &&
+      PpuTapActive(ppu, kPpuOverlaySource_Obj) &&
+      IS_SCREEN_ENABLED(ppu, sub, 4) &&
+      (uint32_t)(y - 1) < ppu->tapRenderHeight[kPpuOverlaySource_Obj] &&
+      y - 1 < 240) {
+    ppu->tapCapturedMask[y - 1] |= (uint8_t)(1u << kPpuOverlaySource_Obj);
+  }
   // Top 4 bits contain the prio level, and bottom 4 bits the layer type.
   // SPRITE_PRIO_TO_PRIO can be used to convert from obj prio to this prio.
   //  15: BG3 tiles with priority 1 if bit 3 of $2105 is set
@@ -3086,14 +3094,12 @@ static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
   } else if (PPU_mode(ppu) == 3) {
     if (ppu->lineHasSprites) { PPU_T0; PpuDrawSprites(ppu, y, sub, true); PPU_ACC(g_ppu_sec_spr_ms); }
     PpuDrawBackground_8bpp(ppu, y, sub, 0, kMode23Bg1Hi, kMode23Bg1Lo);
-    PpuPixelPrioBufs *lb3 = PpuBeginBackgroundOverlay(ppu, y, sub, 1);
     if (PPU_bigTiles(ppu, 1))
-      PpuDrawBackgroundBig(ppu, lb3, y, sub, 1, 4,
+      PpuDrawBackgroundBig(ppu, &ppu->bgBuffers[sub], y, sub, 1, 4,
                            kMode23Bg2Hi, kMode23Bg2Lo, false);
     else
-      PpuDrawBackground_4bpp(ppu, lb3, y, sub, 1,
+      PpuDrawBackground_4bpp(ppu, &ppu->bgBuffers[sub], y, sub, 1,
                              kMode23Bg2Hi, kMode23Bg2Lo);
-    PpuFinishBackgroundOverlay(ppu, y, sub, 1, lb3);
   } else {
     // mode 7
     PpuPixelPrioBufs *layerbuf = PpuBeginBackgroundOverlay(ppu, y, sub, 0);
@@ -3883,6 +3889,8 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
                     (bits >> 14) & 4 | (bits >> 21) & 8;
         if (pixel == 0) continue;
         if (ws_clip_left && col + x + px < 0) continue;
+              if (ppu->tapObjUsed)
+                ppu->tapObjBuffer.data[dst - ppu->objBuffer.data] = z + pixel;
               if (capture_slot) {
                 int screen_x = col + x + px;
                 if (screen_x >= obj_capture->x0 && screen_x < obj_capture->x1) {
