@@ -54,6 +54,12 @@ void FrameDump_Present(uint32_t frame, const uint8_t *bgra, uint32_t pitch,
 }
 void FrameDump_Ppu(uint32_t frame, const struct Ppu *ppu) { (void)frame; (void)ppu; }
 bool HeadlessCapture_Enabled(void) { return true; }
+bool HeadlessCapture_FrameWanted(uint32_t frame) { (void)frame; return false; }
+void HeadlessCapture_Present(const uint8_t *bgra, int pitch, int w, int h,
+                             int vx, int vy, int vw, int vh, uint32_t frame) {
+  (void)bgra; (void)pitch; (void)w; (void)h;
+  (void)vx; (void)vy; (void)vw; (void)vh; (void)frame;
+}
 void SnesPresentationHistoryRecord(const uint8_t *pixels, size_t pitch, int width, int height) {
   (void)pixels; (void)pitch; (void)width; (void)height;
 }
