@@ -184,6 +184,17 @@ int main(void) {
   } else {
     CHECK(has_warn == 0 && warn_buf[0] == '\0');
   }
+  /* Asking for the notices again changes nothing while the remix state is
+   * unchanged, and leaves the committed plan alone. */
+  {
+    char again[512] = {0};
+    snes_mod_runtime_refresh_notices_c();
+    CHECK(snes_mod_runtime_warning_c("example.visual-remix", again, sizeof(again)) == has_warn);
+    CHECK(std::strcmp(again, warn_buf) == 0);
+    CHECK(snes_remix_is_active() == plat_ok);
+    CHECK(snes_mod_runtime_active_plugin_package_c(
+              SNES_REMIX_MOD_PLUGIN_ID, active_pkg, sizeof(active_pkg), nullptr, 0) == 1);
+  }
 
   /* 3b. Netplay presentation-only admissibility for remix data files:
    *     manifest.toml + remix.json + .vox + .rmdn IS admissible (appears in

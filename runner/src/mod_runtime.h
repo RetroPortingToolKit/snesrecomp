@@ -340,8 +340,27 @@ int snes_mod_runtime_feature_option_value_c(const char* package_id,
 int snes_mod_register_presentation_plugin(const char* id,
                                           SNESModActivationCallback callback);
 
+/*
+ * Register a presentation-only plugin that also reads inert data files from
+ * its own package (Visual Remix: remix.json, .vox, .rmdn).
+ *
+ * Everything said above about snes_mod_register_presentation_plugin holds. In
+ * addition, a package whose every feature is presentation_only and names only
+ * plugins registered through this call may carry those data files and still
+ * be exempt from what netplay compares; a package that also names any other
+ * plugin, or ships any other file, is counted as before. The rule reads this
+ * property, so no plugin id is written into it.
+ */
+int snes_mod_register_data_presentation_plugin(const char* id,
+                                               SNESModActivationCallback callback);
+
 int snes_mod_register_plugin_notice(const char* id,
                                     SNESModPluginNoticeCallback callback);
+
+/* Re-run validation so plugin notice callbacks are asked again now. A plugin
+ * calls this when its own state changed outside a selection edit (Visual
+ * Remix after GPU device loss). Does nothing before initialization. */
+void snes_mod_runtime_refresh_notices_c(void);
 
 int snes_mod_register_activation_plugin(const char* id,
                                         SNESModActivationCallback callback);

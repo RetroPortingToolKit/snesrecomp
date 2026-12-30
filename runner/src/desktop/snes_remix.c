@@ -222,8 +222,9 @@ static void snes_capture_from_ppu(const Ppu *ppu) {
     uint16_t w1 = ppu->oam[slot * 2 + 1];
     uint8_t hi = (uint8_t)((ppu->highOam[slot >> 2] >> ((slot & 3) * 2)) & 3u);
 
-    int sx = (int)(w0 & 0xFFu) | ((hi & 1u) ? 256 : 0);
-    if (sx >= 256 + (int)ppu->extraRightCur) sx -= 512;
+    /* The renderer's own X decode (wsOamFullX, wsOamRightHint, live right
+     * margin), so a widescreen sprite is listed where the PPU drew it. */
+    int sx = PpuDecodeOamX(ppu, (uint8_t)(slot * 2));
     /* PPU places OAM row Y directly at framebuffer row Y (no +1 offset). */
     uint8_t raw_y = (uint8_t)((w0 >> 8) & 0xFFu);
     int sy = (raw_y >= 240u) ? ((int)raw_y - 256) : (int)raw_y;
@@ -549,6 +550,21 @@ static void snes_submit_ppu_layers(int fb_w, int fb_h) {
 static void snes_remix_set_notice(const char *pkg_id, const char *msg) {
   snprintf(g_notice_pkg_id, sizeof(g_notice_pkg_id), "%s", pkg_id ? pkg_id : "");
   snprintf(g_notice_text, sizeof(g_notice_text), "%s", msg ? msg : "");
+}
+
+/* The backend reported "none" after a failed frame: the GPU device is gone.
+ * Say so once, and publish the Mods notice now instead of whenever the mod
+ * list is next re-checked. Only reachable with a remix package enabled. */
+static void snes_remix_handle_device_loss(void) {
+  static const char kMsg[] = "Visual Remix disabled after GPU device loss.";
+  char pkg_copy[sizeof(g_pending_pkg_id)];
+  snprintf(pkg_copy, sizeof(pkg_copy), "%s", g_pending_pkg_id);
+  snes_remix_shutdown();
+  snes_remix_set_notice(pkg_copy, kMsg);
+  fprintf(stderr, "[snes_remix] %s Running normally.\n", kMsg);
+#if defined(SNESRECOMP_ENABLE_MODS) && SNESRECOMP_ENABLE_MODS
+  snes_mod_runtime_refresh_notices_c();
+#endif
 }
 
 RrmxStatus snes_remix_activate_package(const char *game_id, const char *display_name,
@@ -889,23 +905,25 @@ void snes_remix_register_mod_plugin(void) {
   if (registered) return;
   registered = true;
   (void)snes_mod_register_reset_callback(snes_remix_mod_reset);
-  (void)snes_mod_register_presentation_plugin(SNES_REMIX_MOD_PLUGIN_ID, snes_remix_mod_activate);
+  (void)snes_mod_register_data_presentation_plugin(SNES_REMIX_MOD_PLUGIN_ID,
+                                                   snes_remix_mod_activate);
   (void)snes_mod_register_plugin_notice(SNES_REMIX_MOD_PLUGIN_ID, snes_remix_mod_notice);
 #endif
 }
 
 const char *snes_remix_format_build_version(const char *base_version,
                                             char *out_buf, size_t out_cap) {
-  const char *base = (base_version && base_version[0]) ? base_version : "dev";
-  if (!out_buf || out_cap == 0u) return base;
   RrmxBuildInfo info;
   memset(&info, 0, sizeof(info));
   rrmx_api_get_build_info(&info);
-  if (info.core_present && info.version_tag && info.version_tag[0]) {
-    snprintf(out_buf, out_cap, "%s+%s", base, info.version_tag);
-  } else {
-    snprintf(out_buf, out_cap, "%s", base);
+  /* No core linked (or no room to say so): hand back the caller's own string,
+   * not a copy, so an empty version stays empty and a long one stays whole. */
+  if (!info.core_present || !info.version_tag || !info.version_tag[0] ||
+      !out_buf || out_cap == 0u) {
+    return base_version;
   }
+  const char *base = (base_version && base_version[0]) ? base_version : "dev";
+  snprintf(out_buf, out_cap, "%s+%s", base, info.version_tag);
   return out_buf;
 }
 
@@ -939,10 +957,7 @@ void snes_remix_on_frame(uint8_t *pixel_buffer, size_t pitch_bytes, int width, i
   bool ok = rrmx_api_on_frame_argb(g_remix_ctx, (uint32_t *)pixel_buffer, pitch_bytes / 4u,
                                    width, height);
   if (!ok && strcmp(rrmx_api_active_backend_name(g_remix_ctx), "none") == 0) {
-    char pkg_copy[sizeof(g_pending_pkg_id)];
-    snprintf(pkg_copy, sizeof(pkg_copy), "%s", g_pending_pkg_id);
-    snes_remix_shutdown();
-    snes_remix_set_notice(pkg_copy, "Visual Remix disabled after GPU device loss.");
+    snes_remix_handle_device_loss();
   }
 }
 
@@ -959,10 +974,7 @@ void snes_remix_on_external_frame(uint8_t *pixel_buffer, size_t pitch_bytes,
   bool ok = rrmx_api_on_frame_argb(g_remix_ctx, (uint32_t *)pixel_buffer, pitch_bytes / 4u,
                                    width, height);
   if (!ok && strcmp(rrmx_api_active_backend_name(g_remix_ctx), "none") == 0) {
-    char pkg_copy[sizeof(g_pending_pkg_id)];
-    snprintf(pkg_copy, sizeof(pkg_copy), "%s", g_pending_pkg_id);
-    snes_remix_shutdown();
-    snes_remix_set_notice(pkg_copy, "Visual Remix disabled after GPU device loss.");
+    snes_remix_handle_device_loss();
   }
 }
 

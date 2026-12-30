@@ -1011,6 +1011,11 @@ void PpuSetWsHudOamShiftRange2(Ppu *ppu, uint8_t first_slot, uint8_t nslots);
 // Pass a zeroed array for strict mode with no left-margin slots marked.
 void PpuWsSetOamLeftHints(Ppu *ppu, const uint8_t *hints);
 
+// The renderer's own X position for the sprite whose low-table word is
+// oam[index] (index = slot * 2): honours wsOamFullX, extraRightCur and
+// wsOamRightHint. Read-only, so presentation code that lists sprites places
+// them where the PPU drew them instead of decoding the nine bits again.
+int PpuDecodeOamX(const Ppu *ppu, uint8_t index);
 // Publish this frame's OAM right-margin hints (see wsOamRightHintStrict).
 // `hints` is a 128-bit set (16 bytes, bit N of byte N/8 = OAM slot N), or
 // NULL to disable strict decode and restore the legacy always-positive band.
