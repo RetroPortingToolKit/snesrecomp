@@ -118,6 +118,9 @@ void ppu_sec_read(double *eval, double *line, double *bg, double *spr,
 #endif
 
 static void PpuDrawWholeLine(Ppu *ppu, uint y);
+static void PpuClearTapRenderLine(Ppu *ppu, uint y);
+static bool PpuTapActive(const Ppu *ppu, PpuOverlaySource source);
+static bool PpuOverlayActiveOnLine(const Ppu *ppu, PpuOverlaySource source, int screen_y);
 
 static bool ppu_evaluateSprites(Ppu* ppu, int line);
 static void SnesHdCaptureLine(SnesHdCapture *capture, Ppu *ppu, unsigned line);
@@ -155,8 +158,14 @@ void ppu_reset(Ppu* ppu) {
     uint32_t hiresPitch = ppu->hiresPitch;
     uint32_t overlayPitch[kPpuOverlaySource_Count];
     uint8_t *overlayBuffer[kPpuOverlaySource_Count];
+    uint32_t tapPitch[kPpuOverlaySource_Count];
+    uint32_t tapHeight[kPpuOverlaySource_Count];
+    uint32_t *tapBuffer[kPpuOverlaySource_Count];
     memcpy(overlayPitch, ppu->overlayRenderPitch, sizeof(overlayPitch));
     memcpy(overlayBuffer, ppu->overlayRenderBuffer, sizeof(overlayBuffer));
+    memcpy(tapPitch, ppu->tapRenderPitch, sizeof(tapPitch));
+    memcpy(tapHeight, ppu->tapRenderHeight, sizeof(tapHeight));
+    memcpy(tapBuffer, ppu->tapRenderBuffer, sizeof(tapBuffer));
     memset(ppu, 0, sizeof(*ppu));
     ppu->renderBuffer = renderBuffer;
     ppu->renderPitch = (uint32_t)pitch;
@@ -166,6 +175,9 @@ void ppu_reset(Ppu* ppu) {
     ppu->hiresPitch = hiresPitch;
     memcpy(ppu->overlayRenderPitch, overlayPitch, sizeof(overlayPitch));
     memcpy(ppu->overlayRenderBuffer, overlayBuffer, sizeof(overlayBuffer));
+    memcpy(ppu->tapRenderPitch, tapPitch, sizeof(tapPitch));
+    memcpy(ppu->tapRenderHeight, tapHeight, sizeof(tapHeight));
+    memcpy(ppu->tapRenderBuffer, tapBuffer, sizeof(tapBuffer));
   }
   ppu->vramIncrement = 1;
   ppu->wsOamMotionGraceOn = 1;
@@ -326,6 +338,33 @@ bool PpuBindOverlaySurface(Ppu *ppu, PpuOverlaySource source,
     memset(&ppu->overlayCaptures[source], 0,
            sizeof(ppu->overlayCaptures[source]));
   return true;
+}
+
+void PpuClearTapBindings(Ppu *ppu) {
+  if (!ppu) return;
+  memset(ppu->tapRenderBuffer, 0, sizeof(ppu->tapRenderBuffer));
+  memset(ppu->tapRenderPitch, 0, sizeof(ppu->tapRenderPitch));
+  memset(ppu->tapRenderHeight, 0, sizeof(ppu->tapRenderHeight));
+  memset(ppu->tapCapturedMask, 0, sizeof(ppu->tapCapturedMask));
+}
+
+bool PpuBindTapSurface(Ppu *ppu, PpuOverlaySource source,
+                       uint32_t *buffer, uint32_t pitch, uint32_t height) {
+  if (!ppu || (unsigned)source >= kPpuOverlaySource_Count ||
+      (buffer && (height == 0 || !pitch || pitch % sizeof(uint32_t) != 0 ||
+                  pitch / sizeof(uint32_t) < kPpuXPixels ||
+                  pitch / sizeof(uint32_t) > kPpuBufWidth)))
+    return false;
+  ppu->tapRenderBuffer[source] = buffer;
+  ppu->tapRenderPitch[source] = buffer ? pitch : 0;
+  ppu->tapRenderHeight[source] = buffer ? height : 0;
+  return true;
+}
+
+uint8_t PpuTapLineCapturedMask(const Ppu *ppu, int screen_y) {
+  if (!ppu || screen_y < 0 || screen_y >= 240)
+    return 0;
+  return ppu->tapCapturedMask[screen_y];
 }
 
 bool PpuSetOverlayCapture(Ppu *ppu, PpuOverlaySource source,
@@ -1047,12 +1086,21 @@ static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
   if (ppu->overlayRenderBuffer[kPpuOverlaySource_Obj])
     memset(&ppu->overlayBuffers[kPpuOverlaySource_Obj], 0,
            sizeof(ppu->overlayBuffers[kPpuOverlaySource_Obj]));
+  ppu->tapObjUsed = line > 0 &&
+                    PpuTapActive(ppu, kPpuOverlaySource_Obj) &&
+                    PpuOverlayActiveOnLine(ppu, kPpuOverlaySource_Obj, line - 1);
+  if (ppu->tapObjUsed)
+    memset(&ppu->tapObjBuffer, 0, sizeof(ppu->tapObjBuffer));
   ppu->lineHasSprites = !PPU_forcedBlank(ppu) && ppu_evaluateSprites(ppu, line - 1);
 
   if (!pixels || !s_pixels_requested) {
     if (!s_detached_line_depth) s_state_lines++;
     return;
   }
+
+  /* Always clear bound tap rows before choosing span vs legacy renderer so
+   * compatibility fallback lines never retain stale pixels from earlier frames. */
+  PpuClearTapRenderLine(ppu, (uint)line);
 
   /* The span renderer draws both dots of a pseudo hi-res line, except in
    * mode 3 with direct colour, which only the compatibility renderer knows. */
@@ -1109,11 +1157,29 @@ void PpuDrawDetachedLine(Ppu *ppu, int line) {
   const bool range_over = ppu->rangeOver, time_over = ppu->timeOver;
   PpuWidescreenLineEnhancer *enhancer = ppu->widescreenLineEnhancer;
   void *context = ppu->widescreenLineEnhancerContext;
+  uint32_t *tapBuffer[kPpuOverlaySource_Count];
+  uint32_t tapPitch[kPpuOverlaySource_Count];
+  uint32_t tapHeight[kPpuOverlaySource_Count];
+  uint8_t saved_tap_mask = (line > 0 && line <= 240) ? ppu->tapCapturedMask[line - 1] : 0;
+  bool saved_tap_obj_used = ppu->tapObjUsed;
+  memcpy(tapBuffer, ppu->tapRenderBuffer, sizeof(tapBuffer));
+  memcpy(tapPitch, ppu->tapRenderPitch, sizeof(tapPitch));
+  memcpy(tapHeight, ppu->tapRenderHeight, sizeof(tapHeight));
   ppu->widescreenLineEnhancer = NULL;
   ppu->widescreenLineEnhancerContext = NULL;
+  memset(ppu->tapRenderBuffer, 0, sizeof(ppu->tapRenderBuffer));
+  memset(ppu->tapRenderPitch, 0, sizeof(ppu->tapRenderPitch));
+  memset(ppu->tapRenderHeight, 0, sizeof(ppu->tapRenderHeight));
+  ppu->tapObjUsed = false;
   ++s_detached_line_depth;
   PpuDrawVisibleLine(ppu, line, true, false);
   --s_detached_line_depth;
+  memcpy(ppu->tapRenderBuffer, tapBuffer, sizeof(tapBuffer));
+  memcpy(ppu->tapRenderPitch, tapPitch, sizeof(tapPitch));
+  memcpy(ppu->tapRenderHeight, tapHeight, sizeof(tapHeight));
+  ppu->tapObjUsed = saved_tap_obj_used;
+  if (line > 0 && line <= 240)
+    ppu->tapCapturedMask[line - 1] = saved_tap_mask;
   ppu->widescreenLineEnhancer = enhancer;
   ppu->widescreenLineEnhancerContext = context;
   ppu->rangeOver = range_over;
@@ -2079,7 +2145,11 @@ static void PpuDrawBackground_2bpp(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, b
   int16 ws_bias[8] = { 0 };
   uint8 hud_height = ppu->wsHudSplitHeight & 0x7f;
   bool hud_always_visible = (ppu->wsHudSplitHeight & 0x80) != 0;
-  if (dstbuf == &ppu->bgBuffers[sub] &&
+  bool hud_split_dst_ok =
+      (dstbuf == &ppu->bgBuffers[sub]) ||
+      (dstbuf == &ppu->overlayBuffers[layer] &&
+       !PpuOverlayActiveOnLine(ppu, (PpuOverlaySource)layer, (int)y - 1));
+  if (hud_split_dst_ok &&
       layer == 2 && y < hud_height &&
       ppu->extraLeftRight &&
       (hud_always_visible || (win.nr == 1 && win.bits == 0))) {
@@ -2656,6 +2726,22 @@ static void PpuDrawBackground_mode7(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, 
   }
 }
 
+static inline bool PpuTapActive(const Ppu *ppu, PpuOverlaySource source) {
+  return (unsigned)source < kPpuOverlaySource_Count &&
+         ppu->tapRenderBuffer[source] != NULL &&
+         ppu->tapRenderPitch[source] != 0 &&
+         ppu->tapRenderHeight[source] != 0;
+}
+
+static uint32 PpuTapColor(const Ppu *ppu, PpuZbufType pixel, size_t x) {
+  if (!(pixel & 0xff)) return 0;
+  uint32 color = PpuPixelColor(ppu, pixel, x);
+  return 0xff000000u |
+      (uint32)ppu->brightnessMult[color & 0x1f] << 16 |
+      (uint32)ppu->brightnessMult[(color >> 5) & 0x1f] << 8 |
+      ppu->brightnessMult[(color >> 10) & 0x1f];
+}
+
 static void PpuDrawSprites(Ppu *ppu, uint y, uint sub, bool clear_backdrop) {
   int layer = 4;
   if (!IS_SCREEN_ENABLED(ppu, sub, layer))
@@ -2672,6 +2758,20 @@ static void PpuDrawSprites(Ppu *ppu, uint y, uint sub, bool clear_backdrop) {
     win.edges[0] = -(int16_t)ppu->extraFrameLeft;
     win.edges[1] = (int16_t)(256 + ppu->extraFrameRight);
   }
+  const bool obj_tap = y > 0 && PpuTapActive(ppu, kPpuOverlaySource_Obj) &&
+                       (uint32_t)(y - 1) < ppu->tapRenderHeight[kPpuOverlaySource_Obj];
+  const PpuPixelPrioBufs *tap_src = ppu->tapObjUsed ? &ppu->tapObjBuffer : &ppu->objBuffer;
+  uint32_t *tap_dst = NULL;
+  int tap_width = 0;
+  int tap_extra_left = (int)ppu->extraFrameLeft;
+  if (obj_tap) {
+    uint32_t pitch = ppu->tapRenderPitch[kPpuOverlaySource_Obj];
+    tap_width = (int)(pitch / sizeof(uint32_t));
+    tap_dst = (uint32_t *)((uint8_t *)ppu->tapRenderBuffer[kPpuOverlaySource_Obj] +
+                           (size_t)(y - 1) * pitch);
+    if ((int)y - 1 < 240)
+      ppu->tapCapturedMask[y - 1] |= (uint8_t)(1u << kPpuOverlaySource_Obj);
+  }
   for (size_t windex = 0; windex < win.nr; windex++) {
     if (win.bits & (1 << windex))
       continue;  // layer is disabled for this window part
@@ -2686,6 +2786,27 @@ static void PpuDrawSprites(Ppu *ppu, uint y, uint sub, bool clear_backdrop) {
         if (src[0] > dst[0])
           dst[0] = src[0];
       } while (src++, dst++, --width);
+    }
+    if (obj_tap) {
+      int tx0 = IntMax(left, -tap_extra_left);
+      int tx1 = IntMin(win.edges[windex + 1], tap_width - tap_extra_left);
+      tx0 = IntMax(tx0, -kPpuLineBorder);
+      tx1 = IntMin(tx1, kPpuBufWidth - kPpuLineBorder);
+      if (sub) {
+        for (int x = tx0; x < tx1; x++) {
+          int dx = x + tap_extra_left;
+          if (tap_dst[dx] == 0) {
+            size_t bi = (size_t)(x + kPpuLineBorder);
+            uint32_t c = PpuTapColor(ppu, tap_src->data[bi], bi);
+            if (c != 0) tap_dst[dx] = c;
+          }
+        }
+      } else {
+        for (int x = tx0; x < tx1; x++) {
+          size_t bi = (size_t)(x + kPpuLineBorder);
+          tap_dst[x + tap_extra_left] = PpuTapColor(ppu, tap_src->data[bi], bi);
+        }
+      }
     }
   }
 }
@@ -2750,25 +2871,85 @@ static void PpuWriteOverlayRenderLine(Ppu *ppu, PpuOverlaySource source,
         PpuOverlayColor(ppu, src[x + kPpuLineBorder]);
 }
 
+static void PpuClearTapRenderLine(Ppu *ppu, uint y) {
+  if (y == 0) return;
+  int screen_y = (int)y - 1;
+  if (screen_y < 240)
+    ppu->tapCapturedMask[screen_y] = 0;
+  for (int source = 0; source < kPpuOverlaySource_Count; source++) {
+    uint32_t *pixels = ppu->tapRenderBuffer[source];
+    uint32_t pitch = ppu->tapRenderPitch[source];
+    uint32_t height = ppu->tapRenderHeight[source];
+    if (pixels && pitch && (uint32_t)screen_y < height)
+      memset((uint8_t *)pixels + (size_t)screen_y * pitch, 0, pitch);
+  }
+}
+
+static void PpuWriteTapRenderLine(Ppu *ppu, PpuOverlaySource source,
+                                  uint y, bool only_if_empty,
+                                  const PpuPixelPrioBufs *buf) {
+  if (y == 0 || !PpuTapActive(ppu, source) || !buf)
+    return;
+  int screen_y = (int)y - 1;
+  if ((uint32_t)screen_y >= ppu->tapRenderHeight[source])
+    return;
+  if (screen_y < 240)
+    ppu->tapCapturedMask[screen_y] |= (uint8_t)(1u << source);
+  uint32_t pitch = ppu->tapRenderPitch[source];
+  int width = (int)(pitch / sizeof(uint32_t));
+  int extra_left = (int)ppu->extraFrameLeft;
+  int extra_right = (int)ppu->extraFrameRight;
+  int x0 = -extra_left;
+  int x1 = kPpuXPixels + extra_right;
+  if (x1 + extra_left > width) x1 = width - extra_left;
+  if (x0 + kPpuLineBorder < 0) x0 = -kPpuLineBorder;
+  if (x1 + kPpuLineBorder > kPpuBufWidth) x1 = kPpuBufWidth - kPpuLineBorder;
+  if (x1 <= x0)
+    return;
+
+  uint32_t *dst = (uint32_t *)((uint8_t *)ppu->tapRenderBuffer[source] +
+                               (size_t)screen_y * pitch);
+  const PpuZbufType *src = buf->data;
+  if (only_if_empty) {
+    for (int x = x0; x < x1; x++) {
+      int dst_x = x + extra_left;
+      if (dst[dst_x] == 0) {
+        size_t buf_i = (size_t)(x + kPpuLineBorder);
+        uint32_t c = PpuTapColor(ppu, src[buf_i], buf_i);
+        if (c != 0) dst[dst_x] = c;
+      }
+    }
+  } else {
+    for (int x = x0; x < x1; x++) {
+      size_t buf_i = (size_t)(x + kPpuLineBorder);
+      dst[x + extra_left] = PpuTapColor(ppu, src[buf_i], buf_i);
+    }
+  }
+}
+
 // Choose the destination priority buffer for a background layer. When the
-// layer's overlay source is active on this line, draw it in isolation into a
-// dedicated buffer (so it can be captured and optionally removed). Otherwise
-// return the normal composition buffer, leaving the draw path byte-identical.
+// layer's overlay source or read-only tap is active on this line, draw it in
+// isolation into a dedicated buffer (so it can be captured and optionally
+// removed by overlay policy). Otherwise return the normal composition buffer,
+// leaving the draw path byte-identical.
 static PpuPixelPrioBufs *PpuBeginBackgroundOverlay(Ppu *ppu, uint y,
                                                    bool sub, uint layer) {
   int screen_y = (int)y - 1;
   PpuOverlaySource source = (PpuOverlaySource)layer;
-  if (!PpuOverlayActiveOnLine(ppu, source, screen_y))
+  bool overlay_active = PpuOverlayActiveOnLine(ppu, source, screen_y);
+  bool tap_active = PpuTapActive(ppu, source) &&
+                    IS_SCREEN_ENABLED(ppu, sub, layer);
+  if (!overlay_active && !tap_active)
     return &ppu->bgBuffers[sub];
   memset(&ppu->overlayBuffers[source], 0,
          sizeof(ppu->overlayBuffers[source]));
   return &ppu->overlayBuffers[source];
 }
 
-// Merge an isolated overlay layer back into the composition buffer (skipping
-// the captured rectangle when RemoveFromGame is set) and export the captured
-// pixels to the bound host surface. A no-op when the layer was drawn straight
-// into bgBuffers (overlay inactive).
+// Merge an isolated overlay/tap layer back into the composition buffer
+// (skipping the captured rectangle only when overlay RemoveFromGame is set)
+// and export pixels to any bound overlay and/or read-only tap surface. A no-op
+// when the layer was drawn straight into bgBuffers.
 static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
                                        uint layer,
                                        PpuPixelPrioBufs *layerbuf) {
@@ -2776,13 +2957,23 @@ static void PpuFinishBackgroundOverlay(Ppu *ppu, uint y, bool sub,
   if (layerbuf != &ppu->overlayBuffers[source])
     return;
 
-  if (!sub)
+  int screen_y = (int)y - 1;
+  bool overlay_active = PpuOverlayActiveOnLine(ppu, source, screen_y);
+  if (!sub && overlay_active)
     PpuWriteOverlayRenderLine(ppu, source, y);
+
+  if (PpuTapActive(ppu, source)) {
+    if (!sub)
+      PpuWriteTapRenderLine(ppu, source, y, false, layerbuf);
+    else if (IS_SCREEN_ENABLED(ppu, true, layer))
+      PpuWriteTapRenderLine(ppu, source, y, true, layerbuf);
+  }
 
   const PpuOverlayCapture *capture = &ppu->overlayCaptures[source];
   PpuZbufType *dst = ppu->bgBuffers[sub].data;
   const PpuZbufType *src = layerbuf->data;
-  bool remove = (capture->flags & kPpuOverlayFlag_RemoveFromGame) != 0;
+  bool remove = overlay_active &&
+      (capture->flags & kPpuOverlayFlag_RemoveFromGame) != 0;
   // Same span as the backdrop clear: outside it dst holds last line's
   // pixels and nothing reads either buffer there.
   size_t begin, end;
@@ -2809,6 +3000,13 @@ enum {
 
 static void PpuDrawBackgrounds(Ppu *ppu, int y, bool sub) {
   PPU_T0_DECL
+  if (!ppu->lineHasSprites && y > 0 &&
+      PpuTapActive(ppu, kPpuOverlaySource_Obj) &&
+      IS_SCREEN_ENABLED(ppu, sub, 4) &&
+      (uint32_t)(y - 1) < ppu->tapRenderHeight[kPpuOverlaySource_Obj] &&
+      y - 1 < 240) {
+    ppu->tapCapturedMask[y - 1] |= (uint8_t)(1u << kPpuOverlaySource_Obj);
+  }
   // Top 4 bits contain the prio level, and bottom 4 bits the layer type.
   // SPRITE_PRIO_TO_PRIO can be used to convert from obj prio to this prio.
   //  15: BG3 tiles with priority 1 if bit 3 of $2105 is set
@@ -3691,6 +3889,8 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
                     (bits >> 14) & 4 | (bits >> 21) & 8;
         if (pixel == 0) continue;
         if (ws_clip_left && col + x + px < 0) continue;
+              if (ppu->tapObjUsed)
+                ppu->tapObjBuffer.data[dst - ppu->objBuffer.data] = z + pixel;
               if (capture_slot) {
                 int screen_x = col + x + px;
                 if (screen_x >= obj_capture->x0 && screen_x < obj_capture->x1) {

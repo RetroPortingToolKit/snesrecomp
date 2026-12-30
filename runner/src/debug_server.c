@@ -1646,6 +1646,7 @@ static void DebugPpuRenderAuthentic(uint8_t *pixels) {
     PpuBeginDrawing(g_ppu, pixels, 256 * 4, save_ppu.renderFlags);
     PpuSetExtraSpace(g_ppu, 0);
     PpuSetWidescreenLineEnhancer(g_ppu, NULL, NULL);
+    PpuClearTapBindings(g_ppu);
     bool prior_redraw = s_inspection_redraw;
     s_inspection_redraw = true;
     if (g_rtl_game_info && g_rtl_game_info->draw_ppu_frame)

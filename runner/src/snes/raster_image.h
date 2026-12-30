@@ -41,7 +41,7 @@ static inline bool SnesRasterImageCanDefer(const Ppu *p) {
       p->renderVram || p->extraObjectCount ||
       p->widescreenLineEnhancer || (p->setini & 3)) return false;
   for (unsigned i = 0; i < kPpuOverlaySource_Count; ++i)
-    if (p->overlayRenderBuffer[i]) return false;
+    if (p->overlayRenderBuffer[i] || p->tapRenderBuffer[i]) return false;
   return true;
 }
 static inline bool SnesRasterImageClaim(SnesRasterImage *image, unsigned line) {
@@ -73,6 +73,9 @@ static inline bool SnesRasterImageMaterializePrefix(SnesRasterImage *image,
   p->hdFrame = NULL; p->hdCapture = NULL;
   p->widescreenLineEnhancer = NULL; p->widescreenLineEnhancerContext = NULL;
   memset(p->overlayRenderBuffer, 0, sizeof(p->overlayRenderBuffer));
+  memset(p->tapRenderBuffer, 0, sizeof(p->tapRenderBuffer));
+  memset(p->tapRenderPitch, 0, sizeof(p->tapRenderPitch));
+  memset(p->tapRenderHeight, 0, sizeof(p->tapRenderHeight));
   void (*draw_line)(Ppu *, int, bool) = image->inspection ?
       ppu_drawInspectionLine : ppu_drawCapturedLine;
   draw_line(p, 0, false);

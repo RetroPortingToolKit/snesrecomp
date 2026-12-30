@@ -382,6 +382,12 @@ struct Ppu {
   const uint16_t *renderVram;
   uint32_t overlayRenderPitch[kPpuOverlaySource_Count];
   uint8_t *overlayRenderBuffer[kPpuOverlaySource_Count];
+  uint32_t tapRenderPitch[kPpuOverlaySource_Count];
+  uint32_t tapRenderHeight[kPpuOverlaySource_Count];
+  uint32_t *tapRenderBuffer[kPpuOverlaySource_Count];
+  PpuPixelPrioBufs tapObjBuffer;
+  bool tapObjUsed;
+  uint8_t tapCapturedMask[240];
   uint8_t brightnessMult[32 + 31];
   uint8_t brightnessMultHalf[32 * 2];
   uint8_t mosaicModulo[kPpuXPixels];
@@ -816,6 +822,29 @@ void PpuSetWidescreenLineEnhancer(Ppu *ppu,
 void PpuClearOverlayBindings(Ppu *ppu);
 bool PpuBindOverlaySurface(Ppu *ppu, PpuOverlaySource source,
                            uint8_t *pixels, size_t pitch);
+
+// Read-only secondary PPU layer tap (opt-in, completely independent of
+// overlayRenderBuffer / overlayCaptures). Tap surfaces never remove pixels
+// from composition or alter game-owned overlay bindings. When bound, each
+// layer captures main-screen pixels and fills empty (0) pixels from
+// sub-screen-only layers across the active widescreen frame. Bindings survive
+// ppu_reset. Passing NULL unbinds that source.
+//
+// `height` is the allocated row count of `buffer` (typically 240); scanlines
+// with screen_y >= height are skipped safely.
+//
+// Supported capture coverage on span-rendered scanlines:
+// - Modes 0, 1, and 7: all active BG layers + OBJ.
+// - Modes 2 and 3: OBJ only (Mode 2 offset-per-tile BGs and Mode 3 BGs are
+//   not isolated into a tap).
+// - Legacy compatibility fallback lines (modes 4, 5, 6, Mode 7 EXTBG/direct
+//   color): tap rows are cleared to 0 before rendering and not captured.
+// Call PpuTapLineCapturedMask(ppu, screen_y) to check which PpuOverlaySource
+// bits (1u << source) were captured on a given 0-based screen row.
+void PpuClearTapBindings(Ppu *ppu);
+bool PpuBindTapSurface(Ppu *ppu, PpuOverlaySource source,
+                       uint32_t *buffer, uint32_t pitch, uint32_t height);
+uint8_t PpuTapLineCapturedMask(const Ppu *ppu, int screen_y);
 
 // HI-RES SURFACE. In BG modes 5/6 and with pseudo hi-res ($2133 bit 3) each
 // column holds two dots: the sub screen in the even one, the main screen in
