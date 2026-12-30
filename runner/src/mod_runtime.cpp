@@ -227,6 +227,7 @@ struct Diagnostic {
     std::string related_feature_id;
     std::string resource;
     std::string message;
+    bool warning = false;
 };
 
 struct ResolvedPlugin {
@@ -258,6 +259,7 @@ struct RegisteredPlugin {
      * all: activation runs registered callbacks, and an unregistered id
      * resolves to nothing. */
     bool presentation = false;
+    SNESModPluginNoticeCallback notice = nullptr;
 };
 
 std::map<std::string, RegisteredPlugin>& registered_plugins() {
@@ -321,6 +323,10 @@ struct Runtime {
     /* id@version -> "carries nothing but manifest.toml", memoised for the same
      * reason the digest is: it walks a directory. */
     std::map<std::string, bool> manifest_only_cache;
+    /* id@version -> "contains only manifest.toml, root remix.json, and .vox/.rmdn
+     * regular files with zero symlinks", memoised separately so non-remix packages
+     * cannot piggyback on it. */
+    std::map<std::string, bool> remix_data_only_cache;
 };
 
 Runtime& state() {
@@ -1468,6 +1474,62 @@ bool package_is_manifest_only(Runtime& runtime, const Package& package) {
     return only;
 }
 
+bool feature_is_visual_remix_only(const Package& package,
+                                  const Feature& feature) {
+    constexpr const char* kRemixPlugin = "snesrecomp.visual_remix";
+    if (!feature.presentation_only || feature.plugins.empty()) return false;
+    if (!package.patches.empty() || !package.variants.empty() ||
+        !package.resources.empty())
+        return false;
+    for (const std::string& plugin_id : feature.plugins) {
+        if (plugin_id != kRemixPlugin) return false;
+    }
+    bool any_remix = false;
+    for (const Feature& other : package.features) {
+        if (!other.presentation_only) return false;
+        for (const std::string& plugin_id : other.plugins) {
+            if (plugin_id != kRemixPlugin) return false;
+            any_remix = true;
+        }
+    }
+    return any_remix;
+}
+
+bool package_is_remix_data_only(Runtime& runtime, const Package& package) {
+    const std::string key = package.id + "@" + package.version;
+    const auto hit = runtime.remix_data_only_cache.find(key);
+    if (hit != runtime.remix_data_only_cache.end()) return hit->second;
+
+    bool ok = true;
+    std::error_code ec;
+    std::vector<fs::path> pending{package.root};
+    while (ok && !pending.empty()) {
+        const fs::path directory = std::move(pending.back());
+        pending.pop_back();
+        const auto entries = ModPaths::entries(directory, ec);
+        if (ec) { ok = false; break; }
+        for (const auto& path : entries) {
+            if (ModPaths::is_symlink(path, ec) || ec) { ok = false; break; }
+            if (ModPaths::is_regular_file(path, ec) && !ec) {
+                const bool at_root = (directory == package.root);
+                const std::string name = path_utf8(path.filename());
+                const std::string ext = path_utf8(path.extension());
+                const bool allowed =
+                    (at_root && (name == "manifest.toml" || name == "remix.json")) ||
+                    ext == ".vox" || ext == ".rmdn";
+                if (!allowed) { ok = false; break; }
+            } else if (!ec && ModPaths::is_directory(path, ec) && !ec) {
+                pending.push_back(path);
+            } else {
+                ok = false;
+                break;
+            }
+        }
+    }
+    runtime.remix_data_only_cache[key] = ok;
+    return ok;
+}
+
 /*
  * Is the CLAIM even admissible, before asking whether anyone granted it?
  *
@@ -1505,7 +1567,9 @@ bool claim_admissible(Runtime& runtime, const Package& package,
             return false;
         }
     }
-    if (!package_is_manifest_only(runtime, package)) {
+    if (!package_is_manifest_only(runtime, package) &&
+        !(feature_is_visual_remix_only(package, feature) &&
+          package_is_remix_data_only(runtime, package))) {
         std::fprintf(stderr,
             "mods: %s claims presentation_only but ships files beyond its "
             "manifest -- the claim is refused\n", package.id.c_str());
@@ -1865,6 +1929,21 @@ Validation validate(Runtime& runtime) {
                     continue;
                 }
                 claimed.emplace(plugin_id, candidate);
+                if (registered->notice) {
+                    char notice_buf[512];
+                    notice_buf[0] = '\0';
+                    const std::string pkg_root = path_utf8(package->root);
+                    if (registered->notice(package->id.c_str(), pkg_root.c_str(),
+                                           notice_buf, (uint32_t)sizeof(notice_buf)) &&
+                        notice_buf[0]) {
+                        result.diagnostics.push_back({
+                            package->id, feature.id, {}, {},
+                            "plugin:" + plugin_id,
+                            notice_buf,
+                            true
+                        });
+                    }
+                }
             }
         }
     }
@@ -2572,10 +2651,18 @@ int provider_package_get(void*, int index,
         state().validation.diagnostics.begin(),
         state().validation.diagnostics.end(),
         [&](const Diagnostic& diagnostic) {
-            return diagnostic.package_id == package.id;
+            return !diagnostic.warning && diagnostic.package_id == package.id;
         });
+    const Diagnostic* pkg_warning = nullptr;
+    for (const Diagnostic& diagnostic : state().validation.diagnostics) {
+        if (diagnostic.warning && diagnostic.package_id == package.id) {
+            pkg_warning = &diagnostic;
+            break;
+        }
+    }
     copy_text(out->status, out->has_error ? "Needs attention" :
-                   (out->enabled ? "Enabled" : "Installed"));
+                   (pkg_warning ? pkg_warning->message :
+                    (out->enabled ? "Enabled" : "Installed")));
     return 1;
     SNES_MOD_C_END(0)
 }
@@ -2799,11 +2886,22 @@ int provider_feature_get(void*, int index,
         state().validation.diagnostics.begin(),
         state().validation.diagnostics.end(),
         [&](const Diagnostic& diagnostic) {
-            return diagnostic.package_id == package.id &&
+            return !diagnostic.warning &&
+                   diagnostic.package_id == package.id &&
                    diagnostic.feature_id == feature.id;
         });
+    const Diagnostic* feat_warning = nullptr;
+    for (const Diagnostic& diagnostic : state().validation.diagnostics) {
+        if (diagnostic.warning &&
+            diagnostic.package_id == package.id &&
+            diagnostic.feature_id == feature.id) {
+            feat_warning = &diagnostic;
+            break;
+        }
+    }
     copy_text(out->status, out->has_error ? "Needs attention" :
-                   (out->enabled ? "Enabled" : "Disabled"));
+                   (feat_warning ? feat_warning->message :
+                    (out->enabled ? "Enabled" : "Disabled")));
     if (package.builtin_diagnostic) {
         std::string status = out->enabled ? "Capturing" : "Disabled";
         status += " ("; status += tier2_capture_setting_source(); status += ")";
@@ -2942,7 +3040,8 @@ int provider_diagnostic_get(
             continue;
         if (index-- != 0) continue;
         std::memset(out, 0, sizeof(*out));
-        out->severity = RECOMP_MOD_DIAGNOSTIC_ERROR;
+        out->severity = diagnostic.warning ? RECOMP_MOD_DIAGNOSTIC_WARNING
+                                           : RECOMP_MOD_DIAGNOSTIC_ERROR;
         copy_text(out->resource, diagnostic.resource);
         copy_text(out->message, diagnostic.message);
         copy_text(out->related_package_id,
@@ -3262,6 +3361,18 @@ extern "C" int snes_mod_register_presentation_plugin(
     SNES_MOD_C_BEGIN
     if (!snes_mod_register_activation_plugin(id, callback)) return 0;
     SNESRecomp::registered_plugins()[id].presentation = true;
+    return 1;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_register_plugin_notice(
+    const char* id, SNESModPluginNoticeCallback callback) {
+    SNES_MOD_C_BEGIN
+    if (!id || !SNESRecomp::valid_id(id)) return 0;
+    auto& plugins = SNESRecomp::registered_plugins();
+    auto it = plugins.find(id);
+    if (it == plugins.end()) return 0;
+    it->second.notice = callback;
     return 1;
     SNES_MOD_C_END(0)
 }
@@ -3625,6 +3736,22 @@ extern "C" int snes_mod_runtime_exempted_packages_c(char* out, uint32_t cap) {
     SNES_MOD_C_END(0)
 }
 
+extern "C" int snes_mod_runtime_warning_c(const char* package_id,
+                                          char* out, uint32_t cap) {
+    SNES_MOD_C_BEGIN
+    if (out && cap) out[0] = '\0';
+    if (!package_id || !*package_id) return 0;
+    const SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    for (const SNESRecomp::Diagnostic& diagnostic : runtime.validation.diagnostics) {
+        if (diagnostic.warning && diagnostic.package_id == package_id) {
+            if (out && cap) std::snprintf(out, cap, "%s", diagnostic.message.c_str());
+            return 1;
+        }
+    }
+    return 0;
+    SNES_MOD_C_END(0)
+}
+
 extern "C" int snes_mod_runtime_unapproved_cosmetics_c(char* out,
                                                        uint32_t cap) {
     SNES_MOD_C_BEGIN
@@ -3850,6 +3977,33 @@ extern "C" int snes_mod_runtime_package_root_c(const char* package_id,
     if (root.size() + 1 > cap) return 0;
     std::memcpy(out, root.c_str(), root.size() + 1);
     return 1;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_runtime_active_plugin_package_c(
+    const char* plugin_id, char* package_id_out, uint32_t package_id_cap,
+    char* feature_id_out, uint32_t feature_id_cap) {
+    SNES_MOD_C_BEGIN
+    if (package_id_out && package_id_cap) package_id_out[0] = '\0';
+    if (feature_id_out && feature_id_cap) feature_id_out[0] = '\0';
+    if (!plugin_id || !plugin_id[0]) return 0;
+    SNESRecomp::Runtime& runtime = SNESRecomp::state();
+    if (!runtime.initialized) return 0;
+    for (const SNESRecomp::ResolvedPlugin& plugin : runtime.committed.plugins) {
+        if (plugin.id != plugin_id) continue;
+        if (package_id_out && package_id_cap) {
+            if (plugin.package_id.size() + 1 > package_id_cap) return 0;
+            std::memcpy(package_id_out, plugin.package_id.c_str(),
+                        plugin.package_id.size() + 1);
+        }
+        if (feature_id_out && feature_id_cap) {
+            if (plugin.feature_id.size() + 1 > feature_id_cap) return 0;
+            std::memcpy(feature_id_out, plugin.feature_id.c_str(),
+                        plugin.feature_id.size() + 1);
+        }
+        return 1;
+    }
+    return 0;
     SNES_MOD_C_END(0)
 }
 

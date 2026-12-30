@@ -47,6 +47,13 @@ extern "C" {
 typedef void (*SNESModActivationCallback)(void);
 typedef void (*SNESModFrameCallback)(void);
 typedef int (*SNESModApuWriteCallback)(uint16_t reg, uint8_t value);
+/* Optional non-blocking notice callback for a registered plugin. Invoked ONLY
+ * when an enabled feature claims the plugin. Return nonzero and write a
+ * concise player-facing notice into `out` to surface a Mods-tab warning
+ * without blocking Play. */
+typedef int (*SNESModPluginNoticeCallback)(const char* package_id,
+                                           const char* package_root,
+                                           char* out, uint32_t cap);
 
 struct RecompLauncherCModProvider;
 
@@ -184,6 +191,15 @@ int snes_mod_runtime_installed_rows_c(SnesModPkgRow* out, int max);
 int snes_mod_runtime_package_root_c(const char* package_id, const char* version,
                                     char* out, uint32_t cap);
 
+/* Which committed package/feature claimed `plugin_id` in the active plan?
+ * Returns 1 if an enabled feature claimed `plugin_id` (writing package_id and
+ * optional feature_id), 0 otherwise. */
+int snes_mod_runtime_active_plugin_package_c(const char* plugin_id,
+                                             char* package_id_out,
+                                             uint32_t package_id_cap,
+                                             char* feature_id_out,
+                                             uint32_t feature_id_cap);
+
 /* ---- peer-to-peer package transfer -------------------------------------
  *
  * The host packs a package it has; the guest verifies and installs it. The
@@ -268,6 +284,10 @@ int snes_mod_runtime_exempted_packages_c(char* out, uint32_t cap);
  * must treat these as simulation-affecting -- not because they necessarily
  * are, but because no authority has said they are not. Returns the bytes that
  * WOULD be written, so truncation is distinguishable from emptiness. */
+/* First non-blocking Mods-tab warning attached to `package_id` by the latest
+ * validation pass, or 0 (writing "") when none exists. */
+int snes_mod_runtime_warning_c(const char* package_id, char* out, uint32_t cap);
+
 int snes_mod_runtime_unapproved_cosmetics_c(char* out, uint32_t cap);
 
 int snes_mod_runtime_effective_set_c(char* out, uint32_t cap);
@@ -319,6 +339,9 @@ int snes_mod_runtime_feature_option_value_c(const char* package_id,
  */
 int snes_mod_register_presentation_plugin(const char* id,
                                           SNESModActivationCallback callback);
+
+int snes_mod_register_plugin_notice(const char* id,
+                                    SNESModPluginNoticeCallback callback);
 
 int snes_mod_register_activation_plugin(const char* id,
                                         SNESModActivationCallback callback);

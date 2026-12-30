@@ -53,6 +53,7 @@
 #include "mod_operand.h"
 #include "host_clock.h"
 #include "host_pad_binding.h"
+#include "snes_remix.h"
 #ifdef __ANDROID__
 #include "android_host.h"
 #endif
@@ -739,9 +740,40 @@ void snesrecomp_request_exit(void) {
 }
 
 /* The last field actually presented, kept so an overlay can freeze the guest
- * and still have something to draw behind itself. Sized like g_my_pixels. */
+ * and still have something to draw behind itself. Sized like g_my_pixels, with
+ * a lazy heap fallback used only when an active HD remix frame exceeds it. */
 static uint8_t g_frozen_frame[kSnesDesktopMaxFrameWidth * 8 * 240];
+static uint8_t *g_frozen_hd_buf = NULL;
+static size_t g_frozen_hd_cap = 0;
+static const uint8_t *g_frozen_pixels = g_frozen_frame;
+static bool g_frozen_from_remix = false;
 static int g_frozen_w, g_frozen_h;
+
+static void RecordFrozenFrame(const uint8_t *src, int src_pitch, int w, int h, bool from_remix) {
+  if (!src || w <= 0 || h <= 0) return;
+  const size_t row_bytes = (size_t)w * 4u;
+  const size_t total = (size_t)h * row_bytes;
+  uint8_t *dst = NULL;
+  if (total <= sizeof(g_frozen_frame)) {
+    dst = g_frozen_frame;
+  } else if (from_remix) {
+    if (total > g_frozen_hd_cap) {
+      uint8_t *grown = (uint8_t *)realloc(g_frozen_hd_buf, total);
+      if (!grown) return;
+      g_frozen_hd_buf = grown;
+      g_frozen_hd_cap = total;
+    }
+    dst = g_frozen_hd_buf;
+  } else {
+    return;
+  }
+  for (int y = 0; y < h; y++)
+    memcpy(dst + (size_t)y * row_bytes, src + (size_t)y * (size_t)src_pitch, row_bytes);
+  g_frozen_pixels = dst;
+  g_frozen_from_remix = from_remix;
+  g_frozen_w = w;
+  g_frozen_h = h;
+}
 /* The simulated frame the next present shows. Read by SNESRECOMP_SCREENSHOT
  * and by frame blending, which advances its kept frame once per simulated
  * frame rather than once per present. */
@@ -760,6 +792,21 @@ static uint8 g_frame_stage[kSnesDesktopMaxFrameWidth * 8 * 240];
  * locked texture, or the staged copy of it where a frame is composed there. */
 static const uint8 *g_sdl_picture;
 static int g_sdl_picture_pitch;
+
+/* Lazy staging buffer used only when an enabled remix package is active. */
+static uint8_t *g_remix_stage_buf = NULL;
+static size_t g_remix_stage_cap = 0;
+
+static uint8_t *RemixReserveStage(size_t bytes) {
+  if (bytes == 0) return NULL;
+  if (bytes > g_remix_stage_cap) {
+    uint8_t *grown = (uint8_t *)realloc(g_remix_stage_buf, bytes);
+    if (!grown) return NULL;
+    g_remix_stage_buf = grown;
+    g_remix_stage_cap = bytes;
+  }
+  return g_remix_stage_buf;
+}
 
 static GamepadInfo g_gamepad[kSnesHostPadSeats];
 
@@ -1689,8 +1736,11 @@ static void CaptureSimulationFrame(unsigned number) {
   const bool pixels = PpuPixelsRequested();
   if (pixels) PreparePpuFrame();
   if (pixels && g_game->begin_sim_frame) g_game->begin_sim_frame(number);
+  if (pixels) snes_remix_prepare_frame();
   if (g_rtl_game_info && g_rtl_game_info->draw_ppu_frame)
     g_rtl_game_info->draw_ppu_frame();
+  /* Snapshot OAM sprites and scroll registers before run-ahead rewinds the PPU. */
+  if (pixels) snes_remix_capture_ppu_state();
   if (pixels && g_game->end_sim_frame) g_game->end_sim_frame(g_my_pixels, number);
   if (pixels && g_game->publish_native_field) g_game->publish_native_field(g_my_pixels, number);
   /* Produce a whole-frame output from this completed simulation, before a
@@ -1839,6 +1889,7 @@ void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
     if (!ComposeHiresFrame(pixel_buffer, pitch)) Die("Invalid hi-res frame surface");
     s_hires_compositions++;
     g_custom_frame = g_game->draw_hires_frame != NULL;
+    snes_remix_on_frame(pixel_buffer, pitch, g_snes_width * 2, g_snes_height);
     debug_server_note_composed_frame(pixel_buffer, (unsigned)pitch,
                                      g_snes_width * 2, g_snes_height);
     return;
@@ -1849,6 +1900,7 @@ void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
           (size_t)g_snes_width * 4);
     s_enhanced_compositions++;
     g_custom_frame = true;
+    snes_remix_on_frame(pixel_buffer, pitch, g_snes_width, g_snes_height);
     debug_server_note_composed_frame(pixel_buffer, (unsigned)pitch,
         g_snes_width, g_snes_height);
     return;
@@ -1858,6 +1910,7 @@ void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
                          g_snes_height, g_present_alpha)) {
     g_custom_frame = true;
     s_game_compositions++;
+    snes_remix_on_frame(pixel_buffer, pitch, g_snes_width, g_snes_height);
     /* Publish what the title actually composed. The debug surface otherwise
      * captures g_ppu->renderBuffer, which for a game-owned compositor is the
      * authentic 256-column raster it composed FROM -- so a wide frame reads
@@ -1870,6 +1923,7 @@ void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
   debug_server_note_composed_frame(NULL, 0, 0, 0);
   s_ppu_compositions++;
   RtlWidescreenPresent(pixel_buffer, pitch, g_my_pixels, g_snes_width, g_snes_height);
+  snes_remix_on_frame(pixel_buffer, pitch, g_snes_width, g_snes_height);
 }
 
 /* The OSD (FPS readout, turbo, save-slot toasts) composited into the frame.
@@ -2013,27 +2067,62 @@ static void DrawPpuFrameWithPerfImpl(void) {
           surface.pitch < (size_t)surface.width * 4)
         Die("Invalid game presentation surface");
       SetPresenterDotScale(1);
+      int out_w = surface.width;
+      int out_h = surface.height;
+      const uint8_t *src_pixels = (const uint8_t *)surface.pixels;
+      size_t src_pitch = surface.pitch;
+      bool remix_hd = false;
+      if (snes_remix_is_active()) {
+        size_t stage_pitch = (size_t)surface.width * 4u;
+        uint8_t *work = RemixReserveStage(stage_pitch * (size_t)surface.height);
+        if (work) {
+          for (int y = 0; y < surface.height; ++y)
+            memcpy(work + (size_t)y * stage_pitch,
+                   (const uint8_t *)surface.pixels + (size_t)y * surface.pitch,
+                   stage_pitch);
+          snes_remix_on_external_frame(work, stage_pitch, surface.width, surface.height);
+          const uint32_t *hd_px = NULL;
+          int hd_w = 0, hd_h = 0;
+          if (snes_remix_get_hd_frame(&hd_px, &hd_w, &hd_h) &&
+              hd_px && hd_w > 0 && hd_h > 0) {
+            out_w = hd_w;
+            out_h = hd_h;
+            src_pixels = (const uint8_t *)hd_px;
+            src_pitch = (size_t)hd_w * 4u;
+            remix_hd = true;
+          } else {
+            src_pixels = work;
+            src_pitch = stage_pitch;
+          }
+        }
+      }
       uint8_t *destination = NULL;
       int pitch;
-      g_renderer_funcs.BeginDraw(surface.width, surface.height, &destination, &pitch);
+      g_renderer_funcs.BeginDraw(out_w, out_h, &destination, &pitch);
       if (destination) {
         s_external_compositions++;
-        for (int y = 0; y < surface.height; ++y)
+        for (int y = 0; y < out_h; ++y)
           memcpy(destination + (size_t)y * pitch,
-              (const uint8_t *)surface.pixels + (size_t)y * surface.pitch,
-              (size_t)surface.width * 4);
-        const SnesHdFrame *hd = g_game->present_hd && g_game->hd_frame ? g_game->hd_frame() : NULL;
-        if (g_game->present_hd) PrepareHdOsd(hd, surface.width, surface.height);
-        SnesPresentationHistoryRecord(destination, pitch, surface.width, surface.height);
-        ComposeOsd(destination, pitch, surface.width, surface.height, 1);
+              src_pixels + (size_t)y * src_pitch,
+              (size_t)out_w * 4);
+        if (remix_hd) RecordFrozenFrame(src_pixels, (int)src_pitch, out_w, out_h, true);
+        const SnesHdFrame *hd = (!remix_hd && g_game->present_hd && g_game->hd_frame)
+                                    ? g_game->hd_frame() : NULL;
+        if (!remix_hd && g_game->present_hd) PrepareHdOsd(hd, out_w, out_h);
+        SnesPresentationHistoryRecord(destination, pitch, out_w, out_h);
+        ComposeOsd(destination, pitch, out_w, out_h, 1);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-        if (g_config.output_method == kOutputMethod_OpenGL && g_hd_osd_active)
-          snesrecomp_opengl_set_hd(hd, g_hd_osd, surface.width * 4);
+        if (g_config.output_method == kOutputMethod_OpenGL) {
+          if (remix_hd)
+            snesrecomp_opengl_set_bypass_hd(1);
+          else if (g_hd_osd_active)
+            snesrecomp_opengl_set_hd(hd, g_hd_osd, out_w * 4);
+        }
 #endif
         g_hd_osd_active = false;
         debug_server_note_composed_frame(destination, (unsigned)pitch,
-            surface.width, surface.height);
-        FrameDump_Present(g_present_frame, destination, pitch, surface.width, surface.height);
+            out_w, out_h);
+        FrameDump_Present(g_present_frame, destination, pitch, out_w, out_h);
       }
       ProfileEnd(kProfileCompose, profile_start);
       profile_start = ProfileStart();
@@ -2054,47 +2143,107 @@ static void DrawPpuFrameWithPerfImpl(void) {
   SetPresenterDotScale(HasHiresField() ? 2 : 1);
   const int present_width = g_snes_width * g_present_horizontal_scale;
   const int render_scale = 1;
+  int out_w = present_width * render_scale;
+  int out_h = g_snes_height * render_scale;
   uint8 *present_buffer = 0;
   int present_pitch = 0;
-
-  g_renderer_funcs.BeginDraw(present_width * render_scale,
-                             g_snes_height * render_scale,
-                             &present_buffer, &present_pitch);
-  ProfileEnd(kProfileAcquire, profile_start);
-  if (!present_buffer) {
-    g_renderer_funcs.EndDraw();
-    EndFrameTimingPresent(timing_prior);
-    return;
-  }
-
-  /* LLE composes directly into the presenter's mapped buffer except while
-   * blending. HLE stages every supported frame in cached host memory: even
-   * without blending, the frozen overlay snapshot reads the whole frame.
-   * Reading a write-combined texture can dominate this service. Preserve the
-   * draw/blend/snapshot/OSD order and upload the same bytes once at the end. */
-  uint8 *pixel_buffer = present_buffer;
-  int pitch = present_pitch;
-#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
-  const size_t frame_bytes = (size_t)(present_width * render_scale) *
-                             (size_t)(g_snes_height * render_scale) * 4u;
-  bool staged = SNESRECOMP_FRAME_STAGING &&
-                frame_bytes <= sizeof(g_frame_stage);
+  uint8 *pixel_buffer = NULL;
+  int pitch = 0;
+  bool staged = false;
+  bool remix_hd = false;
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
-  const bool blending = snesrecomp_get_frame_blend() && g_blend &&
-                        frame_bytes <= sizeof(g_frame_stage);
-  staged |= blending;
-#endif
-  /* The borders read the picture back. */
-  staged |= g_config.blur_borders && frame_bytes <= sizeof(g_frame_stage);
-  if (staged) {
-    pixel_buffer = g_frame_stage;
-    pitch = present_width * render_scale * 4;
-  }
+  bool blending = false;
 #endif
 
-  profile_start = ProfileStart();
-  RtlDrawPpuFrame(pixel_buffer, pitch, g_ppu_render_flags);
-  SnesPresentationHistoryRecord(pixel_buffer, pitch, present_width, g_snes_height);
+  if (snes_remix_is_active()) {
+    const int base_pitch = out_w * 4;
+    uint8_t *base_stage = RemixReserveStage((size_t)base_pitch * (size_t)out_h);
+    if (base_stage) {
+      RtlDrawPpuFrame(base_stage, (size_t)base_pitch, g_ppu_render_flags);
+      const uint32_t *hd_px = NULL;
+      int hd_w = 0, hd_h = 0;
+      if (snes_remix_get_hd_frame(&hd_px, &hd_w, &hd_h) &&
+          hd_px && hd_w > 0 && hd_h > 0) {
+        SetPresenterDotScale(1);
+        out_w = hd_w;
+        out_h = hd_h;
+        remix_hd = true;
+      }
+      g_renderer_funcs.BeginDraw(out_w, out_h, &present_buffer, &present_pitch);
+      ProfileEnd(kProfileAcquire, profile_start);
+      if (!present_buffer) {
+        g_renderer_funcs.EndDraw();
+        EndFrameTimingPresent(timing_prior);
+        return;
+      }
+      if (remix_hd) {
+        const size_t hd_row = (size_t)out_w * 4u;
+        uint8_t *hd_stage = RemixReserveStage(hd_row * (size_t)out_h);
+        if (hd_stage) {
+          memcpy(hd_stage, hd_px, hd_row * (size_t)out_h);
+          pixel_buffer = hd_stage;
+          pitch = (int)hd_row;
+          staged = true;
+        } else {
+          for (int y = 0; y < out_h; ++y)
+            memcpy(present_buffer + (size_t)y * (size_t)present_pitch,
+                   (const uint8_t *)hd_px + (size_t)y * hd_row, hd_row);
+          pixel_buffer = present_buffer;
+          pitch = present_pitch;
+        }
+      } else {
+        pixel_buffer = base_stage;
+        pitch = base_pitch;
+        staged = true;
+#if defined(SNESRECOMP_HOST_HAS_BLEND)
+        blending = snesrecomp_get_frame_blend() && g_blend &&
+                   ((size_t)out_w * (size_t)out_h * 4u) <= sizeof(g_frame_stage);
+#endif
+      }
+      profile_start = ProfileStart();
+    }
+  }
+
+  if (!pixel_buffer) {
+    g_renderer_funcs.BeginDraw(present_width * render_scale,
+                               g_snes_height * render_scale,
+                               &present_buffer, &present_pitch);
+    ProfileEnd(kProfileAcquire, profile_start);
+    if (!present_buffer) {
+      g_renderer_funcs.EndDraw();
+      EndFrameTimingPresent(timing_prior);
+      return;
+    }
+
+    /* LLE composes directly into the presenter's mapped buffer except while
+     * blending. HLE stages every supported frame in cached host memory: even
+     * without blending, the frozen overlay snapshot reads the whole frame.
+     * Reading a write-combined texture can dominate this service. Preserve the
+     * draw/blend/snapshot/OSD order and upload the same bytes once at the end. */
+    pixel_buffer = present_buffer;
+    pitch = present_pitch;
+#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
+    const size_t frame_bytes = (size_t)(present_width * render_scale) *
+                               (size_t)(g_snes_height * render_scale) * 4u;
+    staged = SNESRECOMP_FRAME_STAGING &&
+             frame_bytes <= sizeof(g_frame_stage);
+#if defined(SNESRECOMP_HOST_HAS_BLEND)
+    blending = snesrecomp_get_frame_blend() && g_blend &&
+               frame_bytes <= sizeof(g_frame_stage);
+    staged |= blending;
+#endif
+    /* The borders read the picture back. */
+    staged |= g_config.blur_borders && frame_bytes <= sizeof(g_frame_stage);
+    if (staged) {
+      pixel_buffer = g_frame_stage;
+      pitch = present_width * render_scale * 4;
+    }
+#endif
+
+    profile_start = ProfileStart();
+    RtlDrawPpuFrame(pixel_buffer, pitch, g_ppu_render_flags);
+  }
+  SnesPresentationHistoryRecord(pixel_buffer, pitch, out_w, out_h);
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
   /* The shared blend keeps the UNBLENDED frame, so the mix never feeds back
    * on itself, and the PPU's own renderBuffer stays pure for thumbnails.
@@ -2110,7 +2259,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
    * never reached 1 across 2,481 presents, so every frame came out identical
    * with the setting on and off while the launcher reported it on. */
   if (blending) {
-    const int w = present_width * render_scale, h = g_snes_height * render_scale;
+    const int w = out_w, h = out_h;
     if (g_present_frame != g_blend_frame) {
       recomp_frame_blend_apply(g_blend, pixel_buffer, w, h, (size_t)pitch);
       g_blend_frame = g_present_frame;
@@ -2135,42 +2284,33 @@ static void DrawPpuFrameWithPerfImpl(void) {
    * from a modal loop pushes an interrupt frame every 8ms into a guest that
    * is not executing. That is what locked Super Metroid up when the
    * save-state browser was opened. */
-  {
-    const int rows = g_snes_height * render_scale;
-    const int row_bytes = present_width * render_scale * 4;
-    if (rows > 0 && row_bytes > 0 &&
-        (size_t)rows * (size_t)row_bytes <= sizeof(g_frozen_frame)) {
-      for (int y = 0; y < rows; y++)
-        memcpy(g_frozen_frame + (size_t)y * (size_t)row_bytes,
-               pixel_buffer + (size_t)y * (size_t)pitch, (size_t)row_bytes);
-      g_frozen_w = present_width * render_scale;
-      g_frozen_h = rows;
-    }
-  }
+  RecordFrozenFrame(pixel_buffer, pitch, out_w, out_h, remix_hd);
   const SnesHdFrame *hd = NULL;
-  if (g_present_horizontal_scale == 1 && g_config.mode7.enabled && !snesrecomp_get_frame_blend()) {
+  if (!remix_hd && g_present_horizontal_scale == 1 && g_config.mode7.enabled &&
+      !snesrecomp_get_frame_blend()) {
     hd = g_game->hd_frame ? g_game->hd_frame() :
          !g_custom_frame ? SnesHdCaptureFrame(g_hd_capture) : NULL;
   }
-  PrepareHdOsd(hd, present_width * render_scale, g_snes_height * render_scale);
+  if (!remix_hd) PrepareHdOsd(hd, out_w, out_h);
   if (!HeadlessCapture_Enabled())   /* OSD/toasts stay out of captured footage */
-    ComposeOsd(pixel_buffer, pitch, present_width * render_scale,
-               g_snes_height * render_scale, 2);
+    ComposeOsd(pixel_buffer, pitch, out_w, out_h, (remix_hd && out_h > 300) ? 1 : 2);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-  if (g_config.output_method == kOutputMethod_OpenGL && g_hd_osd_active)
-    snesrecomp_opengl_set_hd(hd, g_hd_osd, present_width * render_scale * 4);
+  if (g_config.output_method == kOutputMethod_OpenGL) {
+    if (remix_hd)
+      snesrecomp_opengl_set_bypass_hd(1);
+    else if (g_hd_osd_active)
+      snesrecomp_opengl_set_hd(hd, g_hd_osd, out_w * 4);
+  }
 #endif
   g_hd_osd_active = false;
   /* Use the same completed simulation index as the common WRAM dumper. */
   const uint32 dump_frame = snes_frame_counter ? snes_frame_counter - 1 : 0;
-  FrameDump_Present(dump_frame, pixel_buffer, pitch,
-                    present_width * render_scale, g_snes_height * render_scale);
+  FrameDump_Present(dump_frame, pixel_buffer, pitch, out_w, out_h);
   FrameDump_Ppu(dump_frame, g_ppu);
   debug_server_publish_raster_frame(dump_frame);
   const char *review_picture = SnesReviewTakePicture();
   if (review_picture)
-    WritePpm(review_picture, pixel_buffer, pitch, present_width * render_scale,
-             g_snes_height * render_scale, g_present_frame, true);
+    WritePpm(review_picture, pixel_buffer, pitch, out_w, out_h, g_present_frame, true);
   /* SNESRECOMP_SCREENSHOT=<path.ppm> [SNESRECOMP_SCREENSHOT_FRAME=<n>]: write
    * the frame presented at simulated frame n (default: the first) as a PPM,
    * OSD included: it is what the player sees, not the bare field.
@@ -2186,8 +2326,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
     }
     const char *path = shot_done ? NULL : HostGetenv("SCREENSHOT");
     if (path && (long)g_present_frame >= shot_frame) {
-      WritePpm(path, pixel_buffer, pitch, present_width * render_scale,
-               g_snes_height * render_scale, g_present_frame, true);
+      WritePpm(path, pixel_buffer, pitch, out_w, out_h, g_present_frame, true);
       shot_done = 1;
     }
   }
@@ -2225,7 +2364,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
     if ((dir || log_path) && (long)g_present_frame >= from &&
         (long)g_present_frame <= to) {
       char path[1024];
-      const int w = present_width * render_scale, h = g_snes_height * render_scale;
+      const int w = out_w, h = out_h;
       if (!csv) {
         if (log_path) snprintf(path, sizeof(path), "%s", log_path);
         else snprintf(path, sizeof(path), "%s/presents.csv", dir);
@@ -2259,19 +2398,17 @@ static void DrawPpuFrameWithPerfImpl(void) {
   }
 
 
-#if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
   /* One linear, write-only copy into the presenter's buffer -- the access
    * pattern write-combined memory is good at. */
   if (staged) {
-    const int rows = g_snes_height * render_scale;
-    const int row_bytes = present_width * render_scale * 4;
+    const int rows = out_h;
+    const int row_bytes = out_w * 4;
     for (int y = 0; y < rows; y++)
       memcpy(present_buffer + (size_t)y * (size_t)present_pitch,
              pixel_buffer + (size_t)y * (size_t)pitch, (size_t)row_bytes);
     g_sdl_picture = pixel_buffer;
     g_sdl_picture_pitch = pitch;
   }
-#endif
 
   ProfileEnd(kProfileCompose, profile_start);
   profile_start = ProfileStart();
@@ -2998,8 +3135,9 @@ static void PresentFrozenWithOverlay(void) {
   const int field_dot_scale = g_present_horizontal_scale;
   const int base_w = g_frozen_w > 0 ? g_frozen_w / field_dot_scale : g_snes_width;
   const int base_h = g_frozen_h > 0 ? g_frozen_h : g_snes_height;
-  const int draw_w = base_w * 2;
-  const int draw_h = base_h * 2;
+  const int draw_scale = (g_frozen_from_remix && base_h > 300) ? 1 : 2;
+  const int draw_w = base_w * draw_scale;
+  const int draw_h = base_h * draw_scale;
   uint8 *pixel_buffer = 0;
   int pitch = 0;
 
@@ -3014,9 +3152,9 @@ static void PresentFrozenWithOverlay(void) {
     return;
   }
 
-  if (g_frozen_w > 0 && g_frozen_h > 0)
+  if (g_frozen_w > 0 && g_frozen_h > 0 && g_frozen_pixels)
     snes_ovl_upscale_frame(pixel_buffer, pitch, draw_w, draw_h,
-                           (const uint32_t *)g_frozen_frame,
+                           (const uint32_t *)g_frozen_pixels,
                            g_frozen_w * 4, g_frozen_w, g_frozen_h);
   else
     memset(pixel_buffer, 0, (size_t)draw_h * (size_t)pitch);
@@ -4859,8 +4997,11 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
   SDL_HideWindow(g_window);
   /* This process keeps running after the launcher's window closes. */
   recomp_launcher_set_preserve_sdl(1);
-  if (g_game && g_game->build_version)
-    recomp_launcher_set_game_version(g_game->build_version);
+  if (g_game && g_game->build_version) {
+    char ver_buf[128];
+    recomp_launcher_set_game_version(
+        snes_remix_format_build_version(g_game->build_version, ver_buf, sizeof(ver_buf)));
+  }
   RecompLauncherCSettings ls;
   RecompLauncherCGameInfo gi;
   LauncherSeed(&ls, &gi, g_active_config_file, 1);
@@ -5008,7 +5149,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
   snesrecomp_opengl_set_viewport(game->compute_viewport);
 #endif
-  const char *build_version = game->build_version ? game->build_version : "dev";
+  char build_version_buf[128];
+  const char *build_version = snes_remix_format_build_version(
+      game->build_version ? game->build_version : "dev",
+      build_version_buf, sizeof(build_version_buf));
 
 #ifndef _WIN32
   /* On Windows, do NOT install a SIGSEGV handler: the CRT's signal shim
@@ -5275,6 +5419,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 
   HostBuildRomCatalog();
 #if SNESRECOMP_ENABLE_MODS
+  snes_remix_register_mod_plugin();
   /* Mod source-ROM pickers name a wrong ROM from the same catalog. */
   snes_mod_runtime_set_rom_catalog_c(g_rom_catalog, g_rom_catalog_count);
   /* Before the launcher, which needs the provider to show the Mods page.
@@ -5382,8 +5527,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
           init_rom[0] = '\0';
 
         /* Installed assets are independent of the writable profile directory. */
-        if (g_game && g_game->build_version)
-          recomp_launcher_set_game_version(g_game->build_version);
+        if (g_game && g_game->build_version) {
+          char ver_buf[128];
+          recomp_launcher_set_game_version(
+              snes_remix_format_build_version(g_game->build_version, ver_buf, sizeof(ver_buf)));
+        }
         int act = recomp_launcher_run_window(
             g_launcher_title, &ls, &gi, LauncherAssetsRoot(), init_rom[0] ? init_rom : NULL,
             rom_path_buf, sizeof(rom_path_buf));
@@ -6065,6 +6213,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   RefreshGameCursor(true);
 
   SnesReviewBegin();
+  snes_remix_init(game->game_id, game->display_name);
   if (SnesReviewStartPaused()) g_paused = true;
 #if SNESRECOMP_STANDARD_REVIEW
   if(!StandardReviewBegin(&frameCtr,&running))return 3;
@@ -6794,6 +6943,15 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 #if SNESRECOMP_STANDARD_REVIEW
   recomp_review_destroy(g_standard_review);g_standard_review=NULL;
 #endif
+  snes_remix_shutdown();
+  free(g_remix_stage_buf);
+  g_remix_stage_buf = NULL;
+  g_remix_stage_cap = 0;
+  free(g_frozen_hd_buf);
+  g_frozen_hd_buf = NULL;
+  g_frozen_hd_cap = 0;
+  g_frozen_pixels = g_frozen_frame;
+  g_frozen_from_remix = false;
   HostObserve(SNES_HOST_END,0,MonotonicSeconds(),0,-1,-1,NULL);
   g_observation_clock=NULL;g_observation_presentations=NULL;
   const double run_end = MonotonicSeconds();

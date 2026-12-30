@@ -1,0 +1,73 @@
+name: Visual Remix integration (no private core)
+on:
+  pull_request:
+    paths:
+      - 'external/shared-cores/recomp-remix-api'
+      - 'runner/shared_runtime.cmake'
+      - 'runner/runner.cmake'
+      - 'runner/src/mod_runtime.h'
+      - 'runner/src/mod_runtime.cpp'
+      - 'runner/src/desktop/host_main.c'
+      - 'runner/src/desktop/opengl.h'
+      - 'runner/src/desktop/opengl.c'
+      - 'runner/src/desktop/snes_remix.h'
+      - 'runner/src/desktop/snes_remix.c'
+      - 'runner/tests/remix_integration/**'
+      - 'docs/MOD_PACKAGES.md'
+      - 'docs/REMIX_ABI.md'
+      - '.github/workflows/remix-integration.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'external/shared-cores/recomp-remix-api'
+      - 'runner/shared_runtime.cmake'
+      - 'runner/runner.cmake'
+      - 'runner/src/mod_runtime.h'
+      - 'runner/src/mod_runtime.cpp'
+      - 'runner/src/desktop/host_main.c'
+      - 'runner/src/desktop/opengl.h'
+      - 'runner/src/desktop/opengl.c'
+      - 'runner/src/desktop/snes_remix.h'
+      - 'runner/src/desktop/snes_remix.c'
+      - 'runner/tests/remix_integration/**'
+      - 'docs/MOD_PACKAGES.md'
+      - 'docs/REMIX_ABI.md'
+      - '.github/workflows/remix-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - name: Install SDL2 headers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libsdl2-dev
+      - name: Ensure SDL2 headers (macOS)
+        if: runner.os == 'macOS'
+        run: brew list sdl2 >/dev/null 2>&1 || brew install sdl2
+      - name: Verify invalid RECOMP_REMIX_CORE_DIR fails configure
+        shell: bash
+        run: |
+          set -o pipefail
+          if cmake -S runner/tests/remix_integration -B build-bad-core -DRECOMP_REMIX_CORE_DIR=/nonexistent/remix-core-path 2>&1 | tee bad-core.log; then
+            echo "ERROR: bogus RECOMP_REMIX_CORE_DIR unexpectedly configured cleanly"
+            exit 1
+          fi
+          tr '\n' ' ' < bad-core.log | grep -q "does not contain .*CMakeLists.txt"
+          rm -rf build-bad-core bad-core.log
+      - name: Configure (public stub + sample core, no private core)
+        run: cmake -S runner/tests/remix_integration -B build-remix-integration -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-remix-integration --config Release --parallel 2
+      - name: Test
+        run: ctest --test-dir build-remix-integration -C Release --output-on-failure -V

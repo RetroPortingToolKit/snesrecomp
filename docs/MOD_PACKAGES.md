@@ -245,6 +245,80 @@ network start never silently falls back to offline play. Netplay cold boots
 without local SRAM/autosaves and blocks state-changing emulator shortcuts;
 the synchronized game's own pause controls remain available.
 
+## Visual Remix packages (`snesrecomp.visual_remix`)
+
+Visual Remix is an optional, compile-time presentation feature driven solely by
+data-only `.snesmod` packages claiming the trusted presentation plugin
+`snesrecomp.visual_remix`. There is no runtime native library loading, no
+plugin search path, and no environment-variable discovery. When no remix
+package is enabled, no startup probe runs, no PPU tap surface is bound, and
+zero Mods-tab notices or log lines are emitted.
+
+### Package layout and `remix.json`
+
+```text
+packages/
+  example.visual-remix/
+    1.0.0/
+      manifest.toml
+      remix.json
+      models/hero.vox      (optional)
+      textures/tile.rmdn   (optional)
+```
+
+- `manifest.toml` declares `presentation_only = true` on the feature and binds
+  `[[plugin]]` to `id = "snesrecomp.visual_remix"`.
+- `remix.json` must sit at the package version root as a complete JSON object
+  with integer `schema_version = 1` and a non-empty `game_id` matching the
+  running game's verified identity.
+- Optional `.vox` and `.rmdn` data files must live inside the package version
+  root as regular files (no symlinks, junctions, absolute paths, or `..`
+  traversal). See `recomp-remix-api`'s `docs/REMIX_PACKAGE_FORMAT.md` for the
+  full key schema.
+- Packages fail closed: unknown `schema_version`, malformed JSON, unsafe paths,
+  or a mismatched `game_id` disable Visual Remix for that launch while leaving
+  the game running unchanged.
+
+### Netplay presentation-only admissibility
+
+Ordinary `presentation_only = true` packages must contain only `manifest.toml`.
+Because a Visual Remix package ships presentation data files read exclusively
+by the compiled-in remix core, a package may keep its `presentation_only` claim
+when all of the following hold:
+
+- Every feature in the package declares `presentation_only = true` and names
+  only `snesrecomp.visual_remix` (or no plugins), with at least one feature
+  claiming `snesrecomp.visual_remix`.
+- The manifest declares zero `[[patch]]`, `[[variant]]`, and `[[resource]]`
+  entries.
+- Every entry under the package version root is a regular file or directory
+  with zero symlinks, and the only regular files are root `manifest.toml`, root
+  `remix.json`, and `*.vox` or `*.rmdn` files.
+
+Adding any other file (such as `.lua`, `.toml`, or `.bin`) or claiming any
+other plugin refuses the claim and treats the feature as simulation-affecting.
+Admissibility still requires the session cosmetic allowlist grant before a
+match exempts the feature.
+
+### Mods-tab and stderr notices
+
+Notices appear only when an enabled package claims `snesrecomp.visual_remix`.
+They are non-blocking: Play still succeeds and the game renders stock frames.
+
+- **Public stub build (no remix core compiled in):**
+  - Mods tab: `Visual Remix is not supported in this build (remix core not compiled in).`
+  - stderr: `[snes_remix] Visual Remix is not supported in this build (remix core not compiled in). Running normally.`
+- **Unsupported platform or unavailable GPU backend:**
+  - Mods tab: the backend probe notice (for example, `Visual Remix is not supported on this platform yet.`)
+  - stderr: `[snes_remix] <notice> Running normally.`
+- **Missing, malformed, or mismatched `remix.json` (checked before Play):**
+  - Mods tab:
+    - `Missing remix.json in Visual Remix package.`
+    - `Malformed remix.json in Visual Remix package.`
+    - `Unsupported remix.json schema_version (expected 1).`
+    - `remix.json game_id does not match this game.`
+  - stderr (on activation failure): `[snes_remix] package disabled: <reason>`
+
 ## Deprecated patched-ROM recompilation path
 
 Do not recompile ROM hacks or use the legacy `[[patch]]` plus recompiled
