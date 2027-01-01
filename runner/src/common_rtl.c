@@ -395,10 +395,12 @@ static uint64_t rtl_apu_access_master(void) {
   m += snes_refresh_stall(g_snes, start, lead);
   return m;
 }
-static uint64_t rtl_apu_half_ticks(void) {
-  const uint64_t m = rtl_apu_access_master();
+static uint64_t rtl_apu_half_of_master(uint64_t m) {
   return (m / RTL_MASTER_PER_SEC) * RTL_SMP_HALF_PER_SEC +
          (m % RTL_MASTER_PER_SEC) * RTL_SMP_HALF_PER_SEC / RTL_MASTER_PER_SEC;
+}
+static uint64_t rtl_apu_half_ticks(void) {
+  return rtl_apu_half_of_master(rtl_apu_access_master());
 }
 /* Port edges, as bsnes (sfc/cpu/io.cpp, sfc/smp/io.cpp, sfc/smp/memory.cpp):
  * the two chips meet only at port accesses. An SPC port read in cycle c
@@ -721,6 +723,8 @@ void rtl_reset_host_pacing(void) {
   // g_cpu); anchor the sync pointer to its current value so the first post-reset
   // catch-up sees a zero delta rather than the whole run's accumulated cycles.
   g_apu_last_sync_master = g_cpu.master_cycles;
+  /* The reset SPC starts again at cycle 0, which is now. */
+  s_apu_spc_offset = (int64_t)(rtl_apu_half_of_master(g_cpu.master_cycles) / 2);
   snes_mod_audio_stop_all();
 
   /* The DRAM refresh tax carries a SUB-SCANLINE remainder across frames, and
@@ -1541,7 +1545,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 11u
+#define RTL_RB_RESIDUE_VERSION 12u
 
 typedef struct RtlRollbackResidue {
   uint32 magic;
@@ -1613,6 +1617,10 @@ typedef struct RtlRollbackResidue {
    * (51,264 cycles) apart at the first APU-partition fork. */
   RtlApuFrameClock apu_frame_clock;
   /* v8 extends ppu_rb with all hardware port/latch state. v9 adds the PPU open-bus latches. */
+  /* v12: where the SPC's cycle count sits on the master clock. Left out, a
+   * state kept the cycle count but not its anchor: loaded while another
+   * anchor was in use, the SPC could run ahead by up to four seconds. */
+  int64_t apu_spc_offset;
 } RtlRollbackResidue;
 
 /* The guest blob a rollback save writes for the registered game, measured by
@@ -1756,6 +1764,7 @@ static void rtl_rb_residue_capture(RtlRollbackResidue *r) {
   r->hdma_pending_init = dma_hdma_pending_init_get(g_snes->dma);
   ppu_rb_residue_get(g_snes->ppu, &r->ppu_rb);
   r->apu_frame_clock = g_apu_frame_clock;
+  r->apu_spc_offset = s_apu_spc_offset;
 }
 
 static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
@@ -1777,6 +1786,7 @@ static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
   dma_hdma_pending_init_set(g_snes->dma, r->hdma_pending_init);
   ppu_rb_residue_set(g_snes->ppu, &r->ppu_rb);
   g_apu_frame_clock = r->apu_frame_clock;
+  s_apu_spc_offset = r->apu_spc_offset;
 }
 
 static RtlRollbackResidue s_loaded_execution;

@@ -6231,6 +6231,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_state_generation = RtlStateGeneration();
 
   snes_savestate_menu_set_compose(ComposeStateThumbnail);
+#ifdef __ANDROID__
+  snes_savestate_menu_set_confirm(1);   /* a touch lands on the wrong button easily */
+#endif
   host_report_breadcrumb("entering main loop");
 #ifdef __ANDROID__
   /* The save-state browser and rewind panel also navigate with SNES buttons. */

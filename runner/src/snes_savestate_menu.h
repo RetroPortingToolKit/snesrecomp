@@ -76,7 +76,8 @@ void snes_savestate_menu_handle_key(int key, int repeat);
  * Never call it for a key that is one of player 1's buttons. */
 void snes_savestate_menu_handle_nav_key(int key, int repeat);
 
-/* Ask before the panel loads a state or saves over one. Off by default. With
+/* Ask before the panel loads a state or saves over one. Off by default; the
+ * shared host turns it on for Android. With
  * it on, Load or Save on a used slot only asks, in the slot's own row; the
  * same action pressed again does it, but not within 300 ms (a double tap).
  * B, Escape or a direction takes the question back and leaves the panel open;
