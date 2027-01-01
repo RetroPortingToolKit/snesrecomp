@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxi-dev libxkbcommon-dev libxrandr-dev libxrender-dev libxss-dev libxtst-dev \
     wayland-protocols \
   && rm -rf /var/lib/apt/lists/* \
-  && for tool in gcc g++; do ln -s "$tool-12" "/usr/local/bin/$tool"; done \
+  && for tool in gcc g++; do ln -s "/usr/bin/$tool-12" "/usr/local/bin/$tool"; done \
   && ln -s gcc /usr/local/bin/cc && ln -s g++ /usr/local/bin/c++
 
 # The interpreter that the packager already trusts to freeze content helpers
@@ -45,5 +45,9 @@ RUN curl -fsSL https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown
   && cd /opt/pins && CARGO_HOME=/opt/cargo /opt/cargo/bin/rustup toolchain install \
   && chmod -R a+rX /opt/rustup /opt/cargo
 ENV PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# A tool that is missing or the wrong one fails here, not in a build.
+RUN cc -dumpversion && c++ -dumpversion && cmake --version && ninja --version \
+  && python3 -c "import sys; assert sys.version_info >= (3, 12)" && cd /opt/pins && cargo --version
 
 WORKDIR /work
