@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -318,40 +319,36 @@ def stage_helper_notices(build_dir, stage, metadata):
 
 
 def bundle_linux_runtime(executable, stage, *, write_launcher=True):
-    # Keep the system's C runtime and graphics/audio drivers. Bundle the rest
-    # of the ELF dependency closure resolved for this build, including SDL.
-    system = re.compile(r"^(linux-vdso|ld-linux|lib(c|m|dl|pthread|rt|resolv|util)\.so|lib(GL|EGL|GLX|GLdispatch|vulkan|drm|asound|pulse|wayland|X11|xcb))")
-    pending, copied, libraries = [executable], set(), {}
-    while pending:
-        result = subprocess.run(["ldd", str(pending.pop())], text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True)
-        for line in result.stdout.splitlines():
-            if "not found" in line:
-                raise ValueError(f"Unresolved ELF dependency: {line.strip()}")
-            match = re.match(r"\s*(\S+)\s+=>\s+(/\S+)", line)
-            if not match or system.match(match[1]) or match[1] in copied:
-                continue
-            copied.add(match[1])
-            destination = stage / "lib" / match[1]
-            destination.parent.mkdir(exist_ok=True)
-            shutil.copy2(Path(match[2]).resolve(), destination)
-            libraries[match[1]] = Path(match[2])
-            pending.append(destination)
     from release.linux_notices import collect_linux_notices
-    collect_linux_notices(stage, libraries)
+    from release.linux_runtime import copy_libraries
+    collect_linux_notices(stage, copy_libraries(executable, stage / "lib"))
     if write_launcher:
-        launcher = stage / "Run.sh"
-        launcher.write_text('#!/bin/sh\nset -eu\ncd -- "$(dirname -- "$0")"\n'
-                            'export LD_LIBRARY_PATH="$PWD/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
-                            f'exec "./{executable.name}" "$@"\n', encoding="utf-8")
-        launcher.chmod(0o755)
+        write_linux_launcher(executable, stage)
 
+
+def write_linux_launcher(executable, stage):
+    launcher = stage / "Run.sh"
+    # A file picker started by the game must not load the packaged libraries:
+    # recomp-ui gives it the value recorded here.
+    libraries = ('export RECOMP_HOST_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"\n'
+                 'export LD_LIBRARY_PATH="$PWD/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+                 if (stage / "lib").is_dir() else "")
+    launcher.write_text('#!/bin/sh\nset -eu\ncd -- "$(dirname -- "$0")"\n' + libraries +
+                        f'exec "./{executable.name}" "$@"\n', encoding="utf-8", newline="\n")
+    launcher.chmod(0o755)
+
+
+def assert_new_paths(stage, output):
+    for name, path in (("Stage", stage), ("Output", output)):
+        if os.path.lexists(path):
+            raise ValueError(f"{name} already exists: {path}. Choose a new path, or remove it yourself")
 
 
 def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False, original_image=None, purpose="release"):
-    if purpose not in ("release", "review"):
+    if purpose not in ("release", "review", "local"):
         raise ValueError("Unknown package purpose")
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
+    assert_new_paths(stage, output)
     assert_release_sources(title, build_dir, metadata)
     assert_source_history(title, purpose, metadata)
     if purpose == "review" and not output.name.endswith((".review.zip", ".review.tar.gz")):
@@ -371,7 +368,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         raise ValueError("Refusing a quick/debug build tree")
     if bool(profile.get("private_review")) != bool(receipt.get("private_review")):
         raise ValueError("Review profile and executable stamps disagree")
-    if purpose == "release" and (profile.get("private_review") or profile.get("standard_review") or
+    if purpose != "review" and (profile.get("private_review") or profile.get("standard_review") or
             profile.get("build_purpose", "player") != "player" or
             cmake_cache(build_dir).get("SNESRECOMP_BUILD_PURPOSE", "player") != "player"):
         raise ValueError("Private native review controls cannot ship in a player release")
@@ -389,13 +386,30 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     assert_no_build_paths(executable, (title, build_dir, Path(__file__).resolve().parents[1]))
     # Existing stages and archives are preserved; a caller supplies a fresh
     # destination, then replaces a delivered archive only after verification.
+    with new_stage(stage):
+        fill_stage(title, build_dir, stage, output, metadata, runtime_dirs, content, appimage, purpose,
+                   executable=executable, payloads=payloads, compiled=compiled, base=base, version=version)
+
+
+@contextlib.contextmanager
+def new_stage(stage):
+    """A stage that could not be finished is removed, so the same command works once its problem is solved."""
     stage.mkdir(parents=True, exist_ok=False)
+    try:
+        yield
+    except BaseException:
+        shutil.rmtree(stage)
+        raise
+
+
+def fill_stage(title, build_dir, stage, output, metadata, runtime_dirs, content, appimage, purpose, *,
+               executable, payloads, compiled, base, version):
     (stage/"SOURCE.json").write_text(json.dumps({"purpose":purpose,
         "release_eligible":purpose == "release", "compiled":compiled},indent=2)+"\n",encoding="utf-8")
     if purpose == "review":
         (stage/"REVIEW-NOTICE.txt").write_text("Private optimized review candidate. Not for publication or distribution.\n",encoding="utf-8")
-    if output.exists():
-        raise ValueError(f"Output already exists: {output}")
+    if purpose == "local":
+        (stage/"LOCAL-BUILD.txt").write_text("Made for the computer that built it. It may not start on another one and is not for distribution.\n",encoding="utf-8")
     copy_payload(executable, stage / executable.name)
     native_helpers = metadata.get('native_helpers', [])
     if native_helpers:
@@ -423,10 +437,15 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
     if os.name == "nt":
         bundle_windows_runtime(stage, [build_dir, *runtime_dirs],
                                compiler=Path(cmake_cache(build_dir)['CMAKE_C_COMPILER']))
+    elif sys.platform.startswith("linux") and purpose == "local":
+        # Every library is installed here; nothing is copied or attributed.
+        write_linux_launcher(stage / executable.name, stage)
     elif sys.platform.startswith("linux"):
-        bundle_linux_runtime(stage / executable.name, stage)
         for name in native_helpers:
             bundle_linux_runtime(stage / name, stage, write_launcher=False)
+        bundle_linux_runtime(stage / executable.name, stage)
+        from release.linux_runtime import assert_floor
+        assert_floor(stage)
     elif sys.platform == "darwin":
         argv=[sys.executable,str(Path(__file__).resolve().parents[1]/'external/shared-cores/recomp-platform-core/macos/bundle_runtime.py'),str(stage),
               '--build',str(build_dir),'--notices',str(stage/'licenses'),'--executable',executable.name]
@@ -449,6 +468,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         env=dict(os.environ,SNES_RELEASE_NAME=metadata['name'],SNES_RELEASE_TITLE=str(title),SNES_RELEASE_PYTHON=sys.executable,
             SNES_RELEASE_COVER=str(title/metadata['cover']),
             SNES_RELEASE_NATIVE_HELPERS=' '.join(native_helpers),
+            SNES_RELEASE_PURPOSE=purpose,
             SNES_RELEASE_FROZEN_HELPERS=' '.join(item['name'] for item in metadata.get('content_helpers',[])))
         subprocess.run(['bash',str(Path(__file__).parent/'release/package_appimage.sh'),
             '--build',str(build_dir),'--assets',str(stage/'assets'),'--notices',str(stage/'licenses'),
@@ -501,7 +521,8 @@ def main():
     parser.add_argument("--content-input",action="append",default=[],help="Declared original content input ID=PATH")
     parser.add_argument("--content-variant",help="Declared content edition; defaults to the release edition")
     parser.add_argument("--appimage",action="store_true",help="Preserve the existing Linux AppImage format")
-    parser.add_argument("--purpose", choices=("release","review"), default="release")
+    parser.add_argument("--purpose", choices=("release","review","local"), default="release",
+                        help="local: for this computer only, without the checks that a package for other systems needs")
     parser.add_argument("--private-review-controls", action="store_true", help="Compile nonpublishable native review controls; requires --purpose review")
     parser.add_argument("--package-only",action="store_true",help="Package an existing source-matched release build")
     parser.add_argument("--runtime-dir", type=Path, action="append", default=[])
@@ -511,6 +532,7 @@ def main():
     if args.private_review_controls and args.purpose != "review":
         parser.error("Private review controls require --purpose review")
     args.title = args.title.resolve()
+    assert_new_paths(args.stage, args.output)  # before the long build
     assert_release_sources(args.title, args.build_dir, args.metadata)
     tracked_tree(args.title, args.metadata or "title.json")
     metadata = project_data(args.title, "title.json", variant=args.metadata)

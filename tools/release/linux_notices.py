@@ -70,7 +70,9 @@ def collect_source_sdl(stage, cache):
 def collect_linux_notices(stage, libraries):
     """Carry exact package notices and referenced common licences, before archiving."""
     if libraries and not shutil.which('dpkg-query'):
-        raise ValueError('Linux runtime notice collection requires a Debian-family package database (dpkg-query)')
+        raise ValueError('The notices of bundled libraries come from a Debian-family package database (dpkg-query): '
+                         + ', '.join(sorted(libraries)) + '. Build releases with tools/linux_container.py; a package '
+                         'for this computer only is package_game.py --purpose local')
     output = stage / 'licenses/linux'
     output.mkdir(parents=True, exist_ok=True)
     manifest = output / 'libraries.json'
