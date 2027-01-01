@@ -396,8 +396,12 @@ function(snesrecomp_target_sdl target)
         endif()
         target_compile_definitions(${target} PRIVATE
             SNESRECOMP_SDL3=0
-            SNESRECOMP_SDL_GLES2_ONLY=$<BOOL:${SNESRECOMP_SDL_GLES2_ONLY}>
-            SDL_MAIN_HANDLED)
+            SNESRECOMP_SDL_GLES2_ONLY=$<BOOL:${SNESRECOMP_SDL_GLES2_ONLY}>)
+        # Android's SDLActivity resolves SDL_main in libmain.so at startup.
+        # Let SDL2's headers supply that entry point for the title's main.
+        if(NOT ANDROID)
+            target_compile_definitions(${target} PRIVATE SDL_MAIN_HANDLED)
+        endif()
         if(TARGET SDL2::SDL2)
             target_link_libraries(${target} PRIVATE SDL2::SDL2)
             if(WIN32)
