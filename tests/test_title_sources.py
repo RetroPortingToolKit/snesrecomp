@@ -234,7 +234,7 @@ def test_build_identifies_the_same_checkouts(tmp_path, monkeypatch, kind, define
         raise Compiled(*roots)
     monkeypatch.setattr(build_game, 'run', lambda *a, **k: None)
     monkeypatch.setattr(build_game, 'generation_key', lambda *a: 'k')
-    monkeypatch.setattr(build_game.shutil, 'which', lambda name: str(tmp_path / name))
+    monkeypatch.setattr(build_game.shutil, 'which', lambda name, *, path=None: str(tmp_path / name))
     monkeypatch.setattr(build_identity, 'sources', recorded)
     defines = [f'-DRECOMP_UI_ROOT={tmp_path / define}'] if define else []
     with pytest.raises(Compiled) as seen:
