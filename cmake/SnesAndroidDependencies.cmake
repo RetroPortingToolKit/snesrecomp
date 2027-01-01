@@ -24,6 +24,9 @@ set(ZLIB_LIBRARY "${CMAKE_BINARY_DIR}/zlib/libz.a" CACHE FILEPATH "" FORCE)
 if(NOT TARGET ZLIB::ZLIB)
     add_library(ZLIB::ZLIB ALIAS zlibstatic)
 endif()
+# Supply the pinned NDK-built zlib directly. The persistence AUTO probe
+# runs a nested try_compile which cannot import a build-tree alias.
+set(RECOMP_PERSISTENCE_ZLIB SYSTEM CACHE STRING "Use the Android app's zlib" FORCE)
 set(ZLIB_INCLUDE_DIR "${dep}/zlib;${CMAKE_BINARY_DIR}/zlib" CACHE STRING "" FORCE)
 set(PNG_SHARED OFF CACHE BOOL "" FORCE)
 set(PNG_TESTS OFF CACHE BOOL "" FORCE)
