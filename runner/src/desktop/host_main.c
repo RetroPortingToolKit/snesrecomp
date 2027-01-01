@@ -6705,6 +6705,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       if (load_frame >= 0 && (long)frameCtr == load_frame) {
         fprintf(stderr, "[overlay_selftest] loading the state saved earlier, at frame %ld\n",
                 load_frame);
+        snes_savestate_menu_set_confirm(0);   /* one press per action */
         (void)snes_savestate_menu_poll_open(SNES_PAD_SELECT | SNES_PAD_R);
         if (snes_savestate_menu_is_open()) {
           uint32_t t = SDL_GetTicks();
@@ -6737,6 +6738,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       if (selftest_frame >= 0 && (long)frameCtr == selftest_frame) {
         fprintf(stderr, "[overlay_selftest] opening save-state browser at frame %ld\n",
                 selftest_frame);
+        snes_savestate_menu_set_confirm(0);   /* one press per action */
         (void)snes_savestate_menu_poll_open(SNES_PAD_SELECT | SNES_PAD_R);
         if (!snes_savestate_menu_is_open()) {
           fprintf(stderr, "[overlay_selftest] FAILED: gesture did not open it\n");
