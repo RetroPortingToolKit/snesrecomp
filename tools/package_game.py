@@ -12,10 +12,9 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
-from recomp_archive import write_zip
+from recomp_archive import sha256, stage_payload, write_entries, write_tar_gz
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_game import build
@@ -461,26 +460,22 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         (stage/'Run.sh').unlink(missing_ok=True)
     assert_catalog(title, metadata, stage)
     assert_clean(stage, metadata, licensed_media)
-    hashes = {p.relative_to(stage).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-              for p in sorted(stage.rglob("*")) if p.is_file()}
+    write_package(stage, output, version, compiled["sources"])
+
+
+def write_package(stage, output, version, sources):
+    data = stage_payload(stage, version=version, sources=sources,
+                         notices=["licenses/recomp-ui/LICENSE"])
     if os.name != "nt":
-        for relative in hashes:
+        for relative in data.hashes:
             if Path(relative).suffix in (".command", ".sh"):
                 (stage / relative).chmod(0o755)
     output.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "nt" or sys.platform == "darwin":
-        write_zip(stage, output, hashes=hashes, level=6)
+        write_entries(output, data, level=6)
     else:
-        with tarfile.open(output, "x:gz") as archive:
-            for relative in hashes:
-                archive.add(stage / relative, arcname=relative, recursive=False)
-        with tarfile.open(output, "r:gz") as archive:
-            if set(archive.getnames()) != set(hashes):
-                raise ValueError("Archive read-back names differ")
-            for relative, digest in hashes.items():
-                if hashlib.sha256(archive.extractfile(relative).read()).hexdigest() != digest:
-                    raise ValueError(f"Archive content differs: {relative}")
-    print(f"Verified {output}: {len(hashes)} files, SHA256 {hashlib.sha256(output.read_bytes()).hexdigest()}")
+        write_tar_gz(output, data, level=9)
+    print(f"Verified {output}: {len(data.hashes)} files, SHA256 {sha256(output)}")
 
 
 def release_definitions(private_review_controls):
