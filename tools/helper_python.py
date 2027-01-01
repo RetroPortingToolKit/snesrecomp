@@ -5,17 +5,13 @@ are reviewed for one exact build per platform: "pythons" in
 release/licenses/content-helpers/SOURCES.json. Linux downloads that build by
 URL and SHA-256 into the cache; Windows uses an installed copy.
 """
-import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
-import tarfile
-import tempfile
-import urllib.request
+
 
 CATALOG = Path(__file__).with_name('release') / 'licenses/content-helpers/SOURCES.json'
 OVERRIDE = 'SNESRECOMP_HELPER_PYTHON'
@@ -77,29 +73,22 @@ def installed_candidates(version):
 
 def download(entry, cache):
     """The pinned build, unpacked once per SHA-256 under the cache."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+    from recomp_toolchain import extract_pinned, fetch_pinned
+
     root = Path(cache) / 'python-base'
-    home = root / entry['sha256'][:20]
+    home = root / entry['sha256']
     python = home / 'python/bin/python3'
     if python.is_file():
         return python
-    root.mkdir(parents=True, exist_ok=True)
-    print(f'Downloading the reviewed Python {entry["version"]} for content helpers', flush=True)
-    with tempfile.TemporaryDirectory(dir=root) as scratch:
-        archive = Path(scratch) / 'python.tar.gz'
-        with urllib.request.urlopen(entry['url']) as source, archive.open('wb') as output:
-            shutil.copyfileobj(source, output)
-        with archive.open('rb') as stream:
-            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        if digest != entry['sha256']:
-            raise ValueError(f'Downloaded Python differs from its pin: {digest}, expected {entry["sha256"]}')
-        unpacked = Path(scratch) / 'unpacked'
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(unpacked, filter='data')
-        try:
-            unpacked.rename(home)
-        except OSError:
-            if not python.is_file():  # Not another build that finished first.
-                raise
+    archive = root / (entry['sha256'] + '.tar.gz')
+    fetch_pinned(entry['url'], entry['sha256'], archive)
+    try:
+        extract_pinned(archive, entry['sha256'], home,
+                       required=['python/bin/python3'], allow_links=True)
+    except OSError:
+        if not python.is_file():  # Another build may have finished first.
+            raise
     return python
 
 

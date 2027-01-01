@@ -7,12 +7,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from build_game import build, ENGINE
 from recomp_build import build_environment, job_count
-from recomp_toolchain import fetch_pinned, host_cmake, prepend_path
+from recomp_toolchain import extract_pinned, fetch_pinned, host_cmake, prepend_path
 
 
 def fetch(lock, destination):
@@ -23,18 +23,13 @@ def fetch(lock, destination):
         archive=destination/(name+'.archive');destination.mkdir(parents=True,exist_ok=True)
         fetch_pinned(spec['url'], spec['sha256'], archive)
         if target.exists():raise ValueError('Unverified dependency directory: '+str(target))
-        target.mkdir()
-        with tarfile.open(archive) as source:
-            for entry in source.getmembers():
-                parts=Path(entry.name).parts[1:]
-                if not parts:continue
-                # The retired Ant project contains unused aliases.
-                if entry.issym() and '/android-project-ant/' in entry.name:continue
-                entry.name='/'.join(parts)
-                if not(entry.isfile() or entry.isdir()) or not(target/entry.name).resolve().is_relative_to(target.resolve()):
-                    raise ValueError('Unsafe dependency member')
-                source.extract(entry,target,filter='data')
-        stamp.write_text(spec['sha256'])
+        with tempfile.TemporaryDirectory(dir=destination) as tmp:
+            # The retired Ant project contains unused aliases.
+            unpacked = extract_pinned(archive, spec['sha256'], Path(tmp) / 'sources',
+                                      strip_components=1,
+                                      skip=lambda item: item.issym() and '/android-project-ant/' in item.name)
+            (unpacked / '.verified').write_text(spec['sha256'])
+            unpacked.rename(target)
         print(name,'verified',flush=True)
     # Existing SDL2 Android-13 receiver compatibility fix. Downloaded sources
     # are isolated in the build cache; no submodule working tree is modified.
