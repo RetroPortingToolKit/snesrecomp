@@ -365,3 +365,17 @@ g_snes->cart->exhiromBoard = EXHIROM_BOARD_LJ3M_01;
 This PCB decodes $6000–$7FFF in banks $80–$BF. Loading another cartridge
 restores the default. Cartridge types $00–$02 are covered by this plain
 mapper. Boards with a Sharp RTC need an additional peripheral.
+
+## Starting a native title
+
+With `snesrecomp` and `recomp-ui` pinned in the title root, create its
+`title.json`, `VERSION`, identity, configuration and `src/hooks.c`.
+Run the following once from the title root to install the CMake entry.
+It refuses to replace an existing project. Adjust the source list and
+engine options for the title, then use the build command above.
+
+```sh
+python snesrecomp/external/shared-cores/recomp-platform-core/recomp_project.py . --template snesrecomp/templates/title/CMakeLists.txt.in
+```
+
+Derived titles keep their existing base checkout and metadata overrides.

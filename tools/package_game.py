@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_project import project_data
 from recomp_archive import sha256, stage_payload, write_entries, write_tar_gz
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -512,14 +513,11 @@ def main():
     args.title = args.title.resolve()
     assert_release_sources(args.title, args.build_dir, args.metadata)
     tracked_tree(args.title, args.metadata or "title.json")
-    metadata_path = (args.title / (args.metadata or "title.json")).resolve()
-    if not metadata_path.is_relative_to(args.title):
-        raise ValueError("Title metadata must stay inside its checkout")
-    title_payloads(args.title, json.loads(metadata_path.read_text(encoding="utf-8")))
+    metadata = project_data(args.title, "title.json", variant=args.metadata)
+    title_payloads(args.title, metadata)
     for stamp in args.build_dir.glob("snesrecomp-profile-*.json"):
         if json.loads(stamp.read_text())["profile"] != "release":
             raise ValueError("This is a quick build tree; choose a separate release build directory")
-    metadata=json.loads(metadata_path.read_text(encoding="utf-8"))
     base_python = helper_python.require(args.title, metadata, args.cache, args.build_dir, args.package_only)
     variant=args.content_variant or metadata.get('generated_content',{}).get('release_default')
     if not args.package_only:

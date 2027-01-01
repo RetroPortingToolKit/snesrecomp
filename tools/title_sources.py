@@ -8,7 +8,6 @@ pins only its base title; the base pins the engine and the launcher.
 
 prints one path for scripts (nothing for the base of a title without one)."""
 import argparse
-import json
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
@@ -18,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_identity import born, input_tree
 
 ENGINE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ENGINE / "external/shared-cores/recomp-platform-core"))
+from recomp_project import project_data
 
 
 class Pin(NamedTuple):
@@ -46,9 +47,7 @@ def resolve(title, metadata=None, ui=None):
     folder."""
     title = Path(title).resolve()
     if not isinstance(metadata, dict):
-        file = title / (metadata or 'title.json')
-        # Titles older than title.json have no base either.
-        metadata = json.loads(file.read_text(encoding='utf-8')) if metadata or file.is_file() else {}
+        metadata = project_data(title, 'title.json', variant=metadata, optional=True)
     base = None
     folder = metadata.get('base_title')
     if folder is not None:

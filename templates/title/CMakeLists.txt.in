@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/title.json" title_data)
+string(JSON game_target GET "${title_data}" executable)
+project(${game_target} LANGUAGES C CXX)
+set(SNESRECOMP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/snesrecomp" CACHE PATH "Engine checkout")
+set(RECOMP_UI_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/recomp-ui" CACHE PATH "Launcher checkout")
+include("${SNESRECOMP_ROOT}/cmake/SnesGame.cmake")
+snesrecomp_add_game(${game_target} SOURCES src/hooks.c)

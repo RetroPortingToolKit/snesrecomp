@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_project import project_data
 from recomp_build import build_command, build_environment, configuration, configure_command, job_count
 from recomp_toolchain import cmake_compilers, optional_tools
 
@@ -127,10 +128,7 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
         raise ValueError("The build directory must not be the title checkout or contain it")
     if os.name == "nt" and any(p.drive.lower() == "c:" for p in (build_dir, cache)):
         raise ValueError("Choose build and cache directories outside C:")
-    metadata_path = (title / (metadata_file or "title.json")).resolve()
-    if not metadata_path.is_relative_to(title):
-        raise ValueError("Title metadata must stay inside its checkout")
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata = project_data(title, "title.json", variant=metadata_file)
     native_helpers = metadata.get('native_helpers', [])
     if (not isinstance(native_helpers, list) or any(not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+', name)
                 for name in native_helpers) or
