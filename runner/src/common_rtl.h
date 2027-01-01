@@ -66,6 +66,12 @@ double RtlLastFramePeriods(void);
 bool rtl_apu_extended_frame_timing(void);
 void rtl_apu_snapshot_pacing(uint64_t *frame_start_master, uint8_t *frame_time_valid);
 void rtl_apu_restore_pacing(uint64_t frame_start_master, uint8_t frame_time_valid);
+/* Master-clock APU mode's SPC re-anchor offset (rtl_apu_spc_cycle). Host
+ * state like the pacing above: a title that carries the pacing in its snapshot
+ * chunk carries this too, or a load into a fresh process re-anchors at its
+ * first port access and runs the SPC on a different cycle. */
+int64_t rtl_apu_snapshot_spc_offset(void);
+void rtl_apu_restore_spc_offset(int64_t offset);
 void rtl_accumulate_apu_catchup(void);
 /* Caller holds RtlApuLock. Before the first frame, retain bootstrap synthetic
  * pacing; afterward synchronize reads to the authoritative guest timestamp. */
@@ -281,6 +287,7 @@ static inline void rdb_indir_dbx_store16(uint8 dp_addr, uint16 offs, uint16 valu
  * anchors. Called by RtlReset and by SnesInit, so a soft reset and a cold boot
  * agree on what a fresh machine means. */
 void rtl_reset_host_pacing(void);
+/* mode & 1: keep SRAM; mode & 2: soft reset (the reset button: WRAM kept). */
 void RtlReset(int mode);
 
 enum {

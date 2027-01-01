@@ -334,6 +334,14 @@ register `WsGuardProvide` in its place:
   map's own tile and then changes in place was drawn over; a streamer writing
   the next column there is told apart, because that tile is the map's own one
   map width away. Off by default: proved by the unit test, not yet in a game.
+- **Name the lines that show the world** when a status bar covers some
+  (`WsGuardConfig.first_line`, `end_line`). A game may keep other tiles in the map
+  behind the bar; without the range they are learnt as part of the room. On Final
+  Fantasy Mystic Quest that made 30,174 of 37.6 million side tiles wrong at places
+  already seen, against 0 with lines 8-175 only.
+- The memory also answers for cells the port's own source covers on purpose (an
+  edge fill, a neighbouring room left out). Where a port does that, check the
+  result in the game: two rooms there looked patchy.
 
 Measured on Breath of Fire at 16:9: 69 saves, a 510-frame walk each, 6.0 million
 side tiles compared with what the game itself drew in the same place. With the

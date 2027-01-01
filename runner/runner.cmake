@@ -239,12 +239,16 @@ unset(_snesrecomp_lto_lld)
 # the game broadly. Measured 2026-12-08 on six titles, on top of ThinLTO:
 # trained on one input, timed on another: 14-22% less main-thread CPU, WRAM
 # identical (docs/PERFORMANCE.md).
+# A profile names file-private functions by source file. The folder is left out
+# of that name, so a profile also fits a build in another folder and holds no
+# user name. A profile that still has the folder is used as it was made.
 set(SNESRECOMP_PGO "" CACHE STRING
     "Profile-guided optimization: empty (off), GENERATE, or a merged .profdata path")
 if(SNESRECOMP_PGO)
     if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "SNESRECOMP_PGO needs Clang (this is ${CMAKE_C_COMPILER_ID})")
     endif()
+    set(_snesrecomp_pgo_strip ON)
     if(SNESRECOMP_PGO STREQUAL "GENERATE")
         set(_snesrecomp_pgo_flag "-fprofile-generate=${CMAKE_BINARY_DIR}/pgo-raw")
         message(STATUS "SNES PGO: instrumented build; runs write ${CMAKE_BINARY_DIR}/pgo-raw/*.profraw")
@@ -256,10 +260,35 @@ if(SNESRECOMP_PGO)
         endif()
         set(_snesrecomp_pgo_flag "-fprofile-use=${_snesrecomp_pgo_path}")
         add_compile_options(-Wno-profile-instr-unprofiled)
+        # A new profile at the same path must rebuild everything: the build
+        # tool sees neither the file nor, without this, a changed command.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_snesrecomp_pgo_path}")
+        file(SHA256 "${_snesrecomp_pgo_path}" _snesrecomp_pgo_hash)
+        string(SUBSTRING "${_snesrecomp_pgo_hash}" 0 16 _snesrecomp_pgo_hash)
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-DSNESRECOMP_PGO_PROFILE_${_snesrecomp_pgo_hash}>")
+        get_filename_component(_snesrecomp_pgo_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+        find_program(SNESRECOMP_LLVM_PROFDATA llvm-profdata HINTS "${_snesrecomp_pgo_bin}")
+        mark_as_advanced(SNESRECOMP_LLVM_PROFDATA)
+        if(SNESRECOMP_LLVM_PROFDATA)
+            execute_process(COMMAND "${SNESRECOMP_LLVM_PROFDATA}" show --all-functions "${_snesrecomp_pgo_path}"
+                OUTPUT_VARIABLE _snesrecomp_pgo_names ERROR_QUIET)
+            if(_snesrecomp_pgo_names MATCHES "[/\\]")
+                set(_snesrecomp_pgo_strip OFF)
+                message(WARNING "SNESRECOMP_PGO: this profile holds full source paths. It fits only "
+                    "a build in the folder it was trained in. Train again to fix that.")
+            endif()
+        endif()
         message(STATUS "SNES PGO: optimizing with ${_snesrecomp_pgo_path}")
+    endif()
+    if(_snesrecomp_pgo_strip)
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-mllvm -static-func-strip-dirname-prefix=99>")
     endif()
     add_compile_options(${_snesrecomp_pgo_flag})
     add_link_options(${_snesrecomp_pgo_flag})
+    unset(_snesrecomp_pgo_strip)
+    unset(_snesrecomp_pgo_hash)
+    unset(_snesrecomp_pgo_bin)
+    unset(_snesrecomp_pgo_names)
     unset(_snesrecomp_pgo_flag)
     unset(_snesrecomp_pgo_path)
 endif()

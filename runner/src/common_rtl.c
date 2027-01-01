@@ -326,6 +326,8 @@ static int s_apu_master = -1;
 static uint32_t s_apu_lead;
 static int s_apu_kr, s_apu_kw;
 static int64_t s_apu_spc_offset;
+int64_t rtl_apu_snapshot_spc_offset(void) { return s_apu_spc_offset; }
+void rtl_apu_restore_spc_offset(int64_t offset) { s_apu_spc_offset = offset; }
 bool rtl_apu_master_clock(void) {
   if (s_apu_master < 0) {
     const char *e = getenv("SNESRECOMP_APU_MASTER_CLOCK");
@@ -756,7 +758,9 @@ static void rtl_reset_audio_state(void) {
 void RtlReset(int mode) {
   ++s_state_generation;
   rtl_reset_host_pacing();
-  snes_reset(g_snes, true);
+  /* mode & 2: the console's reset button. Work RAM keeps its contents, as on
+   * hardware; without it the reset also clears WRAM, as a power cycle does. */
+  snes_reset(g_snes, !(mode & 2));
   snes_rebase_master_clock(g_snes, g_cpu.master_cycles);
   SnesEnterNativeMode();
   ppu_reset(g_ppu);
@@ -772,18 +776,31 @@ void RtlReset(int mode) {
 /* Differential first-divergence trace (docs/MULTI_TIER.md §12a). Env-gated,
  * always-compiled, zero cost when off. Emits per-frame changed bytes of low
  * WRAM ($0000-$1FFF) in the EXACT jsonl shape snesref produces, so the two
- * traces diff directly. Sampled at end-of-frame (after run_frame), mirroring
+ * traces diff directly. SNESRECOMP_WRAM_TRACE_HI raises the last traced
+ * offset (up to $1FFFF), as SNESREF_WRAM_TRACE_HI does for snesref; set both
+ * to the same value. Sampled at end-of-frame (after run_frame), mirroring
  * snesref's post-retro_run trace_tick; frame numbering starts at 1 on the
  * first completed frame, matching snesref, so frames align by construction. */
 static void recomp_wram_trace_tick(void) {
     static int enabled = -1;
     static FILE *log = NULL;
-    static unsigned char prev[0x2000];
+    static unsigned char prev[0x20000];
     static int primed = 0;
     static unsigned frame = 0;
+    static unsigned hi = 0x1fff;
     if (enabled < 0) {
         const char *p = getenv("SNESRECOMP_WRAM_TRACE_FILE");
         enabled = (p && p[0]) ? 1 : 0;
+        const char *h = getenv("SNESRECOMP_WRAM_TRACE_HI");
+        if (enabled && h && h[0]) {
+            char *end = NULL;
+            unsigned long v = strtoul(h, &end, 0);
+            if (*end || v > 0x1ffff)
+                fprintf(stderr, "invalid SNESRECOMP_WRAM_TRACE_HI '%s' (expected 0..0x1ffff); "
+                                "tracing $0000-$1FFF\n", h);
+            else
+                hi = (unsigned)v;
+        }
     }
     if (!enabled) return;
     if (!log) {
@@ -792,14 +809,14 @@ static void recomp_wram_trace_tick(void) {
     }
     frame++;
     if (!primed) {
-        for (int a = 0; a <= 0x1fff; a++) {
+        for (unsigned a = 0; a <= hi; a++) {
             prev[a] = g_ram[a];
             fprintf(log, "{\"f\":%u,\"adr\":\"0x%05x\",\"old\":\"0x00\",\"val\":\"0x%02x\"}\n",
                     frame, a, g_ram[a]);
         }
         primed = 1; return;
     }
-    for (int a = 0; a <= 0x1fff; a++) {
+    for (unsigned a = 0; a <= hi; a++) {
         unsigned char v = g_ram[a];
         if (v != prev[a]) {
             fprintf(log, "{\"f\":%u,\"adr\":\"0x%05x\",\"old\":\"0x%02x\",\"val\":\"0x%02x\"}\n",

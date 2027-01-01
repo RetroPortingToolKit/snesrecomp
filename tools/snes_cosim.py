@@ -311,7 +311,13 @@ def main():
                     cpa, cha = step_subset(a, keys); cpb, chb = step_subset(b, keys)
                 else:
                     cpa, cha = step_chain(a); cpb, chb = step_chain(b)
-                if cha == chb:
+                masked_now = False
+                if cha != chb and ram_mask:
+                    # A grace step whose only difference is verified dead residue inside
+                    # --ram-mask counts as reconverged (the same per-occurrence byte check
+                    # as above); otherwise permanent residue could never reconverge.
+                    masked_now, _offs = ram_divergence_masked(a, b, keys, cha, chb, ram_mask)
+                if cha == chb or masked_now:
                     transients.append((first_cp, g))
                     print(f"  TRANSIENT divergence at cp {first_cp} — "
                           f"reconverged after {g} checkpoint(s)")

@@ -122,6 +122,7 @@ Environment variables select non-interactive capture outputs:
 | `SNESREF_WRAM_FILL=byte` | Fill exposed system WRAM before frame 1; use `0` to match SNESRecomp's hard-reset state. |
 | `SNESREF_WRAM_DUMP=path` | Write the core's final exposed system WRAM image. |
 | `SNESREF_TRACE_FILE=path` | Write low-WRAM change records as JSONL. |
+| `SNESREF_WRAM_TRACE_HI=offset` | Last WRAM offset `SNESREF_TRACE_FILE` covers (default `0x1FFF`, maximum `0x1FFFF`). Set `SNESRECOMP_WRAM_TRACE_HI` to the same value on the recompiled side. |
 | `SNESREF_WAV=path` | Write core output as a PCM WAV file. |
 | `SNESREF_FRAME_DUMP_DIR=path` | Write selected frames as 256x224 BGRX raw files. |
 | `SNESREF_FRAME_DUMP_FROM=N` | First frame eligible for a frame dump. |

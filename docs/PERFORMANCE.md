@@ -194,7 +194,10 @@ run adds counts to `<build>/pgo-raw/*.profraw`. Merge them with
 `llvm-profdata merge -o game.profdata <build>/pgo-raw/*.profraw` and configure
 the release folder with `-DSNESRECOMP_PGO=<path>/game.profdata`. A profile
 belongs to one game and one regen: regenerate and you train again (Clang warns
-about out-of-date functions). Measured on the source of PR #444 (its timing
+about out-of-date functions). It fits a build in any folder and holds no folder
+names; a changed profile rebuilds everything. One trained before this change names
+the training folder and works only there: the configure step says so, and training
+again fixes it. Measured on the source of PR #444 (its timing
 horizon, which is not in this tree, was on) with ThinLTO, Clang 22, MinGW and
 `ld.lld`, on six titles, each trained on input it was not timed on: Chrono Trigger, Kirby Super Star, Mega Man X, Super Mario Kart
 and Super Mario World on a seeded 6,000-frame random-button script, then timed
