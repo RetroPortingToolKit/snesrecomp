@@ -66,6 +66,12 @@ double RtlLastFramePeriods(void);
 bool rtl_apu_extended_frame_timing(void);
 void rtl_apu_snapshot_pacing(uint64_t *frame_start_master, uint8_t *frame_time_valid);
 void rtl_apu_restore_pacing(uint64_t frame_start_master, uint8_t frame_time_valid);
+/* Master-clock APU mode's SPC re-anchor offset (rtl_apu_spc_cycle). Host
+ * state like the pacing above: a title that carries the pacing in its snapshot
+ * chunk carries this too, or a load into a fresh process re-anchors at its
+ * first port access and runs the SPC on a different cycle. */
+int64_t rtl_apu_snapshot_spc_offset(void);
+void rtl_apu_restore_spc_offset(int64_t offset);
 void rtl_accumulate_apu_catchup(void);
 /* Caller holds RtlApuLock. Before the first frame, retain bootstrap synthetic
  * pacing; afterward synchronize reads to the authoritative guest timestamp. */
