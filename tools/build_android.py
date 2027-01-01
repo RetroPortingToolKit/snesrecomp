@@ -8,10 +8,10 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from build_game import build, ENGINE
+from recomp_toolchain import executable, fetch_pinned
 
 
 def fetch(lock, destination):
@@ -20,10 +20,7 @@ def fetch(lock, destination):
         target=destination/name;stamp=target/'.verified'
         if stamp.is_file() and stamp.read_text()==spec['sha256']:continue
         archive=destination/(name+'.archive');destination.mkdir(parents=True,exist_ok=True)
-        if not archive.exists():
-            with urllib.request.urlopen(spec['url']) as src,archive.open('wb') as out:shutil.copyfileobj(src,out)
-        with archive.open('rb') as src:
-            if hashlib.file_digest(src,'sha256').hexdigest()!=spec['sha256']:raise ValueError('Dependency hash mismatch: '+name)
+        fetch_pinned(spec['url'], spec['sha256'], archive)
         if target.exists():raise ValueError('Unverified dependency directory: '+str(target))
         target.mkdir()
         with tarfile.open(archive) as source:
@@ -109,8 +106,10 @@ def main():
     platform = ENGINE/'external/shared-cores/recomp-platform-core'
     if not (platform/'android/java').is_dir() or not (platform/'LICENSE').is_file():
         p.error('Initialize the engine submodules with git submodule update --init --recursive')
-    cmake=shutil.which(a.cmake)
-    if not cmake:p.error('CMake executable not found: '+a.cmake)
+    try:
+        cmake = str(executable(a.cmake))
+    except ValueError as error:
+        p.error(str(error))
     version=subprocess.check_output([cmake,'--version'],text=True).splitlines()[0].split()[-1]
     if tuple(map(int,version.split('.')[:2])) < (3,24):
         p.error('Android native dependencies require CMake 3.24 or newer')
