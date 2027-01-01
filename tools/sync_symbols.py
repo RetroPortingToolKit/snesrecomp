@@ -27,6 +27,9 @@ class FunctionSymbol:
     emit: bool
     entry_m: int
     entry_x: int
+    # Entered by a hardware interrupt (directly or through a RAM trampoline):
+    # NMI/IRQ keep the interrupted M/X, so every width is a live entry.
+    interrupt: bool = False
 
     @property
     def pc24(self) -> int:
@@ -74,6 +77,9 @@ def load_symbols(path: Path) -> list[FunctionSymbol]:
         emit = item.get("emit", False)
         if type(emit) is not bool:
             raise ValueError(f"{context}: emit must be true or false")
+        interrupt = item.get("interrupt", False)
+        if type(interrupt) is not bool:
+            raise ValueError(f"{context}: interrupt must be true or false")
         symbol = FunctionSymbol(
             name,
             _number(item.get("bank", 0), 0xFF, "bank", context),
@@ -81,12 +87,13 @@ def load_symbols(path: Path) -> list[FunctionSymbol]:
             emit,
             _number(item.get("entry_m", 1), 1, "entry_m", context),
             _number(item.get("entry_x", 1), 1, "entry_x", context),
+            interrupt,
         )
         previous = names.get(name)
         if previous is not None and previous != symbol.pc24:
             raise ValueError(f"{context}: name already used at ${previous:06X}")
         names[name] = symbol.pc24
-        policy = (emit, symbol.entry_m, symbol.entry_x)
+        policy = (emit, symbol.entry_m, symbol.entry_x, interrupt)
         previous = addresses.get(symbol.pc24)
         if previous is not None and previous != policy:
             raise ValueError(f"{context}: conflicting tier/entry modes at ${symbol.pc24:06X}")
