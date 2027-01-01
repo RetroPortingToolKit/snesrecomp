@@ -11,6 +11,7 @@ import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
 from build_game import build, ENGINE
+from recomp_build import build_environment, job_count
 from recomp_toolchain import fetch_pinned, host_cmake, prepend_path
 
 
@@ -158,14 +159,15 @@ def main():
             env[prefix+'_'+suffix]=secrets[key]
     wrapper=project/('gradlew.bat' if os.name=='nt' else 'gradlew')
     tasks=['assembleDebug'] if a.debug else ['assembleRelease','lintRelease']
-    workers = env.get('CMAKE_BUILD_PARALLEL_LEVEL') or '2'
+    workers = job_count(env=env, default=2)
+    env = build_environment(workers, env)
     subprocess.run([str(wrapper),'-p',str(project),
                     '--init-script',str(ENGINE/'tools/android_platform.init.gradle'),
                     '-PsnesPlatformJava='+str(platform/'android/java'),
                     '-PsnesCmakeVersion='+version,
                     '-PsnesIsolatedQa='+str(a.qa).lower(),
                     *tasks,'-Pabis='+a.abis,'-Pandroid.builder.sdkDownload=false',
-                    '--max-workers='+workers,'--console=plain'],cwd=project,env=env,check=True)
+                    '--max-workers='+str(workers),'--console=plain'],cwd=project,env=env,check=True)
 
 
 if __name__=='__main__':main()

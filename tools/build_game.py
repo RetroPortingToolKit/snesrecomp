@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_build import build_command, build_environment, configuration, configure_command, job_count
 from recomp_toolchain import cmake_compilers, optional_tools
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -119,7 +120,7 @@ def build_python(title, cache, cmake, env, base=None):
 
 
 def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", engine_path="hle",
-          jobs=2, cmake="cmake", definitions=(), metadata_file=None, generate_only=False, content_inputs=(), content_variant=None, base_python=None):
+          jobs=None, cmake="cmake", definitions=(), metadata_file=None, generate_only=False, content_inputs=(), content_variant=None, base_python=None):
     title, rom, build_dir, cache = (Path(p).expanduser().resolve()
                                    for p in (title, rom, build_dir, cache))
     if title.is_relative_to(build_dir):
@@ -139,7 +140,8 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
         raise ValueError(f"Original ROM not found: {rom}")
     for directory in (build_dir, cache, cache / "tmp", cache / "cargo", cache / "ccache", cache / "downloads"):
         directory.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, TEMP=str(cache / "tmp"), TMP=str(cache / "tmp"),
+    jobs = job_count(jobs, default=2)
+    env = dict(build_environment(jobs), TEMP=str(cache / "tmp"), TMP=str(cache / "tmp"),
                TMPDIR=str(cache / "tmp"), XDG_CACHE_HOME=str(cache),
                CARGO_HOME=str(cache / "cargo"),
                CARGO_TARGET_DIR=str(cache / "recompiler-target"),
@@ -216,9 +218,8 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
         module_receipt.write_text(key + '\n', encoding='ascii')
     if generate_only:
         return metadata
-    configuration = "Debug" if profile == "quick" else "Release"
-    configure = [cmake, "-S", title, "-B", build_dir, "-G", "Ninja",
-                 f"-DCMAKE_BUILD_TYPE={configuration}", "-DBUILD_TESTING=OFF",
+    config = configuration(profile, quick="Debug")
+    configure = ["-DBUILD_TESTING=OFF",
                  f"-DSNESRECOMP_ROOT={ENGINE.as_posix()}",
                  f"-DSNESRECOMP_BUILD_PROFILE={profile}",
                  f"-DSNESRECOMP_BUILD_PURPOSE={purpose}",
@@ -245,9 +246,10 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
     checkouts=resolve(title,metadata,ui)
     ui,base=checkouts.ui,checkouts.base
     source_identity=sources(title,ENGINE,ui,base)
-    run(configure, cwd=title, env=env)
-    run([cmake, "--build", build_dir, "--config", configuration, "--target",
-         metadata["executable"], *native_helpers, "--parallel", jobs], cwd=title, env=env)
+    run(configure_command(cmake, title, build_dir, configure, config=config, env=env),
+        cwd=title, env=env)
+    run(build_command(cmake, build_dir, [metadata["executable"], *native_helpers],
+                      config=config, jobs=jobs), cwd=title, env=env)
     if sources(title,ENGINE,ui,base)!=source_identity:
         raise ValueError('Sources changed while the candidate was compiling')
     executable=build_dir/(metadata.get('program_name',metadata['executable'])+('.exe' if os.name=='nt' else ''))
@@ -291,7 +293,7 @@ def main():
     parser.add_argument("--content-input",action="append",default=[],help="Declared original content input ID=PATH")
     parser.add_argument("--content-variant",help="Declared content edition")
     parser.add_argument("--generate-only", action="store_true", help="Prepare stock and declared native modules without compiling")
-    parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--jobs", type=int, default=os.getenv("CMAKE_BUILD_PARALLEL_LEVEL") or 2)
     parser.add_argument("--cmake", default=shutil.which("cmake") or "cmake")
     parser.add_argument("--define", action="append", default=[])
     args = parser.parse_args()
