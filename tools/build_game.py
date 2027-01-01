@@ -16,6 +16,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_toolchain import cmake_compilers, optional_tools
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import helper_python
 
@@ -225,18 +228,9 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
                  f"-DFETCHCONTENT_BASE_DIR={(build_dir / '_deps').as_posix()}",
                  f"-DSNESRECOMP_DEPENDENCY_SOURCE_CACHE={(cache / 'downloads').as_posix()}",
                  f"-DPython3_EXECUTABLE={python.as_posix()}"]
-    ninja = shutil.which("ninja")
-    if ninja:
-        configure.append(f"-DCMAKE_MAKE_PROGRAM={Path(ninja).as_posix()}")
-    ccache = shutil.which("ccache")
-    if ccache:
-        configure += [f"-DCMAKE_{lang}_COMPILER_LAUNCHER={Path(ccache).as_posix()}" for lang in ("C", "CXX")]
+    configure += optional_tools()
     if os.name == "nt":
-        for language, compiler in (("C", "gcc"), ("CXX", "g++")):
-            path = shutil.which(compiler)
-            if not path:
-                raise ValueError("MinGW GCC and G++ must be on PATH")
-            configure.append(f"-DCMAKE_{language}_COMPILER={Path(path).as_posix()}")
+        configure += cmake_compilers()
     for definition in definitions:
         if not definition.startswith("-D") or any(
                 definition.startswith(f"-D{key}=") for key in
