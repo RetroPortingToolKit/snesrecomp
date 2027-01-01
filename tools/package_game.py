@@ -13,7 +13,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "external/shared-cores/recomp-platform-core"))
+from recomp_archive import write_zip
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_game import build
@@ -467,15 +469,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
                 (stage / relative).chmod(0o755)
     output.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "nt" or sys.platform == "darwin":
-        with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-            for relative in hashes:
-                archive.write(stage / relative, relative)
-        with zipfile.ZipFile(output) as archive:
-            if set(archive.namelist()) != set(hashes) or archive.testzip():
-                raise ValueError("Archive read-back failed")
-            for relative, digest in hashes.items():
-                if hashlib.sha256(archive.read(relative)).hexdigest() != digest:
-                    raise ValueError(f"Archive content differs: {relative}")
+        write_zip(stage, output, hashes=hashes, level=6)
     else:
         with tarfile.open(output, "x:gz") as archive:
             for relative in hashes:
