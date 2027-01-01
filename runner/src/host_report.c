@@ -68,7 +68,9 @@
 #endif
 #else
 #include <pthread.h>
+#if !SNESRECOMP_SDL_CONSOLE
 #include <sys/utsname.h>
+#endif
 #include <unistd.h>
 #if defined(__linux__)
 #include <link.h>
@@ -305,6 +307,10 @@ static void dump_os_json(FILE *f) {
         (unsigned long)si.dwNumberOfProcessors, esc_brand,
         (unsigned long long)(ms.ullTotalPhys >> 20),
         (unsigned long long)(ms.ullAvailPhys >> 20));
+#elif SNESRECOMP_SDL_CONSOLE
+    char platform[128];
+    hr_json_escape(SDL_GetPlatform(), platform, sizeof(platform));
+    fprintf(f, "  \"os\": {\"platform\": \"%s\"},\n", platform);
 #else
     struct utsname un;
     char brand[64], esc_brand[128];

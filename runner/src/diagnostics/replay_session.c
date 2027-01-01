@@ -366,7 +366,7 @@ static void hash_parts(uint32_t out[4]) {
   for (int i = 0; i < 4; ++i) out[i] = SnesReplayHash(parts[i].data, parts[i].data ? parts[i].size : 0);
 }
 static void playback_end(void) {
-  char line[LINE], tail; unsigned frame, expected[4], actual[4];
+  char line[LINE], tail; unsigned frame, expected[4]; uint32_t actual[4];
   hash_parts(actual);
   if (!read_line(line, sizeof(line)) ||
       sscanf(line, "H %u %x %x %x %x %c", &frame, &expected[0], &expected[1], &expected[2], &expected[3], &tail) != 5 ||
@@ -376,7 +376,7 @@ static void playback_end(void) {
   if ((unsigned)snes_frame_counter != next_frame || memcmp(actual, expected, sizeof(actual))) {
     fprintf(stderr, "[%s-replay] FIRST DIVERGENCE execution=%u frame=%u WRAM=%08x/%08x part1=%08x/%08x "
             "part2=%08x/%08x VRAM=%08x/%08x\n", tag(), playback_rows, next_frame - 1,
-            actual[0], expected[0], actual[1], expected[1], actual[2], expected[2], actual[3], expected[3]);
+            (unsigned)actual[0], expected[0], (unsigned)actual[1], expected[1], (unsigned)actual[2], expected[2], (unsigned)actual[3], expected[3]);
     if (RtlSaveSnapshot("replay-divergence.sav")) fprintf(stderr, "[%s-replay] saved replay-divergence.sav\n", tag());
     error("checkpoint mismatch"); return;
   }

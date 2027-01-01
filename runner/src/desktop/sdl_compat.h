@@ -11,6 +11,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifndef SNESRECOMP_SDL_CONSOLE
+#define SNESRECOMP_SDL_CONSOLE 0
+#endif
 #ifndef SNESRECOMP_SDL_GLES2_ONLY
 #define SNESRECOMP_SDL_GLES2_ONLY 0
 #endif
@@ -187,8 +190,10 @@ static inline void snesrecomp_sdl_set_render_vsync(SDL_Renderer *renderer,
 #if SNESRECOMP_SDL3
   if (!SDL_SetRenderVSync(renderer, vsync) && vsync < 0)
     SDL_SetRenderVSync(renderer, 1);
-#else
+#elif SDL_VERSION_ATLEAST(2, 0, 18)
   SDL_RenderSetVSync(renderer, vsync != 0);
+#else
+  (void)renderer; (void)vsync;
 #endif
 }
 

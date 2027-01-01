@@ -1,4 +1,13 @@
 #include "startup.h"
+#if SNESRECOMP_SDL_CONSOLE
+/* Keep SDK output streams intact. Console hosts cannot tee through pipes. */
+#include <stdio.h>
+void SnesDesktopStartupLogging(const char *application_id, const char *env_prefix) {
+    (void)env_prefix;
+    fprintf(stderr, "[%s] Starting console host\n", application_id);
+}
+void SnesDesktopFinishLogging(void) { fflush(stdout); fflush(stderr); }
+#else
 #include "host_paths.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -440,4 +449,6 @@ void SnesDesktopStartupLogging(const char *application_id, const char *env_prefi
   setvbuf(stdout, NULL, _IONBF, 0); setvbuf(stderr, NULL, _IONBF, 0);
   fprintf(stderr, "[%s] session pid=%ld; console=%s\n", application_id, (long)getpid(), console ? "enabled" : "off");
 }
+#endif
+
 #endif

@@ -144,6 +144,9 @@ static void identify_executable(void) {
 #elif defined(__APPLE__)
     uint32_t count = sizeof path;
     if (_NSGetExecutablePath(path, &count)) return;
+#elif SNESRECOMP_SDL_CONSOLE
+    /* No procfs. The build digest remains available. */
+    return;
 #else
     ssize_t count = readlink("/proc/self/exe", path, sizeof path - 1);
     if (count <= 0 || (size_t)count >= sizeof path - 1) return;

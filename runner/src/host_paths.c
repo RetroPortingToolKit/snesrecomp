@@ -41,7 +41,7 @@ static inline int snesrecomp_is_dir(const char *p) { struct stat st; return stat
  * way to ask (e.g. Switch homebrew) or the answer does not come. */
 static int query_exe_path(char *out, size_t max_len, int user_visible) {
     (void)user_visible;
-#if defined(SNESRECOMP_NO_EXE_QUERY)   /* the portable path, for tests */
+#if defined(SNESRECOMP_NO_EXE_QUERY) || defined(NXDK)
     (void)out;
     (void)max_len;
     return 0;
@@ -292,7 +292,25 @@ int snesrecomp_writable_dir_target(char *out, size_t max_len) {
 
 int snesrecomp_abspath(const char *path, char *out, size_t max_len) {
     if (!path || !*path || !out || max_len == 0) return 0;
-#ifdef _WIN32
+#if SNESRECOMP_SDL_CONSOLE
+    /* Device paths use a mount name followed by a colon. Vita also
+     * accepts ux0:data/... without a slash after the colon. */
+    const char *colon = strchr(path, ':');
+    const char *sep = strpbrk(path, "/\\");
+    if (path[0] == '/' || (colon && colon != path && (!sep || colon < sep))) {
+        if (strlen(path) >= max_len) return 0;
+        memcpy(out, path, strlen(path) + 1);
+        return 1;
+    }
+    char cwd[1024];
+    if (!snesrecomp_getcwd(cwd, sizeof(cwd))) return 0;
+#ifdef NXDK
+    int written = snprintf(out, max_len, "%s\\%s", cwd, path);
+#else
+    int written = snprintf(out, max_len, "%s/%s", cwd, path);
+#endif
+    return written >= 0 && (size_t)written < max_len;
+#elif defined(_WIN32)
     char tmp[1024];
     if (!_fullpath(tmp, path, sizeof(tmp))) return 0;
     if (strlen(tmp) >= max_len) return 0;

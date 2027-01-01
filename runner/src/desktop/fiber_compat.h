@@ -11,7 +11,7 @@
  */
 #include <stddef.h>   /* size_t, for the snapshot API below (both platforms) */
 
-#ifdef _WIN32
+#if defined(_WIN32) && !SNESRECOMP_SDL_CONSOLE
 #  include <windows.h>
 #else
 #  include <stddef.h>
