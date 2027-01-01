@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from build_game import build, ENGINE
 
@@ -54,6 +55,29 @@ def fetch(lock, destination):
                 if text.count(line)!=1:raise ValueError('Review SDL receiver compatibility fix')
                 text=text.replace(line,replacement)
         receiver.write_text(text,encoding='utf-8',newline='\n')
+
+
+def stage_lint_paths(config, dependencies):
+    # Older Gradle projects kept locked dependencies in ../external. Preserve
+    # their exact per-file lint rules when the engine supplies those sources
+    # from its cache instead. Only the build-tree copy is changed.
+    if not config.is_file():
+        return
+    tree=ET.parse(config)
+    changed=False
+    for rule in tree.iter('ignore'):
+        original=rule.get('path','')
+        if not original.startswith('../external/'):
+            continue
+        target=(dependencies/original.removeprefix('../external/')).resolve()
+        if not target.is_relative_to(dependencies.resolve()) or not target.is_file():
+            continue
+        if target.drive==config.drive:
+            target=Path(os.path.relpath(target,config.parent))
+        rule.set('path',target.as_posix())
+        changed=True
+    if changed:
+        tree.write(config,encoding='utf-8')
 
 
 def content(archive,output,expected):
@@ -116,6 +140,7 @@ def main():
         target=project/source.relative_to(source_project)
         target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(source,target)
+    stage_lint_paths(project/'app/lint.xml',dependencies)
     content(a.desktop_package,project/'app/src/main/assets/content.zip',a.desktop_package_sha256)
     notices = project/'app/src/main/assets/notices'
     notices.mkdir(parents=True, exist_ok=True)
