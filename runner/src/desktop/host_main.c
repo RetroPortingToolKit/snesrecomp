@@ -56,6 +56,13 @@
 #include "snes_remix.h"
 #ifdef __ANDROID__
 #include "android_host.h"
+#include "recomp_platform.h"
+
+static RpHost android_host;
+static void AndroidQuickSlot(void *user, bool save) {
+  (void)user;
+  snesrecomp_android_slot(save);
+}
 #endif
 #include "runner_input.h"
 
@@ -2443,6 +2450,10 @@ static uint32 OverlayNavInputs(void) {
  * below the event layer, so it never saw it either. Returns true when the
  * event was one of ours. */
 static bool HandleDeviceEvent(const SDL_Event *event) {
+#ifdef __ANDROID__
+  /* Shared by gameplay, overlay navigation and the netplay event pump. */
+  rp_event(&android_host, event);
+#endif
   if (g_window) {
     g_mouse_buttons = keybinds_mouse_event(g_mouse_buttons, SDL_GetWindowID(g_window), event);
     RefreshGameCursor(false);
@@ -4996,6 +5007,9 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
   SetAudioPaused(true);
   SDL_HideWindow(g_window);
   /* This process keeps running after the launcher's window closes. */
+#ifdef __ANDROID__
+  rp_gameplay(&android_host, false);
+#endif
   recomp_launcher_set_preserve_sdl(1);
   if (g_game && g_game->build_version) {
     char ver_buf[128];
@@ -5012,6 +5026,9 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
                                        rom, sizeof(rom));
   if (g_game->launcher_closed) g_game->launcher_closed(&ls);
   recomp_launcher_set_preserve_sdl(0);
+#ifdef __ANDROID__
+  rp_gameplay(&android_host, true);
+#endif
   host_report_breadcrumb("in-game launcher: action=%d rom=%s", act,
                          rom[0] ? rom : "(unchanged)");
   if (act != RECOMP_LAUNCHER_RESULT_UNAVAILABLE)
@@ -5168,7 +5185,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
    * can explicitly select a different private root before entering the host. */
   {
     const char *storage = getenv("SNESRECOMP_DATA_DIR");
-    if (!storage || !storage[0]) storage = SDL_AndroidGetInternalStoragePath();
+    if (!storage || !storage[0]) storage = rp_data_root();
     if (storage && storage[0]) {
       setenv("SNESRECOMP_DATA_DIR",storage,1);
       if(chdir(storage)) { fprintf(stderr,"Android data directory unavailable\n"); return 1; }
@@ -5770,6 +5787,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     printf("Failed to init SDL: %s\n", SDL_GetError());
     return 1;
   }
+#ifdef __ANDROID__
+  rp_init(&android_host, (RpCallbacks){.quick_slot = AndroidQuickSlot});
+  if (!(g_win_flags & SDL_WINDOW_HIDDEN))
+    g_win_flags = rp_window_flags(g_win_flags);
+#endif
   host_report_breadcrumb("SDL init ok: video=%s audio=%s",
                          SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
@@ -6210,6 +6232,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 
   snes_savestate_menu_set_compose(ComposeStateThumbnail);
   host_report_breadcrumb("entering main loop");
+#ifdef __ANDROID__
+  /* The save-state browser and rewind panel also navigate with SNES buttons. */
+  rp_gameplay(&android_host, true);
+#endif
   RefreshGameCursor(true);
 
   SnesReviewBegin();
@@ -6297,7 +6323,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     host_report_crash_test_tick();
 
     HostProfileToken event_profile_start = ProfileStart();
-#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_CAMERA_ZOOM)
     { static char last[32];
       const char *label = recomp_camera_indicator();
       if (!label) last[0] = 0;
@@ -6311,7 +6337,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       HandleCommand(kKeys_Pause, true);
     while (SDL_PollEvent(&event)) {
       if (SnesSecondaryViewsEvent(&event)) continue;
-#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_CAMERA_ZOOM)
       if (!g_paused && !snes_savestate_menu_is_open() && !snes_rewind_is_open() &&
           (event.type != SDL_KEYDOWN ||
            !FindCmdForSdlKey(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event))))
@@ -6402,7 +6428,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
 
 #ifdef __ANDROID__
-    if(snesrecomp_android_commands(&running,&g_paused)) GameReset();
+    if (!rp_poll(&android_host)) { exit_reason="Android shutdown"; break; }
+    if(snesrecomp_android_commands(&running,&g_paused,!g_netplay_session)) GameReset();
     if(!running) { exit_reason="Android return to launcher"; break; }
 #endif
     ProfileEnd(kProfileEvents, event_profile_start);
@@ -6452,7 +6479,12 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       if (!running) break;
     }
     SnesReviewPublish(frameCtr, g_paused);
-    const bool pause_audio = g_paused || lua_bridge_paused();
+    bool host_wait = lua_bridge_paused();
+#ifdef __ANDROID__
+    /* Foregrounding must not unpause a player-paused game. */
+    host_wait = host_wait || android_host.suspended;
+#endif
+    const bool pause_audio = g_paused || host_wait;
     if (pause_audio != audiopaused) {
       audiopaused = pause_audio;
       SetAudioPaused(audiopaused);
@@ -6460,7 +6492,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     SyncPresentationVSync(capture_mode, &last_turbo, &last_turbo_present,
         &last_vsync_interval, &next_vsync_check);
 
-    if (lua_bridge_paused()) {
+    if (host_wait) {
       snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
       SDL_Delay(16);
       continue;
@@ -6952,6 +6984,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_frozen_hd_cap = 0;
   g_frozen_pixels = g_frozen_frame;
   g_frozen_from_remix = false;
+#ifdef __ANDROID__
+  rp_gameplay(&android_host, false);
+#endif
   HostObserve(SNES_HOST_END,0,MonotonicSeconds(),0,-1,-1,NULL);
   g_observation_clock=NULL;g_observation_presentations=NULL;
   const double run_end = MonotonicSeconds();
@@ -7456,6 +7491,9 @@ static bool SeatOpenToGamepad(int j) {
 }
 
 static void OpenOneGamepad(int i) {
+#ifdef __ANDROID__
+  if (!rp_controller_connected(i)) return;
+#endif
   if (!SDL_IsGameController(i)) {
     OpenOneJoystick(i);
     return;
@@ -7517,6 +7555,9 @@ static void OpenOneGamepad(int i) {
 }
 
 static void OpenOneJoystick(int i) {
+#ifdef __ANDROID__
+  if (!rp_controller_connected(i)) return;
+#endif
   if (SDL_IsGameController(i)) return;
   SDL_Joystick *joystick = SDL_JoystickOpen(i);
   if (!joystick) {

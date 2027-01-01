@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from build_game import build, ENGINE
 
@@ -56,6 +57,29 @@ def fetch(lock, destination):
         receiver.write_text(text,encoding='utf-8',newline='\n')
 
 
+def stage_lint_paths(config, dependencies):
+    # Older Gradle projects kept locked dependencies in ../external. Preserve
+    # their exact per-file lint rules when the engine supplies those sources
+    # from its cache instead. Only the build-tree copy is changed.
+    if not config.is_file():
+        return
+    tree=ET.parse(config)
+    changed=False
+    for rule in tree.iter('ignore'):
+        original=rule.get('path','')
+        if not original.startswith('../external/'):
+            continue
+        target=(dependencies/original.removeprefix('../external/')).resolve()
+        if not target.is_relative_to(dependencies.resolve()) or not target.is_file():
+            continue
+        if target.drive==config.drive:
+            target=Path(os.path.relpath(target,config.parent))
+        rule.set('path',target.as_posix())
+        changed=True
+    if changed:
+        tree.write(config,encoding='utf-8')
+
+
 def content(archive,output,expected):
     with archive.open('rb') as stream:
         if hashlib.file_digest(stream,'sha256').hexdigest()!=expected:raise ValueError('Desktop content package hash mismatch')
@@ -74,11 +98,23 @@ def main():
     for name in ('title','rom','build-dir','cache','desktop-package'):
         p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--desktop-package-sha256',required=True)
-    p.add_argument('--signing',type=Path)
-    p.add_argument('--debug',action='store_true');p.add_argument('--abis',default='arm64-v8a,x86_64')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--signing',type=Path)
+    mode.add_argument('--debug',action='store_true')
+    mode.add_argument('--qa',action='store_true',help='Optimized release with a separate .qa ID and a local test key')
+    p.add_argument('--abis',default='arm64-v8a,x86_64')
+    p.add_argument('--cmake',default='cmake',help='CMake 3.24+ executable for Android native dependencies')
     a=p.parse_args();a.title=a.title.resolve();a.build_dir=a.build_dir.resolve();a.cache=a.cache.resolve()
     metadata=json.loads((a.title/'title.json').read_text());android=metadata['android']
-    build(a.title,a.rom,a.build_dir,a.cache,profile='release',generate_only=True)
+    platform = ENGINE/'external/shared-cores/recomp-platform-core'
+    if not (platform/'android/java').is_dir() or not (platform/'LICENSE').is_file():
+        p.error('Initialize the engine submodules with git submodule update --init --recursive')
+    cmake=shutil.which(a.cmake)
+    if not cmake:p.error('CMake executable not found: '+a.cmake)
+    version=subprocess.check_output([cmake,'--version'],text=True).splitlines()[0].split()[-1]
+    if tuple(map(int,version.split('.')[:2])) < (3,24):
+        p.error('Android native dependencies require CMake 3.24 or newer')
+    build(a.title,a.rom,a.build_dir,a.cache,profile='release',generate_only=True,cmake=cmake)
     dependencies=a.cache/'android-dependencies';fetch(a.title/android['sources'],dependencies)
     source_project=a.title/android['project']
     project=a.build_dir/'android-project'
@@ -104,18 +140,35 @@ def main():
         target=project/source.relative_to(source_project)
         target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(source,target)
+    stage_lint_paths(project/'app/lint.xml',dependencies)
     content(a.desktop_package,project/'app/src/main/assets/content.zip',a.desktop_package_sha256)
+    notices = project/'app/src/main/assets/notices'
+    notices.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(platform/'LICENSE', notices/'recomp-platform-core.txt')
     env=dict(os.environ,SNESRECOMP_TITLE_ROOT=str(a.title),SNESRECOMP_ROOT=str(ENGINE),SNESRECOMP_GENERATED_DIR=str(a.build_dir/'generated'),
         SNESRECOMP_NATIVE_MODULES_DIR=str(a.build_dir/'native-modules'),SNESRECOMP_ANDROID_DEPENDENCIES=str(dependencies),
         Python3_EXECUTABLE=sys.executable,GRADLE_USER_HOME=str(a.cache/'gradle'),TEMP=str(a.cache/'tmp'),TMP=str(a.cache/'tmp'))
-    if not a.debug:
+    env['PATH']=str(Path(cmake).resolve().parent)+os.pathsep+env['PATH']
+    if a.qa:
+        prefix=android['signing_prefix']
+        for suffix in ('KEYSTORE','KEY_ALIAS','STORE_PASSWORD','KEY_PASSWORD'):
+            env.pop(prefix+'_'+suffix,None)
+        env['ANDROID_USER_HOME']=str(a.cache/'qa-android')
+    elif not a.debug:
         if not a.signing:p.error('Release APKs require the existing private --signing JSON')
         secrets=json.loads(a.signing.read_text());prefix=android['signing_prefix']
         for suffix,key in [('KEYSTORE','keystore'),('KEY_ALIAS','alias'),('STORE_PASSWORD','store_password'),('KEY_PASSWORD','key_password')]:
             env[prefix+'_'+suffix]=secrets[key]
     wrapper=project/('gradlew.bat' if os.name=='nt' else 'gradlew')
     tasks=['assembleDebug'] if a.debug else ['assembleRelease','lintRelease']
-    subprocess.run([str(wrapper),'-p',str(project),*tasks,'-Pabis='+a.abis,'--max-workers=2','--console=plain'],env=env,check=True)
+    workers = env.get('CMAKE_BUILD_PARALLEL_LEVEL') or '2'
+    subprocess.run([str(wrapper),'-p',str(project),
+                    '--init-script',str(ENGINE/'tools/android_platform.init.gradle'),
+                    '-PsnesPlatformJava='+str(platform/'android/java'),
+                    '-PsnesCmakeVersion='+version,
+                    '-PsnesIsolatedQa='+str(a.qa).lower(),
+                    *tasks,'-Pabis='+a.abis,'-Pandroid.builder.sdkDownload=false',
+                    '--max-workers='+workers,'--console=plain'],cwd=project,env=env,check=True)
 
 
 if __name__=='__main__':main()

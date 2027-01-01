@@ -245,7 +245,8 @@ function(snesrecomp_add_game target)
         snesrecomp_link_compression(${target})
     endif()
     string(JSON _program_name ERROR_VARIABLE _no_program GET "${_metadata}" program_name)
-    if(NOT _no_program)
+    # SDLActivity loads libmain.so regardless of the desktop display name.
+    if(NOT ANDROID AND NOT _no_program)
         if(_program_name MATCHES "[/\\:]" OR _program_name STREQUAL "")
             message(FATAL_ERROR "Invalid program display filename")
         endif()
@@ -356,6 +357,11 @@ function(snesrecomp_add_game target)
             CONTENT "[\n${_release_asset_json}\n]\n")
     endif()
     if(_netplay)
+        # Mobile apps supply their own activities. The shared netplay backend
+        # still needs recomp-ui's CMake functions even without its desktop UI.
+        if(ANDROID AND NOT COMMAND recomp_target_launcher_netplay AND EXISTS "${RECOMP_UI_ROOT}/recomp_ui.cmake")
+            include("${RECOMP_UI_ROOT}/recomp_ui.cmake")
+        endif()
         # A title declaring netplay uses the same internet transport on every
         # platform. No title carries a private ICE policy switch.
         set(SNESRECOMP_NET_ICE ON CACHE BOOL "Internet transport for netplay titles" FORCE)

@@ -1,7 +1,11 @@
 # All third-party sources are hash-pinned by sources.json. No host libraries
 # are discovered during the NDK build.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-set_property(GLOBAL PROPERTY JOB_POOLS compile=2 link=1)
+set(_android_jobs 2)
+if("$ENV{CMAKE_BUILD_PARALLEL_LEVEL}" MATCHES "^[1-9][0-9]*$")
+    set(_android_jobs "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+endif()
+set_property(GLOBAL PROPERTY JOB_POOLS "compile=${_android_jobs}" link=1)
 set(CMAKE_JOB_POOL_COMPILE compile)
 set(CMAKE_JOB_POOL_LINK link)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -20,6 +24,9 @@ set(ZLIB_LIBRARY "${CMAKE_BINARY_DIR}/zlib/libz.a" CACHE FILEPATH "" FORCE)
 if(NOT TARGET ZLIB::ZLIB)
     add_library(ZLIB::ZLIB ALIAS zlibstatic)
 endif()
+# Supply the pinned NDK-built zlib directly. The persistence AUTO probe
+# runs a nested try_compile which cannot import a build-tree alias.
+set(RECOMP_PERSISTENCE_ZLIB SYSTEM CACHE STRING "Use the Android app's zlib" FORCE)
 set(ZLIB_INCLUDE_DIR "${dep}/zlib;${CMAKE_BINARY_DIR}/zlib" CACHE STRING "" FORCE)
 set(PNG_SHARED OFF CACHE BOOL "" FORCE)
 set(PNG_TESTS OFF CACHE BOOL "" FORCE)

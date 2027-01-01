@@ -1,4 +1,9 @@
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildProfile.cmake)
+if(ANDROID)
+    # Existing Gradle projects request CMake Release but do not set the
+    # engine profile. Without this default the engine replaces -O3 with -O1.
+    set(SNESRECOMP_BUILD_PROFILE release CACHE STRING "SNES native build profile")
+endif()
 snesrecomp_configure_build_profile()
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildPaths.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesSourceDefinitions.cmake)
@@ -303,7 +308,7 @@ endif()
 # own subtly different SDL package/link rules.
 option(SNESRECOMP_SDL_GLES2_ONLY
     "Use SDL2's native OpenGL ES 2 renderer without the desktop OpenGL presenter" OFF)
-if(SNESRECOMP_SDL_GLES2_ONLY)
+if(ANDROID OR SNESRECOMP_SDL_GLES2_ONLY)
     set(SNESRECOMP_SDL_BACKEND "SDL2" CACHE STRING
         "Desktop SDL backend (SDL3 or SDL2)" FORCE)
 endif()
@@ -391,8 +396,12 @@ function(snesrecomp_target_sdl target)
         endif()
         target_compile_definitions(${target} PRIVATE
             SNESRECOMP_SDL3=0
-            SNESRECOMP_SDL_GLES2_ONLY=$<BOOL:${SNESRECOMP_SDL_GLES2_ONLY}>
-            SDL_MAIN_HANDLED)
+            SNESRECOMP_SDL_GLES2_ONLY=$<BOOL:${SNESRECOMP_SDL_GLES2_ONLY}>)
+        # Android's SDLActivity resolves SDL_main in libmain.so at startup.
+        # Let SDL2's headers supply that entry point for the title's main.
+        if(NOT ANDROID)
+            target_compile_definitions(${target} PRIVATE SDL_MAIN_HANDLED)
+        endif()
         if(TARGET SDL2::SDL2)
             target_link_libraries(${target} PRIVATE SDL2::SDL2)
             if(WIN32)

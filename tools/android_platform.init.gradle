@@ -1,0 +1,18 @@
+// The engine supplies the host classes directly from the pinned core.
+// Existing apps keep their manifest, activity, SDL sources and signing setup.
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.android.sourceSets.main.java.srcDir(
+                project.providers.gradleProperty('snesPlatformJava').get())
+            project.androidComponents.finalizeDsl { app ->
+                // Old title wrappers pin CMake 3.22, below the persistence core's minimum.
+                app.externalNativeBuild.cmake.version = project.providers.gradleProperty('snesCmakeVersion').get()
+                if (project.providers.gradleProperty('snesIsolatedQa').orNull == 'true') {
+                    app.buildTypes.release.applicationIdSuffix = '.qa'
+                    app.buildTypes.release.signingConfig = app.signingConfigs.debug
+                }
+            }
+        }
+    }
+}
