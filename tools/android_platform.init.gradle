@@ -1,0 +1,10 @@
+// The engine supplies the host classes directly from the pinned core.
+// Existing apps keep their manifest, activity, SDL sources and signing setup.
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.android.sourceSets.main.java.srcDir(
+                project.providers.gradleProperty('snesPlatformJava').get())
+        }
+    }
+}

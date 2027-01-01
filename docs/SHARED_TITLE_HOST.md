@@ -18,9 +18,22 @@ the launcher, independent of feature enablement.
 
 `build_game.py` uses original images and builds stock and declared native modules.
 `--generate-only` prepares those modules for an existing Android Gradle project.
-`build_android.py` owns hash-pinned dependency staging and without-MSU content
-staging; titles supply the dependency lock and Gradle/JNI data. No new Android
-port or dependency version is introduced by this entry.
+`build_android.py` stages the locked dependencies, without-MSU content and
+platform notice. It adds the pinned platform Java sources to the Gradle app.
+The native Android runner links `recomp::platform` against the app's SDL2
+target and defaults to the optimized release profile. Initialize the engine
+submodules before building.
+
+Existing activities can keep their own ROM import, controls and JNI callbacks.
+For shared touch controls and the Android picker, use the core's
+`org.retroporting.platform.PlatformActivity`. The default SNES shared library
+is `main`. An app using static libc++ must override `getLibraries()` to
+load just `SDL2` and `main`. Use the SNES controller's low twelve bits as
+pad masks. The host combines touch with physical player-one input and
+applies quick saves and loads on the gameplay thread. Android suspension
+leaves the player's pause setting intact. See the
+[platform integration guide](../external/shared-cores/recomp-platform-core/README.md)
+for the manifest and layout fields.
 
 `generated_content` declares a tracked codec entry, tracked source inputs, output
 paths, content editions and hash-pinned original community inputs. The engine

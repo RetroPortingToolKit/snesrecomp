@@ -12,7 +12,9 @@
 #  endif
 #endif
 
-#ifndef _WIN32
+#if defined(__ANDROID__)
+#include "recomp_platform.h"
+#elif !defined(_WIN32)
 /* Run one shell-wrapped native chooser and read its selected path. */
 static int run_picker_cmd(const char *cmd, char *out, size_t max_len) {
     FILE *p = popen(cmd, "r");
@@ -48,6 +50,9 @@ int snesrecomp_pick_rom_file(char *out, size_t max_len) {
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY |
                 OFN_NOCHANGEDIR;
     return GetOpenFileNameA(&ofn) ? 1 : 0;
+#elif defined(__ANDROID__)
+    static const char *const patterns[] = {"*.sfc", "*.smc"};
+    return rp_pick_file("Select SNES ROM", patterns, 2, out, max_len) == 1;
 #else
     out[0] = '\0';
     static const char *const pickers[] = {

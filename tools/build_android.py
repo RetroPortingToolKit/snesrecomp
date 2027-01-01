@@ -78,6 +78,9 @@ def main():
     p.add_argument('--debug',action='store_true');p.add_argument('--abis',default='arm64-v8a,x86_64')
     a=p.parse_args();a.title=a.title.resolve();a.build_dir=a.build_dir.resolve();a.cache=a.cache.resolve()
     metadata=json.loads((a.title/'title.json').read_text());android=metadata['android']
+    platform = ENGINE/'external/shared-cores/recomp-platform-core'
+    if not (platform/'android/java').is_dir() or not (platform/'LICENSE').is_file():
+        p.error('Initialize the engine submodules with git submodule update --init --recursive')
     build(a.title,a.rom,a.build_dir,a.cache,profile='release',generate_only=True)
     dependencies=a.cache/'android-dependencies';fetch(a.title/android['sources'],dependencies)
     source_project=a.title/android['project']
@@ -105,6 +108,9 @@ def main():
         target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(source,target)
     content(a.desktop_package,project/'app/src/main/assets/content.zip',a.desktop_package_sha256)
+    notices = project/'app/src/main/assets/notices'
+    notices.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(platform/'LICENSE', notices/'recomp-platform-core.txt')
     env=dict(os.environ,SNESRECOMP_TITLE_ROOT=str(a.title),SNESRECOMP_ROOT=str(ENGINE),SNESRECOMP_GENERATED_DIR=str(a.build_dir/'generated'),
         SNESRECOMP_NATIVE_MODULES_DIR=str(a.build_dir/'native-modules'),SNESRECOMP_ANDROID_DEPENDENCIES=str(dependencies),
         Python3_EXECUTABLE=sys.executable,GRADLE_USER_HOME=str(a.cache/'gradle'),TEMP=str(a.cache/'tmp'),TMP=str(a.cache/'tmp'))
@@ -115,7 +121,10 @@ def main():
             env[prefix+'_'+suffix]=secrets[key]
     wrapper=project/('gradlew.bat' if os.name=='nt' else 'gradlew')
     tasks=['assembleDebug'] if a.debug else ['assembleRelease','lintRelease']
-    subprocess.run([str(wrapper),'-p',str(project),*tasks,'-Pabis='+a.abis,'--max-workers=2','--console=plain'],env=env,check=True)
+    subprocess.run([str(wrapper),'-p',str(project),
+                    '--init-script',str(ENGINE/'tools/android_platform.init.gradle'),
+                    '-PsnesPlatformJava='+str(platform/'android/java'),
+                    *tasks,'-Pabis='+a.abis,'--max-workers=2','--console=plain'],env=env,check=True)
 
 
 if __name__=='__main__':main()

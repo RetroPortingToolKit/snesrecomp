@@ -15,6 +15,14 @@ set(RECOMP_DIAGNOSTICS_REVIEW ${SNESRECOMP_STANDARD_REVIEW} CACHE BOOL "Develope
 set(RECOMP_DIAGNOSTICS_BUILD_PURPOSE ${SNESRECOMP_BUILD_PURPOSE} CACHE STRING "Build purpose" FORCE)
 set(RECOMP_INPUT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(RECOMP_AUDIO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+if(ANDROID)
+    # Use the title's SDL2 target, already configured by its NDK dependencies.
+    if(NOT TARGET recomp::platform)
+        add_subdirectory("${RECOMP_SHARED_CORE_ROOT}/recomp-platform-core"
+            "${CMAKE_BINARY_DIR}/shared-cores/recomp-platform-core" EXCLUDE_FROM_ALL)
+    endif()
+    list(APPEND SNESRECOMP_RUNNER_LIBRARIES recomp::platform)
+endif()
 foreach(_provider mod persistence diagnostics audio)
     if(NOT TARGET recomp_${_provider}_core)
         add_subdirectory("${RECOMP_SHARED_CORE_ROOT}/recomp-${_provider}-core"

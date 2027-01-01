@@ -1,4 +1,9 @@
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildProfile.cmake)
+if(ANDROID)
+    # Existing Gradle projects request CMake Release but do not set the
+    # engine profile. Without this default the engine replaces -O3 with -O1.
+    set(SNESRECOMP_BUILD_PROFILE release CACHE STRING "SNES native build profile")
+endif()
 snesrecomp_configure_build_profile()
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesBuildPaths.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/../cmake/SnesSourceDefinitions.cmake)
@@ -303,7 +308,7 @@ endif()
 # own subtly different SDL package/link rules.
 option(SNESRECOMP_SDL_GLES2_ONLY
     "Use SDL2's native OpenGL ES 2 renderer without the desktop OpenGL presenter" OFF)
-if(SNESRECOMP_SDL_GLES2_ONLY)
+if(ANDROID OR SNESRECOMP_SDL_GLES2_ONLY)
     set(SNESRECOMP_SDL_BACKEND "SDL2" CACHE STRING
         "Desktop SDL backend (SDL3 or SDL2)" FORCE)
 endif()
