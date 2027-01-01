@@ -138,7 +138,8 @@ int main(void) {
   CHECK(!WsPictureExtendLayer(copy, 0, 3, 32, 0, kCols, kRows, kSide, &e));
   CHECK(!WsPictureExtendLayer(copy, 0, 4, 32, 0, 1, kRows, kSide, &e));
   /* Extremes run: largest picture, and a single row. */
-  CHECK(WsPictureExtendLayer(copy, 0, 4, 0, 0, 64, 32, 32, &e));
+  CHECK(WsPictureExtendLayer(copy, 0, 4, 0, 0, 64, 32, kWsPictureMaxSide, &e));
+  CHECK(kWsPictureMaxSide * 8 >= kPpuMaxFrameExtra + 16);
   CHECK(WsPictureExtendLayer(copy, 0, 4, 32, 6, kCols, 1, kSide, &e));
 
   /* Touch-up file: round trip, one edit, a wider side, wrong picture, damage. */
