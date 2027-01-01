@@ -8,11 +8,6 @@ if [ "${1:-}" != --project-root ] || [ "$#" -lt 2 ]; then
 fi
 REPO="$(cd "$2" && pwd)"; shift 2
 source "$REPO/tools/linux-release.sh"
-# Pinned AppImage tooling (same pins as the Mega Man X / Tomba Linux releases).
-LINUXDEPLOY_URL=https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
-LINUXDEPLOY_SHA=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
-APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-APPIMAGETOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
 CONFIG="prod"
 DO_REGEN=0
@@ -153,26 +148,8 @@ SLUG="$(echo "$APP_NAME" | tr '[:upper:] ' '[:lower:]-' | tr -cd 'a-z0-9-')"
 WORK="$(mktemp -d)"   # cleaned by the EXIT trap registered above
 APPDIR="$WORK/AppDir"; mkdir -p "$APPDIR"
 
-# Pinned tooling, fetched into the build tree and SHA-verified so packaging is
-# reproducible regardless of what happens to live in ~/recomp-tools.
-TOOLS_DIR="$BUILD/appimage-tools"
-mkdir -p "$TOOLS_DIR"
-fetch_tool() { # url sha dest
-  local url="$1" sha="$2" dest="$3"
-  if [ ! -f "$dest" ] || [ "$(sha256sum "$dest" | awk '{print $1}')" != "$sha" ]; then
-    echo "      fetching $(basename "$dest")"
-    curl -fL --retry 3 "$url" -o "$dest.tmp"
-    printf '%s  %s\n' "$sha" "$dest.tmp" | sha256sum -c - >/dev/null
-    mv "$dest.tmp" "$dest"
-  fi
-  chmod 0755 "$dest"
-}
-LINUXDEPLOY_BIN="$TOOLS_DIR/linuxdeploy-x86_64.AppImage"
-APPIMAGETOOL_BIN="$TOOLS_DIR/appimagetool-x86_64.AppImage"
-fetch_tool "$LINUXDEPLOY_URL" "$LINUXDEPLOY_SHA" "$LINUXDEPLOY_BIN"
-fetch_tool "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA" "$APPIMAGETOOL_BIN"
-LINUXDEPLOY="$LINUXDEPLOY_BIN --appimage-extract-and-run"
-APPIMAGETOOL="$APPIMAGETOOL_BIN --appimage-extract-and-run"
+PACKAGER="$ENGINE_ROOT/external/shared-cores/recomp-platform-core/linux/appimage.py"
+appimage=(python3 "$PACKAGER" --cache "$BUILD/appimage-tools")
 
 # Icon: real boxart when ImageMagick is available, flat placeholder otherwise.
 ICON="$WORK/$SLUG.png"
@@ -209,7 +186,7 @@ Categories=Game;
 Terminal=false
 EOF
 
-$LINUXDEPLOY --appdir "$APPDIR" --executable "$BIN" \
+"${appimage[@]}" deploy --appdir "$APPDIR" --executable "$BIN" \
     --desktop-file "$WORK/$SLUG.desktop" --icon-file "$ICON"
 
 if [ "${BUNDLE_COMPILER_RUNTIME:-0}" = 1 ]; then
@@ -331,8 +308,7 @@ if declare -F check_game_payload >/dev/null; then check_game_payload; fi
 
 APP="$OUT/$RELEASE_SLUG-linux-$VERSION-x86_64.AppImage"
 rm -f "$APP"
-ARCH=x86_64 $APPIMAGETOOL "$APPDIR" "$APP"
-chmod +x "$APP"
+"${appimage[@]}" pack "$APPDIR" "$APP"
 echo "      BUILT: $APP ($(du -h "$APP" | cut -f1))"
 
 echo "[4/4] layout test (state next to the .AppImage, payload stays read-only)"

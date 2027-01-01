@@ -15,11 +15,9 @@ HELPERS="${SNES_RELEASE_NATIVE_HELPERS:-}"
 PYINSTALLER_HELPER="${SNES_RELEASE_FROZEN_HELPERS:-}"
 ROM_EXTS="sfc smc"
 
-# Tagged releases: "continuous" assets are replaced in place and break the pin.
-LINUXDEPLOY_URL=https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
-LINUXDEPLOY_SHA=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
-APPIMAGETOOL_URL=https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-APPIMAGETOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+ENGINE_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PACKAGER="$ENGINE_ROOT/external/shared-cores/recomp-platform-core/linux/appimage.py"
+PYTHON="${SNES_RELEASE_PYTHON:?packager Python required}"
 
 BUILD="" ASSETS="" NOTICES="" OUTPUT="" EXE="$APP_NAME"
 while [ $# -gt 0 ]; do
@@ -51,31 +49,7 @@ trap cleanup EXIT
 APPDIR="$WORK/AppDir"
 mkdir -p "$APPDIR"
 TOOLS_DIR="$BUILD/appimage-tools"
-mkdir -p "$TOOLS_DIR"
-
-fetch_tool() {
-  local url="$1" sha="$2" dest="$3"
-  if [ ! -f "$dest" ] || [ "$(sha256sum "$dest" | awk '{print $1}')" != "$sha" ]; then
-    curl -fL --retry 3 "$url" -o "$dest.tmp"
-    printf '%s  %s\n' "$sha" "$dest.tmp" | sha256sum -c - >/dev/null
-    mv "$dest.tmp" "$dest"
-  fi
-  chmod 0755 "$dest"
-}
-LINUXDEPLOY_BIN="$TOOLS_DIR/linuxdeploy-x86_64.AppImage"
-APPIMAGETOOL_BIN="$TOOLS_DIR/appimagetool-x86_64.AppImage"
-fetch_tool "$LINUXDEPLOY_URL" "$LINUXDEPLOY_SHA" "$LINUXDEPLOY_BIN"
-fetch_tool "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA" "$APPIMAGETOOL_BIN"
-LINUXDEPLOY="$LINUXDEPLOY_BIN --appimage-extract-and-run"
-APPIMAGETOOL="$APPIMAGETOOL_BIN --appimage-extract-and-run"
-# Reuse the runtime embedded in the SHA256-pinned tool AppImage. Without an
-# explicit runtime file appimagetool can download an unpinned runtime.
-RUNTIME="$TOOLS_DIR/type2-runtime-x86_64"
-RUNTIME_SIZE="$("$APPIMAGETOOL_BIN" --appimage-offset)"
-case "$RUNTIME_SIZE" in ''|*[!0-9]*) echo "Invalid pinned runtime size" >&2; exit 1;; esac
-[ "$RUNTIME_SIZE" -gt 0 ] || { echo "Empty pinned runtime" >&2; exit 1; }
-"${SNES_RELEASE_PYTHON:?packager Python required}" "$(dirname "$0")/../appimage_runtime.py" \
-  --source "$APPIMAGETOOL_BIN" --sha256 "$APPIMAGETOOL_SHA" --size "$RUNTIME_SIZE" --output "$RUNTIME"
+appimage=("$PYTHON" "$PACKAGER" --cache "$TOOLS_DIR")
 
 ICON="$WORK/snesrecomp-game.png"
 command -v convert >/dev/null 2>&1 || { echo "ImageMagick convert is required for the icon" >&2; exit 1; }
@@ -100,7 +74,7 @@ deploy_args=(--appdir "$APPDIR" --executable "$STAGE_BIN")
 for helper in $HELPERS; do
   deploy_args+=(--executable "$BUILD/$helper")
 done
-$LINUXDEPLOY "${deploy_args[@]}"
+"${appimage[@]}" deploy "${deploy_args[@]}"
 # Desktop integration is installed directly: linuxdeploy cannot resolve a
 # quoted Exec entry containing spaces, and the executable keeps its product name.
 install -D -m 0644 "$DESKTOP" "$APPDIR/usr/share/applications/snesrecomp-game.desktop"
@@ -209,6 +183,5 @@ chmod +x "$APPDIR/AppRun"
 
 mkdir -p "$(dirname "$OUTPUT")"
 [ ! -e "$OUTPUT" ] || { echo "Output exists: $OUTPUT" >&2; exit 1; }
-ARCH=x86_64 $APPIMAGETOOL --runtime-file "$RUNTIME" --no-appstream "$APPDIR" "$OUTPUT"
-chmod 0755 "$OUTPUT"
+"${appimage[@]}" pack --no-appstream "$APPDIR" "$OUTPUT"
 echo "AppImage: $OUTPUT"
