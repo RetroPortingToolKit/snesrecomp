@@ -5,8 +5,10 @@ gradle.beforeProject { project ->
         project.pluginManager.withPlugin('com.android.application') {
             project.android.sourceSets.main.java.srcDir(
                 project.providers.gradleProperty('snesPlatformJava').get())
-            if (project.providers.gradleProperty('snesIsolatedQa').orNull == 'true') {
-                project.androidComponents.finalizeDsl { app ->
+            project.androidComponents.finalizeDsl { app ->
+                // Old title wrappers pin CMake 3.22, below the persistence core's minimum.
+                app.externalNativeBuild.cmake.version = project.providers.gradleProperty('snesCmakeVersion').get()
+                if (project.providers.gradleProperty('snesIsolatedQa').orNull == 'true') {
                     app.buildTypes.release.applicationIdSuffix = '.qa'
                     app.buildTypes.release.signingConfig = app.signingConfigs.debug
                 }

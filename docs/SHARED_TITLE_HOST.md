@@ -24,6 +24,9 @@ The native Android runner links `recomp::platform` against the app's SDL2
 target and defaults to the optimized release profile. Initialize the engine
 submodules before building.
 
+Android native dependencies require CMake 3.24 or newer. Pass `--cmake`
+with the executable path if the required version is outside PATH.
+
 For a side-by-side device check, pass `--qa --abis arm64-v8a` to
 `tools/build_android.py`. This keeps the Release configuration and adds
 `.qa` to the app ID. Gradle signs with its test key in the build cache.

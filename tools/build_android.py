@@ -79,12 +79,18 @@ def main():
     mode.add_argument('--debug',action='store_true')
     mode.add_argument('--qa',action='store_true',help='Optimized release with a separate .qa ID and a local test key')
     p.add_argument('--abis',default='arm64-v8a,x86_64')
+    p.add_argument('--cmake',default='cmake',help='CMake 3.24+ executable for Android native dependencies')
     a=p.parse_args();a.title=a.title.resolve();a.build_dir=a.build_dir.resolve();a.cache=a.cache.resolve()
     metadata=json.loads((a.title/'title.json').read_text());android=metadata['android']
     platform = ENGINE/'external/shared-cores/recomp-platform-core'
     if not (platform/'android/java').is_dir() or not (platform/'LICENSE').is_file():
         p.error('Initialize the engine submodules with git submodule update --init --recursive')
-    build(a.title,a.rom,a.build_dir,a.cache,profile='release',generate_only=True)
+    cmake=shutil.which(a.cmake)
+    if not cmake:p.error('CMake executable not found: '+a.cmake)
+    version=subprocess.check_output([cmake,'--version'],text=True).splitlines()[0].split()[-1]
+    if tuple(map(int,version.split('.')[:2])) < (3,24):
+        p.error('Android native dependencies require CMake 3.24 or newer')
+    build(a.title,a.rom,a.build_dir,a.cache,profile='release',generate_only=True,cmake=cmake)
     dependencies=a.cache/'android-dependencies';fetch(a.title/android['sources'],dependencies)
     source_project=a.title/android['project']
     project=a.build_dir/'android-project'
@@ -117,6 +123,7 @@ def main():
     env=dict(os.environ,SNESRECOMP_TITLE_ROOT=str(a.title),SNESRECOMP_ROOT=str(ENGINE),SNESRECOMP_GENERATED_DIR=str(a.build_dir/'generated'),
         SNESRECOMP_NATIVE_MODULES_DIR=str(a.build_dir/'native-modules'),SNESRECOMP_ANDROID_DEPENDENCIES=str(dependencies),
         Python3_EXECUTABLE=sys.executable,GRADLE_USER_HOME=str(a.cache/'gradle'),TEMP=str(a.cache/'tmp'),TMP=str(a.cache/'tmp'))
+    env['PATH']=str(Path(cmake).resolve().parent)+os.pathsep+env['PATH']
     if a.qa:
         prefix=android['signing_prefix']
         for suffix in ('KEYSTORE','KEY_ALIAS','STORE_PASSWORD','KEY_PASSWORD'):
@@ -133,6 +140,7 @@ def main():
     subprocess.run([str(wrapper),'-p',str(project),
                     '--init-script',str(ENGINE/'tools/android_platform.init.gradle'),
                     '-PsnesPlatformJava='+str(platform/'android/java'),
+                    '-PsnesCmakeVersion='+version,
                     '-PsnesIsolatedQa='+str(a.qa).lower(),
                     *tasks,'-Pabis='+a.abis,'-Pandroid.builder.sdkDownload=false',
                     '--max-workers='+workers,'--console=plain'],cwd=project,env=env,check=True)
