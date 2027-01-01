@@ -43,6 +43,10 @@ void snesrecomp_host_args_usage(const char *program, const char *extra) {
           "  --paused              start paused.\n"
           "  --script <path>       run an input script.\n"
           "  --framedump <dir>     write frames to this directory.\n"
+          "  --inspect <dir>       for the program that starts the game: hold it,\n"
+          "                        say what is at a point of the picture and try\n"
+          "                        a look, over standard input and output only\n"
+          "                        (docs/INSPECT.md).\n"
           "  --capture-out <dir>   headless: write presented frames (PNG) here.\n"
           "  --capture-size WxH    drawable size a window would have (default native).\n"
           "  --capture-from/--capture-to N, --capture-every K   frame range.\n"
@@ -102,7 +106,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
   const char *rom_pos = NULL;    /* first bare positional */
   const char *config_raw = NULL;
   const char *script_raw = NULL;
-  const char *framedump_raw = NULL, *load_raw = NULL;
+  const char *framedump_raw = NULL, *inspect_raw = NULL, *load_raw = NULL;
   const char *capture_out_raw = NULL, *capture_wav_raw = NULL, *input_script_raw = NULL;
   const char *resume_raw = NULL;
   const char *data_dir_raw = NULL;
@@ -172,6 +176,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
      * used to behave. */
     if (strcmp(a, "--rom") == 0 || strcmp(a, "--config") == 0 || strcmp(a, "--patch") == 0 ||
         strcmp(a, "--script") == 0 || strcmp(a, "--framedump") == 0 ||
+        strcmp(a, "--inspect") == 0 ||
         strcmp(a, "--resume-state") == 0 || strcmp(a, "--load-state") == 0 ||
         strcmp(a, "--data-dir") == 0) {
       if (i + 1 >= argc || !argv[i + 1]) {
@@ -187,6 +192,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
       else if (strcmp(a, "--script") == 0) script_raw = v;
       else if (strcmp(a, "--resume-state") == 0) resume_raw = v;
       else if (strcmp(a, "--load-state") == 0) load_raw = v;
+      else if (strcmp(a, "--inspect") == 0) inspect_raw = v;
       else framedump_raw = v;
       continue;
     }
@@ -223,6 +229,8 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
                                 sizeof(out->script_buf));
   out->framedump_dir = absolutize(framedump_raw, out->framedump_buf,
                                   sizeof(out->framedump_buf));
+  out->inspect_dir = absolutize(inspect_raw, out->inspect_buf,
+                                sizeof(out->inspect_buf));
   out->load_state = absolutize(load_raw, out->load_state_buf,
                                sizeof(out->load_state_buf));
   out->resume_state = absolutize(resume_raw, out->resume_buf,

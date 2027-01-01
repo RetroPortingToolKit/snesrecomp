@@ -93,6 +93,13 @@ static int g_cap_extra_left_cur = 0;
 static int g_cap_extra_right_cur = 0;
 static bool g_cap_valid = false;
 
+/* Asked for by snes_inspect.c. The last finished frame before any remix, so that a point can be
+ * matched with the layer whose color is really seen there. */
+static bool g_keep_frame = false;
+static uint32_t *g_seen = NULL;
+static int g_seen_w = 0;
+static int g_seen_h = 0;
+
 static void snes_free_tap_surfaces(void) {
   if (g_snes && g_snes->ppu) {
     PpuClearTapBindings(g_snes->ppu);
@@ -337,6 +344,24 @@ static void snes_capture_from_ppu(const Ppu *ppu) {
   g_cap_valid = true;
 }
 
+static int snes_sprite_offset(int base_w) {
+  return (g_cap_extra_lr > 0) ? g_cap_extra_frame_left : (base_w > 256 ? (base_w - 256) / 2 : 0);
+}
+
+static int snes_sprite_x(const SnesRemixCapturedSprite *cs, int x_offset) {
+  int draw_x = (int)cs->x + x_offset;
+  if (cs->hud_adjust_ws) {
+    const int left_extra =
+        cs->hud_full_budget ? g_cap_extra_frame_left : g_cap_extra_left_cur;
+    const int right_extra =
+        cs->hud_full_budget ? g_cap_extra_frame_right : g_cap_extra_right_cur;
+    if (cs->x >= 0 && cs->x < (int)cs->hud_left_end) draw_x -= left_extra;
+    else if (cs->x >= (int)cs->hud_right_start && cs->x < 256) draw_x += right_extra;
+    else if (cs->x >= 0 && cs->x < 256) draw_x += g_cap_extra_lr - g_cap_extra_frame_left;
+  }
+  return draw_x;
+}
+
 static void snes_submit_oam_sprites(int fb_w, int fb_h) {
   if (!g_remix_ctx) return;
   if (!g_cap_valid && g_snes && g_snes->ppu) {
@@ -350,25 +375,14 @@ static void snes_submit_oam_sprites(int fb_w, int fb_h) {
   const size_t sprite_stride = (size_t)SNES_REMIX_MAX_SPRITE_DIM * SNES_REMIX_MAX_SPRITE_DIM;
   const bool hires_doubled = (g_tap_width > 0 && fb_w == g_tap_width * 2);
   const int base_w = hires_doubled ? g_tap_width : fb_w;
-  const int x_offset = (g_cap_extra_lr > 0)
-                           ? g_cap_extra_frame_left
-                           : (base_w > 256 ? (base_w - 256) / 2 : 0);
+  const int x_offset = snes_sprite_offset(base_w);
 
   RrmxSprite2D out_sprites[RECOMP_REMIX_MAX_SPRITES];
   size_t out_count = 0u;
 
   for (size_t i = 0u; i < g_cap_sprite_count && out_count < RECOMP_REMIX_MAX_SPRITES; ++i) {
     const SnesRemixCapturedSprite *cs = &g_cap_sprites[i];
-    int draw_x = (int)cs->x + x_offset;
-    if (cs->hud_adjust_ws) {
-      const int left_extra =
-          cs->hud_full_budget ? g_cap_extra_frame_left : g_cap_extra_left_cur;
-      const int right_extra =
-          cs->hud_full_budget ? g_cap_extra_frame_right : g_cap_extra_right_cur;
-      if (cs->x >= 0 && cs->x < (int)cs->hud_left_end) draw_x -= left_extra;
-      else if (cs->x >= (int)cs->hud_right_start && cs->x < 256) draw_x += right_extra;
-      else if (cs->x >= 0 && cs->x < 256) draw_x += g_cap_extra_lr - g_cap_extra_frame_left;
-    }
+    const int draw_x = snes_sprite_x(cs, x_offset);
     int draw_y = (int)cs->y;
     const uint32_t *src_px = g_sprite_pix_pool + cs->pool_index * sprite_stride;
 
@@ -551,16 +565,8 @@ static void snes_remix_set_notice(const char *pkg_id, const char *msg) {
   snprintf(g_notice_text, sizeof(g_notice_text), "%s", msg ? msg : "");
 }
 
-RrmxStatus snes_remix_activate_package(const char *game_id, const char *display_name,
-                                       const char *package_root, const char *entry_file,
-                                       char *err_buf, size_t err_cap) {
-  snes_remix_shutdown();
-  if (err_buf && err_cap > 0u) err_buf[0] = '\0';
-  if (!package_root || !package_root[0]) {
-    if (err_buf && err_cap > 0u) snprintf(err_buf, err_cap, "missing remix package root");
-    return RRMX_STATUS_INVALID_ARGUMENT;
-  }
-
+static RrmxStatus snes_remix_create(const char *game_id, const char *display_name, const char *package_root,
+                                    const char *entry_file, RrmxContext **out, char *err_buf, size_t err_cap) {
   RrmxCreateDesc desc;
   memset(&desc, 0, sizeof(desc));
   desc.api_version = RECOMP_REMIX_API_VERSION;
@@ -574,8 +580,27 @@ RrmxStatus snes_remix_activate_package(const char *game_id, const char *display_
   desc.entry_file = (entry_file && entry_file[0]) ? entry_file : "remix.json";
 
   char local_err[256] = {0};
+  const RrmxStatus st = rrmx_api_create(&desc, out, local_err, sizeof(local_err));
+  const bool made = st == RRMX_STATUS_OK && *out;
+  if (!made && err_buf && err_cap > 0u)
+    snprintf(err_buf, err_cap, "%s", local_err[0] ? local_err : rrmx_api_status_message(st));
+  return st == RRMX_STATUS_OK && !made ? RRMX_STATUS_OUT_OF_MEMORY : st;
+}
+
+RrmxStatus snes_remix_activate_package(const char *game_id, const char *display_name,
+                                       const char *package_root, const char *entry_file,
+                                       char *err_buf, size_t err_cap) {
+  snes_remix_shutdown();
+  if (err_buf && err_cap > 0u) err_buf[0] = '\0';
+  if (!package_root || !package_root[0]) {
+    if (err_buf && err_cap > 0u) snprintf(err_buf, err_cap, "missing remix package root");
+    return RRMX_STATUS_INVALID_ARGUMENT;
+  }
+
+  char local_err[256] = {0};
   RrmxContext *ctx = NULL;
-  RrmxStatus st = rrmx_api_create(&desc, &ctx, local_err, sizeof(local_err));
+  const RrmxStatus st = snes_remix_create(game_id, display_name, package_root, entry_file, &ctx, local_err,
+                                          sizeof(local_err));
   if (st != RRMX_STATUS_OK || !ctx) {
     const char *msg = local_err[0] ? local_err : rrmx_api_status_message(st);
     if (err_buf && err_cap > 0u) snprintf(err_buf, err_cap, "%s", msg);
@@ -923,16 +948,30 @@ void snes_remix_init(const char *game_id, const char *display_name) {
 bool snes_remix_is_active(void) { return g_remix_ctx != NULL; }
 
 void snes_remix_prepare_frame(void) {
-  if (!g_remix_ctx || !g_snes || !g_snes->ppu) return;
+  if ((!g_remix_ctx && !g_keep_frame) || !g_snes || !g_snes->ppu) return;
   (void)snes_ensure_tap_surfaces(g_snes->ppu);
 }
 
 void snes_remix_capture_ppu_state(void) {
-  if (!g_remix_ctx || !g_snes || !g_snes->ppu) return;
+  if ((!g_remix_ctx && !g_keep_frame) || !g_snes || !g_snes->ppu) return;
   snes_capture_from_ppu(g_snes->ppu);
 }
 
+static void snes_remember_frame(const uint8_t *pixels, size_t pitch_bytes, int width, int height) {
+  if (!g_keep_frame || !pixels || width <= 0 || height <= 0) return;
+  if (width != g_seen_w || height != g_seen_h || !g_seen) {
+    free(g_seen);
+    g_seen = (uint32_t *)malloc((size_t)width * (size_t)height * sizeof(uint32_t));
+    g_seen_w = g_seen ? width : 0;
+    g_seen_h = g_seen ? height : 0;
+    if (!g_seen) return;
+  }
+  for (int y = 0; y < height; ++y)
+    memcpy(g_seen + (size_t)y * (size_t)width, pixels + (size_t)y * pitch_bytes, (size_t)width * 4u);
+}
+
 void snes_remix_on_frame(uint8_t *pixel_buffer, size_t pitch_bytes, int width, int height) {
+  snes_remember_frame(pixel_buffer, pitch_bytes, width, height);
   if (!g_remix_ctx || !pixel_buffer) return;
   snes_submit_oam_sprites(width, height);
   snes_submit_ppu_layers(width, height);
@@ -948,6 +987,7 @@ void snes_remix_on_frame(uint8_t *pixel_buffer, size_t pitch_bytes, int width, i
 
 void snes_remix_on_external_frame(uint8_t *pixel_buffer, size_t pitch_bytes,
                                   int width, int height) {
+  snes_remember_frame(pixel_buffer, pitch_bytes, width, height);
   if (!g_remix_ctx || !pixel_buffer) return;
   if (snes_frame_matches_ppu_taps(width, height)) {
     snes_submit_oam_sprites(width, height);
@@ -979,6 +1019,124 @@ bool snes_remix_get_hd_frame(const uint32_t **out_pixels, int *out_width, int *o
   if (out_width) *out_width = w;
   if (out_height) *out_height = h;
   return true;
+}
+
+void snes_remix_keep_frame(bool on) {
+  if (g_keep_frame == on) return;
+  g_keep_frame = on;
+  if (on) return;
+  free(g_seen);
+  g_seen = NULL;
+  g_seen_w = g_seen_h = 0;
+  if (!g_remix_ctx) snes_remix_shutdown();
+}
+
+static int snes_color_distance(uint32_t a, uint32_t b) {
+  int most = 0;
+  for (int shift = 0; shift < 24; shift += 8) {
+    const int d = abs((int)((a >> shift) & 0xFFu) - (int)((b >> shift) & 0xFFu));
+    if (d > most) most = d;
+  }
+  return most;
+}
+
+/* A figure is often several sprites: grow the box over those of its palette that touch it. */
+static void snes_whole_figure(SnesRemixThing *t, int scale, int x_offset) {
+  int x0 = t->x / scale, y0 = t->y, x1 = (t->x + t->w) / scale, y1 = t->y + t->h;
+  bool in[RECOMP_REMIX_MAX_SPRITES] = {false};
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (size_t i = 0u; i < g_cap_sprite_count; ++i) {
+      const SnesRemixCapturedSprite *cs = &g_cap_sprites[i];
+      const int x = snes_sprite_x(cs, x_offset), y = (int)cs->y, r = x + (int)cs->w, b = y + (int)cs->h;
+      if (in[i] || cs->palette_id != t->palette || x > x1 || r < x0 || y > y1 || b < y0) continue;
+      in[i] = grew = true;
+      if (x < x0) x0 = x;
+      if (y < y0) y0 = y;
+      if (r > x1) x1 = r;
+      if (b > y1) y1 = b;
+    }
+  }
+  t->whole[0] = x0 * scale;
+  t->whole[1] = y0;
+  t->whole[2] = (x1 - x0) * scale;
+  t->whole[3] = y1 - y0;
+}
+
+/* Priorities, windows and color math decide what is seen, so the pixel itself is asked: the thing
+ * that has its color there. Where fading or blending changed it, the nearest thing counts. */
+bool snes_remix_thing_at(float nx, float ny, SnesRemixThing *out) {
+  if (!out || !g_keep_frame || !g_seen || !g_cap_valid || !g_taps_armed || g_tap_width <= 0) return false;
+  if (!(nx >= 0.0f && nx <= 1.0f && ny >= 0.0f && ny <= 1.0f)) return false;
+  int px = (int)(nx * (float)g_seen_w), py = (int)(ny * (float)g_seen_h);
+  if (px >= g_seen_w) px = g_seen_w - 1;
+  if (py >= g_seen_h) py = g_seen_h - 1;
+  /* A frame wider than the layers has them in its middle, as in snes_submit_ppu_layers(). */
+  if (g_seen_w < g_tap_width || py >= (int)SNES_REMIX_TAP_HEIGHT) return false;
+
+  const uint32_t seen = g_seen[(size_t)py * (size_t)g_seen_w + (size_t)px];
+  const int scale = g_seen_w == g_tap_width * 2 ? 2 : 1;
+  const int base_w = g_seen_w / scale, bx = px / scale;
+  const int x_offset = snes_sprite_offset(base_w);
+  const size_t sprite_stride = (size_t)SNES_REMIX_MAX_SPRITE_DIM * SNES_REMIX_MAX_SPRITE_DIM;
+  SnesRemixThing best;
+  memset(&best, 0, sizeof(best));
+  int best_distance = 256;
+
+  /* A lower slot lies on top, and sprites come before the layers. */
+  for (size_t i = 0u; i < g_cap_sprite_count; ++i) {
+    const SnesRemixCapturedSprite *cs = &g_cap_sprites[i];
+    const int x = snes_sprite_x(cs, x_offset), y = (int)cs->y;
+    if (bx < x || bx >= x + (int)cs->w || py < y || py >= y + (int)cs->h) continue;
+    const uint32_t c = g_sprite_pix_pool[cs->pool_index * sprite_stride +
+                                         (size_t)(py - y) * (size_t)cs->w + (size_t)(bx - x)];
+    if (!(c >> 24)) continue;
+    const int d = snes_color_distance(c, seen);
+    if (d >= best_distance) continue;
+    best_distance = d;
+    best.sprite = true;
+    best.hash64 = cs->hash64;
+    best.palette = cs->palette_id;
+    best.x = x * scale;
+    best.y = y;
+    best.w = (int)cs->w * scale;
+    best.h = (int)cs->h;
+  }
+  const int fb_origin = (g_cap_extra_lr > 0 && base_w == g_tap_width)
+                            ? g_cap_extra_frame_left
+                            : (base_w > kPpuXPixels ? (base_w - kPpuXPixels) / 2 : 0);
+  const int tx = scale == 2 ? bx : bx - (fb_origin - g_cap_extra_frame_left);
+  for (int i = 0; i < 4 && tx >= 0 && tx < g_tap_width; ++i) {
+    const uint32_t c = g_tap_surfaces[i][(size_t)py * (size_t)g_tap_width + (size_t)tx];
+    if (!(c >> 24)) continue;
+    const int d = snes_color_distance(c, seen);
+    if (d >= best_distance) continue;
+    best_distance = d;
+    best.sprite = false;
+    best.layer = i;
+  }
+  if (best_distance > 255) return false;
+  if (best.sprite) snes_whole_figure(&best, scale, x_offset);
+  best.argb = seen;
+  best.frame_w = g_seen_w;
+  best.frame_h = g_seen_h;
+  *out = best;
+  return true;
+}
+
+bool snes_remix_try_look(const char *folder, char *err, size_t err_cap) {
+  RrmxContext *ctx = NULL;
+  if (err && err_cap > 0u) err[0] = '\0';
+  const RrmxStatus st = snes_remix_create(g_remix_game_id, g_remix_display_name, folder, NULL, &ctx, err, err_cap);
+  if (st != RRMX_STATUS_OK) return false;
+  if (g_remix_ctx) rrmx_api_destroy(g_remix_ctx);
+  g_remix_ctx = ctx;
+  return true;
+}
+
+void snes_remix_drop_look(void) {
+  if (g_remix_ctx) rrmx_api_destroy(g_remix_ctx);
+  g_remix_ctx = NULL;
 }
 
 void snes_remix_shutdown(void) {

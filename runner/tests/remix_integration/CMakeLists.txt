@@ -113,6 +113,7 @@ endif()
 function(_add_host_parity_test name mode link_target)
     add_executable(${name}_test
         remix_host_parity_test.c
+        ../../src/desktop/snes_inspect.c
         ${_ppu_sources}
         ../../src/snes_overlay_draw.c
         ${_mod_runtime_sources})
@@ -184,6 +185,20 @@ add_executable(snes_remix_host_fixes_test
 _configure_remix_test(snes_remix_host_fixes_test)
 target_link_libraries(snes_remix_host_fixes_test PRIVATE recomp-remix-api::headers)
 add_test(NAME snes_remix_host_fixes COMMAND snes_remix_host_fixes_test)
+
+# 3b. --inspect: what is at a point, trying a look, and letting go of the game
+set(_presentation_core ../../../external/shared-cores/recomp-presentation-core)
+add_executable(snes_inspect_test
+    snes_inspect_test.c
+    ../../src/desktop/snes_inspect.c
+    ${_presentation_core}/src/geometry.cpp
+    ${_presentation_core}/src/image.cpp
+    ${_ppu_sources})
+_configure_remix_test(snes_inspect_test)
+target_include_directories(snes_inspect_test PRIVATE ${_presentation_core}/include)
+target_compile_features(snes_inspect_test PRIVATE cxx_std_17)
+target_link_libraries(snes_inspect_test PRIVATE recomp-remix-api::headers)
+add_test(NAME snes_inspect COMMAND snes_inspect_test)
 
 # 4. End-to-end .snesmod + mod_runtime test (stub AND sample core)
 foreach(_mod_variant stub sample_core)
