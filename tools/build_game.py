@@ -228,9 +228,9 @@ def build(title, rom, build_dir, cache, *, profile="quick", purpose="player", en
                  f"-DFETCHCONTENT_BASE_DIR={(build_dir / '_deps').as_posix()}",
                  f"-DSNESRECOMP_DEPENDENCY_SOURCE_CACHE={(cache / 'downloads').as_posix()}",
                  f"-DPython3_EXECUTABLE={python.as_posix()}"]
-    configure += optional_tools()
+    configure += optional_tools(build=build_dir, env=env)
     if os.name == "nt":
-        configure += cmake_compilers()
+        configure += cmake_compilers(build=build_dir, env=env)
     for definition in definitions:
         if not definition.startswith("-D") or any(
                 definition.startswith(f"-D{key}=") for key in

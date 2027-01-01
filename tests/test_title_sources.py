@@ -234,7 +234,9 @@ def test_build_identifies_the_same_checkouts(tmp_path, monkeypatch, kind, define
         raise Compiled(*roots)
     monkeypatch.setattr(build_game, 'run', lambda *a, **k: None)
     monkeypatch.setattr(build_game, 'generation_key', lambda *a: 'k')
-    monkeypatch.setattr(build_game.shutil, 'which', lambda name: str(tmp_path / name))
+    # Checkout identity is independent of the installed compiler and build tools.
+    monkeypatch.setattr(build_game, 'optional_tools', lambda **kwargs: [])
+    monkeypatch.setattr(build_game, 'cmake_compilers', lambda **kwargs: [])
     monkeypatch.setattr(build_identity, 'sources', recorded)
     defines = [f'-DRECOMP_UI_ROOT={tmp_path / define}'] if define else []
     with pytest.raises(Compiled) as seen:
