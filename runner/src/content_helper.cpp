@@ -65,7 +65,9 @@ int RunContentHelper(const fs::path& exe, const std::vector<fs::path>& args,
                      const fs::path& cwd, const fs::path& log,
                      void (*work_started)(void)) {
   ContentProgress progress(work_started);
-#ifdef _WIN32
+#if SNESRECOMP_SDL_CONSOLE
+  throw std::runtime_error("External content tools are unavailable on this console.");
+#elif defined(_WIN32)
   std::wstring command=Quote(exe.wstring());
   for (const auto& arg:args) command+=L" "+Quote(arg.wstring());
   SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};

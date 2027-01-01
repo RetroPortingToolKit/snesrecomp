@@ -23,9 +23,22 @@
 #include "debug_server.h"
 #include "lua_bridge.h"
 #include "desktop/sdl_compat.h"
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY && !SNESRECOMP_SDL_CONSOLE
+#define SNESRECOMP_DESKTOP_GL 1
+#else
+#define SNESRECOMP_DESKTOP_GL 0
+#endif
+#if SNESRECOMP_SDL_CONSOLE
+#include "recomp_console_sdl.h"
+static RpHost console_host;
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#ifdef NXDK
+#define getcwd _getcwd
+#define chdir _chdir
+#endif
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -180,7 +193,7 @@ static bool g_custom_frame;
 static bool g_hd_osd_active;
 static uint32_t *g_hd_osd;
 static size_t g_hd_osd_capacity;
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
 void snesrecomp_opengl_set_hd(const SnesHdFrame *, const uint32_t *, size_t);
 #endif
 /* Stay true through transport shutdown, so disconnect cannot turn an online
@@ -241,7 +254,7 @@ static bool KeyRunsWhileHeld(int cmd);
 static void PollLocalControls(const uint8_t *keys);
 static uint16_t PollTitleActions(void);
 static void RequestScreenshot(void);
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
 void OpenGLRenderer_Create(struct RendererFuncs *funcs);
 #include "opengl.h"   /* snesrecomp_opengl_set_vsync */
 #endif
@@ -274,7 +287,7 @@ static size_t g_hires_preview_capacity;
 
 static void SetPresenterDotScale(int scale) {
   g_present_horizontal_scale = scale;
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   snesrecomp_opengl_set_horizontal_scale(scale);
 #endif
 }
@@ -382,7 +395,7 @@ static double MonotonicSeconds(void) {
 
 /* All-thread process CPU, sampled only at the runtime window boundaries. */
 static double ProcessCpuSeconds(void) {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(NXDK)
   FILETIME created, exited, kernel, user;
   if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
     uint64_t ticks = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
@@ -398,7 +411,7 @@ static double ProcessCpuSeconds(void) {
 }
 
 static double ThreadCpuSeconds(void) {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(NXDK)
   FILETIME created, exited, kernel, user;
   if (GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) {
     uint64_t ticks=((uint64_t)kernel.dwHighDateTime<<32)|kernel.dwLowDateTime;
@@ -592,7 +605,7 @@ static void ProfileEnd(unsigned stage, HostProfileToken start) {
 }
 /* The main thread owns this timer for its runtime loop. Keep the SDL path
  * available when the Windows API or high-resolution timer is unavailable. */
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(NXDK)
 static HANDLE g_deadline_timer;
 static bool g_deadline_timer_tried;
 static bool WaitUntilNative(double deadline) {
@@ -865,7 +878,7 @@ void snesrecomp_set_vsync(int mode)
     if (mode > 2) mode = 2;
     g_config.vsync = (uint8)mode;
     g_config_dirty = true; /* forces config write */
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
     snesrecomp_opengl_set_vsync(VSyncInterval());
 #endif
     if (g_renderer_funcs.Reconfigure) g_renderer_funcs.Reconfigure();
@@ -896,7 +909,7 @@ static void SyncPresentationVSync(bool capture_mode, bool *last_turbo,
     if (!turbo_changed && interval == *last_interval)
         return;
     *last_interval = interval;
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
     snesrecomp_opengl_set_vsync(interval);
 #endif
     if (g_renderer_funcs.Reconfigure)
@@ -1040,7 +1053,7 @@ static void RendererEnumerate(void) {
   snprintf(g_renderer_id[0], kRendererNameMax, "auto");
   snprintf(g_renderer_label[0], kRendererNameMax, "Auto");
   g_renderer_count = 1;
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_CONSOLE
   snprintf(g_renderer_id[1], kRendererNameMax, "opengl");
   snprintf(g_renderer_label[1], kRendererNameMax, "OpenGL");
   g_renderer_count = 2;
@@ -1070,6 +1083,8 @@ static int RendererChoice(void) {
   if (!want[0]) {
 #if SNESRECOMP_SDL_GLES2_ONLY
     want = "opengles2";
+#elif SNESRECOMP_SDL_CONSOLE
+    want = "auto";
 #else
     want = g_config.output_method == kOutputMethod_OpenGL ? "opengl" :
            g_config.output_method == kOutputMethod_SDLSoftware ? "software" : "auto";
@@ -1092,7 +1107,7 @@ static void RendererApply(int choice) {
   else if (!strcmp(id, "software")) g_config.output_method = kOutputMethod_SDLSoftware;
   else {
     g_config.output_method = kOutputMethod_SDL;
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
     /* Auto selects the shared GPU presenter, also for a GLSL shader: the SDL
      * presenter cannot run one, so with HD Mode 7 off a configured shader did
      * nothing. Explicit SDL drivers remain explicit; unavailable desktop GL
@@ -2118,7 +2133,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
         if (!remix_hd && g_game->present_hd) PrepareHdOsd(hd, out_w, out_h);
         SnesPresentationHistoryRecord(destination, pitch, out_w, out_h);
         ComposeOsd(destination, pitch, out_w, out_h, 1);
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
         if (g_config.output_method == kOutputMethod_OpenGL) {
           if (remix_hd)
             snesrecomp_opengl_set_bypass_hd(1);
@@ -2301,7 +2316,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
   if (!remix_hd) PrepareHdOsd(hd, out_w, out_h);
   if (!HeadlessCapture_Enabled())   /* OSD/toasts stay out of captured footage */
     ComposeOsd(pixel_buffer, pitch, out_w, out_h, (remix_hd && out_h > 300) ? 1 : 2);
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   if (g_config.output_method == kOutputMethod_OpenGL) {
     if (remix_hd)
       snesrecomp_opengl_set_bypass_hd(1);
@@ -2450,6 +2465,9 @@ static uint32 OverlayNavInputs(void) {
  * below the event layer, so it never saw it either. Returns true when the
  * event was one of ours. */
 static bool HandleDeviceEvent(const SDL_Event *event) {
+#if SNESRECOMP_SDL_CONSOLE
+  rp_event(&console_host, event);
+#endif
 #ifdef __ANDROID__
   /* Shared by gameplay, overlay navigation and the netplay event pump. */
   rp_event(&android_host, event);
@@ -2951,7 +2969,7 @@ static void SelftestPadSet(int button, bool down) {
   if (!g_selftest_pad) return;
 #if SNESRECOMP_SDL3
   SDL_SetJoystickVirtualButton(g_selftest_pad, button, down);
-#else
+#elif SDL_VERSION_ATLEAST(2, 0, 14)
   SDL_JoystickSetVirtualButton(g_selftest_pad, button, down ? SDL_PRESSED : SDL_RELEASED);
 #endif
 }
@@ -2959,7 +2977,7 @@ static void SelftestPadAxis(int axis, Sint16 value) {
   if (!g_selftest_pad) return;
 #if SNESRECOMP_SDL3
   SDL_SetJoystickVirtualAxis(g_selftest_pad, axis, value);
-#else
+#elif SDL_VERSION_ATLEAST(2, 0, 14)
   SDL_JoystickSetVirtualAxis(g_selftest_pad, axis, value);
 #endif
 }
@@ -2989,7 +3007,7 @@ static void OverlaySelftestPadAttach(void) {
   desc.name = "snesrecomp self-test pad";
   SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
   g_selftest_pad = id ? SDL_OpenJoystick(id) : NULL;
-#else
+#elif SDL_VERSION_ATLEAST(2, 0, 14)
   int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
                                         SDL_CONTROLLER_AXIS_MAX, 15, 0);
   g_selftest_pad = index >= 0 ? SDL_JoystickOpen(index) : NULL;
@@ -3603,6 +3621,13 @@ static bool SdlRenderer_Init(SDL_Window *window) {
 #if SNESRECOMP_SDL_GLES2_ONLY
   SDL_Renderer *renderer = snesrecomp_sdl_create_renderer_named(
       g_window, "opengles2", /*vsync=*/VSyncInterval());
+#elif SNESRECOMP_SDL_CONSOLE
+  /* Some SDL2 console video backends only expose a framebuffer. Let
+   * SDL pick the actual driver, preserving explicit software selection. */
+  const Uint32 flags = g_config.output_method == kOutputMethod_SDLSoftware
+                           ? SDL_RENDERER_SOFTWARE : 0;
+  SDL_Renderer *renderer = SDL_CreateRenderer(g_window, -1, flags);
+  if (renderer && !flags) snesrecomp_sdl_set_render_vsync(renderer, VSyncInterval());
 #else
   bool want_software = g_config.output_method == kOutputMethod_SDLSoftware;
   SDL_Renderer *renderer = snesrecomp_sdl_create_renderer(
@@ -3847,7 +3872,7 @@ static bool StandardReviewCapture(void *unused,const char *path,const char *view
   (void)unused;(void)view;
   if(!g_review_presented){snprintf(error,size,"No complete presented picture yet");return false;}
   unsigned w=0,h=0;unsigned char *rgba=NULL;
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   if(g_config.output_method==kOutputMethod_OpenGL)rgba=OpenGLRenderer_ReadPresented(&w,&h);
   else
 #endif
@@ -3961,7 +3986,7 @@ static void HostObserve(SnesHostObservationKind kind,unsigned phase,
     width=w;height=h;window_flags=flags;
   }
   o.width=width;o.height=height;
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   SnesHdGpuStats stats={0};
   if (g_config.output_method==kOutputMethod_OpenGL) {
     o.shader_loaded=snesrecomp_opengl_shader_loaded();
@@ -4010,7 +4035,11 @@ static void crash_handler(int sig) {
   cpu_trace_dump_recent("CRASH — main trace ring", 256);
   fflush(stderr);
   recomp_post_mortem_dump("signal", NULL);
+#ifdef NXDK
+  _Exit(128 + sig);
+#else
   _exit(128 + sig);
+#endif
 }
 
 #ifdef _WIN32
@@ -4738,7 +4767,7 @@ static void LauncherSeed(RecompLauncherCSettings *ls, RecompLauncherCGameInfo *g
 #endif
   gi->mods = HdHostProvider(gi->mods, !game->hd_mode7_supported || game->hd_mode7_supported());
   gi->has_open_launcher_hotkey = game->in_game_launcher ? 1 : 0;
-#if defined(RECOMP_LAUNCHER_HAS_SCREENSHOT_HOTKEY) && !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if defined(RECOMP_LAUNCHER_HAS_SCREENSHOT_HOTKEY) && SNESRECOMP_DESKTOP_GL
   gi->has_screenshot_hotkey = g_config.output_method == kOutputMethod_OpenGL;
 #endif
 #if defined(RECOMP_LAUNCHER_HAS_PAD_ONLY_SHORTCUTS)
@@ -4915,7 +4944,7 @@ static void ApplyLiveSettings(const Config *before) {
       g_current_window_scale = IntMin(g_config.window_scale, kMaxWindowScale);
     ChangeWindowScale(0);
   }
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   snesrecomp_opengl_set_vsync(VSyncInterval());
 #endif
   if (g_renderer_funcs.Reconfigure) g_renderer_funcs.Reconfigure();
@@ -5005,10 +5034,14 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
       ? ReadWholeFile(g_mod_state_path, &mods_before_len) : NULL;
   SetOverlayModal(true);
   SetAudioPaused(true);
+#if !SNESRECOMP_SDL_CONSOLE
   SDL_HideWindow(g_window);
+#endif
   /* This process keeps running after the launcher's window closes. */
 #ifdef __ANDROID__
   rp_gameplay(&android_host, false);
+#elif SNESRECOMP_SDL_CONSOLE
+  rp_gameplay(&console_host, false);
 #endif
   recomp_launcher_set_preserve_sdl(1);
   if (g_game && g_game->build_version) {
@@ -5021,20 +5054,28 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
   LauncherSeed(&ls, &gi, g_active_config_file, 1);
   char rom[1024];
   rom[0] = '\0';
+#if SNESRECOMP_SDL_CONSOLE
+  int act = recomp_launcher_run_on_window(g_window, g_launcher_title, &ls, &gi, LauncherAssetsRoot(),
+#else
   int act = recomp_launcher_run_window(g_launcher_title, &ls, &gi, LauncherAssetsRoot(),
+#endif
                                        g_rom_path[0] ? g_rom_path : NULL,
                                        rom, sizeof(rom));
   if (g_game->launcher_closed) g_game->launcher_closed(&ls);
   recomp_launcher_set_preserve_sdl(0);
 #ifdef __ANDROID__
   rp_gameplay(&android_host, true);
+#elif SNESRECOMP_SDL_CONSOLE
+  rp_gameplay(&console_host, true);
 #endif
   host_report_breadcrumb("in-game launcher: action=%d rom=%s", act,
                          rom[0] ? rom : "(unchanged)");
   if (act != RECOMP_LAUNCHER_RESULT_UNAVAILABLE)
     LauncherCommit(&ls, g_active_config_file);
+#if !SNESRECOMP_SDL_CONSOLE
   SDL_ShowWindow(g_window);
   SDL_RaiseWindow(g_window);
+#endif
   /* Closing the launcher's window can queue an application quit (its window
    * was the last visible one). That close meant "back to the game". */
   SDL_FlushEvent(SDL_QUIT);
@@ -5060,7 +5101,9 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
           char name[96];
           if (!prefixes[p] || !prefixes[p][0]) continue;
           snprintf(name, sizeof(name), "%s_%s", prefixes[p], kVars[i]);
-#ifdef _WIN32
+#ifdef NXDK
+          SDL_setenv(name, "", 1);
+#elif defined(_WIN32)
           _putenv_s(name, "");
 #else
           unsetenv(name);
@@ -5132,6 +5175,21 @@ int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **ar
 #endif
   /* --data-dir before the session log opens, so the log lands there too. */
   if (!snesrecomp_host_args_apply_data_dir(argc, argv)) return 2;
+#if SNESRECOMP_SDL_CONSOLE
+  if (!snesrecomp_data_dir()) {
+#ifdef NXDK
+    const char *root = "E:\\UDATA\\" SNESRECOMP_APPLICATION_ID;
+    if (!snesrecomp_set_data_dir(root)) return 2;
+#else
+    char *root = SDL_GetPrefPath(NULL, SNESRECOMP_APPLICATION_ID);
+    if (!root) return 2;
+    bool ok = snesrecomp_set_data_dir(root);
+    SDL_free(root);
+    if (!ok) return 2;
+#endif
+  }
+  if (!rp_console_bind(snesrecomp_data_dir(), rp_sdl_connected)) return 2;
+#endif
   SnesDesktopStartupLogging(SNESRECOMP_APPLICATION_ID, game ? game->env_prefix : NULL);
   int result = desktop_main(game, argc, argv);
   if (game && game->replay_session) {
@@ -5147,7 +5205,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   }
   g_game = game;
   snes_runahead_set_supported(!game->run_ahead_unsupported);
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   snesrecomp_opengl_set_hd_surface(game->render_hd_surface);
   snesrecomp_opengl_set_hd_observer(game->hd_presented);
 #endif
@@ -5163,7 +5221,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_simulation_hz = game->simulation_hz > 0 ? game->simulation_hz : SNES_HOST_NTSC_HZ;
   g_snes_width = game->frame_width > 0 ? game->frame_width : 256;
   g_snes_height = game->frame_height > 0 ? game->frame_height : 224;
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   snesrecomp_opengl_set_viewport(game->compute_viewport);
 #endif
   char build_version_buf[128];
@@ -5192,7 +5250,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     }
   }
 #endif
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(NXDK)
   SetUnhandledExceptionFilter(seh_handler);
   /* Suppress the Windows error dialog so SEH unwinds straight to our
    * filter and we can write the post-mortem report without the user
@@ -5417,7 +5475,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       g_config.output_method, g_config.new_renderer, g_config.window_scale,
       g_config.fullscreen, g_config.enable_audio, g_config.audio_freq,
       g_config.audio_samples);
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(NXDK)
   /* runner/windows/snesrecomp_utf8.manifest makes narrow paths UTF-8. Windows
    * older than 10 1903 ignores it; say so, because a non-ASCII install path
    * then fails in ways that otherwise look unrelated. */
@@ -5792,6 +5850,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   if (!(g_win_flags & SDL_WINDOW_HIDDEN))
     g_win_flags = rp_window_flags(g_win_flags);
 #endif
+#if SNESRECOMP_SDL_CONSOLE
+  rp_init(&console_host, (RpCallbacks){0});
+  g_win_flags = rp_window_flags(g_win_flags);
+#endif
   host_report_breadcrumb("SDL init ok: video=%s audio=%s",
                          SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
                          SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
@@ -5826,7 +5888,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     HeadlessCapture_OutputSize(&window_width, &window_height);
   else
     RendererApply(RendererChoice());
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   if (g_config.output_method == kOutputMethod_OpenGL) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -5983,10 +6045,18 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   }
 #endif
 
+#if SNESRECOMP_SDL_CONSOLE
+  SDL_DisplayMode native_display;
+  if (SDL_GetCurrentDisplayMode(0, &native_display) == 0) {
+    window_width = native_display.w;
+    window_height = native_display.h;
+  }
+  g_win_flags &= ~SDL_WINDOW_RESIZABLE;
+#endif
   /* SDL3 dropped the x/y arguments from SDL_CreateWindow. */
   SDL_Window *window = snesrecomp_sdl_create_window(
       g_window_title, window_width, window_height, g_win_flags);
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   if (!window && !capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
     g_win_flags &= ~SDL_WINDOW_OPENGL;
     g_config.output_method = kOutputMethod_SDL;
@@ -6006,7 +6076,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
                          window_width, window_height, g_win_flags);
 
   if (!g_renderer_funcs.Initialize(window)) {
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
     if (!capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
       host_report_breadcrumb("desktop GL unavailable; native SDL presentation");
       SDL_DestroyWindow(window);
@@ -6235,6 +6305,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 #ifdef __ANDROID__
   /* The save-state browser and rewind panel also navigate with SNES buttons. */
   rp_gameplay(&android_host, true);
+#elif SNESRECOMP_SDL_CONSOLE
+  rp_gameplay(&console_host, true);
 #endif
   RefreshGameCursor(true);
 
@@ -6432,6 +6504,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     if(snesrecomp_android_commands(&running,&g_paused,!g_netplay_session)) GameReset();
     if(!running) { exit_reason="Android return to launcher"; break; }
 #endif
+#if SNESRECOMP_SDL_CONSOLE
+    if (!rp_poll(&console_host)) { exit_reason = "Console shutdown"; break; }
+#endif
     ProfileEnd(kProfileEvents, event_profile_start);
     lua_bridge_poll();
     /* Save/load requests remain usable while host playback is paused. */
@@ -6483,6 +6558,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 #ifdef __ANDROID__
     /* Foregrounding must not unpause a player-paused game. */
     host_wait = host_wait || android_host.suspended;
+#elif SNESRECOMP_SDL_CONSOLE
+    host_wait = host_wait || console_host.suspended;
 #endif
     const bool pause_audio = g_paused || host_wait;
     if (pause_audio != audiopaused) {
@@ -6875,7 +6952,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     ProfileEnd(kProfileGuest, profile_start);
     frameCtr++;
     g_present_frame = frameCtr;
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
     if (capture_mode && g_config.output_method == kOutputMethod_OpenGL)
       snesrecomp_opengl_capture_frame(frameCtr);
 #endif
@@ -6988,6 +7065,8 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_frozen_from_remix = false;
 #ifdef __ANDROID__
   rp_gameplay(&android_host, false);
+#elif SNESRECOMP_SDL_CONSOLE
+  rp_gameplay(&console_host, false);
 #endif
   HostObserve(SNES_HOST_END,0,MonotonicSeconds(),0,-1,-1,NULL);
   g_observation_clock=NULL;g_observation_presentations=NULL;
@@ -7399,7 +7478,7 @@ static void RequestScreenshot(void) {
     return;
   s_last_screenshot_time = now;
 
-#if defined(__ANDROID__) || SNESRECOMP_SDL_GLES2_ONLY
+#if !SNESRECOMP_DESKTOP_GL
   fprintf(stderr, "Screenshots require the desktop OpenGL backend.\n");
 #else
   if (g_config.output_method != kOutputMethod_OpenGL) {
@@ -7493,7 +7572,7 @@ static bool SeatOpenToGamepad(int j) {
 }
 
 static void OpenOneGamepad(int i) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || SNESRECOMP_SDL_CONSOLE
   if (!rp_controller_connected(i)) return;
 #endif
   if (!SDL_IsGameController(i)) {
@@ -7557,7 +7636,7 @@ static void OpenOneGamepad(int i) {
 }
 
 static void OpenOneJoystick(int i) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || SNESRECOMP_SDL_CONSOLE
   if (!rp_controller_connected(i)) return;
 #endif
   if (SDL_IsGameController(i)) return;
@@ -7800,7 +7879,7 @@ static const char kDefaultConfigIniContent[] =
   "KeyMapVersion = 2\n"
   "SaveStateMenu = F7\n"
   "Rewind = F8\n"
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+#if SNESRECOMP_DESKTOP_GL
   "Screenshot = PrintScreen\n"
 #endif
   "Load =      F1,     F2,     F3,     F4\n"

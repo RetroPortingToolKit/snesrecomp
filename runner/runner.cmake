@@ -337,7 +337,11 @@ endif()
 # own subtly different SDL package/link rules.
 option(SNESRECOMP_SDL_GLES2_ONLY
     "Use SDL2's native OpenGL ES 2 renderer without the desktop OpenGL presenter" OFF)
-if(ANDROID OR SNESRECOMP_SDL_GLES2_ONLY)
+option(SNESRECOMP_SDL_CONSOLE "Use SDL2's console driver and cooperative scheduler" OFF)
+if(SNESRECOMP_SDL_CONSOLE AND (ANDROID OR SNESRECOMP_SDL_GLES2_ONLY))
+    message(FATAL_ERROR "Console SDL and the GLES2-only host are separate targets")
+endif()
+if(ANDROID OR SNESRECOMP_SDL_GLES2_ONLY OR SNESRECOMP_SDL_CONSOLE)
     set(SNESRECOMP_SDL_BACKEND "SDL2" CACHE STRING
         "Desktop SDL backend (SDL3 or SDL2)" FORCE)
 endif()
@@ -425,6 +429,7 @@ function(snesrecomp_target_sdl target)
         endif()
         target_compile_definitions(${target} PRIVATE
             SNESRECOMP_SDL3=0
+            SNESRECOMP_SDL_CONSOLE=$<BOOL:${SNESRECOMP_SDL_CONSOLE}>
             SNESRECOMP_SDL_GLES2_ONLY=$<BOOL:${SNESRECOMP_SDL_GLES2_ONLY}>)
         # Android's SDLActivity resolves SDL_main in libmain.so at startup.
         # Let SDL2's headers supply that entry point for the title's main.
@@ -1182,8 +1187,11 @@ endfunction()
 
 # Win32 Fiber API compatibility for non-Windows cooperative schedulers.
 function(snesrecomp_target_fiber_compat target)
-    target_sources(${target} PRIVATE
-        ${SNESRECOMP_RUNNER_ROOT}/src/desktop/fiber_compat.c)
+    if(SNESRECOMP_SDL_CONSOLE)
+        target_sources(${target} PRIVATE ${SNESRECOMP_RUNNER_ROOT}/src/desktop/fiber_sdl.c)
+    else()
+        target_sources(${target} PRIVATE ${SNESRECOMP_RUNNER_ROOT}/src/desktop/fiber_compat.c)
+    endif()
     target_include_directories(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop)
 endfunction()
@@ -1379,7 +1387,7 @@ function(snesrecomp_target_desktop_host target)
         target_sources(${target} PRIVATE
             ${SNESRECOMP_RUNNER_ROOT}/src/desktop/android_host.c
             ${SNESRECOMP_RUNNER_ROOT}/src/desktop/android_present.c)
-    elseif(NOT SNESRECOMP_SDL_GLES2_ONLY)
+    elseif(NOT SNESRECOMP_SDL_GLES2_ONLY AND NOT SNESRECOMP_SDL_CONSOLE)
         snesrecomp_target_opengl(${target})
     endif()
     # Run-ahead and rewind are the host's (snes_runahead.c, snes_rewind.c,

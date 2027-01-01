@@ -13,7 +13,7 @@
 #if defined(_WIN32)
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
-#elif !defined(__ANDROID__)
+#elif !defined(__ANDROID__) && !SNESRECOMP_SDL_CONSOLE
 #  include <spawn.h>
 extern char **environ;
 #endif
@@ -49,7 +49,7 @@ static int AppendQuoted(char *out, size_t cap, size_t *len, const char *arg) {
 #endif
 
 int snesrecomp_host_relaunch(int argc, const char *const *args) {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || SNESRECOMP_SDL_CONSOLE
   /* An app is started by the system, not by itself (and posix_spawn needs
    * API 28). The in-game launcher's restart is desktop-only. */
   (void)argc; (void)args;

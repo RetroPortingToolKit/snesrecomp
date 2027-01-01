@@ -3,6 +3,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#if SNESRECOMP_SDL_CONSOLE
+/* The console uses the in-app browser before passing the selected path.
+ * There is no secondary shell dialog for the command-line fallback. */
+int snesrecomp_pick_rom_file(char *out, size_t max_len) {
+    if (out && max_len) out[0] = 0;
+    return 0;
+}
+#else
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
@@ -79,3 +87,5 @@ int snesrecomp_pick_rom_file(char *out, size_t max_len) {
     return 0;
 #endif
 }
+
+#endif

@@ -84,7 +84,7 @@ static uint16 kDefaultKbdControls[kKeys_Total] = {
   _(SDLK_F7),
   _(SDLK_F8),
   /* Desktop capture has its own key, without taking a state/rewind F-key. */
-#if defined(__ANDROID__) || SNESRECOMP_SDL_GLES2_ONLY
+#if defined(__ANDROID__) || SNESRECOMP_SDL_GLES2_ONLY || SNESRECOMP_SDL_CONSOLE
   N,
 #else
   _(SDLK_PRINTSCREEN),
