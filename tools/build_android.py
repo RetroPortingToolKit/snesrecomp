@@ -11,7 +11,7 @@ import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
 from build_game import build, ENGINE
-from recomp_toolchain import executable, fetch_pinned
+from recomp_toolchain import fetch_pinned, host_cmake, prepend_path
 
 
 def fetch(lock, destination):
@@ -107,12 +107,10 @@ def main():
     if not (platform/'android/java').is_dir() or not (platform/'LICENSE').is_file():
         p.error('Initialize the engine submodules with git submodule update --init --recursive')
     try:
-        cmake = str(executable(a.cmake))
+        tool, version = host_cmake(a.cmake)
+        cmake = str(tool)
     except ValueError as error:
         p.error(str(error))
-    version=subprocess.check_output([cmake,'--version'],text=True).splitlines()[0].split()[-1]
-    if tuple(map(int,version.split('.')[:2])) < (3,24):
-        p.error('Android native dependencies require CMake 3.24 or newer')
     build(a.title,a.rom,a.build_dir,a.cache,profile='release',generate_only=True,cmake=cmake)
     dependencies=a.cache/'android-dependencies';fetch(a.title/android['sources'],dependencies)
     source_project=a.title/android['project']
@@ -147,7 +145,7 @@ def main():
     env=dict(os.environ,SNESRECOMP_TITLE_ROOT=str(a.title),SNESRECOMP_ROOT=str(ENGINE),SNESRECOMP_GENERATED_DIR=str(a.build_dir/'generated'),
         SNESRECOMP_NATIVE_MODULES_DIR=str(a.build_dir/'native-modules'),SNESRECOMP_ANDROID_DEPENDENCIES=str(dependencies),
         Python3_EXECUTABLE=sys.executable,GRADLE_USER_HOME=str(a.cache/'gradle'),TEMP=str(a.cache/'tmp'),TMP=str(a.cache/'tmp'))
-    env['PATH']=str(Path(cmake).resolve().parent)+os.pathsep+env['PATH']
+    env = prepend_path(env, tool.parent)
     if a.qa:
         prefix=android['signing_prefix']
         for suffix in ('KEYSTORE','KEY_ALIAS','STORE_PASSWORD','KEY_PASSWORD'):
