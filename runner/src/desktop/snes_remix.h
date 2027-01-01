@@ -26,7 +26,8 @@ extern "C" {
 void snes_remix_register_mod_plugin(void);
 
 /* Format build version text, reporting core presence when compiled in.
- * When the stub is linked, copies `base_version` unchanged. */
+ * With no core linked, returns `base_version` itself (the same pointer, NULL
+ * included) and leaves `out_buf` untouched. */
 const char *snes_remix_format_build_version(const char *base_version,
                                             char *out_buf, size_t out_cap);
 

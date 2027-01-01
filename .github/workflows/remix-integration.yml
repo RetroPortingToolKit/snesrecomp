@@ -55,16 +55,19 @@ jobs:
       - name: Ensure SDL2 headers (macOS)
         if: runner.os == 'macOS'
         run: brew list sdl2 >/dev/null 2>&1 || brew install sdl2
-      - name: Verify invalid RECOMP_REMIX_CORE_DIR fails configure
+      - name: Verify runner/shared_runtime.cmake rejects an invalid RECOMP_REMIX_CORE_DIR
         shell: bash
         run: |
           set -o pipefail
-          if cmake -S runner/tests/remix_integration -B build-bad-core -DRECOMP_REMIX_CORE_DIR=/nonexistent/remix-core-path 2>&1 | tee bad-core.log; then
+          probe=runner/tests/remix_integration/shared_runtime_probe
+          if cmake -S "$probe" -B build-bad-core -DRECOMP_REMIX_CORE_DIR=/nonexistent/remix-core-path 2>&1 | tee bad-core.log; then
             echo "ERROR: bogus RECOMP_REMIX_CORE_DIR unexpectedly configured cleanly"
             exit 1
           fi
-          tr '\n' ' ' < bad-core.log | grep -q "does not contain .*CMakeLists.txt"
-          rm -rf build-bad-core bad-core.log
+          tr '\n' ' ' < bad-core.log | grep -q "shared_runtime.cmake.*does not contain .*CMakeLists.txt"
+          cmake -S "$probe" -B build-stub-default 2>&1 | tee stub-default.log
+          grep -q "Visual Remix linked: recomp-remix-api::stub" stub-default.log
+          rm -rf build-bad-core build-stub-default bad-core.log stub-default.log
       - name: Configure (public stub + sample core, no private core)
         run: cmake -S runner/tests/remix_integration -B build-remix-integration -DCMAKE_BUILD_TYPE=Release
       - name: Build

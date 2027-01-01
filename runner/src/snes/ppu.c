@@ -3541,7 +3541,7 @@ void PpuWsEnableOamFullX(Ppu *ppu, bool enabled) {
   if (ppu) ppu->wsOamFullXOn = enabled ? 1 : 0;
 }
 
-static int PpuDecodeOamX(Ppu *ppu, uint8_t index) {
+int PpuDecodeOamX(const Ppu *ppu, uint8_t index) {
   int x = ppu->oam[index] & 0xff;
   x |= ((ppu->highOam[index >> 3] >> (index & 7)) & 1) << 8;
   unsigned slot = index >> 1;

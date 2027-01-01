@@ -142,11 +142,28 @@ int main(void) {
   g_snes = &snes;
 
   /* 1. Build version text reports core presence cleanly. */
-  char ver[128] = {0};
-  snes_remix_format_build_version("1.0.0", ver, sizeof(ver));
+  char ver_buf[128] = {0};
+  static const char kBaseVersion[] = "1.0.0";
+  const char *ver = snes_remix_format_build_version(kBaseVersion, ver_buf, sizeof(ver_buf));
+  CHECK(ver != NULL);
 #if RRMX_TEST_MODE == 0
   CHECK(!rrmx_api_core_present());
-  CHECK(strcmp(ver, "1.0.0") == 0);
+  /* No core: the caller's own string comes back untouched. Not a copy, not
+   * "dev" for an empty version, and not cut at the buffer size. */
+  CHECK(ver == kBaseVersion && ver_buf[0] == '\0');
+  {
+    static const char kEmpty[] = "";
+    char long_version[300];
+    char small[8] = {'x', 0};
+    memset(long_version, 'v', sizeof(long_version) - 1u);
+    long_version[sizeof(long_version) - 1u] = '\0';
+    CHECK(snes_remix_format_build_version(kEmpty, small, sizeof(small)) == kEmpty);
+    CHECK(snes_remix_format_build_version(long_version, small, sizeof(small)) == long_version);
+    CHECK(strlen(long_version) == sizeof(long_version) - 1u);
+    CHECK(snes_remix_format_build_version(NULL, small, sizeof(small)) == NULL);
+    CHECK(snes_remix_format_build_version(kBaseVersion, NULL, 0u) == kBaseVersion);
+    CHECK(small[0] == 'x' && small[1] == '\0');
+  }
 #elif RRMX_TEST_MODE == 1
   CHECK(rrmx_api_core_present());
   CHECK(strstr(ver, "remix-sample-") != NULL);

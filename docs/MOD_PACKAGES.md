@@ -287,8 +287,10 @@ by the compiled-in remix core, a package may keep its `presentation_only` claim
 when all of the following hold:
 
 - Every feature in the package declares `presentation_only = true` and names
-  only `snesrecomp.visual_remix` (or no plugins), with at least one feature
-  claiming `snesrecomp.visual_remix`.
+  only plugins the executable registered as data-only presentation plugins
+  with `snes_mod_register_data_presentation_plugin` (or no plugins), with at
+  least one feature claiming such a plugin. `snesrecomp.visual_remix` is the
+  one registered this way today; the rule reads the registration, not the name.
 - The manifest declares zero `[[patch]]`, `[[variant]]`, and `[[resource]]`
   entries.
 - Every entry under the package version root is a regular file or directory
@@ -318,6 +320,9 @@ They are non-blocking: Play still succeeds and the game renders stock frames.
     - `Unsupported remix.json schema_version (expected 1).`
     - `remix.json game_id does not match this game.`
   - stderr (on activation failure): `[snes_remix] package disabled: <reason>`
+- **GPU device lost while playing:**
+  - Mods tab, as soon as it happens: `Visual Remix disabled after GPU device loss.`
+  - stderr: `[snes_remix] Visual Remix disabled after GPU device loss. Running normally.`
 
 ## Deprecated patched-ROM recompilation path
 

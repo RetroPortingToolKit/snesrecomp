@@ -6,6 +6,11 @@
  *   4. Shutdown destroys the remix context BEFORE freeing host layer/sprite buffers
  *   5. Run-ahead capture snapshots OAM sprites & scroll values BEFORE rewind
  *   8. kDefaultZ never hardcodes BG3 as HUD; 16x32 vertical flip flips each 16x16 half
+ * and the post-merge follow-ups:
+ *  10. Widescreen sprite X uses the renderer's own decode (wsOamFullX,
+ *      wsOamRightHint), not a second nine-bit decode
+ *  11. GPU device loss shuts the remix down, logs one line, and (built with
+ *      mods, RRMX_HOST_FIXES_MODS=1) publishes its Mods notice at once
  */
 #include "snes_remix.h"
 
@@ -17,6 +22,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <io.h>
+#include <process.h>
+#define RRMX_DUP _dup
+#define RRMX_DUP2 _dup2
+#define RRMX_CLOSE _close
+#define RRMX_FILENO _fileno
+#define RRMX_GETPID _getpid
+#else
+#include <unistd.h>
+#define RRMX_DUP dup
+#define RRMX_DUP2 dup2
+#define RRMX_CLOSE close
+#define RRMX_FILENO fileno
+#define RRMX_GETPID getpid
+#endif
+
+#ifndef RRMX_HOST_FIXES_MODS
+#define RRMX_HOST_FIXES_MODS 0
+#endif
+#if RRMX_HOST_FIXES_MODS
+#include "mod_runtime.h" /* the spies below must match these declarations */
+#endif
 
 Snes *g_snes = NULL;
 int snes_frame_counter = 0;
@@ -62,6 +91,8 @@ static bool s_destroy_saw_tap_bound = false;
 static uint32_t s_spy_out_px[4];
 static int s_spy_out_w = 0;
 static int s_spy_out_h = 0;
+static bool s_spy_device_lost = false;
+static int s_spy_destroy_calls = 0;
 
 uint32_t rrmx_api_version(void) { return RECOMP_REMIX_API_VERSION; }
 void rrmx_api_get_build_info(RrmxBuildInfo *out) {
@@ -86,6 +117,7 @@ RrmxStatus rrmx_api_create(const RrmxCreateDesc *desc, RrmxContext **out_ctx,
 }
 void rrmx_api_destroy(RrmxContext *ctx) {
   (void)ctx;
+  s_spy_destroy_calls++;
   /* Defect #4 check: when destroy runs, PPU tap surfaces must still be bound
    * (destroy called BEFORE snes_free_tap_surfaces / buffer free!). */
   s_destroy_saw_tap_bound =
@@ -133,10 +165,119 @@ bool rrmx_api_get_output_frame_argb(const RrmxContext *ctx, const uint32_t **out
   return true;
 }
 bool rrmx_api_has_active_overrides(const RrmxContext *ctx) { (void)ctx; return false; }
-const char *rrmx_api_active_backend_name(const RrmxContext *ctx) { (void)ctx; return "spy"; }
+/* A real core reports "none" once its GPU device is gone. */
+const char *rrmx_api_active_backend_name(const RrmxContext *ctx) {
+  (void)ctx;
+  return s_spy_device_lost ? "none" : "spy";
+}
 const char *rrmx_api_status_message(RrmxStatus st) { (void)st; return "ok"; }
 
 static uint32_t s_fb512[512 * 224];
+
+#define RRMX_LOSS_NOTICE "Visual Remix disabled after GPU device loss."
+#define RRMX_LOSS_LOG "[snes_remix] " RRMX_LOSS_NOTICE " Running normally.\n"
+
+#if RRMX_HOST_FIXES_MODS
+/* ---- Spy mod runtime: just the calls snes_remix.c makes ---- */
+#define RRMX_SPY_PKG "example.visual-remix"
+void snes_text_xlate_on_vram_write_c(uint16_t wa, uint16_t v) { (void)wa; (void)v; }
+static void (*s_mod_reset_cb)(void) = NULL;
+static void (*s_mod_activate_cb)(void) = NULL;
+static int (*s_mod_notice_cb)(const char *, const char *, char *, uint32_t) = NULL;
+static int s_mod_refresh_calls = 0;
+static int s_mod_refresh_had_notice = 0;
+static char s_mod_refresh_notice[256];
+
+int snes_mod_register_reset_callback(void (*callback)(void)) {
+  s_mod_reset_cb = callback;
+  return 1;
+}
+int snes_mod_register_data_presentation_plugin(const char *id, void (*callback)(void)) {
+  if (!id || strcmp(id, SNES_REMIX_MOD_PLUGIN_ID) != 0) return 0;
+  s_mod_activate_cb = callback;
+  return 1;
+}
+int snes_mod_register_plugin_notice(
+    const char *id, int (*callback)(const char *, const char *, char *, uint32_t)) {
+  if (!id || strcmp(id, SNES_REMIX_MOD_PLUGIN_ID) != 0) return 0;
+  s_mod_notice_cb = callback;
+  return 1;
+}
+int snes_mod_runtime_active_plugin_package_c(const char *plugin_id, char *package_id,
+                                             uint32_t package_cap, char *feature_id,
+                                             uint32_t feature_cap) {
+  (void)feature_id; (void)feature_cap;
+  if (!plugin_id || strcmp(plugin_id, SNES_REMIX_MOD_PLUGIN_ID) != 0) return 0;
+  if (package_id && package_cap) snprintf(package_id, package_cap, "%s", RRMX_SPY_PKG);
+  return 1;
+}
+int snes_mod_runtime_package_root_c(const char *package_id, const char *version,
+                                    char *out, uint32_t cap) {
+  (void)package_id; (void)version;
+  if (out && cap) snprintf(out, cap, "%s", "rrmx_host_fixes_no_such_root");
+  return 1;
+}
+/* What the real runtime does on a refresh: ask the notice callback again. The
+ * answer is recorded here, so the test sees what the Mods tab would show at
+ * the moment of the refresh, not later. */
+void snes_mod_runtime_refresh_notices_c(void) {
+  s_mod_refresh_calls++;
+  s_mod_refresh_notice[0] = '\0';
+  s_mod_refresh_had_notice =
+      s_mod_notice_cb ? s_mod_notice_cb(RRMX_SPY_PKG, "", s_mod_refresh_notice,
+                                        (uint32_t)sizeof(s_mod_refresh_notice))
+                      : 0;
+}
+#endif
+
+/* Runs one frame through the lost-device path with stderr captured.
+ * Returns 0 when the remix shut down and logged exactly the one line. */
+static int run_device_loss_frame(bool external) {
+  char err_path[96];
+  char got[512];
+  snprintf(err_path, sizeof(err_path), "rrmx_host_fixes_stderr_%d_%lu.tmp",
+           RRMX_HOST_FIXES_MODS, (unsigned long)RRMX_GETPID());
+  const int destroys_before = s_spy_destroy_calls;
+  fflush(stderr);
+  int saved = RRMX_DUP(RRMX_FILENO(stderr));
+  FILE *err_file = fopen(err_path, "wb+");
+  if (saved < 0 || !err_file ||
+      RRMX_DUP2(RRMX_FILENO(err_file), RRMX_FILENO(stderr)) < 0) {
+    if (saved >= 0) RRMX_CLOSE(saved);
+    if (err_file) fclose(err_file);
+    (void)remove(err_path);
+    return 1;
+  }
+
+  s_spy_device_lost = true;
+  if (external) {
+    snes_remix_on_external_frame((uint8_t *)s_fb512, 256u * sizeof(uint32_t), 256, 224);
+  } else {
+    snes_remix_on_frame((uint8_t *)s_fb512, 256u * sizeof(uint32_t), 256, 224);
+  }
+  const bool active_after = snes_remix_is_active();
+  /* Already shut down: further frames must stay silent. */
+  snes_remix_on_frame((uint8_t *)s_fb512, 256u * sizeof(uint32_t), 256, 224);
+  snes_remix_on_external_frame((uint8_t *)s_fb512, 256u * sizeof(uint32_t), 256, 224);
+  s_spy_device_lost = false;
+
+  fflush(stderr);
+  (void)RRMX_DUP2(saved, RRMX_FILENO(stderr));
+  RRMX_CLOSE(saved);
+  size_t n = 0u;
+  if (fseek(err_file, 0, SEEK_SET) == 0) n = fread(got, 1u, sizeof(got) - 1u, err_file);
+  got[n] = '\0';
+  fclose(err_file);
+  (void)remove(err_path);
+
+  if (active_after) return 2;
+  if (s_spy_destroy_calls != destroys_before + 1) return 3;
+  if (strcmp(got, RRMX_LOSS_LOG) != 0) {
+    fprintf(stderr, "FAIL: device-loss log was \"%s\"\n", got);
+    return 4;
+  }
+  return 0;
+}
 
 int main(void) {
   Snes snes;
@@ -372,14 +513,107 @@ int main(void) {
     s_spy_out_h = 0;
   }
 
+  /* Follow-up #10: widescreen sprite X is the renderer's decode. Raw X is nine
+   * bits; PpuDecodeOamX resolves it with the producer's full coordinate
+   * (wsOamFullX) and the right-margin hints (wsOamRightHint). */
+  ppu_reset(ppu);
+  memset(ppu->vram, 0, sizeof(ppu->vram));
+  memset(ppu->cgram, 0, sizeof(ppu->cgram));
+  for (int i = 0; i < 128; ++i) ppu->oam[i * 2] = 0xE000u;
+  memset(ppu->highOam, 0, sizeof(ppu->highOam));
+  ppu->obsel = 0x00; /* 8x8 */
+  ppu->cgram[129] = 0x001Fu;
+  for (int r = 0; r < 8; ++r) ppu->vram[1 * 16 + r] = 0x00FFu;
+  ppu->extraLeftRight = 43;
+  ppu->extraFrameLeft = 20;
+  ppu->extraFrameRight = 66;
+  ppu->extraLeftCur = 12;
+  ppu->extraRightCur = 30;
+  /* Slot 0: raw X 300 (>= 256 + 30 wraps to -212 on a plain decode), but the
+   * producer retained the full coordinate 300. */
+  ppu->oam[0] = (uint16_t)((30u << 8) | (300u & 0xFFu));
+  ppu->oam[1] = 0x0001u;
+  ppu->highOam[0] |= 0x01u;
+  PpuWsEnableOamFullX(ppu, true);
+  PpuWsSetOamFullX(ppu, 0, 300);
+  /* Slots 1 and 2: raw X 270 sits inside the live right margin. With strict
+   * hints only the marked slot (2) stays there; slot 1 wraps to -242. */
+  ppu->oam[2] = (uint16_t)((50u << 8) | (270u & 0xFFu));
+  ppu->oam[3] = 0x0001u;
+  ppu->highOam[0] |= 0x04u;
+  ppu->oam[4] = (uint16_t)((70u << 8) | (270u & 0xFFu));
+  ppu->oam[5] = 0x0001u;
+  ppu->highOam[0] |= 0x10u;
+  ppu->wsOamRightHintStrict = 1;
+  memset(ppu->wsOamRightHint, 0, sizeof(ppu->wsOamRightHint));
+  ppu->wsOamRightHint[0] = (uint8_t)(1u << 2);
+  CHECK(PpuDecodeOamX(ppu, 0) == 300);
+  CHECK(PpuDecodeOamX(ppu, 2) == 270 - 512);
+  CHECK(PpuDecodeOamX(ppu, 4) == 270);
+  snes_remix_capture_ppu_state();
+  snes_remix_on_frame((uint8_t *)s_fb512, 342u * sizeof(uint32_t), 342, 224);
+  /* Slot 1 is off the left of the frame and is not listed. */
+  CHECK(s_last_sprite_count == 2u);
+  CHECK(s_last_sprites[0].x == 300 + 20 && s_last_sprites[0].y == 30);
+  CHECK(s_last_sprites[1].x == 270 + 20 && s_last_sprites[1].y == 70);
+  /* A stale full coordinate (guest moved the sprite since) is ignored. */
+  PpuWsSetOamFullX(ppu, 0, 301);
+  CHECK(PpuDecodeOamX(ppu, 0) == 300 - 512);
+  ppu_reset(ppu);
+
   /* Defect #4: Shutdown calls rrmx_api_destroy() BEFORE freeing tap surfaces. */
+  CHECK(snes_remix_is_active());
+  snes_remix_prepare_frame();
+  CHECK(ppu->tapRenderBuffer[0] != NULL);
   s_destroy_saw_tap_bound = false;
   snes_remix_shutdown();
   CHECK(s_destroy_saw_tap_bound);
   CHECK(ppu->tapRenderBuffer[0] == NULL);
 
+  /* Follow-up #11: GPU device loss, on a PPU frame and on an external frame. */
+#if RRMX_HOST_FIXES_MODS
+  snes_remix_register_mod_plugin();
+  CHECK(s_mod_reset_cb && s_mod_activate_cb && s_mod_notice_cb);
+  snes_remix_init("test-game", "Test Game");
+#endif
+  for (int external = 0; external <= 1; ++external) {
+#if RRMX_HOST_FIXES_MODS
+    /* Activated the way the mod runtime does it, so the notice is tied to the
+     * enabled package. */
+    s_mod_activate_cb();
+    char before[256] = {0};
+    CHECK(snes_remix_is_active());
+    CHECK(s_mod_notice_cb(RRMX_SPY_PKG, "", before, (uint32_t)sizeof(before)) == 0);
+    s_mod_refresh_calls = 0;
+    s_mod_refresh_had_notice = 0;
+#else
+    CHECK(snes_remix_activate_package("test-game", "Test Game", "dummy_root", "remix.json",
+                                      NULL, 0u) == RRMX_STATUS_OK);
+#endif
+    int loss_rc = run_device_loss_frame(external != 0);
+    if (loss_rc != 0) {
+      fprintf(stderr, "FAIL: device loss (external=%d) check %d\n", external, loss_rc);
+      return 1;
+    }
+#if RRMX_HOST_FIXES_MODS
+    /* Published by the loss itself: one refresh, and the notice was already
+     * there when it ran. */
+    CHECK(s_mod_refresh_calls == 1);
+    CHECK(s_mod_refresh_had_notice == 1);
+    CHECK(strcmp(s_mod_refresh_notice, RRMX_LOSS_NOTICE) == 0);
+    /* Another package gets no such notice. */
+    char other[256] = {0};
+    CHECK(s_mod_notice_cb("example.other", "", other, (uint32_t)sizeof(other)) == 0);
+    /* Disabling the package clears it. */
+    s_mod_reset_cb();
+    char after[256] = {0};
+    CHECK(s_mod_notice_cb(RRMX_SPY_PKG, "", after, (uint32_t)sizeof(after)) == 0);
+#endif
+  }
+
   ppu_free(snes.ppu);
   g_snes = NULL;
-  printf("PASS: snes_remix_host_fixes_test (all Part 3 host defects verified)\n");
+  printf("PASS: snes_remix_host_fixes_test (mods=%d, Part 3 host defects, widescreen "
+         "sprite X, device loss)\n", RRMX_HOST_FIXES_MODS);
   return 0;
 }

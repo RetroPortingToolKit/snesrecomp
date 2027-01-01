@@ -48,10 +48,15 @@ set(_ppu_sources
     ../../src/desktop/snes_remix.c
 )
 
+# Optional second argument: the SNESRECOMP_ENABLE_MODS value (default 0).
 function(_configure_remix_test target)
+    set(_mods 0)
+    if(ARGC GREATER 1)
+        set(_mods ${ARGV1})
+    endif()
     target_compile_definitions(${target} PRIVATE
         SNESRECOMP_REVERSE_DEBUG=0
-        SNESRECOMP_ENABLE_MODS=0
+        SNESRECOMP_ENABLE_MODS=${_mods}
         RRMX_TEST_EXAMPLES_DIR="${RECOMP_REMIX_API_DIR}/examples")
     target_include_directories(${target} PRIVATE
         ../../src
@@ -184,6 +189,17 @@ add_executable(snes_remix_host_fixes_test
 _configure_remix_test(snes_remix_host_fixes_test)
 target_link_libraries(snes_remix_host_fixes_test PRIVATE recomp-remix-api::headers)
 add_test(NAME snes_remix_host_fixes COMMAND snes_remix_host_fixes_test)
+
+# 3b. The same tests with snes_remix.c built for mods and a spy mod runtime,
+#     so GPU device loss is checked to publish its Mods notice at once.
+add_executable(snes_remix_host_fixes_mods_test
+    remix_host_fixes_test.c
+    ${_ppu_sources})
+_configure_remix_test(snes_remix_host_fixes_mods_test 1)
+target_compile_definitions(snes_remix_host_fixes_mods_test PRIVATE
+    RRMX_HOST_FIXES_MODS=1)
+target_link_libraries(snes_remix_host_fixes_mods_test PRIVATE recomp-remix-api::headers)
+add_test(NAME snes_remix_host_fixes_mods COMMAND snes_remix_host_fixes_mods_test)
 
 # 4. End-to-end .snesmod + mod_runtime test (stub AND sample core)
 foreach(_mod_variant stub sample_core)

@@ -259,6 +259,13 @@ struct RegisteredPlugin {
      * all: activation runs registered callbacks, and an unregistered id
      * resolves to nothing. */
     bool presentation = false;
+    /* Also the executable's word, set by
+     * snes_mod_register_data_presentation_plugin: this presentation plugin
+     * reads inert data files from its own package, so a package claiming only
+     * plugins of this kind may carry those files and keep the exemption. Which
+     * plugins qualify is decided here, at registration, not by a name written
+     * into the netplay rule. */
+    bool data_presentation = false;
     SNESModPluginNoticeCallback notice = nullptr;
 };
 
@@ -1474,25 +1481,33 @@ bool package_is_manifest_only(Runtime& runtime, const Package& package) {
     return only;
 }
 
-bool feature_is_visual_remix_only(const Package& package,
-                                  const Feature& feature) {
-    constexpr const char* kRemixPlugin = "snesrecomp.visual_remix";
+bool plugin_is_data_presentation(const std::string& plugin_id) {
+    const RegisteredPlugin* registered = available_plugin(plugin_id);
+    return registered && registered->presentation &&
+           registered->data_presentation;
+}
+
+/* Every plugin this package turns on, in every feature, was registered by the
+ * executable as a data-only presentation plugin, and the package changes
+ * nothing else (no patches, variants or declared resources). */
+bool feature_is_data_presentation_only(const Package& package,
+                                       const Feature& feature) {
     if (!feature.presentation_only || feature.plugins.empty()) return false;
     if (!package.patches.empty() || !package.variants.empty() ||
         !package.resources.empty())
         return false;
     for (const std::string& plugin_id : feature.plugins) {
-        if (plugin_id != kRemixPlugin) return false;
+        if (!plugin_is_data_presentation(plugin_id)) return false;
     }
-    bool any_remix = false;
+    bool any_plugin = false;
     for (const Feature& other : package.features) {
         if (!other.presentation_only) return false;
         for (const std::string& plugin_id : other.plugins) {
-            if (plugin_id != kRemixPlugin) return false;
-            any_remix = true;
+            if (!plugin_is_data_presentation(plugin_id)) return false;
+            any_plugin = true;
         }
     }
-    return any_remix;
+    return any_plugin;
 }
 
 bool package_is_remix_data_only(Runtime& runtime, const Package& package) {
@@ -1568,7 +1583,7 @@ bool claim_admissible(Runtime& runtime, const Package& package,
         }
     }
     if (!package_is_manifest_only(runtime, package) &&
-        !(feature_is_visual_remix_only(package, feature) &&
+        !(feature_is_data_presentation_only(package, feature) &&
           package_is_remix_data_only(runtime, package))) {
         std::fprintf(stderr,
             "mods: %s claims presentation_only but ships files beyond its "
@@ -3363,6 +3378,21 @@ extern "C" int snes_mod_register_presentation_plugin(
     SNESRecomp::registered_plugins()[id].presentation = true;
     return 1;
     SNES_MOD_C_END(0)
+}
+
+extern "C" int snes_mod_register_data_presentation_plugin(
+    const char* id, SNESModActivationCallback callback) {
+    SNES_MOD_C_BEGIN
+    if (!snes_mod_register_presentation_plugin(id, callback)) return 0;
+    SNESRecomp::registered_plugins()[id].data_presentation = true;
+    return 1;
+    SNES_MOD_C_END(0)
+}
+
+extern "C" void snes_mod_runtime_refresh_notices_c(void) {
+    SNES_MOD_C_BEGIN
+    if (SNESRecomp::state().initialized) SNESRecomp::refresh_validation();
+    SNES_MOD_C_END()
 }
 
 extern "C" int snes_mod_register_plugin_notice(
