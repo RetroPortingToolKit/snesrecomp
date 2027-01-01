@@ -6323,7 +6323,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     host_report_crash_test_tick();
 
     HostProfileToken event_profile_start = ProfileStart();
-#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_CAMERA_ZOOM)
     { static char last[32];
       const char *label = recomp_camera_indicator();
       if (!label) last[0] = 0;
@@ -6337,7 +6337,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       HandleCommand(kKeys_Pause, true);
     while (SDL_PollEvent(&event)) {
       if (SnesSecondaryViewsEvent(&event)) continue;
-#ifdef RECOMP_LAUNCHER_HAS_CAMERA_ZOOM
+#if defined(RECOMP_LAUNCHER) && defined(RECOMP_LAUNCHER_HAS_CAMERA_ZOOM)
       if (!g_paused && !snes_savestate_menu_is_open() && !snes_rewind_is_open() &&
           (event.type != SDL_KEYDOWN ||
            !FindCmdForSdlKey(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event))))
