@@ -124,7 +124,7 @@ def test_the_pinned_download_is_verified_and_reused(tmp_path):
 
 def test_a_download_that_differs_from_its_pin_refuses(tmp_path):
     entry = dict(pinned_archive(tmp_path), sha256='0' * 64)
-    with pytest.raises(ValueError, match='differs from its pin'):
+    with pytest.raises(ValueError, match='SHA-256 mismatch'):
         helper_python.download(entry, tmp_path / 'cache')
     assert list((tmp_path / 'cache/python-base').iterdir()) == []
 
