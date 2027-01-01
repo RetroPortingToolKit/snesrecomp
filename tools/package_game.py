@@ -426,7 +426,7 @@ def package(title, build_dir, stage, output, metadata, runtime_dirs, content=Non
         for name in native_helpers:
             bundle_linux_runtime(stage / name, stage, write_launcher=False)
     elif sys.platform == "darwin":
-        argv=[sys.executable,str(Path(__file__).parent/'release/bundle_macos_runtime.py'),str(stage),
+        argv=[sys.executable,str(Path(__file__).resolve().parents[1]/'external/shared-cores/recomp-platform-core/macos/bundle_runtime.py'),str(stage),
               '--build',str(build_dir),'--notices',str(stage/'licenses'),'--executable',executable.name]
         for helper in metadata.get('content_helpers',[]):argv+=['--skip',helper['name']]
         subprocess.run(argv,check=True)
