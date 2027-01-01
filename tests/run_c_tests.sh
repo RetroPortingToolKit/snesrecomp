@@ -1294,6 +1294,12 @@ if pkg-config --exists sdl2 2>/dev/null; then
         "$OUT/apu_master_clock_default_test" "$mode"
     done
 
+    echo "=== APU clock anchor in states and resets ==="
+    "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/apu_clock_state_test.c" \
+        "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+        -Wl,--gc-sections -lm -o "$OUT/apu_clock_state_test"
+    "$OUT/apu_clock_state_test"
+
     echo "=== DMA snapshot layouts ==="
     "$CC" $RTL_UNIT_FLAGS "$RTL_AUDIO_CORE" "$ROOT/tests/dma_snapshot_test.c" \
         "$ROOT/runner/src/snes/dma.c" \
@@ -1317,6 +1323,7 @@ else
              "SA-1 window access after a DRAM refresh stall" \
              "APU port word writes on the master-clock timeline" \
              "master-clock APU timeline default and opt-out" \
+             "APU clock anchor in states and resets" \
              "DMA snapshot layouts" \
              "a failed state save leaves the slot's old state" \
              "16-bit VRAM stores reach the raster journal"; do
