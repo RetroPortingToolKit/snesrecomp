@@ -356,6 +356,11 @@ function(snesrecomp_add_game target)
             CONTENT "[\n${_release_asset_json}\n]\n")
     endif()
     if(_netplay)
+        # Mobile apps supply their own activities. The shared netplay backend
+        # still needs recomp-ui's CMake functions even without its desktop UI.
+        if(ANDROID AND NOT COMMAND recomp_target_launcher_netplay AND EXISTS "${RECOMP_UI_ROOT}/recomp_ui.cmake")
+            include("${RECOMP_UI_ROOT}/recomp_ui.cmake")
+        endif()
         # A title declaring netplay uses the same internet transport on every
         # platform. No title carries a private ICE policy switch.
         set(SNESRECOMP_NET_ICE ON CACHE BOOL "Internet transport for netplay titles" FORCE)

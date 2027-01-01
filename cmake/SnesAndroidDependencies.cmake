@@ -1,7 +1,11 @@
 # All third-party sources are hash-pinned by sources.json. No host libraries
 # are discovered during the NDK build.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-set_property(GLOBAL PROPERTY JOB_POOLS compile=2 link=1)
+set(_android_jobs 2)
+if("$ENV{CMAKE_BUILD_PARALLEL_LEVEL}" MATCHES "^[1-9][0-9]*$")
+    set(_android_jobs "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+endif()
+set_property(GLOBAL PROPERTY JOB_POOLS "compile=${_android_jobs}" link=1)
 set(CMAKE_JOB_POOL_COMPILE compile)
 set(CMAKE_JOB_POOL_LINK link)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)

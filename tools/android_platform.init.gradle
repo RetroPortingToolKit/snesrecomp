@@ -5,6 +5,12 @@ gradle.beforeProject { project ->
         project.pluginManager.withPlugin('com.android.application') {
             project.android.sourceSets.main.java.srcDir(
                 project.providers.gradleProperty('snesPlatformJava').get())
+            if (project.providers.gradleProperty('snesIsolatedQa').orNull == 'true') {
+                project.androidComponents.finalizeDsl { app ->
+                    app.buildTypes.release.applicationIdSuffix = '.qa'
+                    app.buildTypes.release.signingConfig = app.signingConfigs.debug
+                }
+            }
         }
     }
 }

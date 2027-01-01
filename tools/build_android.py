@@ -74,8 +74,11 @@ def main():
     for name in ('title','rom','build-dir','cache','desktop-package'):
         p.add_argument('--'+name,type=Path,required=True)
     p.add_argument('--desktop-package-sha256',required=True)
-    p.add_argument('--signing',type=Path)
-    p.add_argument('--debug',action='store_true');p.add_argument('--abis',default='arm64-v8a,x86_64')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--signing',type=Path)
+    mode.add_argument('--debug',action='store_true')
+    mode.add_argument('--qa',action='store_true',help='Optimized release with a separate .qa ID and a local test key')
+    p.add_argument('--abis',default='arm64-v8a,x86_64')
     a=p.parse_args();a.title=a.title.resolve();a.build_dir=a.build_dir.resolve();a.cache=a.cache.resolve()
     metadata=json.loads((a.title/'title.json').read_text());android=metadata['android']
     platform = ENGINE/'external/shared-cores/recomp-platform-core'
@@ -114,17 +117,25 @@ def main():
     env=dict(os.environ,SNESRECOMP_TITLE_ROOT=str(a.title),SNESRECOMP_ROOT=str(ENGINE),SNESRECOMP_GENERATED_DIR=str(a.build_dir/'generated'),
         SNESRECOMP_NATIVE_MODULES_DIR=str(a.build_dir/'native-modules'),SNESRECOMP_ANDROID_DEPENDENCIES=str(dependencies),
         Python3_EXECUTABLE=sys.executable,GRADLE_USER_HOME=str(a.cache/'gradle'),TEMP=str(a.cache/'tmp'),TMP=str(a.cache/'tmp'))
-    if not a.debug:
+    if a.qa:
+        prefix=android['signing_prefix']
+        for suffix in ('KEYSTORE','KEY_ALIAS','STORE_PASSWORD','KEY_PASSWORD'):
+            env.pop(prefix+'_'+suffix,None)
+        env['ANDROID_USER_HOME']=str(a.cache/'qa-android')
+    elif not a.debug:
         if not a.signing:p.error('Release APKs require the existing private --signing JSON')
         secrets=json.loads(a.signing.read_text());prefix=android['signing_prefix']
         for suffix,key in [('KEYSTORE','keystore'),('KEY_ALIAS','alias'),('STORE_PASSWORD','store_password'),('KEY_PASSWORD','key_password')]:
             env[prefix+'_'+suffix]=secrets[key]
     wrapper=project/('gradlew.bat' if os.name=='nt' else 'gradlew')
     tasks=['assembleDebug'] if a.debug else ['assembleRelease','lintRelease']
+    workers = env.get('CMAKE_BUILD_PARALLEL_LEVEL') or '2'
     subprocess.run([str(wrapper),'-p',str(project),
                     '--init-script',str(ENGINE/'tools/android_platform.init.gradle'),
                     '-PsnesPlatformJava='+str(platform/'android/java'),
-                    *tasks,'-Pabis='+a.abis,'--max-workers=2','--console=plain'],env=env,check=True)
+                    '-PsnesIsolatedQa='+str(a.qa).lower(),
+                    *tasks,'-Pabis='+a.abis,'-Pandroid.builder.sdkDownload=false',
+                    '--max-workers='+workers,'--console=plain'],cwd=project,env=env,check=True)
 
 
 if __name__=='__main__':main()
