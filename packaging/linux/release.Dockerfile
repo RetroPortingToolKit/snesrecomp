@@ -31,7 +31,7 @@ RUN python3 -c "import json; p = json.load(open('/opt/pins/SOURCES.json'))['pyth
   && echo "$digest  /tmp/python.tar.gz" | sha256sum -c - \
   && tar -xzf /tmp/python.tar.gz -C /opt && rm /tmp/python.tar.gz \
   && ln -s /opt/python/bin/python3 /usr/local/bin/python3 \
-  && python3 -m pip install --no-cache-dir --only-binary :all: cmake==3.31.6 \
+  && /opt/python/bin/python3 -m pip install --no-cache-dir --only-binary :all: cmake==3.31.6 \
   && ln -s /opt/python/bin/cmake /usr/local/bin/cmake
 
 # The analyzer's own Rust version, read from its toolchain file.
