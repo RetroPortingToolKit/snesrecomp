@@ -160,10 +160,13 @@ static void open_first_pad() {
 // On the first tick the whole region is emitted as a baseline so the diff tool
 // can reconstruct absolute state at any frame. Output file is
 // SNESREF_TRACE_FILE (default snesref_trace.jsonl).
+// SNESREF_WRAM_TRACE_HI raises the last traced offset (default $1FFF, at most
+// $1FFFF), matching the runtime's SNESRECOMP_WRAM_TRACE_HI.
 #define WRAM_LO 0x00000
-#define WRAM_HI 0x01fff
+#define WRAM_HI_DEFAULT 0x01fff
+#define WRAM_HI_MAX 0x1ffff
 static FILE* g_log;
-static uint8_t g_prev[WRAM_HI - WRAM_LO + 1];
+static uint8_t g_prev[WRAM_HI_MAX - WRAM_LO + 1];
 static bool    g_primed = false;
 static uint32_t g_frame = 0;
 
@@ -280,15 +283,34 @@ static void emit(int addr, uint8_t o, uint8_t n) {
             g_frame, addr, o, n);
 }
 
+static int wram_trace_hi() {
+    static int hi = -1;
+    if (hi < 0) {
+        hi = WRAM_HI_DEFAULT;
+        const char* h = getenv("SNESREF_WRAM_TRACE_HI");
+        if (h && h[0]) {
+            char* end = nullptr;
+            unsigned long v = strtoul(h, &end, 0);
+            if (!end || *end || v > WRAM_HI_MAX)
+                fprintf(stderr, "invalid SNESREF_WRAM_TRACE_HI '%s' (expected 0..0x1ffff); "
+                                "tracing $0000-$1FFF\n", h);
+            else
+                hi = (int)v;
+        }
+    }
+    return hi;
+}
+
 static void trace_tick() {
     uint8_t* ram = (uint8_t*)p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     size_t sz = p_retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
-    if (!ram || sz <= WRAM_HI) return;
+    const int hi = wram_trace_hi();
+    if (!ram || sz <= (size_t)hi) return;
     if (!g_primed) {
-        for (int a=WRAM_LO;a<=WRAM_HI;a++){ g_prev[a-WRAM_LO]=ram[a]; emit(a,0,ram[a]); }
+        for (int a=WRAM_LO;a<=hi;a++){ g_prev[a-WRAM_LO]=ram[a]; emit(a,0,ram[a]); }
         g_primed=true; return;
     }
-    for (int a=WRAM_LO;a<=WRAM_HI;a++){ uint8_t v=ram[a]; if(v!=g_prev[a-WRAM_LO]){ emit(a,g_prev[a-WRAM_LO],v); g_prev[a-WRAM_LO]=v; } }
+    for (int a=WRAM_LO;a<=hi;a++){ uint8_t v=ram[a]; if(v!=g_prev[a-WRAM_LO]){ emit(a,g_prev[a-WRAM_LO],v); g_prev[a-WRAM_LO]=v; } }
     if (g_log && (g_frame % 30)==0) fflush(g_log);
 }
 
