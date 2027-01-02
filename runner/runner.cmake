@@ -322,9 +322,13 @@ endif()
 # prefers GLVND's libOpenGL.so.0, which some desktops lack, and a package cannot
 # bring it: it must match the system's own libGLdispatch. The toolchain pack's
 # sysroot has only legacy libGL.so too, so with GLVND preferred the search went
-# on to the host. Other platforms do not read this variable.
-if(NOT DEFINED OpenGL_GL_PREFERENCE)
-    set(OpenGL_GL_PREFERENCE LEGACY)
+# on to the host. A host without the libGL link, such as a Steam Deck, still
+# builds for itself with libOpenGL: newer CMake finds nothing there with LEGACY.
+if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT DEFINED OpenGL_GL_PREFERENCE)
+    find_library(OPENGL_gl_LIBRARY NAMES GL MesaGL PATH_SUFFIXES libglvnd)
+    if(OPENGL_gl_LIBRARY)
+        set(OpenGL_GL_PREFERENCE LEGACY)
+    endif()
 endif()
 
 # Desktop SDL selection is shared by every game host. SDL3 is the default;

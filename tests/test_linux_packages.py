@@ -77,18 +77,33 @@ def test_a_carried_libopengl_refuses(tmp_path, monkeypatch):
         linux_runtime.assert_complete(tmp_path)
 
 
-@pytest.mark.skipif(not (sys.platform.startswith('linux') and shutil.which('cmake') and Path('/usr/include/GL/gl.h').exists()),
-                    reason='needs Linux with CMake and the OpenGL headers')
-def test_the_engine_links_libgl(tmp_path):
-    rule = (ROOT / 'runner/runner.cmake').read_text().partition('if(NOT DEFINED OpenGL_GL_PREFERENCE)')
-    (tmp_path / 'main.c').write_text('void glClear(unsigned); int main(int c, char **v) { if (c > 5) glClear(0); return 0; }\n')
-    (tmp_path / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.20)\nproject(t C)\n' + rule[1] +
-                                             rule[2].partition('endif()')[0] + 'endif()\nfind_package(OpenGL REQUIRED)\n'
-                                             'add_executable(Game main.c)\ntarget_link_libraries(Game OpenGL::GL)\n')
-    subprocess.run(['cmake', '-S', tmp_path, '-B', tmp_path / 'build'], check=True)
+@pytest.mark.skipif(not (sys.platform.startswith('linux') and shutil.which('cmake') and shutil.which('cc')),
+                    reason='needs Linux with CMake and a compiler')
+@pytest.mark.parametrize('link', [True, False], ids=['desktop', 'no-libGL-link'])
+def test_the_engine_links_libgl(tmp_path, link):
+    start = (ROOT / 'runner/runner.cmake').read_text().partition('NOT DEFINED OpenGL_GL_PREFERENCE)')
+    rule = start[0].rpartition('\n')[2] + start[1] + start[2].partition('\nendif()')[0] + '\nendif()\n'
+    assert rule.startswith('if(UNIX')
+    libraries, headers = tmp_path / 'host/usr/lib', tmp_path / 'host/usr/include/GL'
+    libraries.mkdir(parents=True)
+    headers.mkdir(parents=True)
+    for header in ('gl.h', 'glx.h'):
+        (headers / header).write_text('')
+    source = tmp_path / 'main.c'
+    source.write_text('void glClear(unsigned mask) { (void)mask; }\n')
+    for name, soname in (('libGL', 'libGL.so.1'), ('libOpenGL', 'libOpenGL.so.0'), ('libGLX', 'libGLX.so.0')):
+        if link or name != 'libGL':
+            subprocess.run(['cc', '-shared', '-fPIC', f'-Wl,-soname,{soname}', source, '-o', libraries / f'{name}.so',
+                            *(['-DglClear=glXStub'] if name == 'libGLX' else [])], check=True)
+    source.write_text('void glClear(unsigned); int main(int c, char **v) { (void)v; if (c > 5) glClear(0); return 0; }\n')
+    (tmp_path / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.20)\nproject(t C)\n' + rule +
+                                             'find_package(OpenGL REQUIRED)\nadd_executable(Game main.c)\n'
+                                             'target_link_libraries(Game OpenGL::GL)\n')
+    subprocess.run(['cmake', '-S', tmp_path, '-B', tmp_path / 'build', f'-DCMAKE_FIND_ROOT_PATH={tmp_path / "host"}',
+                    '-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY', '-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY'], check=True)
     subprocess.run(['cmake', '--build', tmp_path / 'build'], check=True)
-    assert 'libGL.so.1' in linux_runtime.dynamic_section(tmp_path / 'build/Game')
-    linux_runtime.assert_complete(tmp_path / 'build')
+    section = linux_runtime.dynamic_section(tmp_path / 'build/Game')
+    assert ('libGL.so.1' in section, 'libOpenGL.so.0' in section) == (link, not link)
 
 
 @pytest.mark.parametrize('name', ['/lib64/ld-linux-x86-64.so.2', '/usr/lib/libc.so.6', 'libm.so.6', 'libGLX.so.0',
