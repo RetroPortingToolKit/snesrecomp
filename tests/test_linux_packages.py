@@ -58,6 +58,16 @@ def test_a_loader_listed_by_path_is_not_copied(arch):
     assert [p.name for p in (arch / 'stage/lib').iterdir()] == ['libOpenGL.so.0']
 
 
+def test_a_library_that_only_the_build_machine_has_refuses(arch):
+    package = arch / 'package'
+    (package / 'usr/bin').mkdir(parents=True)
+    shutil.copy2(arch / 'Game', package / 'usr/bin/Game')
+    with pytest.raises(ValueError, match=r'usr/bin/Game needs libOpenGL\.so\.0$'):
+        linux_runtime.assert_complete(package)
+    linux_runtime.copy_libraries(arch / 'Game', package / 'usr/lib')
+    linux_runtime.assert_complete(package)
+
+
 @pytest.mark.parametrize('name', ['/lib64/ld-linux-x86-64.so.2', '/usr/lib/libc.so.6', 'libm.so.6', 'libGLX.so.0',
                                   'libstdc++.so.6', 'libgcc_s.so.1', 'linux-vdso.so.1', 'libpulse.so.0'])
 def test_system_libraries(name):

@@ -78,6 +78,16 @@ done
 # distribution (.relr.dyn). A package for this computer keeps them as they are.
 LOCAL=0
 if [ "${SNES_RELEASE_PURPOSE:-release}" = local ]; then LOCAL=1; export NO_STRIP=1; fi
+# linuxdeploy leaves out some libraries that not every system has, such as
+# libOpenGL.so.0. Name what the folder package carries; ldd gives full paths.
+if [ "$LOCAL" = 0 ]; then
+  programs=("$STAGE_BIN")
+  for helper in $HELPERS; do programs+=("$BUILD/$helper"); done
+  "$PYTHON" -B "$ENGINE_ROOT/tools/release/linux_runtime.py" --libraries-of "${programs[@]}" > "$WORK/libraries.txt"
+  while IFS= read -r library; do
+    [ -z "$library" ] || deploy_args+=(--library "$library")
+  done < "$WORK/libraries.txt"
+fi
 "${appimage[@]}" deploy "${deploy_args[@]}"
 # Desktop integration is installed directly: linuxdeploy cannot resolve a
 # quoted Exec entry containing spaces, and the executable keeps its product name.

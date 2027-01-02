@@ -444,7 +444,8 @@ def fill_stage(title, build_dir, stage, output, metadata, runtime_dirs, content,
         for name in native_helpers:
             bundle_linux_runtime(stage / name, stage, write_launcher=False)
         bundle_linux_runtime(stage / executable.name, stage)
-        from release.linux_runtime import assert_floor
+        from release.linux_runtime import assert_complete, assert_floor
+        assert_complete(stage)
         assert_floor(stage)
     elif sys.platform == "darwin":
         argv=[sys.executable,str(Path(__file__).resolve().parents[1]/'external/shared-cores/recomp-platform-core/macos/bundle_runtime.py'),str(stage),
@@ -479,6 +480,8 @@ def fill_stage(title, build_dir, stage, output, metadata, runtime_dirs, content,
             (stage/name).unlink()
         for item in metadata.get('content_helpers',[]):(stage/item['name']).unlink()
         (stage/'Run.sh').unlink(missing_ok=True)
+        # The AppImage carries its libraries; nothing reaches these any more.
+        shutil.rmtree(stage/'lib',ignore_errors=True)
     assert_catalog(title, metadata, stage)
     assert_clean(stage, metadata, licensed_media)
     write_package(stage, output, version, compiled["sources"])

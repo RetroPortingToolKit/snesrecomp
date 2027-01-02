@@ -35,24 +35,33 @@ def dependencies(binary):
             yield match[1], Path(match[2])
 
 
-def copy_libraries(executable, destination):
-    """Copy the libraries that a player's system may lack; {soname: source}.
+def needed(path):
+    """The sonames that one ELF file itself asks for and a player's system may lack."""
+    return [name for name in re.findall(r'^\s+NEEDED\s+(\S+)', dynamic_section(path), re.M) if not provided_by_system(name)]
+
+
+def packaged_libraries(*executables):
+    """The libraries that a package of these programs carries; {soname: source}.
 
     Only direct needs are followed: what a library of the system needs itself
     also comes from the system, never in our older copy.
     """
-    pending, libraries = [executable], {}
+    pending, libraries = list(executables), {}
     while pending:
         binary = pending.pop()
         files = dict(dependencies(binary))
-        for name in re.findall(r'^\s+NEEDED\s+(\S+)', dynamic_section(binary), re.M):
-            if provided_by_system(name) or name in libraries:
-                continue
-            target = destination / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(files[name].resolve(), target)
-            libraries[name] = files[name]
-            pending.append(files[name])
+        for name in needed(binary):
+            if name not in libraries:
+                libraries[name] = files[name]
+                pending.append(files[name])
+    return libraries
+
+
+def copy_libraries(executable, destination):
+    libraries = packaged_libraries(executable)
+    for name, source in libraries.items():
+        destination.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source.resolve(), destination / name)
     return libraries
 
 
@@ -67,15 +76,29 @@ def required_versions(path):
     return re.findall(r'^\s*0x[0-9a-f]+\s+0x[0-9a-f]+\s+\d+\s+(\S+)', dynamic_section(path), re.M)
 
 
-def assert_floor(root):
-    """Refuse a package with a program or library that needs a newer system than FLOOR."""
-    problems = set()
+def elf_files(root):
     for path in sorted(Path(root).rglob('*')):
         if path.is_symlink() or not path.is_file():
             continue
         with path.open('rb') as stream:
-            if stream.read(4) != b'\x7fELF':
-                continue
+            if stream.read(4) == b'\x7fELF':
+                yield path
+
+
+def assert_complete(root):
+    """Refuse a package that counts on a library which only the build machine is known to have."""
+    root = Path(root)
+    carried = {path.name for path in root.rglob('*')}
+    problems = [f'{path.relative_to(root).as_posix()} needs {name}'
+                for path in elf_files(root) for name in needed(path) if name not in carried]
+    if problems:
+        raise ValueError('The package lacks a library that a player may not have: ' + '; '.join(problems))
+
+
+def assert_floor(root):
+    """Refuse a package with a program or library that needs a newer system than FLOOR."""
+    problems = set()
+    for path in elf_files(root):
         for version in required_versions(path):
             family, _, number = version.partition('_')
             # GLIBC_ABI_DT_RELR and its like mark features that came after 2.35.
@@ -91,8 +114,17 @@ def assert_floor(root):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Check that the ELF files of a folder start on the oldest supported system.')
-    parser.add_argument('folder', type=Path)
+    parser.add_argument('folder', type=Path, nargs='?')
+    parser.add_argument('--libraries-of', type=Path, nargs='+', metavar='PROGRAM',
+                        help='Instead print the library files that a package of these programs carries')
+    args = parser.parse_args()
+    if bool(args.folder) == bool(args.libraries_of):
+        parser.error('give a folder or --libraries-of')
     try:
-        assert_floor(parser.parse_args().folder)
+        if args.libraries_of:
+            print(*packaged_libraries(*args.libraries_of).values(), sep='\n')
+        else:
+            assert_complete(args.folder)
+            assert_floor(args.folder)
     except ValueError as error:
         sys.exit(f'linux_runtime: {error}')
