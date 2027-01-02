@@ -478,7 +478,7 @@ function(snesrecomp_target_sdl target)
         set(_runtime_search_json "[\"$<TARGET_FILE_DIR:${target}>\",\"$<TARGET_FILE_DIR:${_snesrecomp_sdl_runtime_target}>\",\"${_runtime_compiler_dir}\"]")
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND "${_SNESRECOMP_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File
-                "${SNESRECOMP_FRAMEWORK_ROOT}/tools/release/stage_runtime_dlls.ps1"
+                "${SNESRECOMP_FRAMEWORK_ROOT}/external/shared-cores/recomp-platform-core/windows/stage_runtime_dlls.ps1"
                 -StageDir "$<TARGET_FILE_DIR:${target}>"
                 -SearchDirsJson "${_runtime_search_json}"
                 -EntryPoint "$<TARGET_FILE:${target}>"

@@ -86,7 +86,8 @@ jobs:
           Copy-Item THIRD_PARTY_ATTRIBUTION.md dist/
           $hash = (Get-FileHash "dist/${{ matrix.executable }}" -Algorithm SHA256).Hash.ToLower()
           "$hash  ${{ matrix.executable }}" | Set-Content -Encoding ascii dist/SHA256SUMS
-          Compress-Archive -Path dist/* -DestinationPath "snesrecomp-analyzer-${{ matrix.artifact }}.zip"
+          python external/shared-cores/recomp-platform-core/recomp_archive.py dist "snesrecomp-analyzer-${{ matrix.artifact }}.zip"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
         with:
           name: snesrecomp-analyzer-${{ matrix.artifact }}

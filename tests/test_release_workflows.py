@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import time
 import zipfile
 
@@ -33,9 +34,9 @@ def pe(path, imports=(), machine=0x8664):
 
 
 def bundle(stage, search):
-    env = dict(os.environ, PATH=str(POWERSHELL.parent))
+    env = dict(os.environ, PATH=str(POWERSHELL.parent), RECOMP_PYTHON=sys.executable)
     return subprocess.run([str(POWERSHELL), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
-                           str(ROOT / 'tools/release/stage_runtime_dlls.ps1'),
+                           str(ROOT / 'external/shared-cores/recomp-platform-core/windows/stage_runtime_dlls.ps1'),
                            '-StageDir', str(stage), '-SearchDirsJson', json.dumps([str(search)])],
                           env=env, capture_output=True, text=True)
 
@@ -63,7 +64,7 @@ def test_parallel_stagers_share_a_folder(tmp_path):
     games = [stage / f'game{n}.exe' for n in range(6)]
     for game in games:
         pe(game, names)
-    script = ROOT / 'tools/release/stage_runtime_dlls.ps1'
+    script = ROOT / 'external/shared-cores/recomp-platform-core/windows/stage_runtime_dlls.ps1'
     # They start together: each waits for the same moment.
     start = tmp_path / 'go'
     command = (f"while (-not (Test-Path -LiteralPath '{start}')) {{ Start-Sleep -Milliseconds 5 }}; "
