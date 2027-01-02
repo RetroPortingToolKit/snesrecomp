@@ -15,8 +15,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 ARG GCC=12
 ARG PACKAGES="autoconf automake binutils bzip2 ca-certificates ccache curl file git libtool make nasm ninja-build \
     patchelf pkg-config python3 unzip xz-utils zip \
-    libasound2-dev libdbus-1-dev libdecor-0-dev libdrm-dev libegl-dev libgbm-dev libgl1-mesa-dev libgles-dev \
-    libibus-1.0-dev libjack-dev libpipewire-0.3-dev libpulse-dev libsndio-dev libudev-dev libusb-1.0-0-dev \
+    libasound2-dev libdbus-1-dev libdecor-0-dev libdrm-dev libegl-dev libfribidi-dev libgbm-dev libgl1-mesa-dev \
+    libgles-dev libibus-1.0-dev libjack-dev libpipewire-0.3-dev libpulse-dev libsndio-dev libthai-dev libudev-dev libusb-1.0-0-dev \
     libvulkan-dev libwayland-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev \
     libxrandr-dev libxrender-dev libxss-dev libxtst-dev wayland-protocols"
 RUN apt-get update && apt-get install -y --no-install-recommends "g++-$GCC" "gcc-$GCC" $PACKAGES \

@@ -338,21 +338,21 @@ def write_linux_launcher(executable, stage):
     launcher.chmod(0o755)
 
 
-def assert_new_paths(stage, output):
+def assert_destination(stage, output, purpose):
     for name, path in (("Stage", stage), ("Output", output)):
         if os.path.lexists(path):
             raise ValueError(f"{name} already exists: {path}. Choose a new path, or remove it yourself")
+    if purpose == "review" and not output.name.endswith((".review.zip", ".review.tar.gz")):
+        raise ValueError("A private review archive must use a .review name")
 
 
 def package(title, build_dir, stage, output, metadata, runtime_dirs, content=None, appimage=False, original_image=None, purpose="release"):
     if purpose not in ("release", "review", "local"):
         raise ValueError("Unknown package purpose")
     title, build_dir, stage, output = (Path(p).resolve() for p in (title, build_dir, stage, output))
-    assert_new_paths(stage, output)
+    assert_destination(stage, output, purpose)
     assert_release_sources(title, build_dir, metadata)
     assert_source_history(title, purpose, metadata)
-    if purpose == "review" and not output.name.endswith((".review.zip", ".review.tar.gz")):
-        raise ValueError("A private review archive must use a .review name")
     payloads = title_payloads(title, metadata)
     if cmake_cache(build_dir).get("SNESRECOMP_GAMEPLAY_CONTROL", "OFF").upper() not in ("OFF", "FALSE", "NO", "0", ""):
         raise ValueError("Player packages require gameplay controls off; rebuild with SNESRECOMP_GAMEPLAY_CONTROL=OFF")
@@ -532,7 +532,7 @@ def main():
     if args.private_review_controls and args.purpose != "review":
         parser.error("Private review controls require --purpose review")
     args.title = args.title.resolve()
-    assert_new_paths(args.stage, args.output)  # before the long build
+    assert_destination(args.stage, args.output, args.purpose)  # before the long build
     assert_release_sources(args.title, args.build_dir, args.metadata)
     tracked_tree(args.title, args.metadata or "title.json")
     metadata = project_data(args.title, "title.json", variant=args.metadata)

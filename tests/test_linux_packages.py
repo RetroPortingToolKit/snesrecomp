@@ -123,6 +123,15 @@ def test_an_existing_path_is_named_before_anything_is_written(packaging, tmp_pat
     assert not packaging.stage.exists() and packaging.output.read_text() == 'kept'
 
 
+def test_a_wrong_review_name_is_refused_before_the_build(packaging, tmp_path, monkeypatch):
+    monkeypatch.setattr(package_game, 'assert_release_sources', lambda *_: pytest.fail('went on'))
+    monkeypatch.setattr(sys, 'argv', ['package_game.py', '--title', str(tmp_path), '--rom', 'x', '--build-dir', str(tmp_path / 'b'),
+                                      '--cache', str(tmp_path / 'c'), '--stage', str(packaging.stage),
+                                      '--output', str(packaging.output), '--purpose', 'review'])
+    with pytest.raises(ValueError, match=r'must use a \.review name'):
+        package_game.main()
+
+
 def test_an_unfinished_stage_is_removed(packaging):
     with pytest.raises(RuntimeError, match='stop'), package_game.new_stage(packaging.stage):
         (packaging.stage / 'lib').mkdir()
