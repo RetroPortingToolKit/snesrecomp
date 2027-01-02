@@ -78,7 +78,8 @@ def assert_floor(root):
                 continue
         for version in required_versions(path):
             family, _, number = version.partition('_')
-            if family in FLOOR and re.fullmatch(r'\d+(\.\d+)*', number) and \
+            # GLIBC_ABI_DT_RELR and its like mark features that came after 2.35.
+            if version.startswith('GLIBC_ABI_') or family in FLOOR and re.fullmatch(r'\d+(\.\d+)*', number) and \
                     tuple(map(int, number.split('.'))) > FLOOR[family]:
                 problems.add(f'{path.relative_to(root).as_posix()} needs {version}')
     if problems:

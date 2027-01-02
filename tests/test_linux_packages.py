@@ -77,7 +77,7 @@ def test_a_missing_library_refuses(monkeypatch):
 @pytest.mark.parametrize('versions, problem', [
     (['GLIBC_2.2.5', 'GLIBC_2.35', 'GLIBCXX_3.4.30', 'CXXABI_1.3.13', 'GCC_3.3.1', 'GLIBC_PRIVATE'], None),
     (['GLIBC_2.35', 'GLIBC_2.38'], r'glibc 2\.35: Game needs GLIBC_2\.38\.'),
-    (['GLIBCXX_3.4.32'], 'GLIBCXX_3.4.32'), (['CXXABI_1.3.15'], 'CXXABI_1.3.15'), (['GCC_14.0.0'], 'GCC_14.0.0')])
+    (['GLIBCXX_3.4.32'], 'GLIBCXX_3.4.32'), (['GLIBC_2.34', 'GLIBC_ABI_DT_RELR'], 'GLIBC_ABI_DT_RELR'), (['CXXABI_1.3.15'], 'CXXABI_1.3.15'), (['GCC_14.0.0'], 'GCC_14.0.0')])
 def test_floor(tmp_path, monkeypatch, versions, problem):
     (tmp_path / 'Game').write_bytes(b'\x7fELF')
     (tmp_path / 'README.md').write_text('no program')
