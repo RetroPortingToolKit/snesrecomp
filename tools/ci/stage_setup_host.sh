@@ -337,6 +337,8 @@ fi
 
 # ── zip ─────────────────────────────────────────────────────────────────────
 rm -f "${ZIP}"
+# Refuse a pack whose programs miss a library. The ZIP keeps links, so zip writes it.
+python3 "${FRAMEWORK_ROOT}/external/shared-cores/recomp-platform-core/recomp_closure.py" "${STAGE}"
 (
   cd "${DIST}"
   if command -v zip >/dev/null 2>&1; then
