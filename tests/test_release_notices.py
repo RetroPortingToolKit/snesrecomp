@@ -426,6 +426,6 @@ def test_staging_a_helper_always_attributes_its_native_modules(tmp_path, monkeyp
     assert calls == [(tmp_path / 'build', tmp_path / 'stage', metadata)]
     # package() stages helpers only through this step (no second copy path).
     import inspect
-    source = inspect.getsource(package_game.package)
-    assert 'stage_content_helpers(title, build_dir, stage, metadata)' in source
+    source = inspect.getsource(package_game.package) + inspect.getsource(package_game.fill_stage)
+    assert source.count('stage_content_helpers(title, build_dir, stage, metadata)') == 1
     assert 'built_helpers(' not in source

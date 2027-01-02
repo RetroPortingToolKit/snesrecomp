@@ -252,6 +252,12 @@ if [ -d "$APPDIR/usr/lib" ]; then
 fi
 
 fi
+# A released version must start on the oldest supported system; an unversioned
+# build is for this computer, so the same check only warns.
+if ! python3 -B "$ENGINE_ROOT/tools/release/linux_runtime.py" "$APPDIR"; then
+  [ "$VERSION" = dev ] || exit 1
+  echo "      WARNING: this development package is for this computer only" >&2
+fi
 # The ImGui pre-boot launcher loads fonts + images from assets/ next to the exe
 # (SDL_GetBasePath resolves to usr/bin inside the AppImage). CMake's launcher
 # POST_BUILD staged them beside the build ELF; carry them into the AppDir so the

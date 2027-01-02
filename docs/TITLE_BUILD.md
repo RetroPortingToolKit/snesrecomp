@@ -192,14 +192,37 @@ python snesrecomp/tools/package_game.py --title . --rom /path/to/original.sfc \
 ```
 
 On Linux the output is a `.tar.gz`, containing the executable, its non-system
-libraries and `Run.sh`. Native graphics/audio drivers and the C runtime stay
-on the player's system. SDL3 is the engine's pinned release, built from source into
+libraries and `Run.sh`. Graphics and audio drivers, the C and C++ runtimes,
+FreeType, HarfBuzz and zlib stay on the player's system; `release/linux_runtime.py`
+has the list. SDL3 is the engine's pinned release, built from source into
 the executable even if the machine has another copy; the packager refuses one built
 without X11, Wayland, PulseAudio, PipeWire, ALSA, HIDAPI or udev, so install their
 development packages first. Windows packages the verified PE dependency closure;
 `--runtime-dir` can name an explicit MinGW runtime directory. No toolchain or
 emulator is packaged. New stages/archives use new paths; existing files are
-never removed by the packager.
+never removed by the packager. A stage that it started and could not finish is
+removed again.
+
+A Linux release must start on glibc 2.35 (Ubuntu 22.04, SteamOS 3.5 and newer).
+The packager refuses a program or library that needs newer symbol versions, so
+build releases in the container, on Windows or Linux with Docker:
+
+```sh
+python snesrecomp/tools/linux_container.py --source . --work /big/linux \
+  --settings snesrecomp/packaging/linux/settings.json --input original.sfc -- \
+  python3 snesrecomp/tools/package_game.py --title . --rom /input/original.sfc \
+  --build-dir /work/out/build --cache /work/out/cache --stage /work/out/stage \
+  --output /work/out/Title-linux-v1.2.3-x86_64.tar.gz --jobs 8 --appimage
+```
+
+`packaging/linux/release.Dockerfile` has the compiler, Python, CMake, SDL and
+the display and sound headers for any engine. `settings.json` adds the packages
+and the Rust version that this engine needs. The image and the caches in
+`--work` are reused by later builds.
+
+To package for your own computer on any distribution, without Docker, add
+`--purpose local` to `package_game.py`. It uses the libraries installed there
+and is not for distribution.
 
 The packager refuses quick, debug, LLE or mismatched-version output. It checks
 the staged catalog against the declared source, rejects forbidden content,

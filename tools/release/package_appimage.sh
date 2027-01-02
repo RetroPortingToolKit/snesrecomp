@@ -74,6 +74,10 @@ deploy_args=(--appdir "$APPDIR" --executable "$STAGE_BIN")
 for helper in $HELPERS; do
   deploy_args+=(--executable "$BUILD/$helper")
 done
+# linuxdeploy carries its own strip, which cannot read libraries of a newer
+# distribution (.relr.dyn). A package for this computer keeps them as they are.
+LOCAL=0
+if [ "${SNES_RELEASE_PURPOSE:-release}" = local ]; then LOCAL=1; export NO_STRIP=1; fi
 "${appimage[@]}" deploy "${deploy_args[@]}"
 # Desktop integration is installed directly: linuxdeploy cannot resolve a
 # quoted Exec entry containing spaces, and the executable keeps its product name.
@@ -130,6 +134,8 @@ for exe in "$APP_NAME" $HELPERS; do
     exit 1
   fi
 done
+
+[ "$LOCAL" = 1 ] || "$PYTHON" -B "$ENGINE_ROOT/tools/release/linux_runtime.py" "$APPDIR"
 
 # The recomp-ui launcher loads fonts, images and shaders from the executable's
 # own directory (inside the mount); the game reads content from its cwd.
