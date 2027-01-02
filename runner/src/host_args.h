@@ -63,6 +63,7 @@ typedef struct SnesrecompHostArgs {
   const char *data_dir;
   const char *script_file;    /* --script <path> */
   const char *framedump_dir;  /* --framedump <dir> */
+  const char *inspect_dir;    /* --inspect <dir>, see docs/INSPECT.md */
   /* --resume-state <path>: a save state to load before the first frame and then
    * delete. Written by the in-game launcher when an edit needs a restart. */
   /* --load-state <path>: like --resume-state but the file is kept (capture). */
@@ -92,6 +93,7 @@ typedef struct SnesrecompHostArgs {
   char data_dir_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char script_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char framedump_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
+  char inspect_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char resume_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char load_state_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];
   char capture_out_buf[SNESRECOMP_HOST_ARGS_PATH_MAX];

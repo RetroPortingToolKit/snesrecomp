@@ -60,6 +60,30 @@ void snes_remix_on_external_frame(uint8_t *pixel_buffer, size_t pitch_bytes,
 /* Retrieve upscaled remix frame if active and produced (dimensions clamped to 16384). */
 bool snes_remix_get_hd_frame(const uint32_t **out_pixels, int *out_width, int *out_height);
 
+/* ---- For snes_inspect.c, only while the program that started the game holds it ---- */
+
+typedef struct SnesRemixThing {
+  bool sprite;          /* else a background layer */
+  uint64_t hash64;      /* sprite: the same pixel hash packages match on */
+  int palette;
+  int layer;            /* background: 0..3 */
+  int x, y, w, h;       /* sprite: its box in the frame below */
+  int whole[4];         /* x, y, w, h with the sprites of the same palette that touch it */
+  uint32_t argb;
+  int frame_w, frame_h;
+} SnesRemixThing;
+
+/* Keep layers and sprites of the next frames although no package is active. */
+void snes_remix_keep_frame(bool on);
+
+/* What is drawn at a point (0..1 each way) of the last finished frame. */
+bool snes_remix_thing_at(float nx, float ny, SnesRemixThing *out);
+
+/* Show the remix.json in `folder` in place of the current look. A file the core
+ * refuses changes nothing. snes_remix_drop_look() shows the game without one. */
+bool snes_remix_try_look(const char *folder, char *err, size_t err_cap);
+void snes_remix_drop_look(void);
+
 /* Destroy remix context FIRST, then release host tap/sprite buffers. */
 void snes_remix_shutdown(void);
 

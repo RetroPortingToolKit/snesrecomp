@@ -53,6 +53,7 @@
 #include "mod_operand.h"
 #include "host_clock.h"
 #include "host_pad_binding.h"
+#include "snes_inspect.h"
 #include "snes_remix.h"
 #ifdef __ANDROID__
 #include "android_host.h"
@@ -2117,6 +2118,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
                                     ? g_game->hd_frame() : NULL;
         if (!remix_hd && g_game->present_hd) PrepareHdOsd(hd, out_w, out_h);
         SnesPresentationHistoryRecord(destination, pitch, out_w, out_h);
+        snes_inspect_presented(destination, pitch, out_w, out_h);
         ComposeOsd(destination, pitch, out_w, out_h, 1);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
         if (g_config.output_method == kOutputMethod_OpenGL) {
@@ -2292,6 +2294,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
    * is not executing. That is what locked Super Metroid up when the
    * save-state browser was opened. */
   RecordFrozenFrame(pixel_buffer, pitch, out_w, out_h, remix_hd);
+  snes_inspect_presented(pixel_buffer, pitch, out_w, out_h);
   const SnesHdFrame *hd = NULL;
   if (!remix_hd && g_present_horizontal_scale == 1 && g_config.mode7.enabled &&
       !snesrecomp_get_frame_blend()) {
@@ -6243,6 +6246,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 
   SnesReviewBegin();
   snes_remix_init(game->game_id, game->display_name);
+  snes_inspect_begin(args.inspect_dir);
   if (SnesReviewStartPaused()) g_paused = true;
 #if SNESRECOMP_STANDARD_REVIEW
   if(!StandardReviewBegin(&frameCtr,&running))return 3;
@@ -6271,6 +6275,11 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       if (control == 1 || control == 2) { g_paused = control == 1; review_refresh = 0; }
       if (control == 4) { g_paused = false; review_refresh = 1; }
       debug_server_publish_runtime_paused(g_paused);
+    }
+    switch (snes_inspect_poll(g_netplay_session != 0, g_paused != 0)) {
+      case SNES_INSPECT_HOLD: g_paused = false; review_refresh = 1; break;
+      case SNES_INSPECT_GO_ON: g_paused = false; review_refresh = 0; break;
+      case SNES_INSPECT_NOTHING: break;
     }
     g_profile_frame = frameCtr + 1;
     if (profile_requested && !g_profile && g_profile_frame >= profile_first) {
@@ -6980,6 +6989,7 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
 #if SNESRECOMP_STANDARD_REVIEW
   recomp_review_destroy(g_standard_review);g_standard_review=NULL;
 #endif
+  snes_inspect_end();
   snes_remix_shutdown();
   free(g_remix_stage_buf);
   g_remix_stage_buf = NULL;

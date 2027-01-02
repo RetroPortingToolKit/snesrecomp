@@ -38,6 +38,9 @@ Player builds expose no RAM pointers, RAM reads/writes, checkpoints, pause
 control, Lua scripting, sockets, HTTP clients, keyboard/mouse events, or
 clipboard access.
 
+The one exception is `--inspect`, for the program that started the game: see
+`docs/INSPECT.md`.
+
 ## Platform Support and Swappable GPU Backends
 
 - Existing OpenGL 3.1 and SDL presenters remain the default and behave

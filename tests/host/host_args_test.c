@@ -132,6 +132,17 @@ int main(void) {
     check(!snesrecomp_host_args_parse(&argc, &av, &a), "invalid capture value is rejected");
     check(!tier2_capture_enabled(), "invalid capture value preserves runtime state");
   }
+  {
+    char *argv[] = { "game", "--inspect", "moment", "--rom", "game.sfc", NULL };
+    int argc = 5;
+    char **av = argv;
+    check(snesrecomp_host_args_parse(&argc, &av, &a), "--inspect parses");
+    check(a.inspect_dir && strstr(a.inspect_dir, "moment") && argc == 1, "--inspect keeps its folder");
+    char *without[] = { "game", "--rom", "game.sfc", NULL };
+    argc = 3;
+    av = without;
+    check(snesrecomp_host_args_parse(&argc, &av, &a) && !a.inspect_dir, "inspecting is off unless asked for");
+  }
   /* --data-dir, as an external launcher passes it. The folder is made under
    * the current directory and removed again. */
   {
