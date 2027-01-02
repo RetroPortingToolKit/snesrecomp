@@ -208,12 +208,17 @@ The packager refuses a program or library that needs newer symbol versions, so
 build releases in the container, on Windows or Linux with Docker:
 
 ```sh
-python snesrecomp/tools/linux_container.py --title . --work /big/linux \
-  --rom /path/to/original.sfc --output Title-linux-v1.2.3-x86_64.tar.gz -- --jobs 8 --appimage
+python snesrecomp/tools/linux_container.py --source . --work /big/linux \
+  --settings snesrecomp/packaging/linux/settings.json --input original.sfc -- \
+  python3 snesrecomp/tools/package_game.py --title . --rom /input/original.sfc \
+  --build-dir /work/out/build --cache /work/out/cache --stage /work/out/stage \
+  --output /work/out/Title-linux-v1.2.3-x86_64.tar.gz --jobs 8 --appimage
 ```
 
-`packaging/linux/release.Dockerfile` defines its compiler, libraries, Python and
-Rust. The image and the caches in `--work` are reused by later builds.
+`packaging/linux/release.Dockerfile` has the compiler, Python, CMake, SDL and
+the display and sound headers for any engine. `settings.json` adds the packages
+and the Rust version that this engine needs. The image and the caches in
+`--work` are reused by later builds.
 
 To package for your own computer on any distribution, without Docker, add
 `--purpose local` to `package_game.py`. It uses the libraries installed there

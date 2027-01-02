@@ -1,4 +1,5 @@
 """Linux packages start on the supported systems and can be made on any distribution."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -146,41 +147,53 @@ def test_launcher_names_the_packaged_libraries_only_when_there_are_any(tmp_path)
 
 @pytest.fixture
 def container(tmp_path):
-    title, work, rom = tmp_path / 'title', tmp_path / 'work', tmp_path / 'my game.sfc'
-    for folder in ('.git', 'snesrecomp/tools'):
-        (title / folder).mkdir(parents=True)
-    (title / 'title.json').write_text('{}')
-    (title / 'snesrecomp/tools/package_game.py').write_text('')
+    source, work, game = tmp_path / 'source', tmp_path / 'work', tmp_path / 'my game.rom'
+    (source / '.git').mkdir(parents=True)
     work.mkdir()
-    rom.write_bytes(b'rom')
-    return SimpleNamespace(title=title, work=work, rom=rom, input=[], output='Game.tar.gz', image='image', shell=False)
+    game.write_bytes(b'rom')
+    return SimpleNamespace(source=source, work=work, input=[game])
 
 
-def test_container_runs_the_packager_on_mounted_paths(container):
-    command = linux_container.run_command(container, ['--appimage'])
-    assert f'type=bind,source={container.rom.resolve()},target=/input/original.sfc,readonly' in command
-    tail = command[command.index('image') + 1:]
-    assert tail[:2] == ['python3', '/work/title/snesrecomp/tools/package_game.py'] and tail[-1] == '--appimage'
-    assert tail[tail.index('--output') + 1] == '/work/out/Game.tar.gz'
-    container.shell = True
-    assert linux_container.run_command(container, ['ccache', '-s'])[-3:] == ['image', 'ccache', '-s']
+def test_container_runs_the_given_command_on_mounted_paths(container):
+    command = linux_container.run_command(container, 'image', ['make', 'package'])
+    assert f'type=bind,source={container.input[0].resolve()},target=/input/my game.rom,readonly' in command
+    assert command[-3:] == ['image', 'make', 'package']
 
 
-@pytest.mark.parametrize('field, value, problem', [
-    ('output', '../Game.tar.gz', 'file name'), ('rom', None, 'needs --rom'), ('title', Path('/nothing'), 'Not a title')])
-def test_container_refuses(container, field, value, problem):
-    setattr(container, field, value)
-    with pytest.raises(ValueError, match=problem):
-        linux_container.run_command(container, [])
+def test_container_refuses(container, tmp_path):
+    with pytest.raises(ValueError, match='build command'):
+        linux_container.run_command(container, 'image', [])
+    container.input *= 2
+    with pytest.raises(ValueError, match='same name'):
+        linux_container.run_command(container, 'image', ['true'])
+    (container.source / '.git').rmdir()
+    (container.source / '.git').write_text('gitdir: elsewhere')
+    with pytest.raises(ValueError, match='worktree'):
+        linux_container.run_command(container, 'image', ['true'])
+
+
+def test_container_image_follows_the_recipe_and_the_settings(tmp_path):
+    recipe = b'ARG BASE=x\nARG RUST=\n'
+    settings = tmp_path / 'settings.json'
+    settings.write_text('{"RUST": "1.2.3"}')
+    values = linux_container.read_settings(settings, recipe)
+    assert linux_container.image_command('image', values)[-3:] == ['--build-arg', 'RUST=1.2.3', '-']
+    names = {linux_container.image_name(*case) for case in ((recipe, {}), (recipe, values), (b'ARG RUST=\n', values))}
+    assert len(names) == 3
+    settings.write_text('{"RUSTY": "1.2.3"}')
+    with pytest.raises(ValueError, match='no argument RUSTY'):
+        linux_container.read_settings(settings, recipe)
 
 
 def test_container_matches_the_floor_and_the_pins():
-    recipe = (ROOT / linux_container.RECIPE).read_text()
-    assert 'FROM ubuntu:22.04@sha256:' in recipe and 'g++-12' in recipe
+    recipe = linux_container.RECIPE.read_bytes()
+    text = recipe.decode()
+    assert 'ARG BASE=ubuntu:22.04@sha256:' in text and 'ARG GCC=12\n' in text and 'COPY' not in text
     assert linux_runtime.FLOOR['GLIBC'] == (2, 35) and linux_runtime.FLOOR['GCC'] == (12, 0, 0)
-    for line in recipe.splitlines():
-        if line.startswith('COPY'):
-            assert (ROOT / line.split()[1]).is_file(), line
+    python = json.loads((ROOT / 'tools/release/licenses/content-helpers/SOURCES.json').read_text())['pythons']['linux-x86_64']
+    assert f'ARG PYTHON_URL={python["url"]}\nARG PYTHON_SHA256={python["sha256"]}\n' in text
+    settings = linux_container.read_settings(ROOT / 'packaging/linux/settings.json', recipe)
+    assert f'channel = "{settings["RUST"]}"' in (ROOT / 'recompiler-rs/rust-toolchain.toml').read_text()
 
 
 @pytest.mark.skipif(not (sys.platform.startswith('linux') and shutil.which('gcc') and shutil.which('objdump')),
