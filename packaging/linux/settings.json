@@ -1,4 +1,4 @@
 {
-  "EXTRA_PACKAGES": "imagemagick libarchive-dev libfreetype-dev libharfbuzz-dev libopengl-dev rapidjson-dev zlib1g-dev",
+  "EXTRA_PACKAGES": "imagemagick libarchive-dev libfreetype-dev libharfbuzz-dev rapidjson-dev zlib1g-dev",
   "RUST": "1.97.1"
 }

@@ -316,15 +316,15 @@ get_filename_component(SNESRECOMP_FRAMEWORK_ROOT
 if(NOT CMAKE_SYSROOT AND DEFINED ENV{CMAKE_SYSROOT} AND IS_DIRECTORY "$ENV{CMAKE_SYSROOT}")
     set(CMAKE_SYSROOT "$ENV{CMAKE_SYSROOT}")
     message(STATUS "snesrecomp: CMAKE_SYSROOT from environment: ${CMAKE_SYSROOT}")
-    # The pack's sysroot carries legacy libGL.so (+ headers), not GLVND's
-    # libOpenGL.so / libGLX.so dev links. FindOpenGL prefers GLVND and, not
-    # finding it in the sysroot, falls through to the host -- which on a bare
-    # runner has nothing, and on a developer box has a different distro's GL.
-    # Legacy preference makes the sysroot the answer on every machine; the
-    # binary still loads the player's own libGL.so.1 at runtime.
-    if(NOT DEFINED OpenGL_GL_PREFERENCE)
-        set(OpenGL_GL_PREFERENCE LEGACY)
-    endif()
+endif()
+
+# On Linux, link the player's libGL.so.1, which every desktop has. FindOpenGL
+# prefers GLVND's libOpenGL.so.0, which some desktops lack, and a package cannot
+# bring it: it must match the system's own libGLdispatch. The toolchain pack's
+# sysroot has only legacy libGL.so too, so with GLVND preferred the search went
+# on to the host. Other platforms do not read this variable.
+if(NOT DEFINED OpenGL_GL_PREFERENCE)
+    set(OpenGL_GL_PREFERENCE LEGACY)
 endif()
 
 # Desktop SDL selection is shared by every game host. SDL3 is the default;

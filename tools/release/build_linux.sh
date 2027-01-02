@@ -186,14 +186,7 @@ Categories=Game;
 Terminal=false
 EOF
 
-# linuxdeploy leaves out some libraries that not every system has, such as
-# libOpenGL.so.0; name them. ldd gives full paths.
-python3 -B "$ENGINE_ROOT/tools/release/linux_runtime.py" --libraries-of "$BIN" > "$WORK/libraries.txt"
-libraries=()
-while IFS= read -r library; do
-  [ -z "$library" ] || libraries+=(--library "$library")
-done < "$WORK/libraries.txt"
-"${appimage[@]}" deploy --appdir "$APPDIR" --executable "$BIN" "${libraries[@]}" \
+"${appimage[@]}" deploy --appdir "$APPDIR" --executable "$BIN" \
     --desktop-file "$WORK/$SLUG.desktop" --icon-file "$ICON"
 
 if [ "${BUNDLE_COMPILER_RUNTIME:-0}" = 1 ]; then

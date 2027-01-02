@@ -40,28 +40,24 @@ def needed(path):
     return [name for name in re.findall(r'^\s+NEEDED\s+(\S+)', dynamic_section(path), re.M) if not provided_by_system(name)]
 
 
-def packaged_libraries(*executables):
-    """The libraries that a package of these programs carries; {soname: source}.
+def copy_libraries(executable, destination):
+    """Copy the libraries that a player's system may lack; {soname: source}.
 
     Only direct needs are followed: what a library of the system needs itself
     also comes from the system, never in our older copy.
     """
-    pending, libraries = list(executables), {}
+    pending, libraries = [executable], {}
     while pending:
         binary = pending.pop()
         files = dict(dependencies(binary))
         for name in needed(binary):
-            if name not in libraries:
-                libraries[name] = files[name]
-                pending.append(files[name])
-    return libraries
-
-
-def copy_libraries(executable, destination):
-    libraries = packaged_libraries(executable)
-    for name, source in libraries.items():
-        destination.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source.resolve(), destination / name)
+            if name in libraries:
+                continue
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(files[name].resolve(), target)
+            libraries[name] = files[name]
+            pending.append(files[name])
     return libraries
 
 
@@ -88,11 +84,13 @@ def elf_files(root):
 def assert_complete(root):
     """Refuse a package that counts on a library which only the build machine is known to have."""
     root = Path(root)
-    carried = {path.name for path in root.rglob('*')}
+    # Some desktops lack libOpenGL, and a copy must match their own libGLdispatch.
+    carried = {path.name for path in root.rglob('*')} - {'libOpenGL.so.0'}
     problems = [f'{path.relative_to(root).as_posix()} needs {name}'
                 for path in elf_files(root) for name in needed(path) if name not in carried]
     if problems:
-        raise ValueError('The package lacks a library that a player may not have: ' + '; '.join(problems))
+        raise ValueError('A player may not have a library that the package does not bring: ' + '; '.join(problems) +
+                         ('. Link libGL.so.1 instead: OpenGL_GL_PREFERENCE=LEGACY' if 'libOpenGL' in str(problems) else ''))
 
 
 def assert_floor(root):
@@ -114,17 +112,10 @@ def assert_floor(root):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Check that the ELF files of a folder start on the oldest supported system.')
-    parser.add_argument('folder', type=Path, nargs='?')
-    parser.add_argument('--libraries-of', type=Path, nargs='+', metavar='PROGRAM',
-                        help='Instead print the library files that a package of these programs carries')
-    args = parser.parse_args()
-    if bool(args.folder) == bool(args.libraries_of):
-        parser.error('give a folder or --libraries-of')
+    parser.add_argument('folder', type=Path)
+    folder = parser.parse_args().folder
     try:
-        if args.libraries_of:
-            print(*packaged_libraries(*args.libraries_of).values(), sep='\n')
-        else:
-            assert_complete(args.folder)
-            assert_floor(args.folder)
+        assert_complete(folder)
+        assert_floor(folder)
     except ValueError as error:
         sys.exit(f'linux_runtime: {error}')

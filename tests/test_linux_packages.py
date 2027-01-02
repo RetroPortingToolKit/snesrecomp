@@ -17,15 +17,15 @@ from release import linux_notices, linux_runtime  # noqa: E402
 # ldd on Arch: /lib64 is a link to /usr/lib, and the loader is listed by path.
 ARCH_LDD = """\
 \tlinux-vdso.so.1 (0x00007ffd0b3f2000)
-\tlibOpenGL.so.0 => {lib}/libOpenGL.so.0 (0x00007f1)
+\tlibarchive.so.13 => {lib}/libarchive.so.13 (0x00007f1)
 \tlibfreetype.so.6 => {lib}/libfreetype.so.6 (0x00007f1)
 \tlibpng16.so.16 => {lib}/libpng16.so.16 (0x00007f1)
 \tlibstdc++.so.6 => {lib}/libstdc++.so.6 (0x00007f1)
 \tlibc.so.6 => {lib}/libc.so.6 (0x00007f1)
 \t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x00007f1)
 """
-NEEDED = {'Game': ('libOpenGL.so.0', 'libfreetype.so.6', 'libstdc++.so.6', 'libc.so.6', '/lib64/ld-linux-x86-64.so.2'),
-          'libOpenGL.so.0': ('libc.so.6',)}
+NEEDED = {'Game': ('libarchive.so.13', 'libfreetype.so.6', 'libstdc++.so.6', 'libc.so.6', '/lib64/ld-linux-x86-64.so.2'),
+          'libarchive.so.13': ('libc.so.6',)}
 
 
 def objdump(needed=(), versions=()):
@@ -53,19 +53,42 @@ def arch(tmp_path, monkeypatch):
 
 def test_a_loader_listed_by_path_is_not_copied(arch):
     copied = linux_runtime.copy_libraries(arch / 'Game', arch / 'stage/lib')
-    # The system's FreeType brings its own libpng; only the OpenGL stub is ours.
-    assert sorted(copied) == ['libOpenGL.so.0']
-    assert [p.name for p in (arch / 'stage/lib').iterdir()] == ['libOpenGL.so.0']
+    # The system's FreeType brings its own libpng; only libarchive is ours.
+    assert sorted(copied) == ['libarchive.so.13']
+    assert [p.name for p in (arch / 'stage/lib').iterdir()] == ['libarchive.so.13']
 
 
 def test_a_library_that_only_the_build_machine_has_refuses(arch):
     package = arch / 'package'
     (package / 'usr/bin').mkdir(parents=True)
     shutil.copy2(arch / 'Game', package / 'usr/bin/Game')
-    with pytest.raises(ValueError, match=r'usr/bin/Game needs libOpenGL\.so\.0$'):
+    with pytest.raises(ValueError, match=r'usr/bin/Game needs libarchive\.so\.13$'):
         linux_runtime.assert_complete(package)
     linux_runtime.copy_libraries(arch / 'Game', package / 'usr/lib')
     linux_runtime.assert_complete(package)
+
+
+def test_a_carried_libopengl_refuses(tmp_path, monkeypatch):
+    for name in ('Game', 'libOpenGL.so.0'):
+        (tmp_path / name).write_bytes(b'\x7fELF')
+    monkeypatch.setattr(linux_runtime.subprocess, 'check_output', lambda argv, **_: objdump(
+        ['libOpenGL.so.0'] if Path(argv[-1]).name == 'Game' else ['libGLdispatch.so.0']))
+    with pytest.raises(ValueError, match=r'Game needs libOpenGL\.so\.0\. Link libGL\.so\.1'):
+        linux_runtime.assert_complete(tmp_path)
+
+
+@pytest.mark.skipif(not (sys.platform.startswith('linux') and shutil.which('cmake') and Path('/usr/include/GL/gl.h').exists()),
+                    reason='needs Linux with CMake and the OpenGL headers')
+def test_the_engine_links_libgl(tmp_path):
+    rule = (ROOT / 'runner/runner.cmake').read_text().partition('if(NOT DEFINED OpenGL_GL_PREFERENCE)')
+    (tmp_path / 'main.c').write_text('void glClear(unsigned); int main(int c, char **v) { if (c > 5) glClear(0); return 0; }\n')
+    (tmp_path / 'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.20)\nproject(t C)\n' + rule[1] +
+                                             rule[2].partition('endif()')[0] + 'endif()\nfind_package(OpenGL REQUIRED)\n'
+                                             'add_executable(Game main.c)\ntarget_link_libraries(Game OpenGL::GL)\n')
+    subprocess.run(['cmake', '-S', tmp_path, '-B', tmp_path / 'build'], check=True)
+    subprocess.run(['cmake', '--build', tmp_path / 'build'], check=True)
+    assert 'libGL.so.1' in linux_runtime.dynamic_section(tmp_path / 'build/Game')
+    linux_runtime.assert_complete(tmp_path / 'build')
 
 
 @pytest.mark.parametrize('name', ['/lib64/ld-linux-x86-64.so.2', '/usr/lib/libc.so.6', 'libm.so.6', 'libGLX.so.0',
